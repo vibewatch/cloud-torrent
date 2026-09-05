@@ -12,6 +12,21 @@ const initialState = () => ({
   Stats: { Title: 'Test cloud', Version: '1.0', Runtime: 'go1.26', System: { set: true, cpu: 4.5, diskUsed: 1024, diskTotal: 4096, memoryUsed: 1024, memoryTotal: 4096, goMemory: 200, goRoutines: 12 } },
   Media: { Available: false },
 });
+function wavFixture(seconds = 8) {
+  const sampleRate = 8000, sampleCount = sampleRate * seconds;
+  const wav = Buffer.alloc(44 + sampleCount * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24); wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(sampleCount * 2, 40);
+  for (let i = 0; i < sampleCount; i++) wav.writeInt16LE(Math.round(Math.sin(i * 440 * Math.PI * 2 / sampleRate) * 1000), 44 + i * 2);
+  return wav;
+}
+function fulfillRange(route, body, contentType) {
+  const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+  const start = range ? Number(range[1]) : 0, end = range?.[2] ? Number(range[2]) : body.length - 1;
+  return route.fulfill({ status: range ? 206 : 200, contentType, body: body.subarray(start, end + 1), headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${body.length}` } : {}) } });
+}
 async function fixture(page, options = {}) {
   const state = initialState(), calls = [], errors = [];
   Object.assign(state, options.state);
@@ -643,17 +658,8 @@ test('HLS fatal errors are explicit and never trigger a fallback loop', async ({
 });
 test('native audio actually plays, restores position, and keyboard controls work', async ({ page }) => {
   const f = await fixture(page);
-  const sampleRate = 8000, sampleCount = sampleRate * 8, wav = Buffer.alloc(44 + sampleCount * 2);
-  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
-  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(sampleRate, 24); wav.writeUInt32LE(sampleRate * 2, 28);
-  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(sampleCount * 2, 40);
-  for (let i = 0; i < sampleCount; i++) wav.writeInt16LE(Math.round(Math.sin(i * 440 * Math.PI * 2 / sampleRate) * 1000), 44 + i * 2);
-  await page.route('**/download/song.mp3', route => {
-    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
-    const start = range ? Number(range[1]) : 0, end = range?.[2] ? Number(range[2]) : wav.length - 1;
-    return route.fulfill({ status: range ? 206 : 200, contentType: 'audio/wav', body: wav.subarray(start, end + 1), headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${wav.length}` } : {}) } });
-  });
+  const wav = wavFixture();
+  await page.route('**/download/song.mp3', route => fulfillRange(route, wav, 'audio/wav'));
   await page.evaluate(() => localStorage.setItem('cloud-torrent:resume:song.mp3', '2'));
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
@@ -707,6 +713,8 @@ test('failed job release is visible and blocks additional conversion capacity un
 });
 test('playlist advances with autoplay and reports a rejected playback promise', async ({ page }) => {
   await fixture(page);
+  const wav = wavFixture(2);
+  await page.route('**/download/**', route => fulfillRange(route, wav, 'audio/wav'));
   await page.evaluate(() => { HTMLMediaElement.prototype.play = () => Promise.reject(new Error('Autoplay denied')); });
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
