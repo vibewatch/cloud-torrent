@@ -1,7 +1,7 @@
 FROM --platform=$BUILDPLATFORM golang:1.26.5-alpine3.24 AS build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=dev
+ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -9,7 +9,7 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY web ./web
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
-    -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+    -trimpath -ldflags "-s -w${VERSION:+ -X main.version=${VERSION}}" \
     -o /out/cloud-torrent ./cmd/cloud-torrent
 
 FROM alpine:3.24.1

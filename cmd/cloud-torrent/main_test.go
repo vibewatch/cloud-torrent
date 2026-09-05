@@ -1,11 +1,18 @@
 package main
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/jpillora/cloud-torrent/internal/server"
 	"github.com/jpillora/opts"
 )
+
+func TestApplicationVersionPolicy(t *testing.T) {
+	if !regexp.MustCompile(`^0\.1\.(0|[1-9][0-9]*)$`).MatchString(version) {
+		t.Fatalf("application version must follow the patch-only 0.1.N policy: %q", version)
+	}
+}
 
 func TestCLIEnvironmentAndFlagPrecedence(t *testing.T) {
 	t.Setenv("TITLE", "Environment instance")

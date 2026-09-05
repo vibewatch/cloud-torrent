@@ -304,19 +304,11 @@ func (e *Engine) applyLocked(t *Torrent) {
 	t.updateDiagnostics(e.config)
 }
 
-// GetTorrents returns independent snapshots, never engine-owned pointers.
-func (e *Engine) GetTorrents() map[string]*Torrent {
-	e.mut.Lock()
-	defer e.mut.Unlock()
-	result := make(map[string]*Torrent, len(e.ts))
-	if e.client == nil {
-		return result
-	}
-	for hash, t := range e.ts {
-		t.Update(t.t)
-		t.updateDiagnostics(e.config)
-		snapshot := *t
-		snapshot.t, snapshot.selected = nil, nil
+func snapshotTorrent(t *Torrent, includeFiles bool) *Torrent {
+	snapshot := *t
+	snapshot.t, snapshot.selected = nil, nil
+	snapshot.Files = nil
+	if includeFiles {
 		snapshot.Files = make([]*File, len(t.Files))
 		files := make([]File, len(t.Files))
 		for i, f := range t.Files {
@@ -324,9 +316,50 @@ func (e *Engine) GetTorrents() map[string]*Torrent {
 			files[i].f = nil
 			snapshot.Files[i] = &files[i]
 		}
-		result[hash] = &snapshot
+	}
+	return &snapshot
+}
+
+func (e *Engine) torrentSnapshots(includeFiles bool) map[string]*Torrent {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	result := make(map[string]*Torrent, len(e.ts))
+	if e.client == nil {
+		return result
+	}
+	for hash, t := range e.ts {
+		if includeFiles {
+			t.Update(t.t)
+		} else {
+			t.updateSummary(t.t)
+		}
+		t.updateDiagnostics(e.config)
+		result[hash] = snapshotTorrent(t, includeFiles)
 	}
 	return result
+}
+
+// GetTorrents returns independent snapshots, never engine-owned pointers.
+func (e *Engine) GetTorrents() map[string]*Torrent {
+	return e.torrentSnapshots(true)
+}
+
+// GetTorrentSummaries omits per-file details for inexpensive polling.
+func (e *Engine) GetTorrentSummaries() map[string]*Torrent {
+	return e.torrentSnapshots(false)
+}
+
+// GetTorrentFiles returns a detached, current file snapshot for one torrent.
+func (e *Engine) GetTorrentFiles(hash string) ([]*File, error) {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	t, err := e.getTorrentLocked(hash)
+	if err != nil {
+		return nil, err
+	}
+	t.Update(t.t)
+	snapshot := snapshotTorrent(t, true)
+	return snapshot.Files, nil
 }
 
 func (e *Engine) getTorrentLocked(hash string) (*Torrent, error) {

@@ -68,16 +68,23 @@ paginated API does not inherit the legacy snapshot's enumeration limit.
 ## Performance regression coverage
 
 ```sh
-go test ./internal/engine ./internal/server -run '^$' -bench 'BenchmarkGetTorrents|BenchmarkFilesReady|BenchmarkReadinessViaSnapshot|BenchmarkHeapSampling' -benchmem -count=3
+go test ./internal/engine ./internal/server -run '^$' -bench 'BenchmarkGetTorrents|BenchmarkGetTorrentSummaries|BenchmarkGetTorrentFiles|BenchmarkFilesReady|BenchmarkReadinessViaSnapshot|BenchmarkHeapSampling' -benchmem -count=3
 ```
 
 The synthetic torrent benchmarks cover an 8,192-piece file and 512 smaller files.
 Compare both time and allocated bytes, not just allocation counts. The
 snapshot-based readiness benchmark is the old access pattern using the current
 snapshot implementation; compare it with the direct readiness path.
+Transfer summary benchmarks cover routine polling without per-file snapshots;
+compare the many-file case with `BenchmarkGetTorrents/ManyFiles`. The file-only
+benchmark represents the on-demand cost while transfer details are expanded.
 Heap benchmarks compare full runtime memory statistics with the heap-only metric.
 These are per-operation measurements, not guarantees about total process RSS or
 CPU under real peer traffic and transcoding.
+
+Run relevant engine and server regressions with `GOMEMLIMIT=128MiB` and
+`GOMEMLIMIT=256MiB` when changing torrent resource profiles. The limit is a soft
+Go heap target; memory mappings, kernel buffers, and FFmpeg are not included.
 
 Correctness coverage includes shared piece boundaries, empty files, overlapping
 torrents, readiness without metadata, and media-cache limits across enumeration
@@ -99,6 +106,18 @@ incompatibly with the current torrent release. Upgrade these together with
 upstream fixes rather than accepting a broken build.
 
 Release binaries target Linux, macOS, and Windows only.
+
+## Application versioning
+
+The application starts at `0.1.0`. For each subsequent change, increment only the
+patch component (`0.1.1`, `0.1.2`, etc.); do not bump the major or minor version.
+Update the default `version` in `cmd/cloud-torrent/main.go` with the change.
+This policy applies to the application, not its dependency versions.
+
+When publishing binaries, tag that commit with the matching `v0.1.N` version.
+CI must pass before binary and Docker releases are published. Untagged Docker
+builds use the source version; tagged builds use the normalized tag version.
+`--build-arg VERSION=...` remains available for explicit local build overrides.
 
 ## Implementation boundaries
 

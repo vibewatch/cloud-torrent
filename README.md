@@ -48,7 +48,10 @@ without these optional tools.
 
 ## Binary releases
 
-GitHub binary releases run only when a version tag such as `v1.2.3` is pushed,
+Application versioning starts at **0.1.0**. Each subsequent change increments only
+the patch number: **0.1.1**, **0.1.2**, and so on; major and minor remain `0.1`.
+
+GitHub binary releases run only when a version tag such as `v0.1.0` is pushed,
 and only after CI passes. A push to `main`, a pull request, or a manual run on
 `main` does not create a binary release. The release includes Linux, macOS, and
 Windows binaries; FFmpeg and ffprobe remain optional external dependencies.
@@ -76,7 +79,7 @@ container targets are Linux amd64 and arm64.
 The **CI** workflow builds both image architectures after the application checks
 pass. Pull requests and non-default branches build without publishing. Pushes to
 the default branch publish `ghcr.io/<owner>/<repository>:main` and a `sha-<commit>`
-tag. Version tags such as `v1.2.3` publish `1.2.3`, `1.2`, and `1` tags; stable
+tag. Version tags such as `v0.1.0` publish `0.1.0`, `0.1`, and `0` tags; stable
 releases also receive `latest`. Prereleases do not replace `latest`.
 The workflow can also be started manually from the Actions tab.
 
@@ -200,12 +203,30 @@ loopback, link-local, and reserved destinations are blocked, including after
 redirects. To add a `.torrent` hosted on an internal network, download it locally
 and use the upload button. Remote responses and uploads are limited to 8 MiB.
 
-The UI requests `/api/state?files=0` and browses files separately. The legacy
-`/api/state` file tree remains available for existing clients, with its previous
-10,000-entry budget; the paginated library is not subject to that limit.
+The UI requests `/api/state?files=0&torrentFiles=0`, browses the library
+separately, and fetches a transfer's file list only while its details are open.
+This keeps routine polling independent of large directory and torrent file
+counts. The legacy `/api/state` response remains available for existing clients,
+with its previous 10,000-entry library budget; the paginated library is not
+subject to that limit.
 Search uses Internet Archive instead of the legacy, remotely updated scraper
 configuration and defunct search providers. Its availability and results depend
 on that external service.
+
+## Low-memory operation
+
+Set Go's `GOMEMLIMIT` when running in a memory-constrained container, for example
+`GOMEMLIMIT=256MiB`. At 512 MiB and below, Cloud Torrent automatically reduces
+BitTorrent peer counts, pending connections, request buffers, unverified data,
+and piece-hashing concurrency. Limits of 256 MiB and below use a more aggressive
+profile. These settings trade some throughput and peer-discovery capacity for
+lower CPU and memory use; larger or unset limits preserve the upstream defaults.
+
+`GOMEMLIMIT` is a soft Go heap limit, not a process RSS cap. Torrent
+memory-mapped files, kernel buffers, and FFmpeg run outside that heap accounting.
+Compatible playback can therefore require substantially more memory than native
+playback. Under tight limits, prefer native playback and configure the container
+limit with enough headroom for the operating system and FFmpeg.
 
 ## Health and storage
 

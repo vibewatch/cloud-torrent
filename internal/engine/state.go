@@ -160,10 +160,6 @@ func (e *Engine) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(savedState{Version: 1, Torrents: records})
-	if err != nil {
-		return err
-	}
 	// Keep the replacement on the same filesystem so rename is atomic.
 	file, err := os.CreateTemp(e.cacheDir, ".state-")
 	if err != nil {
@@ -171,7 +167,7 @@ func (e *Engine) saveLocked() error {
 	}
 	name := file.Name()
 	defer os.Remove(name)
-	if _, err = file.Write(data); err == nil {
+	if err = json.NewEncoder(file).Encode(savedState{Version: 1, Torrents: records}); err == nil {
 		err = file.Sync()
 	}
 	err = errors.Join(err, file.Close())

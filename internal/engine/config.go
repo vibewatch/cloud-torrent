@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"math"
+	"runtime/debug"
 	"strings"
 
 	"github.com/anacrolix/torrent"
@@ -49,7 +51,33 @@ func (c Config) clientConfig() *torrent.ClientConfig {
 		config.HeaderObfuscationPolicy = torrent.HeaderObfuscationPolicy{RequirePreferred: true}
 		config.CryptoProvides = mse.CryptoMethodPlaintext
 	}
+	applyMemoryLimit(config, debug.SetMemoryLimit(-1))
 	return config
+}
+
+func applyMemoryLimit(config *torrent.ClientConfig, limit int64) {
+	if limit <= 0 || limit == math.MaxInt64 || limit > 512<<20 {
+		return
+	}
+	if limit <= 256<<20 {
+		config.EstablishedConnsPerTorrent = min(config.EstablishedConnsPerTorrent, 16)
+		config.HalfOpenConnsPerTorrent = min(config.HalfOpenConnsPerTorrent, 4)
+		config.TotalHalfOpenConns = min(config.TotalHalfOpenConns, 16)
+		config.TorrentPeersHighWater = min(config.TorrentPeersHighWater, 100)
+		config.TorrentPeersLowWater = min(config.TorrentPeersLowWater, 20)
+		config.MaxAllocPeerRequestDataPerConn = min(config.MaxAllocPeerRequestDataPerConn, 128<<10)
+		config.MaxUnverifiedBytes = min(config.MaxUnverifiedBytes, 8<<20)
+		config.PieceHashersPerTorrent = min(config.PieceHashersPerTorrent, 1)
+		return
+	}
+	config.EstablishedConnsPerTorrent = min(config.EstablishedConnsPerTorrent, 32)
+	config.HalfOpenConnsPerTorrent = min(config.HalfOpenConnsPerTorrent, 8)
+	config.TotalHalfOpenConns = min(config.TotalHalfOpenConns, 32)
+	config.TorrentPeersHighWater = min(config.TorrentPeersHighWater, 200)
+	config.TorrentPeersLowWater = min(config.TorrentPeersLowWater, 32)
+	config.MaxAllocPeerRequestDataPerConn = min(config.MaxAllocPeerRequestDataPerConn, 256<<10)
+	config.MaxUnverifiedBytes = min(config.MaxUnverifiedBytes, 32<<20)
+	config.PieceHashersPerTorrent = min(config.PieceHashersPerTorrent, 1)
 }
 
 func transferLimit(bytesPerSecond int64) rate.Limit {

@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/sha1"
 	"encoding/json"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -149,6 +150,33 @@ func TestAutoStartPauseResumeAndFileSelection(t *testing.T) {
 	}
 }
 
+func TestMemoryLimitProfiles(t *testing.T) {
+	defaults := torrent.NewDefaultClientConfig()
+	unlimited := torrent.NewDefaultClientConfig()
+	applyMemoryLimit(unlimited, math.MaxInt64)
+	if unlimited.EstablishedConnsPerTorrent != defaults.EstablishedConnsPerTorrent ||
+		unlimited.MaxUnverifiedBytes != defaults.MaxUnverifiedBytes ||
+		unlimited.PieceHashersPerTorrent != defaults.PieceHashersPerTorrent {
+		t.Fatal("default runtime memory limit changed torrent performance settings")
+	}
+	medium := torrent.NewDefaultClientConfig()
+	applyMemoryLimit(medium, 512<<20)
+	if medium.EstablishedConnsPerTorrent != 32 || medium.HalfOpenConnsPerTorrent != 8 ||
+		medium.TotalHalfOpenConns != 32 || medium.TorrentPeersHighWater != 200 ||
+		medium.MaxAllocPeerRequestDataPerConn != 256<<10 || medium.MaxUnverifiedBytes != 32<<20 ||
+		medium.PieceHashersPerTorrent != 1 {
+		t.Fatalf("unexpected 512 MiB profile: %+v", medium)
+	}
+	small := torrent.NewDefaultClientConfig()
+	applyMemoryLimit(small, 128<<20)
+	if small.EstablishedConnsPerTorrent != 16 || small.HalfOpenConnsPerTorrent != 4 ||
+		small.TotalHalfOpenConns != 16 || small.TorrentPeersHighWater != 100 ||
+		small.MaxAllocPeerRequestDataPerConn != 128<<10 || small.MaxUnverifiedBytes != 8<<20 ||
+		small.PieceHashersPerTorrent != 1 {
+		t.Fatalf("unexpected 128 MiB profile: %+v", small)
+	}
+}
+
 func TestSnapshotsAndFileBusy(t *testing.T) {
 	e := testEngine(t, testConfig(t))
 	spec := testSpec(t)
@@ -161,6 +189,18 @@ func TestSnapshotsAndFileBusy(t *testing.T) {
 	next := e.GetTorrents()[hash]
 	if next.Files[0].Path != "sample/first.bin" || next.Started || next.t != nil || next.Files[0].f != nil {
 		t.Fatal("snapshot leaked internal state")
+	}
+	summary := e.GetTorrentSummaries()[hash]
+	if summary.FileCount != 2 || summary.Files != nil || summary.Size != next.Size || summary.Downloaded != next.Downloaded {
+		t.Fatalf("invalid lightweight summary: %+v", summary)
+	}
+	files, err := e.GetTorrentFiles(hash)
+	requireOK(t, err)
+	files[0].Path = "detached"
+	files, err = e.GetTorrentFiles(hash)
+	requireOK(t, err)
+	if files[0].Path != "sample/first.bin" {
+		t.Fatal("file-only snapshot leaked internal state")
 	}
 	for _, path := range []string{"sample/first.bin", "sample", ".", ".cloud-torrent/state.json"} {
 		if !e.FileBusy(path) {

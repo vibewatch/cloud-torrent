@@ -54,6 +54,37 @@ func BenchmarkGetTorrents(b *testing.B) {
 	}
 }
 
+func BenchmarkGetTorrentSummaries(b *testing.B) {
+	for _, shape := range []struct {
+		name           string
+		files, perFile int
+	}{{"LargeFile", 1, 8192}, {"ManyFiles", 512, 4}} {
+		b.Run(shape.name, func(b *testing.B) {
+			e := benchmarkEngine(b, shape.files, shape.perFile)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				e.GetTorrentSummaries()
+			}
+		})
+	}
+}
+
+func BenchmarkGetTorrentFiles(b *testing.B) {
+	e := benchmarkEngine(b, 512, 4)
+	hash := ""
+	for key := range e.GetTorrentSummaries() {
+		hash = key
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := e.GetTorrentFiles(hash); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkReadinessViaSnapshot(b *testing.B) {
 	e := benchmarkEngine(b, 512, 4)
 	b.ReportAllocs()

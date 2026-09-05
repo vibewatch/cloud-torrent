@@ -22,6 +22,10 @@ async function fixture(page, options = {}) {
     const req = route.request(), url = new URL(req.url());
     calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
     if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
+    if (url.pathname === '/api/torrent/files') {
+      const hash = url.searchParams.get('hash');
+      return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
+    }
     if (url.pathname === '/api/library' && options.library) return options.library(route, url);
     if (url.pathname === '/api/media/info') return route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English' }] } });
     if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
@@ -73,6 +77,38 @@ test('large collapsed file lists stay out of the DOM and hidden views avoid reco
   await expect(page.locator('#torrents .row-meta')).toContainText('700 B');
   await page.getByRole('button', { name: 'Overview', exact: true }).click();
   await expect(page.locator('#torrents .row-meta')).toContainText('800 B');
+  expect(f.errors).toEqual([]);
+});
+test('capability-based transfer files load only while expanded', async ({ page }) => {
+  const torrent = initialState().Torrents.abc;
+  delete torrent.Files;
+  torrent.FileCount = 2;
+  const files = [
+    { Path: 'large/one.bin', Size: 1000, Downloaded: 500, Percent: 50, Started: true },
+    { Path: 'large/two.bin', Size: 1000, Downloaded: 1000, Percent: 100, Started: true },
+  ];
+  const f = await fixture(page, {
+    state: { Capabilities: { TransferFiles: true }, Torrents: { abc: torrent } },
+    transferFiles: { abc: files },
+  });
+  expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(0);
+  await expect(page.locator('.torrent-files summary')).toHaveText('2 files');
+  await page.locator('.torrent-files summary').click();
+  await expect(page.locator('.torrent-file')).toHaveCount(2);
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/torrent/files').length).toBeGreaterThanOrEqual(1);
+  await page.locator('.torrent-file').first().getByRole('button', { name: 'Stop' }).click();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/file').length).toBe(1);
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/torrent/files').length).toBeGreaterThanOrEqual(2);
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  const hiddenCount = f.calls.filter(call => call.path === '/api/torrent/files').length;
+  await page.waitForTimeout(2200);
+  expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(hiddenCount);
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.locator('.torrent-files summary').click();
+  await expect(page.locator('.torrent-file')).toHaveCount(0);
+  const count = f.calls.filter(call => call.path === '/api/torrent/files').length;
+  await page.waitForTimeout(2200);
+  expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(count);
   expect(f.errors).toEqual([]);
 });
 test('background tabs suspend state polling and refresh immediately on return', async ({ page }) => {
@@ -359,7 +395,7 @@ test('paginated library is bounded, cursor-safe, readiness-aware, and stable acr
     },
   });
   expect(f.calls.filter(call => call.path === '/api/library')).toHaveLength(0);
-  expect(f.calls.find(call => call.path === '/api/state').query).toBe('?files=0');
+  expect(new URLSearchParams(f.calls.find(call => call.path === '/api/state').query).toString()).toBe('files=0&torrentFiles=0');
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await expect(page.locator('#library .row-meta')).toContainText('Folder');
   await expect(page.locator('#library')).toContainText('ZIP not ready');

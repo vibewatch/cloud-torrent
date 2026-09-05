@@ -39,6 +39,11 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "files must be 0 or 1", http.StatusBadRequest)
 			return
 		}
+		torrentFilesMode := r.URL.Query().Get("torrentFiles")
+		if torrentFilesMode != "" && torrentFilesMode != "0" && torrentFilesMode != "1" {
+			http.Error(w, "torrentFiles must be 0 or 1", http.StatusBadRequest)
+			return
+		}
 		var files *fsNode
 		if filesMode != "0" {
 			var err error
@@ -48,22 +53,40 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		var torrents map[string]*engine.Torrent
+		if torrentFilesMode == "0" {
+			torrents = s.engine.GetTorrentSummaries()
+		} else {
+			torrents = s.engine.GetTorrents()
+		}
 		writeJSON(w, struct {
 			Config       engine.Config
 			Downloads    *fsNode `json:",omitempty"`
 			Torrents     map[string]*engine.Torrent
 			Stats        any
 			Media        any
-			Capabilities struct{ Library bool }
+			Capabilities struct{ Library, TransferFiles bool }
 			Health       healthReport
-		}{config, files, s.engine.GetTorrents(),
+		}{config, files, torrents,
 			struct {
 				Title, Version, Runtime string
 				Uptime                  time.Time
 				System                  stats
 			}{s.Title, s.version, strings.TrimPrefix(runtime.Version(), "go"), s.started, system},
 			struct{ Available bool }{s.media != nil && s.media.available},
-			struct{ Library bool }{true}, s.health()})
+			struct{ Library, TransferFiles bool }{true, true}, s.health()})
+		return
+	case action == "torrent/files":
+		if r.Method != http.MethodGet {
+			methodError(w, "GET")
+			return
+		}
+		files, err := s.engine.GetTorrentFiles(r.URL.Query().Get("hash"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, files)
 		return
 	case action == "library":
 		s.serveLibrary(w, r)

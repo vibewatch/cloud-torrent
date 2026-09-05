@@ -13,7 +13,8 @@ type Torrent struct {
 	Loaded             bool
 	Downloaded         int64
 	Size               int64
-	Files              []*File
+	Files              []*File `json:",omitempty"`
+	FileCount          int
 	Started            bool
 	Dropped            bool
 	Percent            float32
@@ -50,16 +51,16 @@ type File struct {
 
 // Update must only be called while the owning engine is locked.
 func (t *Torrent) Update(source *torrent.Torrent) {
-	t.Name = source.Name()
-	t.Loaded = source.Info() != nil
-	t.t = source
-	stats := source.Stats()
-	t.updateStats(time.Now(), &stats)
+	t.updateTransfer(source)
 	if !t.Loaded {
 		return
 	}
-	t.Size = source.Length()
 	files := source.Files()
+	t.FileCount = len(files)
+	t.updateFiles(source, files)
+}
+
+func (t *Torrent) updateFiles(source *torrent.Torrent, files []*torrent.File) {
 	if len(t.Files) != len(files) {
 		t.Files = make([]*File, len(files))
 	}
@@ -90,9 +91,46 @@ func (t *Torrent) Update(source *torrent.Torrent) {
 		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
 		f.f = sourceFile
 	}
+}
+
+func (t *Torrent) updateTransfer(source *torrent.Torrent) {
+	t.Name = source.Name()
+	t.Loaded = source.Info() != nil
+	t.t = source
+	stats := source.Stats()
+	t.updateStats(time.Now(), &stats)
+	if !t.Loaded {
+		return
+	}
+	t.Size = source.Length()
+	files := source.Files()
+	t.FileCount = len(files)
 	downloaded := source.BytesCompleted()
 	t.Percent = percent(downloaded, t.Size)
 	t.Downloaded = downloaded
+}
+
+// updateSummary refreshes transfer-level counters without walking every piece
+// and file. Partial selections still refresh the selected files needed for ETA.
+func (t *Torrent) updateSummary(source *torrent.Torrent) {
+	t.updateTransfer(source)
+	if !t.Loaded {
+		return
+	}
+	files := source.Files()
+	t.FileCount = len(files)
+	if len(t.Files) != len(files) {
+		t.updateFiles(source, files)
+		return
+	}
+	if !t.allFiles {
+		for _, f := range t.Files {
+			if t.selected[f.Path] {
+				f.Downloaded = f.f.BytesCompleted()
+				f.Percent = percent(f.Downloaded, f.Size)
+			}
+		}
+	}
 }
 
 const rateSampleInterval = time.Second
@@ -136,12 +174,17 @@ func (t *Torrent) uploadedTotal() int64 {
 
 func (t *Torrent) updateDiagnostics(config Config) {
 	t.SelectedSize, t.SelectedDownloaded = 0, 0
-	selectedFiles := 0
-	for _, f := range t.Files {
-		if t.allFiles || t.selected[f.Path] {
-			selectedFiles++
-			t.SelectedSize += f.Size
-			t.SelectedDownloaded += f.Downloaded
+	selectedFiles := len(t.Files)
+	if t.allFiles {
+		t.SelectedSize, t.SelectedDownloaded = t.Size, t.Downloaded
+	} else {
+		selectedFiles = 0
+		for _, f := range t.Files {
+			if t.selected[f.Path] {
+				selectedFiles++
+				t.SelectedSize += f.Size
+				t.SelectedDownloaded += f.Downloaded
+			}
 		}
 	}
 	t.ETASeconds = -1

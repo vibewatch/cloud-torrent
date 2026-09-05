@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -155,13 +156,21 @@ func TestLibrarySnapshotSkipsFilesystemAndPreservesLegacyAPI(t *testing.T) {
 	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &legacy) != nil || legacy["Downloads"] == nil {
 		t.Fatal("legacy file tree removed")
 	}
-	second := request(s, "GET", "/api/state?files=0", "")
+	second := request(s, "GET", "/api/state?files=0&torrentFiles=0", "")
 	var lean map[string]json.RawMessage
 	if second.Code != 200 || json.Unmarshal(second.Body.Bytes(), &lean) != nil || lean["Downloads"] != nil {
 		t.Fatalf("lean state still walks downloads: %d %s", second.Code, second.Body)
 	}
-	if !reflect.DeepEqual(legacy["Config"], lean["Config"]) || !strings.Contains(string(lean["Capabilities"]), `"Library":true`) {
+	if !reflect.DeepEqual(legacy["Config"], lean["Config"]) ||
+		!strings.Contains(string(lean["Capabilities"]), `"Library":true`) ||
+		!strings.Contains(string(lean["Capabilities"]), `"TransferFiles":true`) {
 		t.Fatal("lean state lost configuration or capabilities")
+	}
+	if w := request(s, "GET", "/api/state?torrentFiles=all", ""); w.Code != http.StatusBadRequest {
+		t.Fatal("invalid torrent file mode accepted")
+	}
+	if w := request(s, "GET", "/api/torrent/files?hash=missing", ""); w.Code != http.StatusNotFound {
+		t.Fatal("missing torrent file request did not return 404")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
