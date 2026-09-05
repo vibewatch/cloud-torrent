@@ -1,0 +1,262 @@
+package server
+
+import (
+	"container/heap"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const maxLibraryPageSize = 200
+
+type libraryItem struct {
+	Name      string
+	Path      string
+	Size      int64
+	Modified  time.Time
+	Directory bool
+	Ready     bool
+}
+
+type libraryPage struct {
+	Path       string        `json:"path"`
+	Items      []libraryItem `json:"items"`
+	NextCursor string        `json:"nextCursor"`
+	Total      int           `json:"total"`
+}
+
+type libraryQuery struct {
+	Path, Filter, Sort string
+	Limit              int
+	After              *libraryItem
+}
+
+type libraryCursor struct {
+	Version int         `json:"v"`
+	Path    string      `json:"path"`
+	Filter  string      `json:"q"`
+	Sort    string      `json:"sort"`
+	Last    libraryItem `json:"last"`
+}
+
+func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return libraryQuery{}, errors.New("invalid library query encoding")
+	}
+	q := libraryQuery{Path: values.Get("path"), Filter: strings.ToLower(strings.TrimSpace(values.Get("q"))), Sort: values.Get("sort"), Limit: 100}
+	if q.Path != "" && !validDownloadPath(q.Path) {
+		return q, errors.New("invalid library folder")
+	}
+	if utf8.RuneCountInString(q.Filter) > 200 {
+		return q, errors.New("library filter must not exceed 200 characters")
+	}
+	if q.Sort == "" {
+		q.Sort = "name"
+	}
+	if q.Sort != "name" && q.Sort != "newest" && q.Sort != "size" {
+		return q, errors.New("invalid library sort order")
+	}
+	if value := values.Get("limit"); value != "" {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > maxLibraryPageSize {
+			return q, fmt.Errorf("page size must be between 1 and %d", maxLibraryPageSize)
+		}
+		q.Limit = limit
+	}
+	if value := values.Get("cursor"); value != "" {
+		if len(value) > 8192 {
+			return q, errors.New("invalid library cursor")
+		}
+		data, err := base64.RawURLEncoding.DecodeString(value)
+		if err != nil {
+			return q, errors.New("invalid library cursor")
+		}
+		var cursor libraryCursor
+		if err := json.Unmarshal(data, &cursor); err != nil || cursor.Version != 1 ||
+			cursor.Path != q.Path || cursor.Filter != q.Filter || cursor.Sort != q.Sort ||
+			!validDownloadPath(cursor.Last.Name) || strings.Contains(cursor.Last.Name, "/") {
+			return q, errors.New("library cursor does not match this folder, filter, or sort")
+		}
+		q.After = &cursor.Last
+	}
+	return q, nil
+}
+
+func libraryLess(a, b libraryItem, order string) bool {
+	if a.Directory != b.Directory {
+		return a.Directory
+	}
+	if order == "size" && a.Size != b.Size {
+		return a.Size > b.Size
+	}
+	if order == "newest" && !a.Modified.Equal(b.Modified) {
+		return a.Modified.After(b.Modified)
+	}
+	lowerA, lowerB := strings.ToLower(a.Name), strings.ToLower(b.Name)
+	if lowerA != lowerB {
+		return lowerA < lowerB
+	}
+	return a.Name < b.Name
+}
+
+// Keep only the next page in memory, with its largest item at the heap root.
+type libraryHeap struct {
+	items []libraryItem
+	order string
+}
+
+func (h libraryHeap) Len() int           { return len(h.items) }
+func (h libraryHeap) Less(i, j int) bool { return libraryLess(h.items[j], h.items[i], h.order) }
+func (h libraryHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *libraryHeap) Push(value any)    { h.items = append(h.items, value.(libraryItem)) }
+func (h *libraryHeap) Pop() any {
+	last := h.items[len(h.items)-1]
+	h.items = h.items[:len(h.items)-1]
+	return last
+}
+
+func readLibrary(ctx context.Context, directory string, q libraryQuery) (libraryPage, error) {
+	result := libraryPage{Path: q.Path, Items: []libraryItem{}}
+	var root *os.Root
+	var err error
+	name := q.Path
+	if name == "" {
+		root, err = os.OpenRoot(directory)
+		name = "."
+	} else {
+		root, err = openDownloadRoot(directory, name)
+	}
+	if err != nil {
+		return result, err
+	}
+	defer root.Close()
+	folder, err := root.Open(name)
+	if err != nil {
+		return result, err
+	}
+	defer folder.Close()
+	info, err := folder.Stat()
+	if err != nil {
+		return result, err
+	}
+	if !info.IsDir() {
+		return result, errors.New("library path is not a folder")
+	}
+	best := &libraryHeap{order: q.Sort}
+	candidates := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		entries, readErr := folder.ReadDir(128)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return result, readErr
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 ||
+				(!entry.IsDir() && !entry.Type().IsRegular()) ||
+				!strings.Contains(strings.ToLower(entry.Name()), q.Filter) {
+				continue
+			}
+			info, err := entry.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return result, err
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				continue
+			}
+			item := libraryItem{Name: entry.Name(), Path: path.Join(q.Path, entry.Name()), Size: info.Size(), Modified: info.ModTime(), Directory: info.IsDir(), Ready: true}
+			if item.Directory {
+				item.Size = 0 // Directory sizes require a recursive scan, not a page request.
+			}
+			result.Total++
+			if q.After != nil && !libraryLess(*q.After, item, q.Sort) {
+				continue
+			}
+			candidates++
+			if best.Len() < q.Limit {
+				heap.Push(best, item)
+			} else if libraryLess(item, best.items[0], q.Sort) {
+				best.items[0] = item
+				heap.Fix(best, 0)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	sort.Slice(best.items, func(i, j int) bool { return libraryLess(best.items[i], best.items[j], q.Sort) })
+	result.Items = append(result.Items, best.items...)
+	if candidates > q.Limit && len(result.Items) > 0 {
+		anchor := result.Items[len(result.Items)-1]
+		anchor.Path = ""
+		data, err := json.Marshal(libraryCursor{Version: 1, Path: q.Path, Filter: q.Filter, Sort: q.Sort, Last: anchor})
+		if err != nil {
+			return result, err
+		}
+		result.NextCursor = base64.RawURLEncoding.EncodeToString(data)
+	}
+	return result, nil
+}
+
+func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodError(w, "GET")
+		return
+	}
+	query, err := parseLibraryQuery(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.libraryOnce.Do(func() { s.librarySlots = make(chan struct{}, 2) })
+	select {
+	case s.librarySlots <- struct{}{}:
+		defer func() { <-s.librarySlots }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Library is busy; retry this folder shortly", http.StatusTooManyRequests)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	page, err := readLibrary(ctx, s.engine.Config().DownloadDirectory, query)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, "Library scan timed out; use a more specific folder or filter", http.StatusGatewayTimeout)
+		} else if errors.Is(err, context.Canceled) {
+			http.Error(w, "Library request cancelled", http.StatusRequestTimeout)
+		} else {
+			http.Error(w, "Unable to open this library folder", http.StatusNotFound)
+		}
+		return
+	}
+	names := make([]string, len(page.Items))
+	for i, item := range page.Items {
+		names[i] = item.Path
+	}
+	ready := s.engine.FilesReady(names)
+	for i := range page.Items {
+		page.Items[i].Ready = ready[page.Items[i].Path]
+	}
+	writeJSON(w, page)
+}

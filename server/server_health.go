@@ -1,0 +1,130 @@
+package server
+
+import (
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type healthReport struct {
+	Status   string
+	Ready    bool
+	Warnings []string
+	DiskFree uint64
+	Checks   map[string]bool
+}
+
+func probeWritableDirectory(directory string) error {
+	dir, err := os.Open(directory)
+	if err != nil {
+		return err
+	}
+	_, readErr := dir.ReadDir(1)
+	closeErr := dir.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	file, err := os.CreateTemp(directory, ".cloud-torrent-health-*")
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write([]byte("ok"))
+	syncErr := file.Sync()
+	closeErr = file.Close()
+	removeErr := os.Remove(file.Name())
+	return errors.Join(writeErr, syncErr, closeErr, removeErr)
+}
+
+func (s *Server) health() healthReport {
+	if s.engine == nil {
+		return healthReport{Status: "degraded", Warnings: []string{"The torrent engine is not running."}, Checks: map[string]bool{"engine": false}}
+	}
+	config := s.engine.Config()
+	engineReady := s.engine.Ready()
+	s.statsMu.RLock()
+	system := s.system
+	s.statsMu.RUnlock()
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if time.Since(s.healthAt) >= 15*time.Second || s.healthRoot != config.DownloadDirectory ||
+		s.healthConfig != s.ConfigPath || s.healthCache.Checks["engine"] != engineReady {
+		report := healthReport{Ready: engineReady, Warnings: []string{}, Checks: map[string]bool{"engine": engineReady}}
+		if !engineReady {
+			report.Warnings = append(report.Warnings, "The torrent engine is not running.")
+		} else {
+			for _, check := range []struct{ name, directory, message string }{
+				{"downloads", config.DownloadDirectory, "The download directory is missing or not accessible for reading and writing."},
+				{"state", filepath.Join(config.DownloadDirectory, ".cloud-torrent"), "Torrent state cannot be saved. Check the download volume's permissions and free space."},
+				{"configuration", filepath.Dir(s.ConfigPath), "Server settings cannot be saved. Check the configuration volume's permissions and free space."},
+			} {
+				err := probeWritableDirectory(check.directory)
+				ok := err == nil
+				report.Checks[check.name] = ok
+				if !ok {
+					log.Printf("Readiness check %s: %v", check.name, err)
+					report.Ready = false
+					report.Warnings = append(report.Warnings, check.message)
+				}
+			}
+		}
+		s.healthCache, s.healthAt = report, time.Now()
+		s.healthRoot, s.healthConfig = config.DownloadDirectory, s.ConfigPath
+	}
+	report := s.healthCache
+	report.Warnings = append([]string{}, report.Warnings...)
+	report.DiskFree = system.DiskFree
+	if system.Set && system.DiskTotal > 0 && (system.DiskFree < 1<<30 || float64(system.DiskFree)/float64(system.DiskTotal) < 0.05) {
+		report.Warnings = append(report.Warnings, "Low disk space: less than 1 GiB or 5% is available. Free space before adding large downloads.")
+	}
+	report.Status = "ok"
+	if len(report.Warnings) > 0 {
+		report.Status = "degraded"
+	}
+	return report
+}
+
+func (s *Server) invalidateHealth() {
+	s.healthMu.Lock()
+	s.healthAt = time.Time{}
+	s.healthMu.Unlock()
+}
+
+func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodError(w, "GET, HEAD")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/healthz" {
+		if r.Method == http.MethodGet {
+			writeJSON(w, map[string]string{"status": "ok"})
+		}
+		return
+	}
+	report := s.health()
+	if r.URL.Path == "/api/health" {
+		if !report.Ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		if r.Method == http.MethodGet {
+			writeJSON(w, report)
+		}
+		return
+	}
+	status := "ready"
+	if !report.Ready {
+		status = "unavailable"
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, map[string]string{"status": status})
+	}
+}

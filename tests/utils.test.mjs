@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, srtToVtt, timeLabel, torrentStatus, etaLabel } from '../static/files/js/utils.js';
+
+const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
+
+test('byte formatting and progress are bounded', () => {
+  assert.equal(bytes(1024), '1.0 KB');
+  assert.equal(bytes(-1), '0 B');
+  assert.equal(bytes(1024 ** 4), '1.0 TB');
+  assert.equal(clamp(Infinity), 100);
+  assert.equal(clamp(-20), 0);
+  assert.equal(clamp('bad'), 0);
+});
+test('file URLs encode each segment without treating names as URLs', () => {
+  assert.equal(fileURL('My album/a #1?&%.mp3'), '/download/My%20album/a%20%231%3F%26%25.mp3');
+  assert.equal(fileURL(''), '/download/');
+});
+test('nested library paths omit virtual root name and readiness tracks torrent files', () => {
+  const root = { Name: 'downloads', Children: [{ Name: 'album', Directory: true, Children: [{ Name: 'a.mp3', Size: 20 }] }] };
+  assert.equal(flattenFiles(root)[0].path, 'album/a.mp3');
+  assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3', Percent: 99 }] } }), false);
+  assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3', Percent: 100 }] } }), true);
+  assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3' }] } }), false);
+  assert.equal(fileReady('other.mp3', {}), true);
+});
+test('common audio and video formats are playable candidates, not documents', () => {
+  for (const path of ['movie.MKV', 'music.flac', 'voice.opus', 'film.m4v', 'song.mp3', 'audio.m4b', 'audio.mka', 'audio.weba', 'audio.aif', 'audio.aifc', 'audio.mp2', 'audio.amr', 'audio.ape', 'audio.ac3', 'video.vob', 'video.3g2']) assert.equal(isMedia(path), true);
+  assert.equal(isMedia('notes.pdf'), false);
+});
+test('file readiness uses exact downloaded bytes and permits empty files', () => {
+  assert.equal(fileComplete({ Size: 1000, Downloaded: 999, Percent: 100 }), false);
+  assert.equal(fileComplete({ Size: 1000, Downloaded: 1000, Percent: 99 }), true);
+  assert.equal(fileComplete({ Size: 0, Downloaded: 0, Percent: 0 }), true);
+  assert.equal(fileComplete({ Size: 1000, Percent: 100 }), true);
+  assert.equal(fileReady('movie.mkv', { x: { Files: [{ Path: 'movie.mkv', Size: 1000, Downloaded: 999, Percent: 100 }] } }), false);
+});
+test('SRT conversion preserves caption text and normalizes timestamp punctuation', () => {
+  assert.equal(srtToVtt('\uFEFF1\r\n00:00:01,200 --> 00:00:02,500\r\nHello, world\r\n'), 'WEBVTT\n\n1\n00:00:01.200 --> 00:00:02.500\nHello, world\n');
+  assert.equal(srtToVtt('WEBVTT\n\n'), 'WEBVTT\n\n');
+  assert.equal(timeLabel(3723), '1:02:03');
+});
+test('library readiness falls back to the page but exact live torrent bytes take precedence', () => {
+  assert.equal(fileReady('a.mp4', {}, false), false);
+  assert.equal(fileReady('a.mp4', { a: { Files: [{ Path: 'a.mp4', Size: 10, Downloaded: 10 }] } }, false), true);
+  assert.equal(fileReady('a.mp4', { a: { Files: [{ Path: 'a.mp4', Size: 10, Downloaded: 9, Percent: 100 }] } }, true), false);
+});
+test('readiness indexes preserve overlapping torrents and detach from later snapshots', () => {
+  const files = {
+    first: { Files: [{ Path: 'shared.mp4', Size: 1000, Downloaded: 999, Percent: 100 }] },
+    second: { Files: [{ Path: 'shared.mp4', Size: 1000, Downloaded: 1000 }] },
+  };
+  const ready = fileReadiness(files);
+  assert.equal(ready.get('shared.mp4'), false);
+  assert.equal(ready.has('other.mp4'), false);
+  files.first.Files[0].Downloaded = 1000;
+  assert.equal(ready.get('shared.mp4'), false);
+  assert.equal(fileReadiness(files).get('shared.mp4'), true);
+});
+test('statuses distinguish selected completion and unknown ETAs without claiming disabled seeding', () => {
+  assert.equal(torrentStatus({ Status: 'selected-complete' }), 'Selected files complete');
+  assert.equal(torrentStatus({ Status: 'waiting' }), 'Waiting for peers');
+  assert.equal(torrentStatus({ Status: 'seeding' }, { EnableSeeding: false }), 'Complete');
+  assert.equal(torrentStatus({ Loaded: true, Started: true, Percent: 100 }, { EnableSeeding: false }), 'Complete');
+  for (const value of [-1, undefined, null, Infinity, NaN]) assert.equal(etaLabel(value), 'ETA unknown');
+  assert.equal(etaLabel(0), 'ETA 0s');
+  assert.equal(etaLabel(90), 'ETA 2m');
+  assert.equal(etaLabel(3720), 'ETA 1h 2m');
+});

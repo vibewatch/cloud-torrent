@@ -1,0 +1,344 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jpillora/cloud-torrent/engine"
+)
+
+func testServer(t *testing.T) *Server {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	s := &Server{Title: "Test Cloud", ConfigPath: filepath.Join(t.TempDir(), "config.json"), engine: engine.New(),
+		static: http.NotFoundHandler(), remote: remoteClient()}
+	t.Cleanup(func() { s.engine.Close() })
+	if err := s.reconfigure(engine.Config{DownloadDirectory: t.TempDir(), IncomingPort: port}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func request(s *Server, method, target, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	w := httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	return w
+}
+
+func TestDownloadConfinementAndRanges(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	if err := os.WriteFile(filepath.Join(dir, "movie #1.mp4"), []byte("0123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "danger.html"), []byte("<script>alert(1)</script>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".private"), []byte("hidden"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../outside", "..%2foutside", "%2e%2e/outside", ".private", "./movie.mp4", "", "a/%5C../outside"} {
+		for _, method := range []string{"GET", "DELETE"} {
+			w := request(s, method, "/download/"+name, "")
+			if w.Code < 400 {
+				t.Errorf("%s %q returned %d", method, name, w.Code)
+			}
+		}
+	}
+	r := httptest.NewRequest("GET", "/download/movie%20%231.mp4", nil)
+	r.Header.Set("Range", "bytes=2-5")
+	w := httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	if w.Code != 206 || w.Body.String() != "2345" || w.Header().Get("Content-Range") != "bytes 2-5/10" {
+		t.Fatalf("range response: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	w = request(s, "HEAD", "/download/movie%20%231.mp4", "")
+	if w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "10" {
+		t.Fatalf("HEAD response: %d %v", w.Code, w.Header())
+	}
+	w = request(s, "GET", "/download/danger.html", "")
+	if !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatal("non-media download must not execute as same-origin HTML")
+	}
+	outside := filepath.Join(t.TempDir(), "outside.mp4")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link.mp4")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, method := range []string{"GET", "HEAD", "DELETE"} {
+		w = request(s, method, "/download/link.mp4", "")
+		if w.Code != 404 {
+			t.Errorf("symlink %s returned %d", method, w.Code)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal("outside file changed")
+	}
+}
+
+func TestDirectoryListingAndZIP(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	if err := os.MkdirAll(filepath.Join(dir, "collection", "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"collection/example.txt", "collection/.hidden"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree, err := listFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collection *fsNode
+	for _, node := range tree.Children {
+		if node.Name == "collection" {
+			collection = node
+		}
+	}
+	if collection == nil || !collection.Directory || collection.Size != 7 || len(collection.Children) != 2 {
+		t.Fatalf("unexpected tree: %+v", collection)
+	}
+	w := request(s, "GET", "/download/collection", "")
+	if w.Code != 200 {
+		t.Fatalf("archive: %d %s", w.Code, w.Body)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]bool)
+	for _, file := range archive.File {
+		names[file.Name] = true
+	}
+	if len(names) != 3 || !names["collection/"] || !names["collection/empty/"] || !names["collection/example.txt"] {
+		t.Fatalf("archive files: %v", names)
+	}
+	w = request(s, "DELETE", "/download/collection", "")
+	if w.Code != 204 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "collection")); !os.IsNotExist(err) {
+		t.Fatal("directory not deleted")
+	}
+}
+
+func TestAPIValidationAndAuth(t *testing.T) {
+	s := testServer(t)
+	for _, tc := range []struct {
+		method, path, body string
+		code               int
+	}{
+		{"GET", "/api/magnet", "", 405},
+		{"POST", "/api/missing", "", 404},
+		{"POST", "/api/torrent", "start:" + strings.Repeat("a", 100), 400},
+		{"POST", "/api/torrentfile", "not a torrent", 400},
+		{"POST", "/api/configure", `{"DownloadDirectory":"","IncomingPort":1234}`, 400},
+		{"POST", "/api/configure", `{} {}`, 400},
+		{"POST", "/api/configure", `{"Unknown":true}`, 400},
+		{"POST", "/api/magnet", strings.Repeat("x", maxRequestBytes+1), 413},
+		{"GET", "/api/state", "", 200},
+	} {
+		w := request(s, tc.method, tc.path, tc.body)
+		if w.Code != tc.code {
+			t.Errorf("%s %s: got %d, want %d: %s", tc.method, tc.path, w.Code, tc.code, w.Body)
+		}
+	}
+	r := httptest.NewRequest("POST", "/api/torrent", strings.NewReader("delete:abc"))
+	r.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("cross-origin request: %d", w.Code)
+	}
+	s.Auth = "user:password:with:colons"
+	w = request(s, "GET", "/api/state", "")
+	if w.Code != 401 {
+		t.Fatal("missing authentication accepted")
+	}
+	r = httptest.NewRequest("GET", "/api/state", nil)
+	r.SetBasicAuth("user", "password:with:colons")
+	w = httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("valid authentication: %d", w.Code)
+	}
+	if !json.Valid(w.Body.Bytes()) {
+		t.Fatal("state is not JSON")
+	}
+}
+
+func TestPublicRemoteAddresses(t *testing.T) {
+	for _, ip := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "fc00::1", "100.100.100.200", "198.18.0.1", "64:ff9b::7f00:1", "2002:7f00:1::"} {
+		if publicIP(netip.MustParseAddr(ip)) {
+			t.Errorf("private/reserved address allowed: %s", ip)
+		}
+	}
+	if !publicIP(netip.MustParseAddr("8.8.8.8")) || !publicIP(netip.MustParseAddr("2606:4700:4700::1111")) {
+		t.Fatal("public addresses rejected")
+	}
+	s := &Server{remote: remoteClient()}
+	for _, address := range []string{"http://127.0.0.1:1", "http://[::1]:1", "file:///etc/passwd", "https://user:pass@example.com"} {
+		if _, err := s.fetchRemote(context.Background(), address, 20); err == nil {
+			t.Errorf("accepted remote address %s", address)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRemoteResponseLimits(t *testing.T) {
+	closed := false
+	s := &Server{remote: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: &closeReader{Reader: strings.NewReader("12345"), closed: &closed}, Header: http.Header{}}, nil
+	})}}
+	if _, err := s.fetchRemote(context.Background(), "https://example.com/file", 4); err == nil {
+		t.Fatal("oversized response accepted")
+	}
+	if !closed {
+		t.Fatal("remote body leaked")
+	}
+}
+
+type closeReader struct {
+	io.Reader
+	closed *bool
+}
+
+func (r *closeReader) Close() error { *r.closed = true; return nil }
+
+func TestConfigurationWriteFailurePreservesEngine(t *testing.T) {
+	s := testServer(t)
+	before := s.engine.Config()
+	s.ConfigPath = filepath.Join(t.TempDir(), "missing", "config.json")
+	after := before
+	after.AutoStart = !before.AutoStart
+	if err := s.reconfigure(after); err == nil {
+		t.Fatal("configuration write failure ignored")
+	}
+	if s.engine.Config() != before {
+		t.Fatal("failed configuration changed the live engine")
+	}
+}
+
+func TestFailedReconfigureRestoresConfigurationFile(t *testing.T) {
+	s := testServer(t)
+	previous, err := os.ReadFile(s.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.engine.Config()
+	busy, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	invalid := before
+	invalid.IncomingPort = busy.Addr().(*net.TCPAddr).Port
+	if err := s.reconfigure(invalid); err == nil {
+		t.Fatal("occupied incoming port was accepted")
+	}
+	current, err := os.ReadFile(s.ConfigPath)
+	if err != nil || !bytes.Equal(previous, current) || s.engine.Config() != before {
+		t.Fatal("failed reconfiguration changed the saved or running configuration")
+	}
+}
+
+func TestDirectoryEnumerationBudget(t *testing.T) {
+	for _, prefix := range []string{"file", ".hidden"} {
+		t.Run(prefix, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, suffix := range []string{"a", "b", "c", "d", "e"} {
+				if err := os.WriteFile(filepath.Join(dir, prefix+suffix), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tree, err := listFilesWithin(dir, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tree.Truncated || len(tree.Children) > 3 {
+				t.Fatalf("directory budget was not enforced: %+v", tree)
+			}
+			if prefix == ".hidden" && len(tree.Children) != 0 {
+				t.Fatal("hidden files were exposed")
+			}
+		})
+	}
+}
+
+func TestShutdownWaitsForActiveHandlers(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		_, _ = io.WriteString(w, "complete")
+	})}
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- serveUntilShutdown(ctx, server, func() error { return server.Serve(listener) }) }()
+	responseDone := make(chan string, 1)
+	go func() {
+		response, err := http.Get("http://" + listener.Addr().String())
+		if err != nil {
+			responseDone <- err.Error()
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			responseDone <- err.Error()
+			return
+		}
+		responseDone <- string(body)
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-serveDone:
+		close(release)
+		t.Fatalf("server returned before its handler finished: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case response := <-responseDone:
+		if response != "complete" {
+			t.Fatalf("active response truncated: %q", response)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("active response did not finish")
+	}
+	if err := <-serveDone; err != nil {
+		t.Fatal(err)
+	}
+}

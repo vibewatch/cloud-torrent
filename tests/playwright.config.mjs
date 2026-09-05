@@ -1,0 +1,28 @@
+import { defineConfig } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+
+const browserWork = new URL('./.browser-work/', import.meta.url).pathname;
+mkdirSync(browserWork, { recursive: true });
+process.env.TMPDIR = browserWork;
+
+export default defineConfig({
+  testDir: '.',
+  testMatch: '**/*.spec.mjs',
+  fullyParallel: true,
+  workers: 2,
+  timeout: 30000,
+  outputDir: '../test-results',
+  reporter: 'list',
+  use: {
+    baseURL: process.env.E2E_BASE_URL || process.env.E2E_REAL_URL || 'http://127.0.0.1:4178',
+    headless: true,
+    launchOptions: { executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] },
+    screenshot: 'only-on-failure',
+  },
+  webServer: process.env.E2E_BASE_URL || process.env.E2E_REAL_URL ? undefined : {
+    command: 'node tests/static-server.mjs',
+    url: 'http://127.0.0.1:4178',
+    reuseExistingServer: false,
+    cwd: new URL('..', import.meta.url).pathname,
+  },
+});

@@ -1,0 +1,162 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const work = join(root, 'tests', '.browser-work', `integration-${randomUUID()}`);
+const downloads = join(work, 'downloads');
+const binary = join(work, 'cloud-torrent');
+const controller = new AbortController();
+const children = new Set();
+let server, serverLog = '', reservations = [];
+const environment = { ...process.env, TMPDIR: work, GOTMPDIR: work };
+const interrupt = () => controller.abort(new Error('Integration run interrupted'));
+process.once('SIGINT', interrupt);
+process.once('SIGTERM', interrupt);
+
+function start(command, args, options = {}) {
+  controller.signal.throwIfAborted();
+  const child = spawn(command, args, { cwd: root, env: environment, stdio: 'inherit', ...options });
+  children.add(child);
+  child.finished = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  // Shutdown must also be safe if spawning fails before a caller starts awaiting.
+  child.finished.catch(() => {});
+  child.once('close', () => children.delete(child));
+  return child;
+}
+async function stop(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  const exited = await Promise.race([child.finished.then(() => true, () => true), sleep(8000, undefined, { ref: false }).then(() => false)]);
+  if (!exited) {
+    child.kill('SIGKILL');
+    await Promise.race([child.finished.catch(() => {}), sleep(3000, undefined, { ref: false })]);
+  }
+}
+async function run(command, args, timeout = 120000, options = {}) {
+  const child = start(command, args, options);
+  let timer, onAbort;
+  try {
+    const result = await Promise.race([
+      child.finished,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${command} exceeded ${timeout / 1000}s`)), timeout);
+        onAbort = () => reject(controller.signal.reason);
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+    if (result.code !== 0) throw new Error(`${command} failed (${result.signal || `exit ${result.code}`})`);
+  } finally {
+    clearTimeout(timer);
+    controller.signal.removeEventListener('abort', onAbort);
+    await stop(child);
+  }
+}
+async function reservePort(withUDP = false) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const tcp = createServer();
+    await new Promise((resolve, reject) => { tcp.once('error', reject); tcp.listen(0, '127.0.0.1', resolve); });
+    const port = tcp.address().port;
+    const udp = withUDP ? createSocket('udp4') : null;
+    if (udp) {
+      try { await new Promise((resolve, reject) => { udp.once('error', reject); udp.bind(port, '127.0.0.1', resolve); }); }
+      catch {
+        udp.close();
+        await new Promise(resolve => tcp.close(resolve));
+        continue;
+      }
+    }
+    reservations.push(async () => {
+      if (udp) await new Promise(resolve => udp.close(resolve));
+      await new Promise(resolve => tcp.close(resolve));
+    });
+    return port;
+  }
+  throw new Error('Could not reserve an available loopback TCP/UDP port');
+}
+async function releasePorts() {
+  const held = reservations; reservations = [];
+  await Promise.all(held.map(close => close()));
+}
+async function waitForServer(url) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    controller.signal.throwIfAborted();
+    if (server.exitCode !== null || server.signalCode !== null) throw new Error(`Integration server exited before becoming ready.\n${serverLog}`);
+    try {
+      const response = await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(1000) });
+      if (response.ok) {
+        const state = await response.json();
+        if (!state.Media?.Available) throw new Error('FFmpeg and ffprobe must be installed for media integration');
+        if (state.Downloads?.Children?.length >= 3) return;
+      }
+    } catch (error) {
+      if (error.message.includes('must be installed')) throw error;
+    }
+    await sleep(200, undefined, { signal: controller.signal });
+  }
+  throw new Error(`Integration server did not become ready.\n${serverLog}`);
+}
+
+try {
+  await mkdir(work, { recursive: true, mode: 0o700 });
+  await mkdir(downloads, { mode: 0o700 });
+  await writeFile(join(work, 'captions.srt'), '1\n00:00:00,000 --> 00:00:15,900\nCloud Torrent playback integration\n', { mode: 0o600 });
+  console.log('Generating local 16-second video/audio fixtures (requires ffmpeg and ffprobe)…');
+  await run('ffprobe', ['-v', 'error', '-version'], 10000, { stdio: 'ignore' });
+  const ffmpeg = args => run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args]);
+  const video = ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24'];
+  await ffmpeg([...video, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+    '-t', '16', '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-threads', '1', '-c:a', 'aac', '-movflags', '+faststart', join(downloads, 'native movie #1.mp4')]);
+  await ffmpeg([...video, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+    '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000', '-i', join(work, 'captions.srt'),
+    '-t', '16', '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s',
+    '-c:v', 'mpeg4', '-q:v', '4', '-threads', '1', '-c:a', 'pcm_s16le', '-c:s', 'srt',
+    '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fra', '-metadata:s:s:0', 'language=eng',
+    join(downloads, 'compatible movie.mkv')]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-t', '16',
+    '-c:a', 'flac', '-threads', '1', join(downloads, 'music.flac')]);
+  const shelf = join(downloads, 'shelf # &');
+  await mkdir(shelf);
+  await Promise.all(Array.from({ length: 125 }, (_, index) => writeFile(join(shelf, `note ${String(index).padStart(3, '0')}.txt`), `Library fixture ${index}\n`)));
+  console.log('Building the current embedded application…');
+  await run('go', ['build', '-o', binary, '.'], 300000);
+  const port = await reservePort(), peerPort = await reservePort(true);
+  const config = join(work, 'config.json');
+  await writeFile(config, JSON.stringify({
+    DownloadDirectory: downloads, IncomingPort: peerPort, AutoStart: false,
+    EnableUpload: false, EnableSeeding: false, DisableEncryption: false,
+  }), { mode: 0o600 });
+  await releasePorts();
+  const url = `http://127.0.0.1:${port}`;
+  server = start(binary, ['--host', '127.0.0.1', '--port', String(port), '--config-path', config], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...environment, AUTH: '', TITLE: 'Cloud Torrent integration', PORT: String(port) },
+  });
+  const collect = chunk => { serverLog = (serverLog + chunk.toString()).slice(-128000); };
+  server.stdout.on('data', collect); server.stderr.on('data', collect);
+  await waitForServer(url);
+  console.log(`Integration server ready at ${url}; running unmocked Chrome tests…`);
+  environment.E2E_REAL_URL = url;
+  environment.E2E_BASE_URL = url;
+  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/playwright.config.mjs', 'tests/real-media.spec.mjs'], 240000);
+  console.log('Real integration passed. Screenshots remain in test-results/.');
+} catch (error) {
+  console.error(error.message);
+  if (serverLog) console.error(`Integration server log:\n${serverLog}`);
+  process.exitCode = 1;
+} finally {
+  await releasePorts();
+  await Promise.all([...children].map(stop));
+  await rm(work, { recursive: true, force: true });
+  process.removeListener('SIGINT', interrupt);
+  process.removeListener('SIGTERM', interrupt);
+}

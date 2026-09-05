@@ -1,0 +1,193 @@
+package engine
+
+import (
+	"math"
+	"time"
+
+	"github.com/anacrolix/torrent"
+)
+
+type Torrent struct {
+	InfoHash           string
+	Name               string
+	Loaded             bool
+	Downloaded         int64
+	Size               int64
+	Files              []*File
+	Started            bool
+	Dropped            bool
+	Percent            float32
+	DownloadRate       float32
+	UploadRate         float32
+	Uploaded           int64
+	ActivePeers        int
+	TotalPeers         int
+	ETASeconds         int64
+	SelectedSize       int64
+	SelectedDownloaded int64
+	Status             string
+	Error              string
+	t                  *torrent.Torrent
+	sampledAt          time.Time
+	sampledDownload    int64
+	sampledUpload      int64
+	uploadedBase       int64
+	allFiles           bool
+	selected           map[string]bool
+	magnet             string
+}
+
+type File struct {
+	Path       string
+	Size       int64
+	Chunks     int
+	Completed  int
+	Downloaded int64
+	Started    bool
+	Percent    float32
+	f          *torrent.File
+}
+
+// Update must only be called while the owning engine is locked.
+func (t *Torrent) Update(source *torrent.Torrent) {
+	t.Name = source.Name()
+	t.Loaded = source.Info() != nil
+	t.t = source
+	stats := source.Stats()
+	t.updateStats(time.Now(), &stats)
+	if !t.Loaded {
+		return
+	}
+	t.Size = source.Length()
+	files := source.Files()
+	if len(t.Files) != len(files) {
+		t.Files = make([]*File, len(files))
+	}
+	lastPiece, lastComplete := -1, false
+	for i, sourceFile := range files {
+		f := t.Files[i]
+		if f == nil {
+			f = &File{Path: sourceFile.Path()}
+			t.Files[i] = f
+		}
+		f.Size, f.Downloaded = sourceFile.Length(), sourceFile.BytesCompleted()
+		f.Chunks, f.Completed = 0, 0
+		if f.Size > 0 {
+			begin, end := sourceFile.BeginPieceIndex(), sourceFile.EndPieceIndex()
+			f.Chunks = end - begin
+			// Read states without allocating per-file slices. Adjacent files
+			// can share their boundary piece, which only needs one lookup.
+			for piece := begin; piece < end; piece++ {
+				if piece != lastPiece {
+					lastPiece, lastComplete = piece, source.PieceState(piece).Complete
+				}
+				if lastComplete {
+					f.Completed++
+				}
+			}
+		}
+		f.Percent = percent(f.Downloaded, f.Size)
+		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
+		f.f = sourceFile
+	}
+	downloaded := source.BytesCompleted()
+	t.Percent = percent(downloaded, t.Size)
+	t.Downloaded = downloaded
+}
+
+const rateSampleInterval = time.Second
+
+func (t *Torrent) updateStats(now time.Time, stats *torrent.TorrentStats) {
+	t.ActivePeers, t.TotalPeers = stats.ActivePeers, stats.TotalPeers
+	downloaded, uploaded := stats.BytesReadUsefulData.Int64(), stats.BytesWrittenData.Int64()
+	t.Uploaded = addUploaded(t.uploadedBase, uploaded)
+	t.sampleRates(now, downloaded, uploaded)
+}
+
+// Counters are separate from completion and snapshots: verification isn't a
+// network transfer, and frequent API reads must not reset the sampling window.
+func (t *Torrent) sampleRates(now time.Time, downloaded, uploaded int64) {
+	reset := t.sampledAt.IsZero() || now.Before(t.sampledAt) ||
+		downloaded < t.sampledDownload || uploaded < t.sampledUpload ||
+		!t.Started || t.Error != ""
+	elapsed := now.Sub(t.sampledAt)
+	if !reset && elapsed < rateSampleInterval {
+		return
+	}
+	t.DownloadRate, t.UploadRate = 0, 0
+	if !reset {
+		t.DownloadRate = float32(float64(downloaded-t.sampledDownload) / elapsed.Seconds())
+		t.UploadRate = float32(float64(uploaded-t.sampledUpload) / elapsed.Seconds())
+	}
+	t.sampledAt, t.sampledDownload, t.sampledUpload = now, downloaded, uploaded
+}
+
+func addUploaded(base, session int64) int64 {
+	if session > math.MaxInt64-base {
+		return math.MaxInt64
+	}
+	return base + session
+}
+
+func (t *Torrent) uploadedTotal() int64 {
+	stats := t.t.Stats()
+	return addUploaded(t.uploadedBase, stats.BytesWrittenData.Int64())
+}
+
+func (t *Torrent) updateDiagnostics(config Config) {
+	t.SelectedSize, t.SelectedDownloaded = 0, 0
+	selectedFiles := 0
+	for _, f := range t.Files {
+		if t.allFiles || t.selected[f.Path] {
+			selectedFiles++
+			t.SelectedSize += f.Size
+			t.SelectedDownloaded += f.Downloaded
+		}
+	}
+	t.ETASeconds = -1
+	switch {
+	case t.Error != "":
+		t.Status = "error"
+	case !t.Started:
+		t.Status = "paused"
+	case !t.Loaded:
+		t.Status = "metadata"
+	case t.Downloaded >= t.Size:
+		t.Status = "complete"
+		t.ETASeconds = 0
+		if config.EnableUpload && config.EnableSeeding {
+			t.Status = "seeding"
+		}
+	case selectedFiles > 0 && t.SelectedDownloaded >= t.SelectedSize:
+		t.Status = "selected-complete"
+		t.ETASeconds = 0
+	default:
+		t.Status = "waiting"
+		if t.DownloadRate > 0 {
+			t.Status = "downloading"
+			seconds := math.Ceil(float64(t.SelectedSize-t.SelectedDownloaded) / float64(t.DownloadRate))
+			if seconds > 0 && seconds < float64(math.MaxInt64) {
+				t.ETASeconds = int64(seconds)
+			}
+		}
+	}
+	if !t.Started || t.Error != "" || !t.Loaded {
+		t.DownloadRate, t.UploadRate = 0, 0
+	}
+	if !config.EnableUpload {
+		t.UploadRate = 0
+	}
+}
+
+func percent(n, total int64) float32 {
+	if total == 0 {
+		return 100
+	}
+	if total < 0 || n <= 0 {
+		return 0
+	}
+	if n >= total {
+		return 100
+	}
+	return float32(int64(float64(n)/float64(total)*10000)) / 100
+}

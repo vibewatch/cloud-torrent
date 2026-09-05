@@ -1,0 +1,133 @@
+import { test, expect } from '@playwright/test';
+
+const server = process.env.E2E_REAL_URL;
+test.describe('real integrated media server', () => {
+  test.skip(!server, 'Set E2E_REAL_URL to an integrated server with the documented media fixtures.');
+  test.describe.configure({ mode: 'serial', timeout: 90000 });
+  let consoleErrors, pageErrors;
+  test.beforeEach(async ({ page }) => {
+    consoleErrors = []; pageErrors = [];
+    page.on('console', message => { if (message.type() === 'error' && /content security|refused to|csp/i.test(message.text())) consoleErrors.push(message.text()); });
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(server);
+    await expect(page.locator('#connection')).toHaveText('Connected');
+    await page.getByRole('button', { name: 'My library', exact: true }).click();
+  });
+  test.afterEach(async ({ page }) => {
+    if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+  async function open(page, name) {
+    await page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) }).getByRole('button', { name: 'Play' }).click();
+    await expect(page.locator('#player-title')).toHaveText(name);
+  }
+  async function playAndAdvance(page) {
+    await expect.poll(() => page.locator('#video').evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
+    await page.locator('#video').evaluate(video => video.play());
+    const start = await page.locator('#video').evaluate(video => video.currentTime);
+    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
+  }
+  test('native video plays, seeks, changes speed and resumes without conversion', async ({ page }) => {
+    const prepares = [];
+    page.on('request', request => { if (request.url().endsWith('/api/media/prepare')) prepares.push(request.postData()); });
+    await open(page, 'native movie #1.mp4');
+    await expect.poll(() => page.locator('#video').evaluate(video => video.duration)).toBeGreaterThan(15);
+    await playAndAdvance(page);
+    await page.locator('#video').focus(); await page.keyboard.press('k');
+    expect(await page.locator('#video').evaluate(video => video.paused)).toBe(true);
+    await page.locator('#video').evaluate(video => { video.currentTime = 5; });
+    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBe(5);
+    await page.locator('#player-speed').selectOption('1.5');
+    expect(await page.locator('#video').evaluate(video => video.playbackRate)).toBe(1.5);
+    await page.getByLabel('Close player').click();
+    await expect(page.locator('#video')).not.toHaveAttribute('src');
+    await open(page, 'native movie #1.mp4');
+    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(5);
+    expect(prepares).toEqual([]);
+    await page.screenshot({ path: test.info().outputPath('real-native-player.png'), fullPage: true });
+  });
+  test('MKV fallback decodes HLS, switches absolute audio/subtitle tracks and releases jobs', async ({ page, request }) => {
+    const prepared = [], deleted = [];
+    page.on('response', async response => {
+      if (response.url().endsWith('/api/media/prepare') && response.ok()) prepared.push(await response.json());
+    });
+    page.on('request', request => { if (request.method() === 'DELETE' && request.url().includes('/api/media/jobs/')) deleted.push(request.url().split('/').pop()); });
+    await open(page, 'compatible movie.mkv');
+    await page.locator('#video').evaluate(video => { video.play().catch(() => {}); });
+    await page.waitForTimeout(1500);
+    // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
+    if (prepared.length === 0) await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);
+    await playAndAdvance(page);
+    expect(await page.locator('#video').evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+    await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(2);
+    await playAndAdvance(page);
+    await page.getByLabel('Embedded subtitles', { exact: true }).selectOption('3');
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(3);
+    await playAndAdvance(page);
+    await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
+    await expect(page.locator('#player-captions')).toBeEnabled();
+    await expect.poll(() => page.locator('#video').evaluate(video => [...video.textTracks].some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+    await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
+    await page.getByLabel('Close player').click();
+    await expect.poll(() => deleted.length).toBeGreaterThanOrEqual(prepared.length);
+    for (const job of prepared) {
+      const result = await request.get(`${server}/api/media/jobs/${job.id}`);
+      expect(result.status()).toBe(404);
+    }
+    await expect(page.locator('#video track')).toHaveCount(0);
+  });
+  test('real audio and desktop/mobile library screenshots', async ({ page }) => {
+    await open(page, 'music.flac');
+    await playAndAdvance(page);
+    await page.getByLabel('Close player').click();
+    await page.screenshot({ path: test.info().outputPath('real-desktop-library.png'), fullPage: true });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.screenshot({ path: test.info().outputPath('real-mobile-library.png'), fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+  test('production library contract supports lightweight state, bounded pages, and folder search', async ({ page, request }) => {
+    const snapshot = await request.get(`${server}/api/state?files=0`);
+    expect(snapshot.ok()).toBe(true);
+    const state = await snapshot.json();
+    expect(state.Capabilities.Library).toBe(true);
+    expect(state.Downloads?.Children?.length || 0).toBe(0);
+    expect(['ok', 'degraded']).toContain(state.Health.Status);
+    expect(Array.isArray(state.Health.Warnings)).toBe(true);
+    const first = await request.get(`${server}/api/library?${new URLSearchParams({ path: '', sort: 'name', limit: '1' })}`);
+    expect(first.ok()).toBe(true);
+    const firstPage = await first.json();
+    expect(firstPage.path).toBe('');
+    expect(firstPage.items).toHaveLength(1);
+    expect(firstPage.total).toBeGreaterThanOrEqual(4);
+    expect(firstPage.nextCursor).toBeTruthy();
+    const second = await request.get(`${server}/api/library?${new URLSearchParams({ path: '', sort: 'name', limit: '1', cursor: firstPage.nextCursor })}`);
+    const secondPage = await second.json();
+    expect(secondPage.items).toHaveLength(1);
+    expect(secondPage.items[0].Path).not.toBe(firstPage.items[0].Path);
+    const filtered = await request.get(`${server}/api/library?${new URLSearchParams({ path: '', q: 'native movie #1', sort: 'name', limit: '100' })}`);
+    const filteredPage = await filtered.json();
+    expect(filteredPage.items).toHaveLength(1);
+    expect(filteredPage.items[0]).toMatchObject({ Name: 'native movie #1.mp4', Path: 'native movie #1.mp4', Directory: false, Ready: true });
+    await page.locator('#library-filter').fill('native movie #1');
+    await expect(page.locator('#library .row')).toHaveCount(1);
+    await expect(page.locator('#library-count')).toHaveText('1 / 1');
+    await expect(page.locator('#library .row-title')).toHaveText('native movie #1.mp4');
+    await page.reload();
+    await expect(page.locator('#library-view')).toBeVisible();
+    await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
+    await expect(page.locator('#library-count')).toHaveText('100 / 125');
+    await page.locator('#library-more').click();
+    await expect(page.locator('#library .row')).toHaveCount(125);
+    await expect(page.locator('#library-count')).toHaveText('125 / 125');
+    await expect(page.locator('#library-more')).toBeHidden();
+    expect(new URL(page.url()).searchParams.get('path')).toBe('shelf # &');
+    await page.locator('#library-filter').fill('note 124');
+    await expect(page.locator('#library .row')).toHaveCount(1);
+    await expect(page.locator('#library .row-title')).toHaveText('note 124.txt');
+    await page.reload();
+    await expect(page.locator('#library-count')).toHaveText('100 / 125');
+  });
+});

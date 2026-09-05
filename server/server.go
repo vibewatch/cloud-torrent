@@ -1,0 +1,306 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jpillora/cloud-torrent/engine"
+	ctstatic "github.com/jpillora/cloud-torrent/static"
+)
+
+type Server struct {
+	Title      string `help:"Title of this instance" opts:"env=TITLE"`
+	Port       int    `help:"Listening port" opts:"env=PORT"`
+	Host       string `help:"Listening interface (default all)"`
+	Auth       string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
+	ConfigPath string `help:"Configuration file path"`
+	KeyPath    string `help:"TLS key file path"`
+	CertPath   string `help:"TLS certificate file path" opts:"short=r"`
+	Log        bool   `help:"Enable request logging"`
+	Open       bool   `help:"Open now with your default browser"`
+
+	engine                   *engine.Engine
+	static                   http.Handler
+	media                    *mediaManager
+	remote                   *http.Client
+	opMu                     sync.Mutex
+	statsMu                  sync.RWMutex
+	system                   stats
+	healthMu                 sync.Mutex
+	healthCache              healthReport
+	healthAt                 time.Time
+	healthRoot, healthConfig string
+	libraryOnce              sync.Once
+	librarySlots             chan struct{}
+	version                  string
+	started                  time.Time
+}
+
+func (s *Server) Run(version string) error {
+	if (s.CertPath == "") != (s.KeyPath == "") {
+		return errors.New("provide both TLS key and certificate paths")
+	}
+	if s.Port < 1 || s.Port > 65535 {
+		return errors.New("listening port must be between 1 and 65535")
+	}
+	if s.Auth != "" {
+		user, password, ok := strings.Cut(s.Auth, ":")
+		if !ok || user == "" || password == "" {
+			return errors.New("auth must contain a nonempty user:password")
+		}
+	}
+	s.version, s.started = version, time.Now()
+	s.static = ctstatic.FileSystemHandler()
+	s.remote = remoteClient()
+	s.engine = engine.New()
+	defer func() {
+		if err := s.engine.Close(); err != nil {
+			log.Printf("Save torrent state during shutdown: %v", err)
+		}
+	}()
+	c := engine.Config{DownloadDirectory: "./downloads", EnableUpload: true, AutoStart: true, IncomingPort: 50007}
+	b, err := os.ReadFile(s.ConfigPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read configuration: %w", err)
+	}
+	if len(b) != 0 {
+		if err := json.Unmarshal(b, &c); err != nil {
+			return fmt.Errorf("decode configuration: %w", err)
+		}
+	}
+	if err := s.reconfigure(c); err != nil {
+		return fmt.Errorf("initial configuration: %w", err)
+	}
+	s.media, err = newMediaManager()
+	if err != nil {
+		return err
+	}
+	defer s.media.close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go s.collectStats(ctx)
+	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	h := s.handler()
+	server := &http.Server{
+		Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10,
+	}
+	proto := "http"
+	if s.CertPath != "" {
+		proto = "https"
+	}
+	log.Printf("Listening at %s://%s", proto, addr)
+	if s.Auth == "" {
+		log.Print("Authentication is disabled; use --auth or a trusted authenticated reverse proxy before exposing this server")
+	}
+	if !s.media.available {
+		log.Print("FFmpeg/ffprobe not found: native playback is available; install both for compatible playback and track selection")
+	}
+	if s.Open {
+		host := s.Host
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "localhost"
+		}
+		go openBrowser(proto + "://" + net.JoinHostPort(host, strconv.Itoa(s.Port)))
+	}
+	return serveUntilShutdown(ctx, server, func() error {
+		if s.CertPath != "" {
+			return server.ListenAndServeTLS(s.CertPath, s.KeyPath)
+		}
+		return server.ListenAndServe()
+	})
+}
+
+func serveUntilShutdown(ctx context.Context, server *http.Server, serve func() error) error {
+	stopped, shutdownDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := server.Shutdown(shutdown); err != nil {
+				log.Printf("HTTP shutdown: %v", err)
+				_ = server.Close()
+			}
+		case <-stopped:
+		}
+	}()
+	err := serve()
+	close(stopped)
+	// Closing the listener returns from Serve before active handlers finish.
+	<-shutdownDone
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func openBrowser(address string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", address)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
+	default:
+		cmd = exec.Command("xdg-open", address)
+	}
+	if err := cmd.Run(); err != nil {
+		log.Printf("Open browser: %v", err)
+	}
+}
+
+func (s *Server) reconfigure(c engine.Config) error {
+	if strings.TrimSpace(c.DownloadDirectory) == "" {
+		return errors.New("download directory cannot be empty")
+	}
+	dir, err := filepath.Abs(c.DownloadDirectory)
+	if err != nil {
+		return fmt.Errorf("download directory: %w", err)
+	}
+	c.DownloadDirectory = dir
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	previous, readErr := os.ReadFile(s.ConfigPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return fmt.Errorf("read configuration: %w", readErr)
+	}
+	old := s.engine.Config()
+	// Commit the file before applying a configuration that may restore another
+	// directory's torrents; switching that live engine back is not always safe.
+	if err := s.writeConfiguration(data); err != nil {
+		return fmt.Errorf("save configuration: %w", err)
+	}
+	if err := s.engine.Configure(c); err != nil {
+		var rollbackErr error
+		if errors.Is(readErr, os.ErrNotExist) {
+			rollbackErr = os.Remove(s.ConfigPath)
+		} else {
+			rollbackErr = s.writeConfiguration(previous)
+		}
+		if rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous configuration file: %w", rollbackErr))
+		}
+		return err
+	}
+	if s.media != nil && old.DownloadDirectory != c.DownloadDirectory {
+		s.media.cancelAll()
+	}
+	s.invalidateHealth()
+	return nil
+}
+
+func (s *Server) writeConfiguration(data []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(s.ConfigPath), ".cloud-torrent-config-*")
+	if err != nil {
+		return fmt.Errorf("save configuration: %w", err)
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	if _, err = temp.Write(data); err == nil {
+		err = temp.Sync()
+	}
+	closeErr := temp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(name, s.ConfigPath)
+}
+
+func (s *Server) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			s.serveHealth(w, r)
+			return
+		}
+		if s.Auth != "" {
+			user, password, _ := strings.Cut(s.Auth, ":")
+			gotUser, gotPassword, ok := r.BasicAuth()
+			a, b := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(gotUser))
+			c, d := sha256.Sum256([]byte(password)), sha256.Sum256([]byte(gotPassword))
+			valid := subtle.ConstantTimeCompare(a[:], b[:]) & subtle.ConstantTimeCompare(c[:], d[:])
+			if !ok || valid != 1 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="Cloud Torrent", charset="UTF-8"`)
+				http.Error(w, "Authentication required", http.StatusUnauthorized)
+				return
+			}
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
+			http.Error(w, "Cross-origin changes are not allowed", http.StatusForbidden)
+			return
+		}
+		if s.Log {
+			// Queries can contain private filenames and magnet URIs.
+			log.Printf("%s %s", r.Method, r.URL.EscapedPath())
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			s.serveAPI(w, r)
+		} else if strings.HasPrefix(r.URL.Path, "/download/") {
+			s.serveFiles(w, r)
+		} else if strings.HasPrefix(r.URL.Path, "/media/") {
+			s.serveMedia(w, r)
+		} else if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			s.static.ServeHTTP(w, r)
+		} else {
+			methodError(w, "GET, HEAD")
+		}
+	})
+}
+
+func sameOrigin(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // Non-browser clients still support the command-line API.
+	}
+	u, err := url.Parse(origin)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
+		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" &&
+		strings.EqualFold(u.Host, r.Host)
+}
+
+func methodError(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
+	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("Write JSON response: %v", err)
+	}
+}

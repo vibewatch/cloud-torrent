@@ -1,0 +1,258 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/jpillora/cloud-torrent/engine"
+)
+
+const maxRequestBytes = 8 << 20
+
+func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
+	action := strings.TrimPrefix(r.URL.Path, "/api/")
+	switch {
+	case action == "state":
+		if r.Method != http.MethodGet {
+			methodError(w, "GET")
+			return
+		}
+		s.statsMu.RLock()
+		system := s.system
+		s.statsMu.RUnlock()
+		config := s.engine.Config()
+		filesMode := r.URL.Query().Get("files")
+		if filesMode != "" && filesMode != "0" && filesMode != "1" {
+			http.Error(w, "files must be 0 or 1", http.StatusBadRequest)
+			return
+		}
+		var files *fsNode
+		if filesMode != "0" {
+			var err error
+			files, err = listFiles(config.DownloadDirectory)
+			if err != nil {
+				http.Error(w, "Unable to list downloads: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		writeJSON(w, struct {
+			Config       engine.Config
+			Downloads    *fsNode `json:",omitempty"`
+			Torrents     map[string]*engine.Torrent
+			Stats        any
+			Media        any
+			Capabilities struct{ Library bool }
+			Health       healthReport
+		}{config, files, s.engine.GetTorrents(),
+			struct {
+				Title, Version, Runtime string
+				Uptime                  time.Time
+				System                  stats
+			}{s.Title, s.version, strings.TrimPrefix(runtime.Version(), "go"), s.started, system},
+			struct{ Available bool }{s.media != nil && s.media.available},
+			struct{ Library bool }{true}, s.health()})
+		return
+	case action == "library":
+		s.serveLibrary(w, r)
+		return
+	case action == "health":
+		s.serveHealth(w, r)
+		return
+	case action == "search":
+		s.serveSearch(w, r)
+		return
+	case strings.HasPrefix(action, "media/"):
+		s.mediaAPI(w, r, strings.TrimPrefix(action, "media/"))
+		return
+	}
+	switch action {
+	case "configure", "url", "magnet", "torrentfile", "torrent", "torrents", "file":
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodError(w, "POST")
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	defer r.Body.Close()
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Request body is too large or unreadable", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if action == "url" {
+		data, err = s.fetchRemote(r.Context(), strings.TrimSpace(string(data)), maxRequestBytes)
+		if err != nil {
+			http.Error(w, "Download torrent: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		action = "torrentfile"
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if err := s.mutate(action, data); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, "OK")
+}
+
+func (s *Server) mutate(action string, data []byte) error {
+	switch action {
+	case "torrents":
+		command := strings.TrimSpace(string(data))
+		if command != "start" && command != "stop" {
+			return errors.New("bulk command must be start or stop")
+		}
+		return s.engine.SetAllStarted(command == "start")
+	case "configure":
+		if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
+			return errors.New("configuration must be a JSON object")
+		}
+		c := s.engine.Config()
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&c); err != nil {
+			return err
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return errors.New("expected one configuration object")
+		}
+		return s.reconfigure(c)
+	case "magnet":
+		return s.engine.NewMagnet(strings.TrimSpace(string(data)))
+	case "torrentfile":
+		info, err := metainfo.Load(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("invalid torrent file: %w", err)
+		}
+		spec, err := torrent.TorrentSpecFromMetaInfoErr(info)
+		if err != nil {
+			return fmt.Errorf("invalid torrent metadata: %w", err)
+		}
+		return s.engine.NewTorrent(spec)
+	case "torrent":
+		command, hash, ok := strings.Cut(string(data), ":")
+		if !ok {
+			return errors.New("expected command:infohash")
+		}
+		switch command {
+		case "start":
+			return s.engine.StartTorrent(hash)
+		case "stop":
+			return s.engine.StopTorrent(hash)
+		case "delete":
+			return s.engine.DeleteTorrent(hash)
+		}
+	case "file":
+		parts := strings.SplitN(string(data), ":", 3)
+		if len(parts) != 3 {
+			return errors.New("expected command:infohash:path")
+		}
+		switch parts[0] {
+		case "start":
+			return s.engine.StartFile(parts[1], parts[2])
+		case "stop":
+			return s.engine.StopFile(parts[1], parts[2])
+		}
+	}
+	return errors.New("unknown command")
+}
+
+func (s *Server) fetchRemote(ctx context.Context, address string, limit int64) ([]byte, error) {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("use a public HTTP or HTTPS URL without credentials")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, errors.New("invalid URL")
+	}
+	req.Header.Set("User-Agent", "Cloud-Torrent")
+	resp, err := s.remote.Do(req)
+	if err != nil {
+		return nil, errors.New("remote request failed (only public internet addresses are allowed)")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("remote server returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, errors.New("unable to read remote response")
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("remote response exceeds size limit")
+	}
+	return data, nil
+}
+
+func publicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2001:db8::/32", "2002::/16"} {
+		if netip.MustParsePrefix(prefix).Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func remoteClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
+		MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if !publicIP(ip) {
+					return nil, errors.New("private or reserved destination is not allowed")
+				}
+			}
+			var last error = errors.New("no address found")
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				last = err
+			}
+			return nil, last
+		},
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+				return errors.New("invalid redirect")
+			}
+			return nil
+		}}
+}

@@ -1,0 +1,9 @@
+downloads
+cloud-torrent.json
+tmp/
+dev.sh
+dist/
+node_modules/
+test-results/
+tests/.browser-work/
+cloud-torrent

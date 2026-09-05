@@ -1,0 +1,17 @@
+{
+  "name": "cloud-torrent-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node static/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "playwright test --config tests/playwright.config.mjs",
+    "test:integration": "node tests/run-integration.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.7.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

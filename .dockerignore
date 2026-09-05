@@ -1,0 +1,9 @@
+.git
+node_modules
+test-results
+tests/.browser-work
+downloads
+cloud-torrent.json
+cloud-torrent
+tmp
+dist
