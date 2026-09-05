@@ -3,16 +3,16 @@
 ## Local development
 
 Use the Go version in `go.mod` and a current Node.js LTS release. The backend
-embeds `static/files`, so rebuild/restart Go after changing frontend files.
+embeds `web/assets`, so rebuild/restart Go after changing frontend files.
 
 ```sh
 npm ci
 npm run build
-go run . --host 127.0.0.1
+go run ./cmd/cloud-torrent --host 127.0.0.1
 ```
 
 The UI is plain JavaScript modules and CSS. `npm run build` copies the pinned
-hls.js browser bundle and its license into `static/files/js/vendor`; commit those
+hls.js browser bundle and its license into `web/assets/js/vendor`; commit those
 generated assets along with the npm lockfile. Node.js is only needed to update
 these assets or run frontend tests, not to build or run the Go application from
 a checkout containing the vendored files.
@@ -21,7 +21,7 @@ a checkout containing the vendored files.
 
 ```sh
 go test ./...
-go test -race ./engine ./server
+go test -race ./internal/engine ./internal/server
 go vet ./...
 npm test
 npm run test:e2e
@@ -44,7 +44,7 @@ the UI with deterministic API responses. Browser artifacts are written under
 Use focused selectors while working, for example:
 
 ```sh
-go test ./server -run 'TestMedia|TestAudio'
+go test ./internal/server -run 'TestMedia|TestAudio'
 npm run test:e2e -- --grep 'library|settings'
 ```
 
@@ -68,7 +68,7 @@ paginated API does not inherit the legacy snapshot's enumeration limit.
 ## Performance regression coverage
 
 ```sh
-go test ./engine ./server -run '^$' -bench 'BenchmarkGetTorrents|BenchmarkFilesReady|BenchmarkReadinessViaSnapshot|BenchmarkHeapSampling' -benchmem -count=3
+go test ./internal/engine ./internal/server -run '^$' -bench 'BenchmarkGetTorrents|BenchmarkFilesReady|BenchmarkReadinessViaSnapshot|BenchmarkHeapSampling' -benchmem -count=3
 ```
 
 The synthetic torrent benchmarks cover an 8,192-piece file and 512 smaller files.
@@ -102,10 +102,31 @@ Release binaries target Linux, macOS, and Windows only.
 
 ## Implementation boundaries
 
-- `engine/`: torrent lifecycle, file priorities, durable state, and snapshots.
-- `server/`: authenticated HTTP API, rooted files, search, stats, and media jobs.
-- `static/files/`: embedded interface and player; no remote runtime assets.
-- `tests/`: UI utilities and browser coverage.
+- `cmd/cloud-torrent/`: executable entrypoint, CLI defaults, and CLI tests.
+- `internal/engine/`: torrent lifecycle, priorities, durable state, and snapshots.
+- `internal/server/`: HTTP lifecycle and feature handlers such as `library.go`,
+  `health.go`, and `media.go`, with matching tests alongside the implementation.
+- `web/embed.go` and `web/assets/`: embedded browser assets and their Go handler.
+- `scripts/`: repeatable asset preparation and real-server integration tooling.
+- `tests/unit/` and `tests/e2e/`: JavaScript unit tests and browser coverage.
+- `Dockerfile`, `.goreleaser.yml`, and `.github/workflows/`: container packaging,
+  binary packaging, and automation respectively.
+
+The command starts the server; the server uses the engine and embedded web
+handler. Keep the engine independent of HTTP and browser concerns. Backend
+packages live under `internal/` because they are application internals, not a
+public Go library. Keep related Go tests next to their package rather than in
+the JavaScript test directories.
+
+Add new HTTP features in focused files in `internal/server/`, torrent behavior
+in `internal/engine/`, and browser features in `web/assets/js/`. Keep build and
+integration orchestration in `scripts/`; use the root npm commands rather than
+depending on script working directories. Do not edit vendored hls.js manually.
+
+Build the executable with `go build -o cloud-torrent ./cmd/cloud-torrent`, the
+container with `docker build -t cloud-torrent .`, and release snapshots with
+`goreleaser build --snapshot --config .goreleaser.yml`. Generated `dist/`,
+`test-results/`, and `tests/.browser-work/` directories are not source folders.
 
 Keep server snapshots detached from mutable engine state. Never serve paths
 outside the download root or use unvalidated filenames as shell commands.

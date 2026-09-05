@@ -1,4 +1,4 @@
-package ctstatic
+package web
 
 import (
 	"embed"
@@ -6,12 +6,12 @@ import (
 	"net/http"
 )
 
-//go:embed files/*
+//go:embed assets/*
 var staticFiles embed.FS
 
-// all static/ files embedded as a Go library
+// FileSystemHandler serves the frontend embedded in the application binary.
 func FileSystemHandler() http.Handler {
-	fs, err := fs.Sub(staticFiles, "files")
+	fs, err := fs.Sub(staticFiles, "assets")
 	if err != nil {
 		panic(err)
 	}

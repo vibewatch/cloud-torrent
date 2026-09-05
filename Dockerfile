@@ -5,13 +5,12 @@ ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go ./
-COPY engine ./engine
-COPY server ./server
-COPY static ./static
+COPY cmd ./cmd
+COPY internal ./internal
+COPY web ./web
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
-    -o /out/cloud-torrent .
+    -o /out/cloud-torrent ./cmd/cloud-torrent
 
 FROM alpine:3.24.1
 RUN apk add --no-cache ca-certificates ffmpeg libass font-dejavu \

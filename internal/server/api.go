@@ -17,7 +17,7 @@ import (
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
-	"github.com/jpillora/cloud-torrent/engine"
+	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 const maxRequestBytes = 8 << 20

@@ -1,8 +1,10 @@
 # test this file with
-#   goreleaser build --snapshot --config .github/goreleaser.yml
+#   goreleaser build --snapshot --config .goreleaser.yml
 version: 2
 builds:
-  - env:
+  - main: ./cmd/cloud-torrent
+    binary: cloud-torrent
+    env:
       - CGO_ENABLED=0
     flags:
       - -trimpath

@@ -44,7 +44,7 @@ jobs:
       - name: Verify dependencies
         run: go mod verify
       - name: Build
-        run: go build -trimpath -o cloud-torrent .
+        run: go build -trimpath -o cloud-torrent ./cmd/cloud-torrent
       - name: Test with race detector
         run: go test -race ./...
       - name: Vet
@@ -69,7 +69,7 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean --config .github/goreleaser.yml
+          args: release --clean --config .goreleaser.yml
         env:
           GITHUB_USER: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -106,7 +106,7 @@ jobs:
       - uses: docker/build-push-action@v7.3.0
         with:
           context: .
-          file: .github/Dockerfile
+          file: Dockerfile
           # Both architectures include Alpine's ffmpeg/ffprobe packages.
           platforms: linux/amd64,linux/arm64
           build-args: |

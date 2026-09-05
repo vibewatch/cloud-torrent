@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jpillora/cloud-torrent/engine"
-	ctstatic "github.com/jpillora/cloud-torrent/static"
+	"github.com/jpillora/cloud-torrent/internal/engine"
+	"github.com/jpillora/cloud-torrent/web"
 )
 
 type Server struct {
@@ -68,7 +68,7 @@ func (s *Server) Run(version string) error {
 		}
 	}
 	s.version, s.started = version, time.Now()
-	s.static = ctstatic.FileSystemHandler()
+	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()
 	s.engine = engine.New()
 	defer func() {

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/jpillora/cloud-torrent/server"
+	"github.com/jpillora/cloud-torrent/internal/server"
 	"github.com/jpillora/opts"
 )
 

@@ -1,6 +1,6 @@
 import { copyFile, mkdir } from 'node:fs/promises';
 
-const vendor = new URL('./files/js/vendor/', import.meta.url);
+const vendor = new URL('../web/assets/js/vendor/', import.meta.url);
 await mkdir(vendor, { recursive: true });
 for (const [source, target] of [
   ['dist/hls.min.js', 'hls.min.js'],

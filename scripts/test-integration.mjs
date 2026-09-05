@@ -128,7 +128,7 @@ try {
   await mkdir(shelf);
   await Promise.all(Array.from({ length: 125 }, (_, index) => writeFile(join(shelf, `note ${String(index).padStart(3, '0')}.txt`), `Library fixture ${index}\n`)));
   console.log('Building the current embedded application…');
-  await run('go', ['build', '-o', binary, '.'], 300000);
+  await run('go', ['build', '-o', binary, './cmd/cloud-torrent'], 300000);
   const port = await reservePort(), peerPort = await reservePort(true);
   const config = join(work, 'config.json');
   await writeFile(config, JSON.stringify({
@@ -147,7 +147,7 @@ try {
   console.log(`Integration server ready at ${url}; running unmocked Chrome tests…`);
   environment.E2E_REAL_URL = url;
   environment.E2E_BASE_URL = url;
-  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/playwright.config.mjs', 'tests/real-media.spec.mjs'], 240000);
+  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs', 'tests/e2e/real-media.spec.mjs'], 240000);
   console.log('Real integration passed. Screenshots remain in test-results/.');
 } catch (error) {
   console.error(error.message);

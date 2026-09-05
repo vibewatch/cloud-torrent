@@ -4,6 +4,6 @@ test-results
 tests/.browser-work
 downloads
 cloud-torrent.json
-cloud-torrent
+/cloud-torrent
 tmp
 dist

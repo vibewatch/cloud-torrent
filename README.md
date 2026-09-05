@@ -29,7 +29,7 @@ Only download and share content you have permission to use.
 Install the Go version specified in `go.mod` or newer:
 
 ```sh
-go build -trimpath -o cloud-torrent .
+go build -trimpath -o cloud-torrent ./cmd/cloud-torrent
 ./cloud-torrent --host 127.0.0.1 --port 3000
 ```
 
@@ -51,7 +51,7 @@ without these optional tools.
 Build the image from this checkout:
 
 ```sh
-docker build -f .github/Dockerfile -t cloud-torrent .
+docker build -t cloud-torrent .
 docker run --rm -p 127.0.0.1:3000:3000 \
   -p 50007:50007/tcp -p 50007:50007/udp \
   -v cloud-torrent-downloads:/downloads \
@@ -234,6 +234,21 @@ in bounded batches without sorting them. These optimizations do not lower
 download concurrency, encoding quality, or existing cache-budget enforcement.
 
 ## Development
+
+```text
+cmd/cloud-torrent/   CLI entrypoint and CLI tests
+internal/engine/    Torrent lifecycle, state, and transfer logic
+internal/server/    HTTP handlers, library, health, and media services
+web/               Go asset embedding
+  assets/          Browser HTML, CSS, JavaScript, and vendored libraries
+scripts/           Asset preparation and real-server integration runner
+tests/
+  unit/            JavaScript unit tests
+  e2e/             Browser tests, Playwright configuration, and fixture server
+.github/workflows/ CI and image publishing
+Dockerfile         Container build
+.goreleaser.yml    Binary release packaging
+```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and regression-test commands.
 Go dependencies are pinned in `go.mod`/`go.sum`; browser dependencies are pinned

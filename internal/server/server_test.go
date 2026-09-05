@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jpillora/cloud-torrent/engine"
+	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 func testServer(t *testing.T) *Server {
