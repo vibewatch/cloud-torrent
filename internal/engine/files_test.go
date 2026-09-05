@@ -70,6 +70,20 @@ func TestPieceCountsAndReadinessAcrossSharedAndEmptyFiles(t *testing.T) {
 	otherSource := e.ts[other.InfoHash.HexString()].t
 	e.mut.Unlock()
 	requireOK(t, otherSource.VerifyData())
+	// VerifyData waits for hash counters, not storage marking. Upstream
+	// publishes completion after marking finishes outside the client lock.
+	waitFor(t, "overlap completion publication", func() bool {
+		for piece := range otherSource.NumPieces() {
+			state := otherSource.PieceState(piece)
+			if state.Hashing || state.QueuedForHash || state.Marking {
+				return false
+			}
+		}
+		return true
+	})
+	if otherSource.PieceState(0).Complete {
+		t.Fatal("overlapping fixture unexpectedly passed its deliberately invalid hash")
+	}
 	if e.FilesReady([]string{"boundary/0.bin"})["boundary/0.bin"] {
 		t.Fatal("completion in one torrent hid an incomplete overlapping torrent")
 	}

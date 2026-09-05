@@ -46,6 +46,14 @@ make both available on `PATH` before starting Cloud Torrent. The build needs the
 such as DejaVu for subtitle rendering. Native playback and downloads still work
 without these optional tools.
 
+## Binary releases
+
+GitHub binary releases run only when a version tag such as `v1.2.3` is pushed,
+and only after CI passes. A push to `main`, a pull request, or a manual run on
+`main` does not create a binary release. The release includes Linux, macOS, and
+Windows binaries; FFmpeg and ffprobe remain optional external dependencies.
+Docker publishing follows the separate branch and version-tag rules below.
+
 ## Docker
 
 Build the image from this checkout:
