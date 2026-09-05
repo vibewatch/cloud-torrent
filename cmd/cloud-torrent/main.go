@@ -7,7 +7,7 @@ import (
 	"github.com/jpillora/opts"
 )
 
-var version = "0.1.0" // Overridden by ldflags for tagged releases.
+var version = "0.1.1" // Overridden by ldflags for tagged releases.
 
 func main() {
 	s := server.Server{

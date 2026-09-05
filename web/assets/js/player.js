@@ -6,13 +6,19 @@ export class Player {
   constructor(getState) {
     this.getState = getState;
     this.video = document.getElementById('video');
-    this.dialog = $('dialog');
+    this.panel = $('dialog');
     this.generation = 0;
     this.captionURLs = [];
     this.pendingReleases = new Set();
     this.releasing = new Map();
-    $('close').addEventListener('click', () => this.dialog.close());
-    this.dialog.addEventListener('close', () => this.cleanup());
+    $('close').addEventListener('click', () => {
+      const opener = this.opener;
+      this.panel.hidden = true;
+      this.cleanup();
+      const destination = opener?.isConnected && !opener.disabled && opener.getClientRects().length ? opener :
+        document.querySelector('[data-view][aria-current="page"]');
+      destination?.focus();
+    });
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
     $('speed').addEventListener('change', () => { this.video.playbackRate = Number($('speed').value); });
@@ -51,7 +57,7 @@ export class Player {
       if (this.getState().Media?.Available) this.prepare('transcode');
       else this.status(`Your browser cannot play this file. ${missingTools}`);
     });
-    this.dialog.addEventListener('keydown', event => {
+    this.panel.addEventListener('keydown', event => {
       if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input, select, textarea, button, a, summary')) return;
       const key = event.key.toLowerCase();
       if (![' ', 'k', 'j', 'l', 'm', 'f'].includes(key)) return;
@@ -151,8 +157,10 @@ export class Player {
     for (const stream of streams) select.add(new Option(`${stream.title || stream.language || `Track ${stream.index + 1}`} (${stream.codec || stream.type})`, String(stream.index)));
     select.disabled = streams.length === 0;
   }
-  async open(path, playlist, autoplay = false) {
+  async open(path, playlist, autoplay = false, opener = this.opener) {
     this.cleanup();
+    this.panel.querySelector('.player-more').open = false;
+    this.opener = opener;
     this.path = path; this.playlist = playlist;
     this.pendingResume = 0;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
@@ -165,7 +173,9 @@ export class Player {
     $('prev').disabled = playlist.indexOf(path) <= 0;
     $('next').disabled = playlist.indexOf(path) >= playlist.length - 1;
     $('compatible').disabled = false;
-    if (!this.dialog.open) this.dialog.showModal();
+    this.panel.hidden = false;
+    this.panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    this.video.focus({ preventScroll: true });
     this.status(`Original file · browser codec support varies.${this.pendingResume ? ` Resuming at ${timeLabel(this.pendingResume)}.` : ''}`);
     this.video.src = fileURL(path);
     this.video.load();

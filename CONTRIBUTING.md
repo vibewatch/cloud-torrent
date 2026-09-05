@@ -12,7 +12,8 @@ go run ./cmd/cloud-torrent --host 127.0.0.1
 ```
 
 The UI is plain JavaScript modules and CSS. `npm run build` copies the pinned
-hls.js browser bundle and its license into `web/assets/js/vendor`; commit those
+hls.js browser bundle and license into `web/assets/js/vendor`, plus the pinned
+Mona Sans variable font and license into `web/assets/fonts`; commit those
 generated assets along with the npm lockfile. Node.js is only needed to update
 these assets or run frontend tests, not to build or run the Go application from
 a checkout containing the vendored files.
@@ -95,8 +96,8 @@ inactive views, visibility-aware polling, and pending mutations during tab chang
 
 Go dependencies are resolved through Go modules; frontend dependencies use
 `package-lock.json`. Remove unused dependencies instead of retaining legacy
-frameworks. After changing hls.js, run `npm run build` to refresh the embedded
-bundle and license.
+frameworks. After changing hls.js or Mona Sans, run `npm run build` to refresh
+the embedded asset and license copies.
 
 Two transitive dependencies are deliberately pinned to their newest compatible
 releases: `github.com/anacrolix/stm v0.5.0` and

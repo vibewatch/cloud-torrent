@@ -32,13 +32,14 @@ const button = (label, action, data = {}, style = 'small') => element('button', 
 const download = (path, label = 'Download') => element('a', { class: 'button small', href: `${fileURL(path)}?save=1` }, label);
 function notice(message) { $('notice').hidden = false; $('notice').firstElementChild.textContent = message; }
 document.addEventListener('player-notice', event => notice(event.detail));
-function report(error) {
+function report(error, panel) {
   const message = error.message || String(error);
   notice(message);
-  const dialog = document.querySelector('dialog[open]');
-  if (dialog) {
-    let local = dialog.querySelector('.dialog-error');
-    if (!local) { local = element('p', { class: 'dialog-error', role: 'alert' }); dialog.append(local); }
+  panel ??= document.activeElement?.closest('.inline-panel, .quick-add') ||
+    [...document.querySelectorAll('.inline-panel:not([hidden])')].at(-1);
+  if (panel) {
+    let local = panel.querySelector('.dialog-error');
+    if (!local) { local = element('p', { class: 'dialog-error', role: 'alert' }); panel.append(local); }
     local.textContent = message;
   }
 }
@@ -234,7 +235,13 @@ function navigate(view, path = folder.join('/'), push = true) {
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
     $(`${nav.dataset.view}-view`).hidden = !selected;
   }
-  text('view-crumb', { overview: 'Overview', library: 'My library', discover: 'Discover' }[activeView]);
+  const copy = {
+    overview: ['TRANSFERS', 'Download. Open. Play.', 'Everything important is one tap away.'],
+    library: ['MY LIBRARY', 'Your files, ready to play.', 'Open, download, or organize without leaving the page.'],
+    discover: ['DISCOVER', 'Find something worth keeping.', 'Search open collections and add a download in one tap.'],
+  }[activeView];
+  text('page-title', copy[1]); text('page-description', copy[2]);
+  for (const id of ['hero', 'add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set('view', activeView);
@@ -318,11 +325,36 @@ async function mutate(url, body, method = 'POST') {
   await poll(true);
   if (paginatedLibrary() && activeView === 'library') await loadLibrary();
 }
-function confirmAction(title, message, label) {
-  const dialog = $('confirm-dialog');
+let confirmResolve;
+let confirmAnchor;
+function liveControl(anchor) {
+  if (!anchor) return null;
+  if (anchor.isConnected) return anchor;
+  return [...document.querySelectorAll(`[data-action="${anchor.dataset.action}"]`)].find(candidate =>
+    ['hash', 'path', 'directory'].every(key => candidate.dataset[key] === anchor.dataset[key]));
+}
+function closeConfirmation(result) {
+  $('confirm-dialog').hidden = true;
+  const resolve = confirmResolve;
+  const anchor = confirmAnchor;
+  confirmResolve = null;
+  confirmAnchor = null;
+  resolve?.(result);
+  if (resolve || anchor) setTimeout(() => {
+    if (!result && anchor) liveControl(anchor)?.focus();
+    else document.querySelector('[data-view][aria-current="page"]')?.focus();
+  }, 0);
+}
+function confirmAction(title, message, label, anchor) {
+  closeConfirmation(false);
+  const panel = $('confirm-dialog');
+  confirmAnchor = liveControl(anchor) || anchor;
   text('confirm-title', title); text('confirm-message', message); text('confirm-delete', label);
-  dialog.returnValue = ''; dialog.showModal();
-  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
+  anchor?.closest('.panel')?.before(panel);
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('confirm-cancel').focus({ preventScroll: true });
+  return new Promise(resolve => { confirmResolve = resolve; });
 }
 async function addSource(source) {
   source = source.trim();
@@ -338,8 +370,8 @@ async function upload(files) {
     try { await mutate('/api/torrentfile', file); } catch (error) { errors.push(`${file.name}: ${error.message}`); }
   }
   $('torrent-upload').value = '';
-  if (errors.length) report(new Error(errors.join(' ')));
-  else { $('add-dialog').close(); notice(`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`); }
+  if (errors.length) report(new Error(errors.join(' ')), $('add-dialog'));
+  else notice(`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
 }
 document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
@@ -355,7 +387,7 @@ document.addEventListener('click', async event => {
       if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for its download to reach 100%.');
       const playlist = (paginatedLibrary() ? library.items.filter(file => !file.Directory).map(file => ({ ...file, path: file.Path })) : flattenFiles(state.Downloads)).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
       if (!playlist.includes(path)) playlist.push(path);
-      await player.open(path, playlist);
+      await player.open(path, playlist, false, target);
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
     else if (action === 'file-toggle') {
@@ -363,9 +395,9 @@ document.addEventListener('click', async event => {
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`);
       await loadTorrentFiles(hash, true);
     } else if (action === 'torrent-delete') {
-      if (await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent')) await mutate('/api/torrent', `delete:${hash}`);
+      if (await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target)) await mutate('/api/torrent', `delete:${hash}`);
     } else if (action === 'download-delete') {
-      if (await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? Remove any torrent referencing these files first.`, 'Delete permanently')) {
+      if (await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? Remove any torrent referencing these files first.`, 'Delete permanently', target)) {
         try { await mutate(fileURL(path), undefined, 'DELETE'); }
         catch (error) { throw new Error(`${error.message} Remove the torrent from Transfers first if it still references this file.`); }
       }
@@ -379,14 +411,22 @@ document.addEventListener('click', async event => {
 });
 for (const target of document.querySelectorAll('[data-view]')) target.addEventListener('click', () => navigate(target.dataset.view));
 window.addEventListener('popstate', restoreNavigation);
-for (const dialog of document.querySelectorAll('dialog')) {
-  const heading = dialog.querySelector('h2');
-  if (!heading.id) heading.id = `${dialog.id}-title`;
-  dialog.setAttribute('aria-labelledby', heading.id);
-  dialog.addEventListener('close', () => dialog.querySelector('.dialog-error')?.remove());
-}
-for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => button.closest('dialog').close());
-for (const id of ['add-button', 'empty-add']) $(id).addEventListener('click', () => $('add-dialog').showModal());
+for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => {
+  const panel = button.closest('.inline-panel');
+  panel.querySelector('.dialog-error')?.remove();
+  panel.hidden = true;
+  if (panel.id === 'settings-dialog') {
+    $('settings-button').setAttribute('aria-expanded', 'false');
+    $('settings-button').focus();
+  }
+});
+for (const id of ['add-button', 'empty-add']) $(id).addEventListener('click', () => {
+  if (activeView !== 'overview') navigate('overview');
+  $('add-dialog').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  $('torrent-source').focus({ preventScroll: true });
+});
+$('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
+$('confirm-delete').addEventListener('click', () => closeConfirmation(true));
 $('notice').lastElementChild.addEventListener('click', () => { $('notice').hidden = true; });
 $('retry').addEventListener('click', poll);
 $('torrents').addEventListener('toggle', event => {
@@ -413,8 +453,8 @@ $('library-more').addEventListener('click', () => loadLibrary(true));
 $('library-refresh').addEventListener('click', () => loadLibrary());
 $('add-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
-  try { await addSource($('torrent-source').value); $('torrent-source').value = ''; $('add-dialog').close(); notice('Torrent added to transfers.'); }
-  catch (error) { report(error); }
+  try { await addSource($('torrent-source').value); $('torrent-source').value = ''; $('add-dialog').querySelector('.dialog-error')?.remove(); notice('Torrent added to transfers.'); }
+  catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }
 });
 $('torrent-upload').addEventListener('change', event => upload([...event.target.files]));
@@ -427,12 +467,20 @@ document.addEventListener('drop', event => {
   if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
 });
 $('settings-button').addEventListener('click', () => {
+  if (!$('settings-dialog').hidden) {
+    $('settings-dialog').hidden = true;
+    $('settings-button').setAttribute('aria-expanded', 'false');
+    return;
+  }
   configDraft = structuredClone({ DownloadRateLimit: 0, UploadRateLimit: 0, ...state.Config });
   for (const field of $('settings-form').elements) if (field.name in configDraft) {
     if (field.type === 'checkbox') field.checked = !!configDraft[field.name];
     else field.value = field.name.endsWith('RateLimit') ? configDraft[field.name] / 1024 : configDraft[field.name];
   }
-  $('settings-dialog').showModal();
+  $('settings-dialog').querySelector('.dialog-error')?.remove();
+  $('settings-dialog').hidden = false;
+  $('settings-button').setAttribute('aria-expanded', 'true');
+  $('settings-dialog').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
@@ -441,8 +489,14 @@ $('settings-form').addEventListener('submit', async event => {
     const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ? (field.name.endsWith('RateLimit') ? Math.round(Number(field.value) * 1024) : Number(field.value)) : field.value;
     if (value !== configDraft[field.name] || !(field.name in config)) config[field.name] = value;
   }
-  try { await mutate('/api/configure', JSON.stringify(config)); $('settings-dialog').close(); notice('Server settings saved.'); }
-  catch (error) { report(error); }
+  try {
+    await mutate('/api/configure', JSON.stringify(config));
+    $('settings-dialog').hidden = true;
+    $('settings-button').setAttribute('aria-expanded', 'false');
+    $('settings-button').focus();
+    notice('Server settings saved.');
+  }
+  catch (error) { report(error, $('settings-dialog')); }
   finally { submit.disabled = false; }
 });
 async function search(more = false) {

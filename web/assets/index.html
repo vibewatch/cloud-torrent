@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#111415">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8fbff">
   <title>Cloud Torrent</title>
   <link rel="icon" href="/cloud-favicon.png">
   <link rel="stylesheet" href="/css/app.css">
@@ -13,66 +13,148 @@
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <aside class="sidebar">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">☁</span><span>cloud<span class="muted">torrent</span></span></a>
-    <span class="eyebrow nav-caption">WORKSPACE</span>
-    <nav aria-label="Main navigation">
-      <button class="nav active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span> Overview</button>
-      <button class="nav" data-view="library"><span aria-hidden="true">▤</span> My library</button>
-      <button class="nav" data-view="discover"><span aria-hidden="true">⌕</span> Discover</button>
-    </nav>
-    <div class="sidebar-bottom">
-      <div class="storage-box"><span class="eyebrow">YOUR SERVER</span><p id="storage-label">Waiting for server</p><progress id="storage-progress" max="100" value="0" aria-label="Disk usage"></progress></div>
-      <button id="settings-button" class="nav"><span aria-hidden="true">⚙</span> Settings</button>
-      <span id="version" class="version">Cloud Torrent</span>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="Cloud Torrent home">
+        <span class="brand-mark" aria-hidden="true">☁</span>
+        <span id="instance-title" class="instance-title">Cloud Torrent</span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <button class="nav active" data-view="overview" aria-current="page">Transfers</button>
+        <button class="nav" data-view="library">My library</button>
+        <button class="nav" data-view="discover">Discover</button>
+      </nav>
+      <div class="header-actions">
+        <span id="rate-cap" class="badge" hidden>Speed limited</span>
+        <span id="connection" class="connection" role="status">Connecting…</span>
+        <button id="retry" class="small" hidden>Retry</button>
+        <button id="add-button" class="icon-button" aria-label="Add download" title="Add download">＋</button>
+        <button id="settings-button" class="icon-button" aria-expanded="false" aria-controls="settings-dialog" title="Settings"><span aria-hidden="true">⚙</span><span class="settings-label">Settings</span></button>
+      </div>
     </div>
-  </aside>
-  <div class="workspace">
-    <header class="topbar"><span class="crumb"><span id="instance-title" class="instance-title">Cloud Torrent</span><span aria-hidden="true">/</span> <strong id="view-crumb">Overview</strong></span><div class="connection"><span id="rate-cap" class="badge" hidden>Speed limited</span><span id="connection" role="status">Connecting…</span><button id="retry" class="small" hidden>Retry</button></div></header>
-    <main id="main">
-      <div id="notice" role="alert" class="notice" hidden><span></span><button aria-label="Dismiss notification">×</button></div>
-      <div id="health-warning" role="status" class="library-hint health-warning" hidden></div>
-      <section class="page-heading"><div><span class="eyebrow">YOUR PERSONAL CLOUD</span><h1 id="page-title">A little space for everything.</h1><p id="page-description">Download, organize, and play. All in one place.</p></div><button id="add-button" class="primary">＋ Add torrent</button></section>
-      <section class="stats-grid" aria-label="Server statistics">
-        <div class="stat"><span>Download speed</span><strong id="stat-speed">—</strong><small>Across active transfers</small></div>
-        <div class="stat"><span>Active torrents</span><strong id="stat-active">—</strong><small id="stat-total">Waiting for server</small></div>
-        <div class="stat"><span>Storage used</span><strong id="stat-storage">—</strong><small id="stat-disk">On your server</small></div>
-        <div class="stat"><span>System health</span><strong id="stat-cpu">—</strong><small id="stat-memory">CPU · memory</small></div>
-      </section>
-      <section id="overview-view" class="panel">
-        <div class="section-heading"><div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2><p>Your downloads, at a glance.</p></div><div class="toolbar transfer-toolbar"><button id="resume-all" class="small" data-action="bulk-start" disabled>Resume all</button><button id="pause-all" class="small" data-action="bulk-stop" disabled>Pause all</button><label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label></div></div>
-        <div id="torrents" class="rows"></div><div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3>Make room for something good.</h3><p>Add a magnet link, torrent URL, or drop .torrent files here.</p><button id="empty-add" class="secondary">Add your first torrent</button></div>
-      </section>
-      <section id="library-view" class="panel" hidden>
-        <div class="section-heading"><div><h2>My library <span id="library-count" class="badge">0</span></h2><p>Everything you have downloaded, ready to explore.</p></div><div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Search this folder…"></label><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label></div></div>
-        <div class="library-location"><nav id="breadcrumbs" aria-label="Library breadcrumb"></nav><a id="folder-download" class="button small" hidden>Download folder ZIP</a></div>
-        <p id="library-truncated" class="library-hint" role="status" hidden>Library enumeration limit reached; some files may not appear. Open a folder to download its ZIP.</p>
-        <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
-        <div id="library" class="rows"></div><div id="library-empty" class="empty"><h3>No files here yet.</h3><p>Completed downloads will appear in your library.</p></div>
-        <button id="library-more" class="small" hidden>Load more</button>
-      </section>
-      <section id="discover-view" class="panel" hidden>
-        <div class="section-heading"><div><h2>Discover something new</h2><p>Search Internet Archive’s open collection. Only download content you have permission to use.</p></div></div>
-        <form id="search-form" class="discover-search"><label class="sr-only" for="search-query">Search Internet Archive</label><input id="search-query" required maxlength="200" placeholder="Search Internet Archive…"><button class="primary" type="submit">Search</button></form>
-        <p id="search-status" role="status" class="muted"></p><div id="search-results" class="rows"></div><button id="search-more" class="secondary" hidden>Load more</button>
-      </section>
-      <footer><span>Built for your own corner of the internet.</span><span id="system-details"></span></footer>
-    </main>
-  </div>
+  </header>
+
+  <main id="main">
+    <div id="notice" role="alert" class="notice" hidden><span></span><button aria-label="Dismiss notification">×</button></div>
+    <div id="health-warning" role="status" class="inline-alert warning" hidden></div>
+
+    <section id="confirm-dialog" class="confirm-bar" role="region" aria-live="polite" aria-labelledby="confirm-title" aria-describedby="confirm-message" hidden>
+      <div><strong id="confirm-title">Confirm action</strong><p id="confirm-message"></p></div>
+      <div class="confirm-actions"><button id="confirm-cancel" type="button">Keep it</button><button id="confirm-delete" class="danger" type="button">Delete</button></div>
+    </section>
+
+    <section id="settings-dialog" class="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
+      <form id="settings-form">
+        <div class="panel-heading"><div><span class="eyebrow">SERVER SETTINGS</span><h2 id="settings-title">Make it work your way</h2></div><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div>
+        <div class="settings-grid">
+          <label for="config-directory">Download directory<input id="config-directory" name="DownloadDirectory" required></label>
+          <label for="config-port">Incoming port<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required></label>
+          <label for="config-download-limit"><span>Download limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
+          <label for="config-upload-limit"><span>Upload limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
+        </div>
+        <div class="settings-checks">
+          <label><input name="AutoStart" type="checkbox"> Start new torrents automatically</label>
+          <label><input name="EnableUpload" type="checkbox"> Upload to peers</label>
+          <label><input name="EnableSeeding" type="checkbox"> Keep seeding completed torrents</label>
+          <label><input name="DisableEncryption" type="checkbox"> Disable peer encryption</label>
+        </div>
+        <p id="rate-help" class="muted">Limits affect BitTorrent traffic only. Disabling encryption reduces privacy.</p>
+        <div class="panel-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save settings</button></div>
+      </form>
+    </section>
+
+    <section id="player-dialog" class="inline-panel player-panel" aria-labelledby="player-title" hidden>
+      <div class="panel-heading player-heading">
+        <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
+        <button id="player-close" class="icon-button" aria-label="Close player">×</button>
+      </div>
+      <video id="video" controls playsinline preload="metadata" tabindex="0"></video>
+      <p id="player-status" role="status"></p>
+      <div class="player-toolbar player-primary-controls">
+        <button id="player-prev" title="Previous file">← Previous</button>
+        <button id="player-next" title="Next file">Next →</button>
+        <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+        <label class="inline-check"><input id="player-loop" type="checkbox"> Loop</label>
+        <button id="player-pip" hidden>Picture in picture</button>
+        <button id="player-fullscreen" hidden>Fullscreen</button>
+        <a id="player-download" class="button" download>Download original</a>
+      </div>
+      <details class="player-more">
+        <summary>More playback options</summary>
+        <div class="player-toolbar tracks">
+          <label>Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
+          <label>Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
+          <label>Local captions <select id="player-captions"><option value="">Off</option></select></label>
+          <label class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
+          <button id="player-compatible">Compatible playback</button>
+        </div>
+        <p class="player-help">Try compatible playback when the original has no picture or sound. Keyboard: Space/K play, J/L seek, M mute, F fullscreen.</p>
+      </details>
+    </section>
+
+    <section id="hero" class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow">YOUR PERSONAL MEDIA CLOUD</span>
+        <h1 id="page-title">Download. Open. Play.</h1>
+        <p id="page-description">Everything important is one tap away.</p>
+      </div>
+    </section>
+
+    <section id="add-dialog" class="quick-add" aria-labelledby="add-title">
+      <div class="quick-add-heading"><div><span class="eyebrow">QUICK ADD</span><h2 id="add-title">Paste a magnet link or torrent URL</h2></div></div>
+      <form id="add-form" class="quick-add-form">
+        <label class="sr-only" for="torrent-source">Magnet link or HTTP(S) torrent URL</label>
+        <input id="torrent-source" placeholder="magnet:?xt=urn:btih:… or https://…" required>
+        <button class="primary" type="submit">Start download</button>
+        <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
+      </form>
+      <p class="quick-add-help">You can also drop one or more .torrent files anywhere on this page.</p>
+    </section>
+
+    <section id="status-strip" class="status-strip" aria-label="Server statistics">
+      <div class="status-primary"><span>Download</span><strong id="stat-speed">—</strong></div>
+      <div><span>Active</span><strong id="stat-active">—</strong><small id="stat-total">Waiting for server</small></div>
+      <div><span>Storage</span><strong id="stat-storage">—</strong><small id="stat-disk">On your server</small></div>
+      <div class="storage-meter"><span id="storage-label">Waiting for server</span><progress id="storage-progress" max="100" value="0" aria-label="Disk usage"></progress></div>
+    </section>
+    <span id="stat-cpu" hidden></span><span id="stat-memory" hidden></span>
+
+    <section id="overview-view" class="panel">
+      <div class="section-heading">
+        <div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2><p>Live progress and simple controls.</p></div>
+        <div class="toolbar transfer-toolbar">
+          <label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label>
+          <button id="resume-all" class="small" data-action="bulk-start" disabled>Resume all</button>
+          <button id="pause-all" class="small" data-action="bulk-stop" disabled>Pause all</button>
+        </div>
+      </div>
+      <div id="torrents" class="rows"></div>
+      <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3>Nothing downloading yet</h3><p>Paste a magnet link above or choose a .torrent file.</p><button id="empty-add" class="secondary">Add your first torrent</button></div>
+    </section>
+
+    <section id="library-view" class="panel" hidden>
+      <div class="section-heading">
+        <div><h2>My library <span id="library-count" class="badge">0</span></h2><p>Play or download your files directly.</p></div>
+        <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Search this folder…"></label><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label></div>
+      </div>
+      <div class="library-location"><nav id="breadcrumbs" aria-label="Library breadcrumb"></nav><a id="folder-download" class="button small" hidden>Download folder ZIP</a></div>
+      <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Open a folder to download its ZIP.</p>
+      <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
+      <div id="library" class="rows"></div>
+      <div id="library-empty" class="empty"><h3>No files here yet</h3><p>Completed downloads appear here automatically.</p></div>
+      <button id="library-more" class="small load-more" hidden>Load more</button>
+    </section>
+
+    <section id="discover-view" class="panel" hidden>
+      <div class="section-heading"><div><h2>Discover</h2><p>Search Internet Archive’s open collection.</p></div></div>
+      <form id="search-form" class="discover-search"><label class="sr-only" for="search-query">Search Internet Archive</label><input id="search-query" required maxlength="200" placeholder="What are you looking for?"><button class="primary" type="submit">Search</button></form>
+      <p id="search-status" role="status" class="muted search-status"></p>
+      <div id="search-results" class="rows"></div>
+      <button id="search-more" class="secondary load-more" hidden>Load more</button>
+    </section>
+
+    <footer><span id="version">Cloud Torrent</span><span id="system-details"></span></footer>
+  </main>
   <div id="drop-overlay" hidden>Drop .torrent files to add them</div>
-  <dialog id="add-dialog"><form id="add-form"><div class="dialog-heading"><div><span class="eyebrow">START SOMETHING</span><h2>Add a torrent</h2></div><button type="button" class="icon-button" data-close aria-label="Close add torrent">×</button></div><label for="torrent-source">Magnet link or HTTP(S) torrent URL</label><textarea id="torrent-source" rows="3" placeholder="magnet:?xt=urn:btih:… or https://…" required></textarea><button class="primary" type="submit">Add download</button></form><div class="divider">or upload files</div><label class="upload-zone" for="torrent-upload">Choose .torrent files<span>You can also drop multiple files anywhere.</span><input id="torrent-upload" type="file" accept=".torrent,application/x-bittorrent" multiple></label></dialog>
-  <dialog id="settings-dialog"><form id="settings-form"><div class="dialog-heading"><div><span class="eyebrow">MAKE IT YOURS</span><h2>Server settings</h2></div><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div><label for="config-directory">Download directory</label><input id="config-directory" name="DownloadDirectory" required><label for="config-port">Incoming port</label><input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required>
-    <div class="rate-settings"><label for="config-download-limit">Download limit (KiB/s)<input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required aria-describedby="rate-help"></label><label for="config-upload-limit">Upload limit (KiB/s)<input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required aria-describedby="rate-help"></label></div>
-    <p id="rate-help" class="muted">0 = unlimited · 1 KiB/s = 1,024 bytes per second.</p>
-    <div class="settings-checks"><label><input name="AutoStart" type="checkbox"> Automatically start new torrents</label><label><input name="EnableUpload" type="checkbox"> Allow uploading to peers</label><label><input name="EnableSeeding" type="checkbox"> Continue seeding completed torrents</label><label><input name="DisableEncryption" type="checkbox"> Disable peer encryption</label></div><p class="muted">Changes affect your server. Disabling encryption reduces privacy.</p><div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save settings</button></div></form></dialog>
-  <dialog id="confirm-dialog"><form method="dialog"><div class="dialog-heading"><h2 id="confirm-title">Are you sure?</h2></div><p id="confirm-message"></p><div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button id="confirm-delete" class="danger" value="confirm">Delete</button></div></form></dialog>
-  <dialog id="player-dialog" class="player-dialog">
-    <div class="dialog-heading"><div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div><button id="player-close" class="icon-button" aria-label="Close player">×</button></div>
-    <video id="video" controls playsinline preload="metadata"></video>
-    <p id="player-status" role="status"></p>
-    <div class="player-toolbar"><button id="player-prev" title="Previous file">← Previous</button><button id="player-next" title="Next file">Next →</button><label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><label class="inline-check"><input id="player-loop" type="checkbox"> Loop</label><button id="player-pip" hidden>Picture in picture</button><button id="player-fullscreen" hidden>Fullscreen</button><a id="player-download" class="button" download>Download original</a></div>
-    <div class="player-toolbar tracks"><label>Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label><label>Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label><label>Local captions <select id="player-captions"><option value="">Off</option></select></label><label class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label><button id="player-compatible">Compatible playback</button></div>
-    <details class="player-help"><summary>Playback help &amp; keyboard shortcuts</summary><p>Browser support depends on the container and codecs. Try compatible playback for missing sound or unsupported files. Server conversion requires ffmpeg and ffprobe; otherwise download the original and open it in VLC. Seeking in compatible playback becomes available as conversion proceeds.</p><p><kbd>K</kbd> / <kbd>Space</kbd> play/pause · <kbd>J</kbd> / <kbd>L</kbd> seek 10 seconds · <kbd>M</kbd> mute · <kbd>F</kbd> fullscreen. Shortcuts apply when not editing a control.</p></details>
-  </dialog>
 </body>
 </html>

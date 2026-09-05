@@ -56,6 +56,7 @@ test.describe('real integrated media server', () => {
     await open(page, 'compatible movie.mkv');
     await page.locator('#video').evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
+    await page.locator('.player-more summary').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
     if (prepared.length === 0) await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);

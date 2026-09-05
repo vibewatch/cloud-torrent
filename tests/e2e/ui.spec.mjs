@@ -44,6 +44,9 @@ test('dashboard renders safe text, preserves focus and expanded files while poll
   await expect(page.locator('#instance-title')).toHaveText('Test cloud');
   await expect(page).toHaveTitle('Test cloud');
   await expect(page.locator('#torrents img')).toHaveCount(0);
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(page.locator('#add-dialog')).toBeVisible();
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('Mona Sans');
   await page.locator('.torrent-files summary').click();
   await page.getByRole('searchbox', { name: 'Filter torrents' }).fill('Open');
   await page.getByRole('searchbox', { name: 'Filter torrents' }).focus();
@@ -52,6 +55,7 @@ test('dashboard renders safe text, preserves focus and expanded files while poll
   await expect(page.getByRole('searchbox', { name: 'Filter torrents' })).toBeFocused();
   await expect(page.locator('.torrent-files')).toHaveAttribute('open', '');
   expect(f.errors).toEqual([]);
+  await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
   await page.screenshot({ path: test.info().outputPath('desktop.png'), fullPage: true });
 });
 test('large collapsed file lists stay out of the DOM and hidden views avoid reconciliation', async ({ page }) => {
@@ -75,7 +79,7 @@ test('large collapsed file lists stay out of the DOM and hidden views avoid reco
   f.state.Torrents.abc.Downloaded = 800;
   await expect.poll(f.polls).toBeGreaterThan(polls);
   await expect(page.locator('#torrents .row-meta')).toContainText('700 B');
-  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.getByRole('button', { name: 'Transfers', exact: true }).click();
   await expect(page.locator('#torrents .row-meta')).toContainText('800 B');
   expect(f.errors).toEqual([]);
 });
@@ -103,7 +107,7 @@ test('capability-based transfer files load only while expanded', async ({ page }
   const hiddenCount = f.calls.filter(call => call.path === '/api/torrent/files').length;
   await page.waitForTimeout(2200);
   expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(hiddenCount);
-  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.getByRole('button', { name: 'Transfers', exact: true }).click();
   await page.locator('.torrent-files summary').click();
   await expect(page.locator('.torrent-file')).toHaveCount(0);
   const count = f.calls.filter(call => call.path === '/api/torrent/files').length;
@@ -147,17 +151,24 @@ test('magnet, URL, multiple files, torrent controls, and per-file controls use A
   for (const source of ['magnet:?xt=urn:btih:abc', 'https://example.org/a.torrent']) {
     await page.locator('#add-button').click();
     await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill(source);
-    await page.getByRole('button', { name: 'Add download', exact: true }).click();
-    await expect(page.locator('#add-dialog')).not.toBeVisible();
+    await page.getByRole('button', { name: 'Start download', exact: true }).click();
+    await expect(page.locator('#add-dialog')).toBeVisible();
+    await expect(page.getByLabel('Magnet link or HTTP(S) torrent URL')).toHaveValue('');
   }
   await page.locator('#add-button').click();
   await page.locator('#torrent-upload').setInputFiles([{ name: 'one.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('one') }, { name: 'two.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('two') }]);
-  await expect(page.locator('#add-dialog')).not.toBeVisible();
+  await expect(page.locator('#add-dialog')).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await page.locator('.torrent-files summary').click();
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
-  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  const remove = page.getByRole('button', { name: 'Remove', exact: true });
+  await remove.click();
+  await expect(page.getByRole('button', { name: 'Keep it', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Keep it', exact: true }).click();
+  await expect(remove).toBeFocused();
+  await remove.click();
   await page.getByRole('button', { name: 'Remove torrent', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Transfers', exact: true })).toBeFocused();
   await expect.poll(() => f.calls.some(call => call.body === 'delete:abc')).toBeTruthy();
   expect(f.calls.some(call => call.path === '/api/magnet' && call.body === 'magnet:?xt=urn:btih:abc')).toBeTruthy();
   expect(f.calls.some(call => call.path === '/api/url' && call.body === 'https://example.org/a.torrent')).toBeTruthy();
@@ -195,11 +206,13 @@ test('settings are a draft, survive polling, and cancel does not mutate live con
   await page.waitForTimeout(2200);
   await expect(page.getByLabel('Download directory', { exact: true })).toHaveValue('/changed');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByLabel('Download directory', { exact: true })).toHaveValue('./downloads');
   await page.getByLabel('Download directory', { exact: true }).fill('/saved');
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.locator('#settings-dialog')).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
   expect(JSON.parse(f.calls.find(call => call.path === '/api/configure').body).DownloadDirectory).toBe('/saved');
   expect(f.state.Config.DownloadDirectory).toBe('./downloads');
 });
@@ -469,15 +482,20 @@ test('native player is stable across polling and offers actionable codec guidanc
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-dialog')).toBeVisible();
+  await expect(page.locator('#video')).toBeFocused();
+  const [headerBox, titleBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox()]);
+  expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   await expect(page.locator('#video')).toHaveAttribute('src', '/download/song.mp3');
   await page.locator('#video').evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
   await expect(page.locator('#video')).toHaveAttribute('data-identity', 'retained');
+  await page.locator('.player-more summary').click();
   await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
   await expect(page.locator('#player-status')).toContainText('Install ffmpeg and ffprobe');
   await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
   await expect(page.locator('#player-captions')).toHaveValue('0');
   await page.getByLabel('Close player').click();
+  await expect(page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' })).toBeFocused();
   await expect(page.locator('#video')).not.toHaveAttribute('src');
   await expect(page.locator('#video track')).toHaveCount(0);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
@@ -488,6 +506,7 @@ test('conversion waits for readiness, supports track selection and releases jobs
   await page.addScriptTag({ content: `window.Hls = class { static isSupported(){return true} static Events={ERROR:'error'}; constructor(){ window.testHls=this; } on(){} loadSource(url){window.loadedHlsURL=url} attachMedia(){} destroy(){window.hlsDestroyed=true} }` });
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await page.locator('.player-more summary').click();
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText('Preparing compatible playback');
@@ -514,6 +533,20 @@ test('a late prepare response after player close releases its orphaned job', asy
   await expect.poll(() => f.calls.some(call => call.path === '/api/media/jobs/late' && call.method === 'DELETE')).toBeTruthy();
   await expect(page.locator('#video')).not.toHaveAttribute('src');
 });
+test('closing during media inspection focuses the active visible navigation', async ({ page }) => {
+  await fixture(page, { media: true });
+  let finish;
+  await page.route('**/api/media/info*', async route => {
+    await new Promise(resolve => { finish = resolve; });
+    await route.fulfill({ json: { duration: 30, streams: [] } }).catch(() => {});
+  });
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await expect.poll(() => !!finish).toBeTruthy();
+  await page.getByLabel('Close player').click();
+  await expect(page.getByRole('button', { name: 'My library', exact: true })).toBeFocused();
+  finish();
+});
 test('mobile layout stays within viewport and navigation remains usable', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const f = await fixture(page);
@@ -521,12 +554,30 @@ test('mobile layout stays within viewport and navigation remains usable', async 
   f.state.Config.DownloadRateLimit = 1024;
   f.state.Health = { Status: 'degraded', Warnings: ['Low disk space: delete unused files to continue downloading.'] };
   await expect(page.locator('#instance-title')).toHaveText(f.state.Stats.Title, { timeout: 5000 });
+  await expect(page.locator('#connection')).toBeVisible();
   await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await expect(page.locator('#add-dialog')).toBeHidden();
   expect(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth).map(node => `${node.tagName}.${node.className}: ${node.getBoundingClientRect().right}`))).toEqual([]);
   await page.screenshot({ path: test.info().outputPath('mobile.png'), fullPage: true });
   await page.locator('#add-button').click();
   await expect(page.getByLabel('Magnet link or HTTP(S) torrent URL')).toBeVisible();
   expect(await page.evaluate(() => document.querySelector('#add-dialog').getBoundingClientRect().width <= innerWidth)).toBeTruthy();
+  await page.locator('#torrent-upload').focus();
+  await expect(page.locator('.upload-button')).toHaveCSS('outline-style', 'solid');
+});
+test('long names wrap in inline confirmation and player without horizontal overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const longName = `${'very-long-name-'.repeat(14)}.mp4`;
+  const state = initialState();
+  state.Downloads.Children = [{ Name: longName, Size: 2000 }];
+  await fixture(page, { state });
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  const row = page.locator(`[data-key="${longName}"]`);
+  await row.getByRole('button', { name: 'Delete', exact: true }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Keep it', exact: true }).click();
+  await page.locator('[data-action="play"]').click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 test('offline polling is single flight and retry reconnects without losing entered text', async ({ page }) => {
   await fixture(page);
@@ -539,6 +590,8 @@ test('offline polling is single flight and retry reconnects without losing enter
   });
   await page.getByRole('searchbox', { name: 'Filter torrents' }).fill('Open');
   await expect(page.locator('#connection')).toHaveText('Offline · retrying', { timeout: 5000 });
+  await expect(page.locator('#connection')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.locator('#connection')).toHaveText('Connected');
   await expect(page.getByRole('searchbox', { name: 'Filter torrents' })).toHaveValue('Open');
@@ -564,14 +617,14 @@ test('rounded completion never enables playback before exact bytes arrive', asyn
   f.state.Torrents.abc.Files[0].Downloaded = 1000;
   await expect(page.locator('[data-key="films/unfinished.mkv"]').getByRole('button', { name: 'Play' })).toBeVisible({ timeout: 5000 });
 });
-test('form API errors remain visible inside the modal', async ({ page }) => {
+test('form API errors remain visible beside the inline form', async ({ page }) => {
   await fixture(page);
   await page.route('**/api/magnet', route => route.fulfill({ status: 400, body: 'Invalid magnet hash' }));
   await page.locator('#add-button').click();
   await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill('magnet:?bad');
-  await page.getByRole('button', { name: 'Add download', exact: true }).click();
+  await page.getByRole('button', { name: 'Start download', exact: true }).click();
   await expect(page.locator('#add-dialog').getByRole('alert')).toHaveText('Invalid magnet hash');
-  await expect(page.getByRole('button', { name: 'Add download', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Start download', exact: true })).toBeEnabled();
 });
 test('HLS fatal errors are explicit and never trigger a fallback loop', async ({ page }) => {
   const f = await fixture(page, { media: true });
@@ -640,6 +693,7 @@ test('failed job release is visible and blocks additional conversion capacity un
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await page.locator('.player-more summary').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
@@ -669,6 +723,7 @@ test('an already expired conversion does not block compatible playback', async (
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await page.locator('.player-more summary').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(2);
