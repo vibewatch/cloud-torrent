@@ -1,0 +1,93 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *Server) searchACGRip(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+	return s.cachedProviderSearch(ctx, "acg-rip", query, page, 30*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
+		params := url.Values{"term": {query}, "page": {strconv.Itoa(page)}}
+		return s.fetchRSSResults(operationCtx, "https://acg.rip/.xml?"+params.Encode(), "ACG.RIP", "acg.rip", 30, true)
+	})
+}
+
+func (s *Server) searchMikan(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+	if page > 1 {
+		return []searchResult{}, false, nil
+	}
+	return s.cachedProviderSearch(ctx, "mikan", query, page, 30*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
+		params := url.Values{"searchstr": {query}}
+		results, _, err := s.fetchRSSResults(operationCtx, "https://mikanani.me/RSS/Search?"+params.Encode(), "Mikan", "mikanani.me", searchPageSize, false)
+		return results, false, err
+	})
+}
+
+func (s *Server) searchAniRena(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+	if page > 1 {
+		return []searchResult{}, false, nil
+	}
+	return s.cachedProviderSearch(ctx, "anirena", query, page, 15*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
+		params := url.Values{"q": {query}}
+		results, _, err := s.fetchRSSResults(operationCtx, "https://www.anirena.com/rss?"+params.Encode(), "AniRena", "www.anirena.com", searchPageSize, false)
+		return results, false, err
+	})
+}
+
+func (s *Server) fetchRSSResults(
+	ctx context.Context,
+	address, provider, host string,
+	resultLimit int,
+	paginated bool,
+) ([]searchResult, bool, error) {
+	data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, host)
+	if err != nil {
+		return nil, false, err
+	}
+	items, err := parseCatalogXML(bytes.NewReader(data))
+	if err != nil {
+		return nil, false, errors.New("invalid " + provider + " response")
+	}
+	results := make([]searchResult, 0, min(len(items), resultLimit))
+	for _, item := range items {
+		if len(results) == resultLimit {
+			break
+		}
+		name := boundedSearchValue(item.title, 500)
+		torrent := validProviderURL(item.enclosure, host)
+		if name == "" || torrent == "" {
+			continue
+		}
+		size := parseCatalogSize(item.contentLength)
+		if size == 0 {
+			size = parseCatalogSize(item.enclosureLength)
+		}
+		if size == 0 && provider == "AniRena" {
+			size = parseRSSDescriptionSize(item.description)
+		}
+		results = append(results, searchResult{
+			Name: name, Provider: provider, Torrent: torrent,
+			URL: validProviderURL(item.link, host), Size: size,
+			Published: parseSearchDate(item.published),
+		})
+	}
+	return results, paginated && len(items) >= resultLimit, nil
+}
+
+func parseRSSDescriptionSize(description string) int64 {
+	const marker = "Size:"
+	index := strings.Index(description, marker)
+	if index < 0 {
+		return 0
+	}
+	value := strings.TrimSpace(description[index+len(marker):])
+	if end := strings.IndexByte(value, '|'); end >= 0 {
+		value = strings.TrimSpace(value[:end])
+	}
+	return parseHumanSize(value)
+}

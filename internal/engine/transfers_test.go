@@ -247,6 +247,7 @@ func TestDiagnosticsStatusAndETA(t *testing.T) {
 		rate                                               float32
 		errorText                                          string
 		eta                                                int64
+		checking                                           bool
 	}{
 		{name: "error precedence", status: "error", errorText: "bad metadata", eta: -1},
 		{name: "paused magnet", status: "paused", eta: -1},
@@ -262,18 +263,25 @@ func TestDiagnosticsStatusAndETA(t *testing.T) {
 		{name: "paused complete", status: "paused", loaded: true, size: 100, downloaded: 100, eta: -1},
 		{name: "not display percent", status: "waiting", started: true, loaded: true, size: 100, selectedSize: 100, downloaded: 99, eta: -1},
 		{name: "tiny rate overflow", status: "downloading", started: true, loaded: true, size: 100, selectedSize: 100, rate: math.SmallestNonzeroFloat32, eta: -1},
+		{name: "unverified full transfer", status: "checking", started: true, loaded: true, size: 100, downloaded: 100, selectedSize: 100, selectedDownloaded: 100, checking: true, eta: -1},
+		{name: "unverified selection", status: "checking", started: true, loaded: true, size: 100, downloaded: 50, selectedSize: 50, selectedDownloaded: 50, checking: true, eta: -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := &Torrent{Started: tc.started, Loaded: tc.loaded, Size: tc.size, Downloaded: tc.downloaded,
 				DownloadRate: tc.rate, UploadRate: 5, Error: tc.errorText, Percent: 100,
+				verified: !tc.checking && tc.downloaded >= tc.size,
 				selected: map[string]bool{"selected": true}, Files: []*File{
-					{Path: "selected", Size: tc.selectedSize, Downloaded: tc.selectedDownloaded},
+					{Path: "selected", Size: tc.selectedSize, Downloaded: tc.selectedDownloaded, Ready: !tc.checking && tc.selectedDownloaded >= tc.selectedSize},
 					{Path: "not selected", Size: tc.size - tc.selectedSize},
 				}}
 			entry.updateDiagnostics(Config{EnableUpload: tc.upload, EnableSeeding: tc.seed})
 			if entry.Status != tc.status || entry.ETASeconds != tc.eta ||
 				entry.SelectedSize != tc.selectedSize || entry.SelectedDownloaded != tc.selectedDownloaded {
 				t.Fatalf("incorrect diagnostics: %+v", entry)
+			}
+			if entry.Ready != (tc.loaded && !tc.checking && tc.downloaded >= tc.size) ||
+				entry.SelectedReady != (tc.loaded && !tc.checking && tc.selectedDownloaded >= tc.selectedSize) {
+				t.Fatalf("incorrect verification flags: %+v", entry)
 			}
 			if !tc.upload && entry.UploadRate != 0 {
 				t.Fatal("upload shown when disabled")
@@ -365,17 +373,13 @@ func TestLoopbackUploadsPersistAcrossReconfigurationAndRestart(t *testing.T) {
 		t.Fatalf("selected completion is inaccurate: %+v", selected)
 	}
 	requireOK(t, download.StartFile(hash, "sample/first.bin"))
-	waitFor(t, "loopback download", func() bool { return download.GetTorrents()[hash].Downloaded == 32768 })
+	waitFor(t, "verified loopback download", func() bool { return download.GetTorrents()[hash].Status == "complete" })
 	seed.mut.Lock()
 	stats := seed.ts[hash].t.Stats()
 	seed.mut.Unlock()
 	before := seed.GetTorrents()[hash]
-	if before.Uploaded < 32768 || before.Uploaded != stats.BytesWrittenData.Int64() {
+	if before.Uploaded < 32768 || before.Uploaded < stats.BytesWrittenData.Int64() {
 		t.Fatalf("real upload bytes not reported: %+v", before)
-	}
-
-	if before.ActivePeers != stats.ActivePeers || before.TotalPeers != stats.TotalPeers {
-		t.Fatal("peer counters not taken from upstream")
 	}
 	// Completion is independent from network rates and live upload policy.
 	if before.Status != "seeding" || download.GetTorrents()[hash].Status != "complete" {

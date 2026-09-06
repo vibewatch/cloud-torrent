@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -219,24 +218,6 @@ func TestMediaIntegration(t *testing.T) {
 	entries, err := os.ReadDir(manager.dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("media cache not cleaned: %v %v", entries, err)
-	}
-}
-
-func TestSearchProvider(t *testing.T) {
-	s := testServer(t)
-	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "archive.org" || !strings.Contains(r.URL.Query().Get("q"), "Archive BitTorrent") {
-			t.Fatalf("invalid search request: %s", r.URL)
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"response":{"numFound":21,"docs":[{"identifier":"example","title":"An example"}]}}`))}, nil
-	})}
-	w := request(s, "GET", "/api/search?q=example&page=1", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"more":true`) || !strings.Contains(w.Body.String(), "/example/example_archive.torrent") {
-		t.Fatalf("search response: %d %s", w.Code, w.Body)
-	}
-	w = request(s, "GET", "/api/search?q=a&page=1", "")
-	if w.Code != 400 {
-		t.Fatal("short search accepted")
 	}
 }
 

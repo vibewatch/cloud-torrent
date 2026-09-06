@@ -81,7 +81,7 @@ export class Player {
     this.autoplayRequested = false;
     const generation = this.generation;
     this.video.play().catch(error => {
-      if (generation === this.generation && !this.preparing) this.status(`Automatic playback was blocked: ${error.message}. Press play to continue the playlist.`);
+      if (generation === this.generation && !this.preparing) this.status(`Automatic playback was blocked: ${error.message}. Press play in the player to continue.`);
     });
   }
   async safely(callback) {
@@ -183,7 +183,9 @@ export class Player {
     if (this.getState().Media?.Available) {
       const controller = new AbortController(); this.probeController = controller;
       try {
-        const info = await (await request(`/api/media/info?path=${encodeURIComponent(path)}`, { signal: controller.signal })).json();
+        const info = await (await request(`/api/media/info?path=${encodeURIComponent(path)}`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        })).json();
         if (controller.signal.aborted || path !== this.path) return;
         this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), 'Original audio');
         this.setOptions('subtitle', (info.streams || []).filter(stream => stream.type === 'subtitle'), 'Off');

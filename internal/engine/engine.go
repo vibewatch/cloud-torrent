@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -12,8 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/anacrolix/generics"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 	"golang.org/x/time/rate"
 )
 
@@ -23,6 +24,7 @@ type Engine struct {
 	workers         sync.WaitGroup
 	cacheDir        string
 	client          *torrent.Client
+	storage         storage.ClientImplCloser
 	config          Config
 	ts              map[string]*Torrent
 	cancel          chan struct{}
@@ -83,6 +85,9 @@ func (e *Engine) Configure(c Config) error {
 	if e.client == nil {
 		records, err = loadState(cacheDir)
 	} else {
+		if err := e.reconcileAliasesLocked(); err != nil {
+			return err
+		}
 		previousRecords, err = e.recordsLocked()
 		if err == nil {
 			err = e.saveLocked()
@@ -100,13 +105,22 @@ func (e *Engine) Configure(c Config) error {
 		return err
 	}
 	oldConfig, oldCache, hadClient := e.config, e.cacheDir, e.client != nil
-	e.closeClientLocked()
-	if hadClient {
-		// Include uploads that finished between the initial checkpoint and
-		// closing peer connections, without adding the session twice.
-		for i := range previousRecords {
-			previousRecords[i].Uploaded = e.ts[previousRecords[i].InfoHash].uploadedTotal()
+	if err := e.closeClientLocked(); err != nil {
+		if hadClient {
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
 		}
+		return err
+	}
+	if hadClient {
+		if err := e.reconcileAliasesLocked(); err != nil {
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
+		}
+		// Include metadata and counters finalized while peer connections closed.
+		latestRecords, err := e.recordsLocked()
+		if err != nil {
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
+		}
+		previousRecords = latestRecords
 		if c.DownloadDirectory == oldConfig.DownloadDirectory {
 			records = previousRecords
 		}
@@ -127,36 +141,44 @@ func (e *Engine) Configure(c Config) error {
 }
 
 func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) error {
+	// Keep stable paths for partial downloads, file ownership and media access.
+	data := storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir: c.DownloadDirectory,
+		UsePartFiles:  generics.Some(false),
+	})
 	clientConfig := c.clientConfig()
+	clientConfig.DefaultStorage = data
 	client, err := torrent.NewClient(clientConfig)
 	// A just-closed UDP transport can briefly retain the listener while its
 	// last connection is being released.
 	for attempt := 0; errors.Is(err, syscall.EADDRINUSE) && attempt < 5; attempt++ {
 		time.Sleep(20 * time.Millisecond)
 		clientConfig = c.clientConfig()
+		clientConfig.DefaultStorage = data
 		client, err = torrent.NewClient(clientConfig)
 	}
 	if err != nil {
-		return err
+		return errors.Join(err, data.Close())
 	}
-	e.client, e.config, e.cacheDir = client, c, cacheDir
+	e.client, e.storage, e.config, e.cacheDir = client, data, c, cacheDir
 	e.downloadLimiter, e.uploadLimiter = clientConfig.DownloadRateLimiter, clientConfig.UploadRateLimiter
 	e.ts = make(map[string]*Torrent)
 	e.cancel = make(chan struct{})
 	for _, record := range records {
 		spec, err := record.spec()
 		if err != nil {
-			e.closeClientLocked()
-			return err
+			return errors.Join(err, e.closeClientLocked())
 		}
-		t, _, err := client.AddTorrentSpec(spec)
+		t, fresh, err := addTorrentPaused(client, spec)
 		if err != nil {
-			e.closeClientLocked()
-			return fmt.Errorf("restoring torrent %s: %w", record.InfoHash, err)
+			return errors.Join(fmt.Errorf("restoring torrent %s: %w", record.InfoHash, err), e.closeClientLocked())
 		}
-		entry := &Torrent{InfoHash: t.InfoHash().HexString(), Started: record.Started,
+		if !fresh {
+			return errors.Join(fmt.Errorf("duplicate torrent identity in state: %s", record.InfoHash), e.closeClientLocked())
+		}
+		entry := &Torrent{InfoHash: record.InfoHash, Started: record.Started,
 			allFiles: record.AllFiles, selected: record.Files, magnet: record.Magnet, t: t,
-			uploadedBase: record.Uploaded}
+			uploadedBase: record.Uploaded, metadataReady: len(spec.InfoBytes) != 0}
 		e.ts[entry.InfoHash] = entry
 		e.applyLocked(entry)
 		e.watchLocked(entry)
@@ -164,15 +186,21 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 	return nil
 }
 
-func (e *Engine) closeClientLocked() {
+func (e *Engine) closeClientLocked() error {
+	var err error
 	if e.cancel != nil {
 		close(e.cancel)
 		e.cancel = nil
 	}
 	if e.client != nil {
-		e.client.Close()
+		err = errors.Join(e.client.Close()...)
 		e.client = nil
 	}
+	if e.storage != nil {
+		err = errors.Join(err, e.storage.Close())
+		e.storage = nil
+	}
+	return err
 }
 
 // Close persists selections and waits for all metadata workers to exit.
@@ -185,10 +213,13 @@ func (e *Engine) Close() error {
 	}
 	e.closed = true
 	hadClient := e.client != nil
-	e.closeClientLocked()
-	var err error
+	err := e.closeClientLocked()
 	if hadClient {
-		err = e.saveLocked()
+		if reconcileErr := e.reconcileAliasesLocked(); reconcileErr != nil {
+			err = errors.Join(err, reconcileErr)
+		} else {
+			err = errors.Join(err, e.saveLocked())
+		}
 	}
 	e.mut.Unlock()
 	e.workers.Wait()
@@ -203,6 +234,24 @@ func (e *Engine) NewMagnet(uri string) error {
 	return e.NewTorrent(spec)
 }
 
+func addTorrentPaused(client *torrent.Client, spec *torrent.TorrentSpec) (*torrent.Torrent, bool, error) {
+	// Establish transfer policy before metadata initializes storage, piece
+	// completion and v2 request state. Sources and peers are merged afterward.
+	opts := spec.AddTorrentOpts
+	opts.InfoBytes, opts.PieceLayers = nil, nil
+	opts.DisallowDataDownload, opts.DisallowDataUpload = true, true
+	t, fresh := client.AddTorrentOpt(opts)
+	metadata := *spec
+	metadata.ChunkSize = 0
+	if err := t.MergeSpec(&metadata); err != nil {
+		if fresh {
+			t.Drop()
+		}
+		return nil, false, err
+	}
+	return t, fresh, nil
+}
+
 func (e *Engine) NewTorrent(spec *torrent.TorrentSpec) error {
 	e.mut.Lock()
 	defer e.mut.Unlock()
@@ -212,27 +261,45 @@ func (e *Engine) NewTorrent(spec *torrent.TorrentSpec) error {
 	if spec == nil {
 		return errors.New("missing torrent specification")
 	}
+	if err := validateTorrentIdentity(spec); err != nil {
+		return err
+	}
 	if len(spec.InfoBytes) != 0 {
 		if err := validateInfo(spec.InfoBytes); err != nil {
 			return err
 		}
+		actual, err := torrent.TorrentSpecFromMetaInfoErr(&metainfo.MetaInfo{InfoBytes: spec.InfoBytes})
+		if err != nil {
+			return err
+		}
+		if err := validateInfoHashes(spec, actual); err != nil {
+			return err
+		}
 	}
-	// Never begin data transfer until the selection has been persisted.
-	copySpec := *spec
-	copySpec.DisallowDataDownload = true
-	copySpec.DisallowDataUpload = true
-	tt, fresh, err := e.client.AddTorrentSpec(&copySpec)
+	for _, hash := range specInfoHashes(spec) {
+		if _, err := e.lookupIdentityLocked(hash); err != nil {
+			return err
+		}
+	}
+	tt, fresh, err := addTorrentPaused(e.client, spec)
 	if err != nil {
 		return err
 	}
 	if !fresh {
-		if entry := e.ts[tt.InfoHash().HexString()]; entry != nil {
-			e.applyLocked(entry)
+		for _, entry := range e.ts {
+			if entry.t == tt {
+				if err := e.mergeAliasesLocked(entry); err != nil {
+					return err
+				}
+				e.applyLocked(entry)
+				return nil
+			}
 		}
-		return nil
+		return errors.New("torrent engine returned an unmanaged torrent")
 	}
-	t := &Torrent{InfoHash: tt.InfoHash().HexString(), Started: e.config.AutoStart,
-		allFiles: true, selected: make(map[string]bool), magnet: specMagnet(spec), t: tt}
+	t := &Torrent{InfoHash: specInfoHashes(spec)[0], Started: e.config.AutoStart,
+		allFiles: true, selected: make(map[string]bool), magnet: specMagnet(spec), t: tt,
+		metadataReady: len(spec.InfoBytes) != 0}
 	e.ts[t.InfoHash] = t
 	if err := e.saveLocked(); err != nil {
 		delete(e.ts, t.InfoHash)
@@ -268,6 +335,12 @@ func (e *Engine) watchLocked(t *Torrent) {
 			e.applyLocked(t)
 			return
 		}
+		if err := e.mergeAliasesLocked(t); err != nil {
+			t.Error = fmt.Sprintf("merging torrent identities: %v", err)
+			t.Started = false
+			e.applyLocked(t)
+			return
+		}
 		if err := e.saveLocked(); err != nil {
 			t.Error = fmt.Sprintf("saving metadata: %v", err)
 			e.applyLocked(t)
@@ -279,20 +352,20 @@ func (e *Engine) watchLocked(t *Torrent) {
 
 func (e *Engine) applyLocked(t *Torrent) {
 	t.Update(t.t)
-	if t.Started && t.Loaded && t.Error == "" {
+	if t.Started && t.Loaded && t.metadataReady && t.Error == "" {
 		t.t.AllowDataDownload()
 	}
 	for _, f := range t.Files {
 		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
 		priority := torrent.PiecePriorityNone
-		if f.Started && t.Error == "" {
+		if f.Started && t.metadataReady && t.Error == "" {
 			priority = torrent.PiecePriorityNormal
 		}
 		f.f.SetPriority(priority)
 	}
-	// Clear file priorities before disabling data: upstream v1.61.0 does not
-	// refresh its pending-piece index in DisallowDataDownload.
-	if !t.Started || !t.Loaded || t.Error != "" {
+	// Clear file priorities before disabling data to keep the pending-piece
+	// index consistent with paused selections.
+	if !t.Started || !t.Loaded || !t.metadataReady || t.Error != "" {
 		t.t.DisallowDataDownload()
 		t.t.DisallowDataUpload()
 		t.DownloadRate = 0
@@ -366,13 +439,20 @@ func (e *Engine) getTorrentLocked(hash string) (*Torrent, error) {
 	if e.client == nil || e.closed {
 		return nil, errors.New("engine is not configured")
 	}
-	ih, err := str2ih(hash)
+	id, err := normalizeInfoHash(hash)
 	if err != nil {
 		return nil, err
 	}
-	t, ok := e.ts[ih.HexString()]
+	t, ok := e.ts[id]
 	if !ok {
-		return nil, fmt.Errorf("missing torrent %s", hash)
+		var err error
+		t, err = e.lookupIdentityLocked(id)
+		if err != nil {
+			return nil, err
+		}
+		if t == nil {
+			return nil, fmt.Errorf("missing torrent %s", hash)
+		}
 	}
 	return t, nil
 }
@@ -387,6 +467,9 @@ func (e *Engine) changeSelection(hash string, change func(*Torrent) error) error
 	t.Update(t.t)
 	if t.Loaded {
 		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
+			return err
+		}
+		if err := e.mergeAliasesLocked(t); err != nil {
 			return err
 		}
 	}
@@ -437,6 +520,9 @@ func (e *Engine) SetAllStarted(start bool) error {
 	if e.client == nil || e.closed {
 		return errors.New("engine is not configured")
 	}
+	if err := e.reconcileAliasesLocked(); err != nil {
+		return err
+	}
 	type previousSelection struct {
 		t                 *Torrent
 		started, allFiles bool
@@ -444,7 +530,7 @@ func (e *Engine) SetAllStarted(start bool) error {
 	previous := make([]previousSelection, 0, len(e.ts))
 	for _, t := range e.ts {
 		if start && t.t.Info() != nil {
-			if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
+			if _, err := entryMetadataSpec(t); err != nil {
 				return err
 			}
 		}
@@ -566,17 +652,6 @@ func (e *Engine) FileBusy(path string) bool {
 func containsPath(parent, child string) bool {
 	rel, err := filepath.Rel(parent, child)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-func str2ih(value string) (metainfo.Hash, error) {
-	var ih metainfo.Hash
-	if len(value) != hex.EncodedLen(len(ih)) {
-		return ih, errors.New("invalid infohash length")
-	}
-	if _, err := hex.Decode(ih[:], []byte(value)); err != nil {
-		return ih, errors.New("invalid hexadecimal infohash")
-	}
-	return ih, nil
 }
 
 func metainfoBytes(t *torrent.Torrent) ([]byte, error) {

@@ -112,6 +112,64 @@ func TestLibraryCursorBelongsToQuery(t *testing.T) {
 	}
 }
 
+func TestLibraryMissingFolderReturnsNotFound(t *testing.T) {
+	s := testServer(t)
+	directory := s.engine.Config().DownloadDirectory
+	for _, name := range []string{"a-visible", "z-expanded/child"} {
+		if err := os.MkdirAll(filepath.Join(directory, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := request(s, "GET", "/api/library?limit=1", "")
+	var page libraryPage
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil ||
+		len(page.Items) != 1 || page.Items[0].Name != "a-visible" || page.NextCursor == "" {
+		t.Fatalf("unexpected first parent page: %d %s", w.Code, w.Body)
+	}
+	for _, name := range []string{"z-expanded", "z-expanded/child"} {
+		if w := request(s, "GET", "/api/library?path="+url.QueryEscape(name), ""); w.Code != 200 {
+			t.Fatalf("folder omitted from parent page must still be accessible: %d %s", w.Code, w.Body)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(directory, "z-expanded")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"z-expanded", "z-expanded/child"} {
+		if w := request(s, "GET", "/api/library?path="+url.QueryEscape(name), ""); w.Code != 404 {
+			t.Fatalf("removed folder must return 404: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+func TestLibrarySkipsUnaddressableNames(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	for _, name := range []string{"a\\file", "b.txt", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			if name == "a\\file" {
+				t.Skipf("filesystem does not support backslash filenames: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	query := url.Values{"limit": {"1"}}
+	for _, expected := range []string{"b.txt", "c.txt"} {
+		w := request(s, "GET", "/api/library?"+query.Encode(), "")
+		var page libraryPage
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+			t.Fatalf("unaddressable filename broke pagination: %d %s", w.Code, w.Body)
+		}
+		if page.Total != 2 || len(page.Items) != 1 || page.Items[0].Name != expected {
+			t.Fatalf("unaddressable filename was included: %+v", page)
+		}
+		query.Set("cursor", page.NextCursor)
+	}
+	tree, err := listFiles(dir)
+	if err != nil || len(tree.Children) != 2 {
+		t.Fatalf("legacy listing included unaddressable filenames: %+v %v", tree, err)
+	}
+}
+
 func TestLibraryBeyondLegacyEnumerationLimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large-directory regression")

@@ -46,14 +46,15 @@ func openDownloadRoot(directory, name string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Exclude symlinks, including links to private torrent state inside the root.
+	// Exclude symlinks to private state and special files before opening them:
+	// opening a named pipe can block indefinitely, even on a cancelled request.
 	prefix := ""
 	for _, part := range strings.Split(name, "/") {
 		prefix = path.Join(prefix, part)
 		info, err := root.Lstat(prefix)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
 			root.Close()
-			return nil, errors.New("download does not exist or is a symbolic link")
+			return nil, errors.New("download does not exist or is not a regular file or directory")
 		}
 	}
 	return root, nil
@@ -100,7 +101,7 @@ func listFilesWithin(directory string, budget int) (*fsNode, error) {
 			// Include hidden and skipped entries in the enumeration budget.
 			remaining -= len(entries)
 			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 ||
+				if !validDownloadPath(entry.Name()) || entry.Type()&os.ModeSymlink != 0 ||
 					(!entry.IsDir() && !entry.Type().IsRegular()) {
 					continue
 				}

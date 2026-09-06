@@ -1,8 +1,27 @@
 package engine
 
-import "path"
+import (
+	"path"
 
-// FilesReady checks exact current completion for relative, slash-separated
+	"github.com/anacrolix/torrent"
+)
+
+func fileReady(t *torrent.Torrent, file *torrent.File) bool {
+	if file.Length() == 0 || t.Complete().Bool() {
+		return true
+	}
+	if file.BytesCompleted() < file.Length() {
+		return false
+	}
+	for piece := file.BeginPieceIndex(); piece < file.EndPieceIndex(); piece++ {
+		if !t.PieceState(piece).Complete {
+			return false
+		}
+	}
+	return true
+}
+
+// FilesReady checks verified completion for relative, slash-separated
 // files or directories without building transfer or per-piece snapshots.
 // Unmanaged files are ready; a path shared by torrents must be complete in all.
 func (e *Engine) FilesReady(names []string) map[string]bool {
@@ -17,7 +36,7 @@ func (e *Engine) FilesReady(names []string) map[string]bool {
 		return result
 	}
 	for _, t := range e.ts {
-		if t.t.Info() == nil {
+		if t.t.Info() == nil || t.metadataReady && t.t.Complete().Bool() {
 			continue
 		}
 		for _, file := range t.t.Files() {
@@ -27,7 +46,7 @@ func (e *Engine) FilesReady(names []string) map[string]bool {
 					continue
 				}
 				if !checked {
-					incomplete = file.BytesCompleted() < file.Length()
+					incomplete = !t.metadataReady || !fileReady(t.t, file)
 					checked = true
 				}
 				if incomplete {

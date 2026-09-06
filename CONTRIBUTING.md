@@ -99,12 +99,16 @@ Go dependencies are resolved through Go modules; frontend dependencies use
 frameworks. After changing hls.js or Mona Sans, run `npm run build` to refresh
 the embedded asset and license copies.
 
-Two transitive dependencies are deliberately pinned to their newest compatible
-releases: `github.com/anacrolix/stm v0.5.0` and
-`github.com/anacrolix/missinggo/v2 v2.10.0`. The newer STM removes `Settish.Iter`,
-which the current DHT release uses; newer missinggo switches RoaringBitmap types
-incompatibly with the current torrent release. Upgrade these together with
-upstream fixes rather than accepting a broken build.
+The v2-capable torrent engine is pinned to
+`v1.61.1-0.20260904084650-2287d597ee4d` and replaced by the local source in
+`third_party/torrent`, with correctness fixes documented in
+`third_party/README.md`. Update that source and the root module pin together.
+There is no legacy engine or state-migration path. Retain v1 and hybrid protocol
+support: they are active torrent formats, not legacy application compatibility.
+
+`github.com/anacrolix/missinggo/v2 v2.11.0` now uses RoaringBitmap v2, matching the
+new engine. `github.com/anacrolix/stm v0.5.0` remains required by DHT: newer STM
+removes `Settish.Iter`, which the current DHT release still uses.
 
 Release binaries target Linux, macOS, and Windows only.
 
@@ -124,6 +128,7 @@ builds use the source version; tagged builds use the normalized tag version.
 
 - `cmd/cloud-torrent/`: executable entrypoint, CLI defaults, and CLI tests.
 - `internal/engine/`: torrent lifecycle, priorities, durable state, and snapshots.
+- `third_party/torrent/`: pinned upstream engine source and documented local fixes.
 - `internal/server/`: HTTP lifecycle and feature handlers such as `library.go`,
   `health.go`, and `media.go`, with matching tests alongside the implementation.
 - `web/embed.go` and `web/assets/`: embedded browser assets and their Go handler.
@@ -143,6 +148,15 @@ in `internal/engine/`, and browser features in `web/assets/js/`. Keep build and
 integration orchestration in `scripts/`; use the root npm commands rather than
 depending on script working directories. Do not edit vendored hls.js manually.
 
+Browser modules separate application orchestration (`app.js`), library request
+ownership and bounded caching (`library-store.js`), keyed DOM updates (`dom.js`),
+file icons (`icons.js`), and media playback (`player.js`). Keep file classification
+in `utils.js` so icons and playable extensions agree. SVG elements must use the
+SVG namespace. Library requests are coalesced and serialized; preserve generation
+guards and cancellation when changing navigation, refresh, or sorting. Common
+actions stay direct, while destructive and advanced options use inline
+disclosures, not modal dialogs.
+
 Build the executable with `go build -o cloud-torrent ./cmd/cloud-torrent`, the
 container with `docker build -t cloud-torrent .`, and release snapshots with
 `goreleaser build --snapshot --config .goreleaser.yml`. Generated `dist/`,
@@ -150,6 +164,10 @@ container with `docker build -t cloud-torrent .`, and release snapshots with
 
 Keep server snapshots detached from mutable engine state. Never serve paths
 outside the download root or use unvalidated filenames as shell commands.
+Peer metadata must pass identity/path validation and alias reconciliation before
+the engine marks it ready for persistence or data transfer. Keep both hybrid
+identities usable after consolidation without releasing the surviving hash
+registrations or deleting files.
 FFmpeg is invoked directly, with bounded concurrency, a restricted input
 demuxer/protocol list, and an already-open file served over a private loopback
 URL. Preserve cancellation and temporary-cache cleanup when changing playback.

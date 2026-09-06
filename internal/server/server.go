@@ -24,6 +24,7 @@ import (
 
 	"github.com/jpillora/cloud-torrent/internal/engine"
 	"github.com/jpillora/cloud-torrent/web"
+	"golang.org/x/time/rate"
 )
 
 type Server struct {
@@ -50,6 +51,25 @@ type Server struct {
 	healthRoot, healthConfig string
 	libraryOnce              sync.Once
 	librarySlots             chan struct{}
+	knabenOnce               sync.Once
+	knaben                   *knabenProvider
+	torlockOnce              sync.Once
+	torlockLimiter           *rate.Limiter
+	bitSearchOnce            sync.Once
+	bitSearchLimiter         *rate.Limiter
+	bitSearchMu              sync.Mutex
+	bitSearchQuotaKnown      bool
+	bitSearchLimit           int
+	bitSearchRemaining       int
+	bitSearchReset           time.Time
+	catalogMu                sync.Mutex
+	catalogs                 map[string]*catalogProvider
+	searchCacheMu            sync.Mutex
+	searchCaches             map[string]*providerSearchCache
+	searchSlotsOnce          sync.Once
+	searchSlots              chan struct{}
+	providerSlotsOnce        sync.Once
+	providerSlots            chan struct{}
 	version                  string
 	started                  time.Time
 }

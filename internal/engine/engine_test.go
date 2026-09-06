@@ -394,13 +394,17 @@ func TestEmptyFileAndTorrentAreComplete(t *testing.T) {
 
 func TestValidationAndEncryption(t *testing.T) {
 	for _, hash := range []string{"", "0", strings.Repeat("0", 39), strings.Repeat("0", 41),
-		strings.Repeat("0", 400), strings.Repeat("z", 40)} {
-		if _, err := str2ih(hash); err == nil {
+		strings.Repeat("0", 400), strings.Repeat("z", 40), strings.Repeat("z", 64)} {
+		if _, err := normalizeInfoHash(hash); err == nil {
 			t.Errorf("invalid hash accepted: %q", hash)
 		}
 	}
-	if _, err := str2ih(strings.Repeat("A", 40)); err != nil {
-		t.Fatal(err)
+	for _, length := range []int{40, 64} {
+		hash, err := normalizeInfoHash(strings.Repeat("A", length))
+		requireOK(t, err)
+		if hash != strings.Repeat("a", length) {
+			t.Fatal("infohash was not normalized")
+		}
 	}
 	c := testConfig(t)
 	c.DisableEncryption = true
@@ -427,6 +431,60 @@ func TestValidationAndEncryption(t *testing.T) {
 		if err := validateInfo(data); err == nil {
 			t.Errorf("unsafe metadata name accepted: %q", name)
 		}
+	}
+}
+
+func TestInvalidTorrentIdentityIsRejected(t *testing.T) {
+	e := testEngine(t, testConfig(t))
+	for _, uri := range []string{
+		"magnet:?xt=urn:btih:" + strings.Repeat("0", 40),
+		"magnet:?xt=urn:btmh:1220" + strings.Repeat("0", 64),
+		"magnet:?xt=urn:btih:" + strings.Repeat("1", 40) + "&xt=urn:btmh:1220" + strings.Repeat("1", 64),
+	} {
+		t.Run(uri, func(t *testing.T) {
+			defer func() {
+				if value := recover(); value != nil {
+					t.Fatalf("invalid torrent identity panicked: %v", value)
+				}
+			}()
+			if err := e.NewMagnet(uri); err == nil {
+				t.Fatal("invalid torrent identity accepted")
+			}
+		})
+	}
+	t.Run("empty specification", func(t *testing.T) {
+		if err := e.NewTorrent(&torrent.TorrentSpec{}); err == nil {
+			t.Fatal("empty torrent specification accepted")
+		}
+	})
+	if len(e.GetTorrents()) != 0 {
+		t.Fatal("invalid torrents changed the engine")
+	}
+	requireOK(t, e.NewTorrent(testSpec(t)))
+}
+
+func TestInvalidSavedTorrentIdentityIsRejected(t *testing.T) {
+	for _, record := range []savedTorrent{
+		{InfoHash: strings.Repeat("0", 40), Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("0", 40)},
+		{InfoHash: strings.Repeat("1", 40), Magnet: "magnet:?xt=urn:btmh:1220" + strings.Repeat("1", 64)},
+		{InfoHash: strings.Repeat("1", 40), Magnet: "magnet:?xt=urn:btih:" + strings.Repeat("1", 40) + "&xt=urn:btmh:1220" + strings.Repeat("1", 64)},
+	} {
+		if err := validateRecords([]savedTorrent{record}); err == nil {
+			t.Errorf("invalid saved identity accepted: %s", record.Magnet)
+		}
+	}
+}
+
+func TestHybridMagnetIdentitySurvivesRestart(t *testing.T) {
+	config := testConfig(t)
+	e := testEngine(t, config)
+	hash := strings.Repeat("2", 40)
+	uri := "magnet:?xt=urn:btih:" + hash + "&xt=urn:btmh:1220" + strings.Repeat("3", 64)
+	requireOK(t, e.NewMagnet(uri))
+	requireOK(t, e.Close())
+	restored := testEngine(t, config)
+	if restored.GetTorrents()[hash] == nil {
+		t.Fatal("valid hybrid magnet was not restored")
 	}
 }
 

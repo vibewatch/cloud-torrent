@@ -1,16 +1,21 @@
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, request, torrentStatus, etaLabel } from './utils.js';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, isMedia, request, torrentStatus, etaLabel } from './utils.js';
 import { Player } from './player.js';
+import { element, reconcile } from './dom.js';
+import { fileIcon } from './icons.js';
+import { LibraryStore } from './library-store.js';
 
 const $ = id => document.getElementById(id);
 let state = { Torrents: {}, Downloads: { Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder = [], pollTask, pollTimer, configDraft, searchPage = 0, searchQuery = '', searchController;
-let activeView = 'overview', libraryController, libraryTimer, stateLoaded = false, folderReady;
+let activeView = 'overview', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath, libraryRestoring = false;
+let libraryNeedsRefresh = false;
 let readiness;
 function fileReady(path, fallback = true) {
   readiness ??= fileReadiness(state.Torrents);
   return readiness.get(path) ?? fallback;
 }
-const library = { items: [], nextCursor: '', total: 0, loaded: false, loading: false, error: '' };
+const library = new LibraryStore(() => { if (activeView === 'library') renderLibrary(); });
+const filteredClosedFolders = new Set();
 const transferFiles = new Map();
 const pending = new Set();
 const retryable = torrent => !!torrent?.Error || torrent?.Status === 'error';
@@ -21,15 +26,10 @@ const operationKey = ({ action, hash, path, source }) => hash ? `torrent:${hash}
 const busy = data => pending.has(operationKey(data)) || ((data.hash || data.action?.startsWith('bulk-')) && pending.has('bulk'));
 const player = new Player(() => state);
 const text = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
-function element(tag, attributes = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attributes)) if (value !== false && value != null) node.setAttribute(key, value === true ? '' : value);
-  if (attributes.class === 'row-meta') children = children.map(child => typeof child === 'string' ? element('span', {}, child) : child);
-  node.append(...children.filter(child => child != null));
-  return node;
-}
 const button = (label, action, data = {}, style = 'small') => element('button', { type: 'button', class: style, disabled: busy({ action, ...data }), 'data-action': action, ...Object.fromEntries(Object.entries(data).map(([key, value]) => [`data-${key}`, String(value)])) }, label);
 const download = (path, label = 'Download') => element('a', { class: 'button small', href: `${fileURL(path)}?save=1` }, label);
+const moreActions = (name, ...actions) => element('details', { class: 'row-more', 'data-key': 'more-actions' },
+  element('summary', { 'aria-label': `More actions for ${name}` }, 'More'), element('div', { class: 'row-more-actions' }, ...actions));
 function notice(message) { $('notice').hidden = false; $('notice').firstElementChild.textContent = message; }
 document.addEventListener('player-notice', event => notice(event.detail));
 function report(error, panel) {
@@ -42,33 +42,6 @@ function report(error, panel) {
     if (!local) { local = element('p', { class: 'dialog-error', role: 'alert' }); panel.append(local); }
     local.textContent = message;
   }
-}
-// Patch keyed DOM in place: polling must not remove focused controls or collapse file lists.
-function reconcile(parent, fresh) {
-  let cursor = parent.firstChild;
-  let keyed;
-  for (const incoming of [...fresh.childNodes]) {
-    let current = cursor;
-    const key = incoming.nodeType === 1 && incoming.getAttribute('data-key');
-    if (key) {
-      keyed ??= new Map([...parent.children].filter(child => child.hasAttribute('data-key')).map(child => [child.getAttribute('data-key'), child]));
-      current = keyed.get(key);
-    }
-    if (!current || current.nodeType !== incoming.nodeType || current.nodeName !== incoming.nodeName ||
-      (!key && current.nodeType === 1 && current.hasAttribute('data-key'))) {
-      parent.insertBefore(incoming, cursor); cursor = incoming.nextSibling; continue;
-    }
-    if (current !== cursor) parent.insertBefore(current, cursor);
-    if (incoming.nodeType === 3) {
-      if (current.nodeValue !== incoming.nodeValue) current.nodeValue = incoming.nodeValue;
-    } else {
-      for (const attr of [...current.attributes]) if (!incoming.hasAttribute(attr.name) && attr.name !== 'open') current.removeAttribute(attr.name);
-      for (const attr of [...incoming.attributes]) if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
-      reconcile(current, incoming);
-    }
-    cursor = current.nextSibling;
-  }
-  while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
 }
 function renderTorrents() {
   if (activeView !== 'overview') return;
@@ -105,7 +78,8 @@ function renderTorrents() {
         metrics,
         element('progress', { max: 100, value: progress, 'aria-label': `${torrent.Name || 'Torrent'} progress` }),
         torrent.Error ? element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'torrent-error' }, torrent.Error) : null),
-      element('div', { class: 'row-actions' }, button(retryable(torrent) ? 'Retry' : torrent.Started ? 'Pause' : 'Resume', 'torrent-toggle', { hash }), button('Remove', 'torrent-delete', { hash }, 'small secondary')));
+      element('div', { class: 'row-actions' }, button(retryable(torrent) ? 'Retry' : torrent.Started ? 'Pause' : 'Resume', 'torrent-toggle', { hash }),
+        moreActions(torrent.Name || hash, button('Remove', 'torrent-delete', { hash }, 'small danger'))));
     const files = element('details', { class: 'torrent-files' }, element('summary', {}, `${torrent.FileCount ?? torrent.Files?.length ?? filesForTorrent.length} files`));
     if (expanded.has(hash) && fileState?.loading) files.append(element('p', { class: 'muted' }, 'Loading files…'));
     if (expanded.has(hash) && fileState?.error) files.append(element('p', { class: 'torrent-error', role: 'alert' }, fileState.error));
@@ -119,6 +93,10 @@ function renderTorrents() {
   }
   reconcile($('torrents'), fragment);
   $('torrent-empty').hidden = shown > 0;
+  text('torrent-empty-title', entries.length ? 'No matching transfers' : 'Nothing downloading yet');
+  text('torrent-empty-description', entries.length ? 'Try a different filter or clear it to see all transfers.' : 'Paste a magnet link above or choose a .torrent file.');
+  $('empty-add').hidden = entries.length > 0;
+  $('torrent-filter-clear').hidden = !query;
 }
 async function loadTorrentFiles(hash, refresh = false) {
   if (!lazyTransferFiles() || !state.Torrents?.[hash]) return;
@@ -145,90 +123,228 @@ async function loadTorrentFiles(hash, refresh = false) {
   })();
   return entry.promise;
 }
-function currentFolder() {
+function currentFolder(path = folder.join('/')) {
   let node = state.Downloads;
-  for (const segment of folder) {
+  for (const segment of path.split('/').filter(Boolean)) {
     node = node?.Children?.find(child => child.Directory && child.Name === segment);
-    if (!node) { folder = []; return state.Downloads; }
+    if (!node) return null;
   }
   return node;
 }
+const libraryPage = (path = '') => library.page(path);
+function libraryItems(path = '') {
+  return paginatedLibrary() ? library.nodes.get(path)?.items || [] : currentFolder(path)?.Children || [];
+}
+function sortedLibraryItems(items) {
+  const sort = $('library-sort').value;
+  return [...items].sort((a, b) => Number(b.Directory) - Number(a.Directory) ||
+    (sort === 'size' ? Number(b.Size) - Number(a.Size) :
+      sort === 'newest' ? (Date.parse(b.Modified) || 0) - (Date.parse(a.Modified) || 0) :
+        a.Name.localeCompare(b.Name)));
+}
+function libraryMatches(file, path, query) {
+  if (!query || file.Name.toLowerCase().includes(query)) return true;
+  const page = file.Directory && library.nodes.get(path);
+  if (page && (library.expanded.has(path) || filteredClosedFolders.has(path)) && (page.nextCursor || page.loading || page.error)) return true;
+  return !!file.Directory && libraryItems(path).some(child => libraryMatches(child, child.Path ?? `${path}/${child.Name}`.replace(/^\//, ''), query));
+}
+function libraryFiles(path) {
+  const parent = path.split('/').slice(0, -1).join('/');
+  return sortedLibraryItems(libraryItems(parent)).filter(file => !file.Directory)
+    .map(file => ({ ...file, path: file.Path ?? `${parent}/${file.Name}`.replace(/^\//, '') }));
+}
 function renderLibrary() {
-  const paginated = paginatedLibrary(), node = paginated ? null : currentFolder();
+  const paginated = paginatedLibrary(), query = $('library-filter').value.trim().toLowerCase();
+  const pages = [...library.nodes].filter(([path]) => !path || library.expanded.has(path)).map(([, page]) => page);
+  const loading = pages.some(page => page.loading);
+  const firstError = library.nodes.get('')?.error || '';
   $('library-truncated').hidden = paginated || !state.Downloads?.Truncated;
   $('library-controls').hidden = !paginated;
-  $('library-refresh').disabled = library.loading;
-  $('library-more').hidden = !paginated || !library.nextCursor;
-  $('library-more').disabled = library.loading;
-  $('library').setAttribute('aria-busy', String(paginated && library.loading));
-  text('library-status', library.loading ? 'Loading files…' : library.error ? `Could not load folder: ${library.error}` : `${library.items.length} of ${library.total} items`);
-  const crumb = document.createDocumentFragment();
-  crumb.append(button('Library', 'folder', { path: '' }, 'text-button'));
-  folder.forEach((name, index) => crumb.append(element('span', { 'aria-hidden': 'true' }, '/'), button(name, 'folder', { path: folder.slice(0, index + 1).join('/') }, 'text-button')));
-  reconcile($('breadcrumbs'), crumb);
-  $('folder-download').hidden = folder.length === 0;
-  const query = $('library-filter').value.toLowerCase(), sort = $('library-sort').value;
-  const children = paginated ? library.items : [...(node?.Children || [])].filter(file => file.Name.toLowerCase().includes(query)).sort((a, b) =>
-    Number(b.Directory) - Number(a.Directory) ||
-    (sort === 'size' ? Number(b.Size) - Number(a.Size) : sort === 'newest' ? (Date.parse(b.Modified) || 0) - (Date.parse(a.Modified) || 0) : a.Name.localeCompare(b.Name)));
-  const incompleteFolder = paginated && (folderReady === false || children.some(file => !fileReady(file.Path, file.Ready !== false)));
-  if (incompleteFolder) $('folder-download').removeAttribute('href');
-  else $('folder-download').href = `${fileURL(folder.join('/'))}?save=1`;
-  $('folder-download').setAttribute('aria-disabled', String(incompleteFolder));
-  text('folder-download', incompleteFolder ? 'Folder ZIP not ready' : 'Download folder ZIP');
-  $('folder-download').title = incompleteFolder ? 'Wait for every file to finish, then refresh this folder.' : '';
+  $('library-refresh').disabled = loading || libraryRestoring;
+  $('library-collapse').disabled = !library.expanded.size && !query;
+  $('library-filter-clear').hidden = !query;
+  $('library-filter-help').hidden = !query;
+  $('library').setAttribute('aria-busy', String(paginated && loading));
   const fragment = document.createDocumentFragment();
-  for (const file of children) {
-    const path = file.Path ?? [...folder, file.Name].join('/'), ready = fileReady(path, file.Ready !== false);
-    const actions = element('div', { class: 'row-actions' });
-    if (!file.Directory && isMedia(path)) actions.append(button(ready ? '▶ Play' : 'Not ready', 'play', { path, ready }));
-    actions.append(file.Directory && !ready ? element('span', { class: 'not-ready small', title: 'Wait for all files to finish before downloading a ZIP.' }, 'ZIP not ready') : download(path, file.Directory ? 'ZIP' : 'Download'), button('Delete', 'download-delete', { path, directory: !!file.Directory }, 'small secondary'));
-    const date = Date.parse(file.Modified);
-    fragment.append(element('div', { class: 'row', 'data-key': path },
-      element('div', { class: 'row-icon', 'aria-hidden': 'true' }, file.Directory ? '▤' : isMedia(path) ? '▷' : '≡'),
-      element('div', { class: 'row-main' },
-        file.Directory ? button(file.Name, 'folder', { path }, 'row-title text-button') : element('span', { class: 'row-title' }, file.Name),
-        element('div', { class: 'row-meta' }, file.Directory ? paginated ? 'Folder' : `${file.Children?.length || 0} items` : bytes(file.Size), Number.isFinite(date) ? new Date(date).toLocaleDateString() : '', !ready ? element('span', { class: 'not-ready' }, 'Download in progress') : null)),
-      actions));
+  let shown = 0;
+  function appendItems(parent, path, depth) {
+    for (const file of sortedLibraryItems(libraryItems(path))) {
+      const itemPath = file.Path ?? `${path}/${file.Name}`.replace(/^\//, '');
+      if (!libraryMatches(file, itemPath, query)) continue;
+      shown++;
+      const ready = fileReady(itemPath, file.Ready !== false);
+      const descendantMatch = !!query && file.Directory && libraryItems(itemPath).some(child =>
+        libraryMatches(child, child.Path ?? `${itemPath}/${child.Name}`, query));
+      const expanded = !!file.Directory && !filteredClosedFolders.has(itemPath) && (library.expanded.has(itemPath) || descendantMatch);
+      const actions = element('div', { class: 'row-actions' });
+      if (!file.Directory && isMedia(itemPath)) actions.append(button(ready ? 'Play' : 'Not ready', 'play', { path: itemPath, ready }, ready ? 'small primary' : 'small'));
+      actions.append(file.Directory && !ready ?
+        element('span', { class: 'not-ready small', title: 'Wait for all files to finish before downloading a ZIP.' }, 'ZIP not ready') :
+        download(itemPath, file.Directory ? 'ZIP' : 'Download'),
+      moreActions(file.Name, button('Delete', 'download-delete', { path: itemPath, directory: !!file.Directory }, 'small danger')));
+      const date = Date.parse(file.Modified);
+      const title = file.Directory ?
+        button(file.Name, 'folder-toggle', { path: itemPath }, 'row-title text-button library-folder-toggle') :
+        element('span', { class: 'row-title' }, file.Name);
+      if (file.Directory) {
+        title.setAttribute('aria-expanded', String(expanded));
+        title.prepend(element('span', { class: 'tree-chevron', 'aria-hidden': 'true' }, expanded ? '⌄' : '›'));
+      }
+      const childPage = paginated && file.Directory ? library.nodes.get(itemPath) : null;
+      const metadata = file.Directory ?
+        childPage?.loaded ? `${childPage.items.length} of ${childPage.total} items` :
+          paginated ? 'Folder' : `${file.Children?.length || 0} items` :
+        bytes(file.Size);
+      const row = element('div', { class: `row library-row${file.Directory ? ' library-folder-row' : ''}`, style: `--tree-depth:${depth}` },
+      element('div', { class: 'row-icon library-file-icon', 'aria-hidden': 'true' }, fileIcon(itemPath, file.Directory, expanded)),
+      element('div', { class: 'row-main' }, title,
+        element('div', { class: 'row-meta' }, metadata, Number.isFinite(date) ? new Date(date).toLocaleDateString() : '',
+          !ready ? element('span', { class: 'not-ready' }, 'Download in progress') : null)),
+      actions);
+      const entry = element('div', { class: 'library-entry', 'data-key': itemPath }, row);
+      if (file.Directory && expanded) {
+        const group = element('div', { class: 'library-children', style: `--tree-depth:${depth + 1}` });
+        if (childPage?.loading) group.append(element('p', { class: 'library-node-status muted', role: 'status' }, 'Loading folder…'));
+        else if (childPage?.error) group.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, childPage.error),
+          button('Retry', 'folder-retry', { path: itemPath }, 'small secondary'));
+        appendItems(group, itemPath, depth + 1);
+        if (childPage?.nextCursor) group.append(button('Load more', 'library-more', { path: itemPath }, 'small secondary library-node-more'));
+        const empty = paginated ? childPage?.loaded && !childPage.loading && !childPage.error && !childPage.items.length : !file.Children?.length;
+        if (empty) {
+          group.append(element('p', { class: 'library-node-status muted' }, 'This folder is empty.'));
+        }
+        entry.append(group);
+      }
+      parent.append(entry);
+    }
   }
+  appendItems(fragment, '', 0);
+  const rootPage = paginated ? libraryPage('') : null;
+  if (rootPage?.nextCursor) fragment.append(button('Load more top-level files', 'library-more', { path: '' }, 'small secondary library-node-more library-root-more'));
   reconcile($('library'), fragment);
-  text('library-count', paginated ? `${children.length} / ${library.total}` : children.length);
-  $('library-empty').hidden = children.length > 0 || (paginated && (library.loading || !!library.error));
+  text('library-count', shown);
+  const root = rootPage;
+  text('library-status', loading ? 'Loading files…' : firstError ? `Could not load folder: ${firstError}` :
+    root ? `${root.items.length} of ${root.total} top-level items loaded` : `${shown} items shown`);
+  $('library-empty').hidden = shown > 0 || loading || !!firstError;
+  text('library-empty-title', query ? 'No matching loaded files' : 'No files here yet');
+  text('library-empty-description', query ? 'Clear the filter to expand folders or load more files.' : 'Completed downloads appear here automatically.');
 }
 function invalidateLibrary() {
-  clearTimeout(libraryTimer);
-  libraryController?.abort(); libraryController = null;
-  Object.assign(library, { items: [], nextCursor: '', total: 0, loaded: false, loading: false, error: '' });
+  library.invalidate();
 }
-async function loadLibrary(more = false) {
+async function loadLibrary(path = '', more = false) {
   if (!paginatedLibrary() || activeView !== 'library') return;
-  clearTimeout(libraryTimer);
-  libraryController?.abort();
-  const controller = new AbortController(); libraryController = controller;
-  library.loading = true; library.error = '';
-  const params = new URLSearchParams({ path: folder.join('/'), q: $('library-filter').value.trim(), sort: $('library-sort').value, limit: '100' });
-  if (more && library.nextCursor) params.set('cursor', library.nextCursor);
-  renderLibrary();
-  try {
-    const data = await (await request(`/api/library?${params}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]), cache: 'no-store' })).json();
-    if (controller !== libraryController) return;
-    if (!Array.isArray(data.items)) throw new Error('Invalid library response. Try refreshing.');
-    library.items = more ? [...new Map([...library.items, ...data.items].map(file => [file.Path, file])).values()] : data.items;
-    library.nextCursor = data.nextCursor || ''; library.total = data.total; library.loaded = true;
-    if (!library.nextCursor && !params.get('q')) folderReady = library.items.every(file => fileReady(file.Path, file.Ready !== false));
-  } catch (error) {
-    if (controller !== libraryController) return;
-    library.error = error.message;
-  } finally {
-    if (controller === libraryController) { library.loading = false; renderLibrary(); }
+  return library.load(path, more, $('library-sort').value);
+}
+async function reloadLibrary() {
+  libraryNeedsRefresh = false;
+  invalidateLibrary();
+  return resumeLibrary();
+}
+function removeLibraryEntry(path) {
+  const parent = path.split('/').slice(0, -1).join('/');
+  const page = library.nodes.get(parent);
+  if (page) page.items = page.items.filter(file => file.Path !== path);
+}
+function ensureLibraryAncestor(path) {
+  const parts = path.split('/'), name = parts.pop(), parent = parts.join('/');
+  const page = libraryPage(parent);
+  if (!page.items.some(file => file.Directory && (file.Path === path || file.Name === name))) {
+    page.items.push({ Name: name, Path: path, Directory: true, Ready: false });
   }
+}
+function pruneLibraryPath(path, updateURL = true) {
+  library.forget(path);
+  const activePath = folder.join('/');
+  if (activePath === path || activePath.startsWith(path + '/')) {
+    const parent = path.split('/').slice(0, -1).join('/');
+    folder = parent ? parent.split('/') : [];
+    libraryResolvedPath = parent;
+    if (updateURL) setLibraryURL(parent, false);
+  }
+}
+function setLibraryURL(path, push = true) {
+  const url = new URL(location.href);
+  url.searchParams.set('view', 'library');
+  if (path) url.searchParams.set('path', path); else url.searchParams.delete('path');
+  if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+}
+async function openLibraryPath(path) {
+  const token = ++libraryOpenToken;
+  libraryRestoring = true;
+  library.expanded.clear();
+  filteredClosedFolders.clear();
+  folder = path ? path.split('/').filter(Boolean) : [];
+  const segments = [...folder];
+  try {
+    if (paginatedLibrary() && !libraryPage('').loaded) await loadLibrary('');
+    if (token !== libraryOpenToken) return;
+    let parent = '';
+    for (const segment of segments) {
+      const current = `${parent}/${segment}`.replace(/^\//, '');
+      if (paginatedLibrary()) ensureLibraryAncestor(current);
+      library.expanded.add(current);
+      renderLibrary();
+      if (paginatedLibrary() && !libraryPage(current).loaded) await loadLibrary(current);
+      if (token !== libraryOpenToken) return;
+      parent = current;
+    }
+    if (paginatedLibrary()) libraryResolvedPath = path;
+  } finally {
+    if (token === libraryOpenToken) { libraryRestoring = false; renderLibrary(); }
+  }
+}
+async function resumeLibrary() {
+  const token = ++libraryOpenToken;
+  libraryRestoring = true;
+  try {
+    const paths = [...library.expanded].sort((a, b) => a.split('/').length - b.split('/').length);
+    for (const path of ['', ...paths]) {
+      if (path && !library.expanded.has(path)) continue;
+      if (path) ensureLibraryAncestor(path);
+      const page = libraryPage(path);
+      if (!page.loaded && !page.error) await loadLibrary(path);
+      if (token !== libraryOpenToken || activeView !== 'library') return;
+      if (!path && libraryPage('').error) break;
+      if (path && libraryPage(path).status === 404) {
+        removeLibraryEntry(path);
+        pruneLibraryPath(path);
+      }
+    }
+    libraryResolvedPath = folder.join('/');
+  } finally {
+    if (token === libraryOpenToken) { libraryRestoring = false; renderLibrary(); }
+  }
+}
+async function toggleLibraryFolder(path, wasExpanded) {
+  const token = ++libraryOpenToken;
+  libraryRestoring = false;
+  if (wasExpanded) {
+    if ($('library-filter').value.trim()) filteredClosedFolders.add(path);
+    for (const expanded of [...library.expanded]) if (expanded === path || expanded.startsWith(path + '/')) library.expanded.delete(expanded);
+    const parent = path.split('/').slice(0, -1).join('/');
+    folder = parent ? parent.split('/') : [];
+    libraryResolvedPath = parent;
+    setLibraryURL(parent);
+    library.trim();
+    renderLibrary();
+    if (paginatedLibrary()) await resumeLibrary();
+    return;
+  }
+  library.expanded.add(path);
+  filteredClosedFolders.delete(path);
+  folder = path.split('/').filter(Boolean);
+  libraryResolvedPath = path;
+  setLibraryURL(path);
+  renderLibrary();
+  if (paginatedLibrary() && !libraryPage(path).loaded) await loadLibrary(path);
+  if (token === libraryOpenToken && activeView === 'library' && paginatedLibrary()) await resumeLibrary();
 }
 function navigate(view, path = folder.join('/'), push = true) {
   activeView = ['overview', 'library', 'discover'].includes(view) ? view : 'overview';
   const changed = folder.join('/') !== path;
-  if (changed) folderReady = library.items.find(file => file.Directory && file.Path === path)?.Ready;
   folder = path ? path.split('/').filter(Boolean) : [];
-  if (changed) { $('library-filter').value = ''; invalidateLibrary(); }
   for (const nav of document.querySelectorAll('[data-view]')) {
     const selected = nav.dataset.view === activeView;
     nav.classList.toggle('active', selected);
@@ -249,10 +365,14 @@ function navigate(view, path = folder.join('/'), push = true) {
     if (url.href !== location.href) history.pushState(null, '', url);
   }
   if (activeView === 'library') {
-    if (paginatedLibrary()) { renderLibrary(); if (!library.loaded && !library.loading) loadLibrary(); }
+    if (paginatedLibrary() && libraryNeedsRefresh) reloadLibrary();
+    else if (changed || path && !library.expanded.has(path)) openLibraryPath(path);
+    else if (paginatedLibrary()) { renderLibrary(); resumeLibrary(); }
     else if (stateLoaded) renderLibrary();
   } else {
-    libraryController?.abort(); libraryController = null; library.loading = false;
+    libraryOpenToken++;
+    libraryRestoring = false;
+    library.cancel();
     if (activeView === 'overview' && stateLoaded) renderTorrents();
   }
 }
@@ -288,8 +408,40 @@ function render() {
   renderTorrents();
   if (activeView === 'library') {
     renderLibrary();
-    if (paginatedLibrary() && !library.loaded && !library.loading && !library.error) loadLibrary();
+    if (paginatedLibrary() && libraryNeedsRefresh && !libraryRestoring) {
+      reloadLibrary();
+      return;
+    }
+    const path = folder.join('/');
+    if (paginatedLibrary() && libraryResolvedPath !== path && !libraryRestoring) {
+      openLibraryPath(path);
+      return;
+    }
+    const root = paginatedLibrary() ? libraryPage('') : null;
+    if (root && !root.loaded && !root.loading && !root.error && !libraryRestoring) loadLibrary('');
   }
+}
+function updateLibraryState(previous) {
+  if (!stateLoaded) return;
+  if (previous.Config?.DownloadDirectory !== state.Config?.DownloadDirectory) {
+    libraryOpenToken++; libraryRestoring = false; libraryNeedsRefresh = false;
+    library.invalidate(); library.expanded.clear(); filteredClosedFolders.clear();
+    folder = []; libraryResolvedPath = undefined;
+    if (activeView === 'library') setLibraryURL('', false);
+    return;
+  }
+  const selectionComplete = torrent => {
+    if (typeof torrent.Ready === 'boolean' || typeof torrent.SelectedReady === 'boolean') return torrent.Ready === true || torrent.SelectedReady === true;
+    if (torrent.Status === 'checking') return false;
+    if (['complete', 'seeding', 'selected-complete'].includes(torrent.Status)) return true;
+    const size = Number(torrent.SelectedSize) > 0 ? torrent.SelectedSize : torrent.Size;
+    const downloaded = Number(torrent.SelectedSize) > 0 ? torrent.SelectedDownloaded : torrent.Downloaded;
+    return !!torrent.Loaded && Number(downloaded) >= Number(size);
+  };
+  const before = previous.Torrents || {}, after = state.Torrents || {};
+  if (Object.entries(after).some(([hash, torrent]) => torrent.Loaded &&
+    (!before[hash]?.Loaded || selectionComplete(torrent) !== selectionComplete(before[hash]))) ||
+    Object.keys(before).some(hash => !after[hash])) libraryNeedsRefresh = true;
 }
 function poll(fresh = false) {
   if (document.hidden && fresh !== true) return Promise.resolve();
@@ -299,7 +451,9 @@ function poll(fresh = false) {
   pollTask = (async () => {
     try {
       const result = await request('/api/state?files=0&torrentFiles=0', { signal: AbortSignal.timeout(12000), cache: 'no-store' });
+      const previous = state;
       state = await result.json();
+      updateLibraryState(previous);
       for (const hash of transferFiles.keys()) if (!state.Torrents?.[hash]) transferFiles.delete(hash);
       readiness = undefined;
       stateLoaded = true;
@@ -320,10 +474,11 @@ function poll(fresh = false) {
   })();
   return pollTask;
 }
-async function mutate(url, body, method = 'POST') {
+async function mutate(url, body, method = 'POST', onSuccess) {
   await request(url, { method, body, signal: AbortSignal.timeout(60000) });
+  onSuccess?.();
   await poll(true);
-  if (paginatedLibrary() && activeView === 'library') await loadLibrary();
+  if (paginatedLibrary() && activeView === 'library') await reloadLibrary();
 }
 let confirmResolve;
 let confirmAnchor;
@@ -377,17 +532,25 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled || busy(target.dataset)) return;
   const { action, hash, path } = target.dataset;
+  if (action === 'folder-toggle') {
+    await toggleLibraryFolder(path, target.getAttribute('aria-expanded') === 'true');
+    return;
+  }
   const key = operationKey(target.dataset);
   pending.add(key);
   target.disabled = true;
   if (hash || action.startsWith('bulk-')) renderTorrents();
   try {
-    if (action === 'folder') { navigate('library', path); }
+    if (action === 'folder-retry') {
+      await loadLibrary(path, libraryPage(path).retryMore);
+      if (activeView === 'library') await resumeLibrary();
+    }
+    else if (action === 'library-more') await loadLibrary(path, true);
     else if (action === 'play') {
-      if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for its download to reach 100%.');
-      const playlist = (paginatedLibrary() ? library.items.filter(file => !file.Directory).map(file => ({ ...file, path: file.Path })) : flattenFiles(state.Downloads)).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
+      if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for the download and verification to finish.');
+      const playlist = libraryFiles(path).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
       if (!playlist.includes(path)) playlist.push(path);
-      await player.open(path, playlist, false, target);
+      await player.open(path, playlist, true, target);
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
     else if (action === 'file-toggle') {
@@ -398,7 +561,12 @@ document.addEventListener('click', async event => {
       if (await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target)) await mutate('/api/torrent', `delete:${hash}`);
     } else if (action === 'download-delete') {
       if (await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? Remove any torrent referencing these files first.`, 'Delete permanently', target)) {
-        try { await mutate(fileURL(path), undefined, 'DELETE'); }
+        try {
+          await mutate(fileURL(path), undefined, 'DELETE', target.dataset.directory === 'true' ? () => {
+            libraryOpenToken++; libraryRestoring = false;
+            pruneLibraryPath(path);
+          } : undefined);
+        }
         catch (error) { throw new Error(`${error.message} Remove the torrent from Transfers first if it still references this file.`); }
       }
     } else if (action === 'search-add') { await addSource(target.dataset.source); notice('Torrent added to transfers.'); }
@@ -440,17 +608,21 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) poll(true);
 });
 $('torrent-filter').addEventListener('input', renderTorrents);
-$('library-filter').addEventListener('input', () => {
-  if (!paginatedLibrary()) return renderLibrary();
-  invalidateLibrary(); library.loading = true; renderLibrary();
-  libraryTimer = setTimeout(() => loadLibrary(), 300);
+$('torrent-filter-clear').addEventListener('click', () => { $('torrent-filter').value = ''; renderTorrents(); $('torrent-filter').focus(); });
+$('library-filter').addEventListener('input', () => { filteredClosedFolders.clear(); renderLibrary(); });
+$('library-filter-clear').addEventListener('click', () => {
+  $('library-filter').value = ''; filteredClosedFolders.clear(); renderLibrary(); $('library-filter').focus();
+});
+$('library-collapse').addEventListener('click', () => {
+  libraryOpenToken++; libraryRestoring = false; library.cancel();
+  library.expanded.clear(); filteredClosedFolders.clear(); $('library-filter').value = '';
+  folder = []; libraryResolvedPath = ''; library.trim(); setLibraryURL(''); renderLibrary();
 });
 $('library-sort').addEventListener('change', () => {
   if (!paginatedLibrary()) return renderLibrary();
-  invalidateLibrary(); loadLibrary();
+  reloadLibrary();
 });
-$('library-more').addEventListener('click', () => loadLibrary(true));
-$('library-refresh').addEventListener('click', () => loadLibrary());
+$('library-refresh').addEventListener('click', reloadLibrary);
 $('add-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
   try { await addSource($('torrent-source').value); $('torrent-source').value = ''; $('add-dialog').querySelector('.dialog-error')?.remove(); notice('Torrent added to transfers.'); }
@@ -499,14 +671,20 @@ $('settings-form').addEventListener('submit', async event => {
   catch (error) { report(error, $('settings-dialog')); }
   finally { submit.disabled = false; }
 });
+$('settings-form').addEventListener('invalid', event => {
+  const details = event.target.closest('details');
+  if (details) details.open = true;
+}, true);
 async function search(more = false) {
   searchController?.abort(); const controller = new AbortController(); searchController = controller;
   if (!more) { searchQuery = $('search-query').value.trim(); searchPage = 0; $('search-results').replaceChildren(); }
   if (!searchQuery) return;
-  text('search-status', 'Searching Internet Archive…'); $('search-more').hidden = true;
+  text('search-status', 'Searching…'); $('search-more').hidden = true;
   const page = searchPage + 1;
   try {
-    const data = await (await request(`/api/search?q=${encodeURIComponent(searchQuery)}&page=${page}`, { signal: controller.signal })).json();
+    const data = await (await request(`/api/search?q=${encodeURIComponent(searchQuery)}&page=${page}`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+    })).json();
     if (controller !== searchController) return;
     searchPage = page;
     for (const result of data.results || []) {
@@ -514,9 +692,16 @@ async function search(more = false) {
       const actions = element('div', { class: 'row-actions' });
       if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) actions.append(button('Add torrent', 'search-add', { source }));
       if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));
-      $('search-results').append(element('div', { class: 'row' }, element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'), element('div', { class: 'row-meta' }, 'Internet Archive', typeof result.size === 'number' ? bytes(result.size) : result.size || '')), actions));
+      const metadata = [result.provider || 'Search provider'];
+      if (result.indexer) metadata.push(result.indexer);
+      if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
+      if (Number.isInteger(result.seeders)) metadata.push(`${result.seeders} seeders`);
+      if (Number.isInteger(result.leechers)) metadata.push(`${result.leechers} leechers`);
+      if (result.published) metadata.push(new Date(result.published).toLocaleDateString());
+      $('search-results').append(element('div', { class: 'row' }, element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'), element('div', { class: 'row-meta' }, ...metadata)), actions));
     }
-    text('search-status', `${$('search-results').children.length} results from Internet Archive.`);
+    const warning = data.warnings?.length ? ` ${data.warnings.join('. ')}.` : '';
+    text('search-status', `${$('search-results').children.length} results.${warning}`);
     $('search-more').hidden = !data.more;
   } catch (error) { if (controller === searchController) { text('search-status', `Search unavailable: ${error.message}`); $('search-more').hidden = !more; } }
 }

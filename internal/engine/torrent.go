@@ -26,6 +26,8 @@ type Torrent struct {
 	ETASeconds         int64
 	SelectedSize       int64
 	SelectedDownloaded int64
+	Ready              bool
+	SelectedReady      bool
 	Status             string
 	Error              string
 	t                  *torrent.Torrent
@@ -36,6 +38,8 @@ type Torrent struct {
 	allFiles           bool
 	selected           map[string]bool
 	magnet             string
+	verified           bool
+	metadataReady      bool
 }
 
 type File struct {
@@ -46,6 +50,7 @@ type File struct {
 	Downloaded int64
 	Started    bool
 	Percent    float32
+	Ready      bool
 	f          *torrent.File
 }
 
@@ -88,6 +93,7 @@ func (t *Torrent) updateFiles(source *torrent.Torrent, files []*torrent.File) {
 			}
 		}
 		f.Percent = percent(f.Downloaded, f.Size)
+		f.Ready = t.metadataReady && f.Completed == f.Chunks
 		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
 		f.f = sourceFile
 	}
@@ -103,6 +109,7 @@ func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 		return
 	}
 	t.Size = source.Length()
+	t.verified = t.metadataReady && source.Complete().Bool()
 	files := source.Files()
 	t.FileCount = len(files)
 	downloaded := source.BytesCompleted()
@@ -128,6 +135,7 @@ func (t *Torrent) updateSummary(source *torrent.Torrent) {
 			if t.selected[f.Path] {
 				f.Downloaded = f.f.BytesCompleted()
 				f.Percent = percent(f.Downloaded, f.Size)
+				f.Ready = t.metadataReady && fileReady(source, f.f)
 			}
 		}
 	}
@@ -175,18 +183,22 @@ func (t *Torrent) uploadedTotal() int64 {
 func (t *Torrent) updateDiagnostics(config Config) {
 	t.SelectedSize, t.SelectedDownloaded = 0, 0
 	selectedFiles := len(t.Files)
+	selectedReady := t.verified
 	if t.allFiles {
 		t.SelectedSize, t.SelectedDownloaded = t.Size, t.Downloaded
 	} else {
 		selectedFiles = 0
+		selectedReady = true
 		for _, f := range t.Files {
 			if t.selected[f.Path] {
 				selectedFiles++
 				t.SelectedSize += f.Size
 				t.SelectedDownloaded += f.Downloaded
+				selectedReady = selectedReady && f.Ready
 			}
 		}
 	}
+	t.Ready, t.SelectedReady = t.Loaded && t.verified, t.Loaded && selectedFiles > 0 && selectedReady
 	t.ETASeconds = -1
 	switch {
 	case t.Error != "":
@@ -195,15 +207,17 @@ func (t *Torrent) updateDiagnostics(config Config) {
 		t.Status = "paused"
 	case !t.Loaded:
 		t.Status = "metadata"
-	case t.Downloaded >= t.Size:
+	case t.verified:
 		t.Status = "complete"
 		t.ETASeconds = 0
 		if config.EnableUpload && config.EnableSeeding {
 			t.Status = "seeding"
 		}
-	case selectedFiles > 0 && t.SelectedDownloaded >= t.SelectedSize:
+	case selectedFiles > 0 && selectedReady:
 		t.Status = "selected-complete"
 		t.ETASeconds = 0
+	case selectedFiles > 0 && t.SelectedDownloaded >= t.SelectedSize:
+		t.Status = "checking"
 	default:
 		t.Status = "waiting"
 		if t.DownloadRate > 0 {

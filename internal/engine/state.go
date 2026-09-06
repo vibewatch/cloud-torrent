@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -76,6 +77,12 @@ func (s savedTorrent) spec() (*torrent.TorrentSpec, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateTorrentIdentity(spec); err != nil {
+		return nil, err
+	}
+	if !slices.Contains(specInfoHashes(spec), s.InfoHash) {
+		return nil, errors.New("torrent state infohash does not match magnet")
+	}
 	if len(s.MetaInfo) != 0 {
 		mi, err := metainfo.Load(bytes.NewReader(s.MetaInfo))
 		if err != nil {
@@ -88,17 +95,18 @@ func (s savedTorrent) spec() (*torrent.TorrentSpec, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := validateInfoHashes(spec, loaded); err != nil {
+			return nil, err
+		}
 		loaded.Sources, loaded.PeerAddrs = spec.Sources, spec.PeerAddrs
 		spec = loaded
 	}
-	hash := spec.InfoHash
-	if hash == (metainfo.Hash{}) && spec.InfoHashV2.Ok {
-		copy(hash[:], spec.InfoHashV2.Value[:])
+	if err := validateTorrentIdentity(spec); err != nil {
+		return nil, err
 	}
-	if hash.HexString() != s.InfoHash {
+	if !slices.Contains(specInfoHashes(spec), s.InfoHash) {
 		return nil, errors.New("torrent state infohash does not match metadata")
 	}
-	spec.DisallowDataDownload, spec.DisallowDataUpload = true, true
 	return spec, nil
 }
 
@@ -108,15 +116,19 @@ func validateRecords(records []savedTorrent) error {
 		if record.Uploaded < 0 {
 			return errors.New("negative uploaded total in torrent state")
 		}
-		if _, err := str2ih(record.InfoHash); err != nil {
+		if _, err := normalizeInfoHash(record.InfoHash); err != nil {
 			return err
 		}
-		if seen[record.InfoHash] {
-			return errors.New("duplicate torrent in state")
-		}
-		seen[record.InfoHash] = true
-		if _, err := record.spec(); err != nil {
+		spec, err := record.spec()
+		if err != nil {
 			return fmt.Errorf("invalid saved torrent %s: %w", record.InfoHash, err)
+		}
+		for _, hash := range specInfoHashes(spec) {
+			short := hash[:40]
+			if seen[short] {
+				return errors.New("duplicate or colliding torrent identity in state")
+			}
+			seen[short] = true
 		}
 	}
 	return nil
@@ -138,14 +150,13 @@ func specMagnet(spec *torrent.TorrentSpec) string {
 func (e *Engine) recordsLocked() ([]savedTorrent, error) {
 	records := make([]savedTorrent, 0, len(e.ts))
 	for _, t := range e.ts {
-		metadata, err := metainfoBytes(t.t)
-		if err != nil {
-			return nil, err
-		}
-		if len(metadata) != 0 && validateInfo(t.t.Metainfo().InfoBytes) != nil {
-			// Retain the magnet, not rejected metadata that would make the
-			// entire saved session impossible to restore.
-			metadata = nil
+		var metadata []byte
+		if t.metadataReady {
+			var err error
+			metadata, err = metainfoBytes(t.t)
+			if err != nil {
+				return nil, err
+			}
 		}
 		records = append(records, savedTorrent{InfoHash: t.InfoHash, Magnet: t.magnet,
 			MetaInfo: metadata, Started: t.Started, AllFiles: t.allFiles, Files: t.selected,
@@ -158,6 +169,9 @@ func (e *Engine) recordsLocked() ([]savedTorrent, error) {
 func (e *Engine) saveLocked() error {
 	records, err := e.recordsLocked()
 	if err != nil {
+		return err
+	}
+	if err := validateRecords(records); err != nil {
 		return err
 	}
 	// Keep the replacement on the same filesystem so rename is atomic.
@@ -192,6 +206,11 @@ func validateInfo(data []byte) error {
 	}
 	if !validComponent(info.BestName()) {
 		return errors.New("invalid or reserved torrent name")
+	}
+	if info.HasV2() {
+		if err := info.FileTree.Validate(); err != nil {
+			return fmt.Errorf("invalid v2 file tree: %w", err)
+		}
 	}
 	for _, file := range info.UpvertedFiles() {
 		for _, component := range file.BestPath() {

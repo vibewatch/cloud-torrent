@@ -48,7 +48,6 @@
         <div class="panel-heading"><div><span class="eyebrow">SERVER SETTINGS</span><h2 id="settings-title">Make it work your way</h2></div><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div>
         <div class="settings-grid">
           <label for="config-directory">Download directory<input id="config-directory" name="DownloadDirectory" required></label>
-          <label for="config-port">Incoming port<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required></label>
           <label for="config-download-limit"><span>Download limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
           <label for="config-upload-limit"><span>Upload limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
         </div>
@@ -56,9 +55,16 @@
           <label><input name="AutoStart" type="checkbox"> Start new torrents automatically</label>
           <label><input name="EnableUpload" type="checkbox"> Upload to peers</label>
           <label><input name="EnableSeeding" type="checkbox"> Keep seeding completed torrents</label>
-          <label><input name="DisableEncryption" type="checkbox"> Disable peer encryption</label>
         </div>
-        <p id="rate-help" class="muted">Limits affect BitTorrent traffic only. Disabling encryption reduces privacy.</p>
+        <p id="rate-help" class="muted">Limits affect BitTorrent traffic only. Leave them at 0 for unlimited speed.</p>
+        <details class="settings-advanced">
+          <summary>Advanced connection settings</summary>
+          <div class="settings-grid">
+            <label for="config-port">Incoming port<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required></label>
+          </div>
+          <div class="settings-checks"><label><input name="DisableEncryption" type="checkbox"> Disable peer encryption</label></div>
+          <p class="muted">Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.</p>
+        </details>
         <div class="panel-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save settings</button></div>
       </form>
     </section>
@@ -123,31 +129,30 @@
       <div class="section-heading">
         <div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2><p>Live progress and simple controls.</p></div>
         <div class="toolbar transfer-toolbar">
-          <label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label>
+          <label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label><button id="torrent-filter-clear" class="small secondary" hidden>Clear filter</button>
           <button id="resume-all" class="small" data-action="bulk-start" disabled>Resume all</button>
           <button id="pause-all" class="small" data-action="bulk-stop" disabled>Pause all</button>
         </div>
       </div>
       <div id="torrents" class="rows"></div>
-      <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3>Nothing downloading yet</h3><p>Paste a magnet link above or choose a .torrent file.</p><button id="empty-add" class="secondary">Add your first torrent</button></div>
+      <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a magnet link above or choose a .torrent file.</p><button id="empty-add" class="secondary">Add your first torrent</button></div>
     </section>
 
     <section id="library-view" class="panel" hidden>
       <div class="section-heading">
-        <div><h2>My library <span id="library-count" class="badge">0</span></h2><p>Play or download your files directly.</p></div>
-        <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Search this folder…"></label><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label></div>
+        <div><h2>My library <span id="library-count" class="badge">0</span></h2><p>Expand folders, play files, and manage everything in one view.</p></div>
+        <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label><button id="library-filter-clear" class="small secondary" hidden>Clear filter</button><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label><button id="library-collapse" class="small secondary" disabled>Collapse all</button></div>
       </div>
-      <div class="library-location"><nav id="breadcrumbs" aria-label="Library breadcrumb"></nav><a id="folder-download" class="button small" hidden>Download folder ZIP</a></div>
-      <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Open a folder to download its ZIP.</p>
+      <p id="library-filter-help" class="library-filter-help" hidden>Filters files already loaded. Clear the filter to expand other folders or load more files.</p>
+      <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Expand a folder to browse it and download its ZIP.</p>
       <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
-      <div id="library" class="rows"></div>
-      <div id="library-empty" class="empty"><h3>No files here yet</h3><p>Completed downloads appear here automatically.</p></div>
-      <button id="library-more" class="small load-more" hidden>Load more</button>
+      <div id="library" class="rows library-tree" aria-label="Library files"></div>
+      <div id="library-empty" class="empty"><h3 id="library-empty-title">No files here yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
     </section>
 
     <section id="discover-view" class="panel" hidden>
-      <div class="section-heading"><div><h2>Discover</h2><p>Search Internet Archive’s open collection.</p></div></div>
-      <form id="search-form" class="discover-search"><label class="sr-only" for="search-query">Search Internet Archive</label><input id="search-query" required maxlength="200" placeholder="What are you looking for?"><button class="primary" type="submit">Search</button></form>
+      <div class="section-heading"><div><h2>Discover</h2><p>Search multiple public torrent indexes in one place.</p></div></div>
+      <form id="search-form" class="discover-search"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" required minlength="2" maxlength="200" placeholder="What are you looking for?"><button class="primary" type="submit">Search</button></form>
       <p id="search-status" role="status" class="muted search-status"></p>
       <div id="search-results" class="rows"></div>
       <button id="search-more" class="secondary load-more" hidden>Load more</button>

@@ -1,0 +1,91 @@
+import { request } from './utils.js';
+
+export class LibraryStore {
+  constructor(onChange = () => {}, fetchPage = async (params, signal) =>
+    (await request(`/api/library?${params}`, { signal, cache: 'no-store' })).json()) {
+    this.nodes = new Map();
+    this.expanded = new Set();
+    this.onChange = onChange;
+    this.fetchPage = fetchPage;
+    this.revision = 0;
+    this.queue = Promise.resolve();
+  }
+  page(path = '') {
+    let page = this.nodes.get(path);
+    if (!page) {
+      page = { items: [], nextCursor: '', total: 0, loaded: false, loading: false, error: '', status: 0, retryMore: false, promise: null, controller: null };
+      this.nodes.set(path, page);
+    }
+    return page;
+  }
+  cancel() {
+    this.revision++;
+    for (const page of this.nodes.values()) {
+      page.controller?.abort();
+      page.controller = null;
+      page.promise = null;
+      page.loading = false;
+    }
+  }
+  invalidate() {
+    this.cancel();
+    this.nodes.clear();
+  }
+  forget(path) {
+    for (const key of this.nodes.keys()) {
+      if (key === path || key.startsWith(path + '/')) {
+        this.nodes.get(key).controller?.abort();
+        this.nodes.delete(key);
+      }
+    }
+    for (const key of this.expanded) if (key === path || key.startsWith(path + '/')) this.expanded.delete(key);
+  }
+  trim() {
+    const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path).loading);
+    for (const path of closed.slice(0, Math.max(0, closed.length - 16))) this.nodes.delete(path);
+  }
+  load(path = '', more = false, sort = 'name') {
+    const page = this.page(path);
+    if (page.promise) return page.promise;
+    if (more && !page.nextCursor) return Promise.resolve();
+    const revision = this.revision;
+    const controller = new AbortController();
+    page.controller = controller;
+    page.loading = true;
+    page.error = '';
+    page.status = 0;
+    page.retryMore = false;
+    const current = () => revision === this.revision && this.nodes.get(path) === page && page.controller === controller;
+    // The API bounds directory scans. Serialize actual requests, not just refresh callers.
+    page.promise = this.queue.then(async () => {
+      if (!current() || controller.signal.aborted) return;
+      const params = new URLSearchParams({ path, sort, limit: '100' });
+      if (more) params.set('cursor', page.nextCursor);
+      try {
+        const data = await this.fetchPage(params, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+        if (!current() || controller.signal.aborted) return;
+        if (!Array.isArray(data.items) || !Number.isInteger(data.total) || data.total < 0) throw new Error('Invalid library response. Try refreshing.');
+        page.items = more ? [...new Map([...page.items, ...data.items].map(file => [file.Path, file])).values()] : data.items;
+        page.nextCursor = data.nextCursor || '';
+        page.total = data.total;
+        page.loaded = true;
+      } catch (error) {
+        if (!current() || controller.signal.aborted) return;
+        page.error = error.message;
+        page.status = error.status || 0;
+        page.retryMore = more;
+      } finally {
+        if (current()) {
+          page.loading = false;
+          page.promise = null;
+          page.controller = null;
+          this.trim();
+          this.onChange();
+        }
+      }
+    });
+    this.queue = page.promise;
+    this.onChange();
+    return page.promise;
+  }
+}

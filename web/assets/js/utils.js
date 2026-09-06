@@ -6,8 +6,19 @@ export function bytes(value) {
   return `${size.toFixed(unit && size < 10 ? 1 : 0)} ${units[unit]}`;
 }
 export const fileURL = path => `/download/${path.split('/').map(encodeURIComponent).join('/')}`;
-export const extension = path => path.split('.').pop().toLowerCase();
-export const isMedia = path => /^(mp4|m4v|mov|webm|mkv|avi|ts|mts|m2ts|mpg|mpeg|ogv|3gp|3g2|wmv|flv|vob|mp3|mp2|m4a|m4b|mka|weba|aac|ac3|ogg|oga|opus|wav|flac|aiff|aif|aifc|wma|amr|ape)$/.test(extension(path));
+export const extension = path => path.split('/').pop().split('.').pop().toLowerCase();
+export function fileKind(path) {
+  const ext = extension(path);
+  if (/^(mp4|m4v|mov|webm|mkv|avi|ts|mts|m2ts|mpg|mpeg|ogv|3gp|3g2|wmv|flv|vob)$/.test(ext)) return 'video';
+  if (/^(mp3|mp2|m4a|m4b|mka|weba|aac|ac3|ogg|oga|opus|wav|flac|aiff|aif|aifc|wma|amr|ape)$/.test(ext)) return 'audio';
+  if (/^(jpg|jpeg|png|gif|webp|avif|svg|bmp|heic|tif|tiff)$/.test(ext)) return 'image';
+  if (/^(zip|rar|7z|tar|gz|bz2|xz)$/.test(ext)) return 'archive';
+  if (/^(srt|vtt|ass|ssa|sub)$/.test(ext)) return 'subtitle';
+  if (ext === 'torrent') return 'torrent';
+  if (/^(txt|md|pdf|doc|docx|odt|rtf|epub|csv|xls|xlsx|ppt|pptx)$/.test(ext)) return 'document';
+  return 'file';
+}
+export const isMedia = path => ['video', 'audio'].includes(fileKind(path));
 export function flattenFiles(root, prefix = '') {
   return (root?.Children || []).flatMap(file => {
     const path = prefix ? `${prefix}/${file.Name}` : file.Name;
@@ -15,8 +26,7 @@ export function flattenFiles(root, prefix = '') {
   });
 }
 export function fileComplete(file) {
-  if (Number(file.Size) === 0) return true;
-  return file.Downloaded != null ? Number(file.Downloaded) >= Number(file.Size) : Number(file.Percent) >= 100;
+  return file.Ready === true;
 }
 export function fileReadiness(torrents) {
   const ready = new Map();
@@ -28,7 +38,7 @@ export function fileReadiness(torrents) {
   return ready;
 }
 export function torrentStatus(torrent, config = {}) {
-  const labels = { error: 'Error', paused: 'Paused', metadata: 'Fetching metadata', waiting: 'Waiting for peers', downloading: 'Downloading', seeding: 'Seeding', complete: 'Complete', 'selected-complete': 'Selected files complete' };
+  const labels = { error: 'Error', paused: 'Paused', metadata: 'Fetching metadata', waiting: 'Waiting for peers', downloading: 'Downloading', checking: 'Verifying files', seeding: 'Seeding', complete: 'Complete', 'selected-complete': 'Selected files complete' };
   if (labels[torrent.Status]) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'Complete' : labels[torrent.Status];
   return torrent.Error ? 'Error' : !torrent.Loaded ? 'Fetching metadata' : !torrent.Started ? 'Paused' : Number(torrent.Percent) >= 100 ? (config.EnableSeeding ? 'Seeding' : 'Complete') : 'Downloading';
 }

@@ -11,9 +11,9 @@ every device.
 - Torrent and individual-file pause/resume, persisted download state, and settings.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
   selected-file progress, and estimated completion time.
-- Search Internet Archive's torrent-enabled collection.
-- Paginated download library with folder filtering, sorting, and shareable
-  navigation links; HTTP range downloads and folder ZIPs.
+- Built-in search across twenty-two public sources with no indexer service.
+- Expandable, paginated library with file-type icons, filtering, sorting, and
+  shareable folder links; HTTP range downloads and folder ZIPs.
 - Native audio/video playback, playback speed, keyboard shortcuts, playlists,
   resume position, looping, fullscreen, and picture-in-picture where supported.
 - Local SRT/WebVTT captions, audio-track selection, and embedded text subtitles.
@@ -23,6 +23,18 @@ every device.
 - Readiness/liveness probes, container health checks, and low-disk-space warnings.
 
 Only download and share content you have permission to use.
+
+BitTorrent v1, v2-only (BEP 52), and hybrid torrents are supported, including
+`btih` and `btmh` magnet links. V2-only transfers keep their full 64-character
+SHA-256 ID across metadata discovery and restarts; v1 IDs use 40 characters.
+The pinned v2-capable engine includes local correctness fixes; see
+[`third_party/README.md`](third_party/README.md). No external engine service,
+old-engine fallback, or development-state migration is required.
+
+If separate v1 and v2 magnets resolve to the same hybrid torrent, they are
+consolidated without deleting files. Active file selections and upload totals
+are preserved, and either full identity can control the surviving transfer.
+Peer metadata is validated before enabling data transfer or saving it.
 
 ## Run from source
 
@@ -91,6 +103,7 @@ package visibility in GitHub if you intend to distribute public images.
 ## Transfer controls
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
+Incoming-port and encryption options are under **Advanced connection settings**.
 They limit BitTorrent traffic, not browser downloads or media playback. Existing
 configurations without limits remain unlimited. The API stores limits as bytes
 per second in `DownloadRateLimit` and `UploadRateLimit`.
@@ -100,9 +113,14 @@ briefly after a change.
 
 Pause all and Resume all operate on the current transfer list and preserve
 individual-file selections. Transfer details distinguish waiting for peers,
-metadata retrieval, downloading, seeding, paused, completed, and completed
+metadata retrieval, downloading, verification, seeding, paused, completed, and completed
 selections. ETA refers to the selected remaining data and is unavailable until
 there is a useful download-rate sample.
+Completion and playback readiness require verified pieces, not just received
+bytes or a rounded progress percentage. Transfer-file API responses expose this
+as `Ready`; the `checking` status means received data is still being verified.
+Lightweight transfer summaries expose `Ready` and `SelectedReady` so the library
+can refresh when verification finishes, including while a transfer is paused.
 Uploaded totals are checkpointed with torrent state and survive clean restarts;
 an abrupt crash can lose increments since the last checkpoint. Rates use
 one-second-or-longer network-counter samples, not changes caused by disk
@@ -110,11 +128,20 @@ verification.
 
 ## Library browsing
 
-The library loads one folder at a time with paginated results instead of walking
-the entire download tree every two seconds. Filter names within the current
-folder, sort by name, newest, or largest, and load more when needed. Direct links
-and browser back/forward navigation preserve the selected view and folder.
-Refresh the folder to pick up additions or deletions while paging.
+Expand folders directly in the library without navigating away. **Play** and
+**Download** stay on each file row; **More** reveals deletion inline, with an
+inline confirmation rather than a popup. **Collapse all** closes open branches.
+Folder and file-type icons distinguish folders, videos, audio, images, documents,
+archives, subtitles, and torrent files.
+
+Folders load lazily in bounded pages instead of walking the whole download tree
+every two seconds. Filtering covers names already loaded, including files in
+expanded branches; clear the filter to browse other folders. Sort by name,
+newest, or largest, and load more when needed. Direct links and browser
+back/forward navigation restore the view and folder. Completed download
+selections refresh the listing automatically; use **Refresh** for changes made
+outside the app. Leaving the library cancels pending scans and preserves loaded
+rows; unused closed-folder caches are bounded.
 
 `GET /api/library` accepts `path`, `q`, `sort`, `limit` (1-200), and an opaque
 `cursor`. Responses include `items`, `total`, and `nextCursor`. Cursors apply
@@ -125,8 +152,12 @@ refresh starts a new traversal.
 
 ## Playback
 
-Select **Play** on a completed media file. Cloud Torrent tries the original file
-first, preserving quality and avoiding server CPU use. Common native formats
+Select **Play** on a completed media file to start it in the inline player.
+Playlists contain ready media loaded in the same folder, in the current sort
+order, so finishing a video does not jump into an unrelated folder. If browser
+autoplay policy blocks playback, use the player's play control.
+Cloud Torrent tries the original file first, preserving quality and avoiding
+server CPU use. Common native formats
 include MP4/H.264/AAC, WebM/VP8/VP9/Opus, MP3, WAV, FLAC, and Ogg, depending on
 your browser and operating system. A file extension alone does not guarantee
 that its codecs are supported.
@@ -209,9 +240,88 @@ This keeps routine polling independent of large directory and torrent file
 counts. The legacy `/api/state` response remains available for existing clients,
 with its previous 10,000-entry library budget; the paginated library is not
 subject to that limit.
-Search uses Internet Archive instead of the legacy, remotely updated scraper
-configuration and defunct search providers. Its availability and results depend
-on that external service.
+## Built-in search
+
+Discover searches twenty-two public sources directly from the Cloud Torrent server:
+
+| Source | Coverage | Result behavior |
+| --- | --- | --- |
+| Internet Archive | Open collections with torrent files | Paginated |
+| Nyaa | Anime and East Asian media | Latest 20 matching RSS results |
+| YTS | Movies | Paginated, with separate quality variants |
+| Knaben | Broad multi-index search | Paginated, cached and rate-limited |
+| Anime Tosho NEW | Anime releases | Paginated |
+| SubsPlease | Current subtitled anime releases | Up to five pages with resolution variants |
+| YourBittorrent | Broad torrent index | Paginated |
+| Bangumi Moe | Chinese and Japanese anime releases | Paginated |
+| Academic Torrents | Research datasets, papers, and courses | Locally searched cached catalog |
+| FOSS Torrents | Open-source software and operating systems | Locally searched cached catalog |
+| Arch Linux | Current official installation images | Locally searched release catalog |
+| Torrents CSV | Broad torrent metadata index | Latest matching page |
+| Torlock | Broad torrent index | Paginated, cached and rate-limited |
+| ACG.RIP | Chinese and Japanese anime releases | Paginated |
+| Mikan | Chinese and Japanese anime releases | First 20 matching results |
+| AniRena | Anime and related media | First 20 matching results |
+| APIBay | The Pirate Bay metadata API | Up to five locally paginated result pages; availability varies by network |
+| BitSearch | Broad torrent index | Paginated, cached, and protected by provider quota headers |
+| TorrentDownloads | Broad torrent index | Five pages of ten RSS candidates, individually classified through ordinary detail pages |
+| 1337x | Broad torrent index | Best-effort ordinary HTML search |
+| LimeTorrents | Broad torrent index | Best-effort ordinary HTML search with an explicit non-adult category allowlist |
+| TorrentGalaxy clone | Broad torrent index | Best effort; not an authenticated successor |
+
+No Jackett installation, .NET runtime, API key, provider setup, or companion
+container is required. The adapters are independently implemented in Go against
+the providers' public JSON, RSS, XML, or ordinary HTML interfaces; no Jackett
+source is included.
+
+Providers are queried concurrently. If one is unavailable, results from the
+others still appear with a warning. At most four aggregate searches and twelve
+outbound provider requests run concurrently, bounding socket, goroutine, and
+memory use under load. Nyaa's RSS service does not provide working pagination,
+so it contributes only to the first results page. Knaben requests
+are limited to one every two seconds and identical query pages are cached for
+five minutes to respect the provider's published operational guidance.
+Academic Torrents, FOSS Torrents, and Arch Linux publish bounded machine-readable
+catalogs rather than query APIs. Cloud Torrent downloads each catalog once,
+searches it locally, and caches it for one hour or one day according to its
+update frequency.
+Provider APIs, domains, availability, and result quality remain outside Cloud
+Torrent's control and may change.
+YourBittorrent responses are cached for the provider-requested 15 minutes;
+Bangumi Moe responses are cached for five minutes. Torlock is limited to one
+request per second and identical searches are cached for one minute. BitSearch
+responses are cached for one hour, and its returned quota limit, remaining count,
+and reset time prevent Cloud Torrent from consuming the provider's final request
+reserve. The RSS/API adapters return direct magnets or torrent files, so Cloud
+Torrent never needs to visit provider advertising or interstitial pages.
+
+The requested 1337x, LimeTorrents, APIBay, BitSearch, and TorrentGalaxy
+integrations are best effort. Availability varies by hosting network, and
+challenge-protected providers may return a warning instead of results. The
+original TorrentGalaxy service is no longer operating; its adapter is explicitly
+labeled as an unaffiliated clone. TorrentDownloads caches up to 50 RSS
+candidates for 15 minutes. The feed exposes infohashes directly; each candidate's
+ordinary detail page is used only to classify its category, avoiding advertising
+links and mismatched search-page ordering. It examines ten candidates per page
+across five pages, omits unsafe categories, and reports unavailable classification
+rather than silently losing valid results.
+
+The scheduled **Search provider smoke test** workflow checks each live contract
+weekly and can be run manually. To run the same check locally:
+
+```sh
+CLOUD_TORRENT_LIVE_SEARCH=1 go test -run '^TestLiveSearchProviders$' -count=1 ./internal/server
+```
+
+Cloud Torrent does not bypass anti-bot or CAPTCHA systems, decode advertising
+wrappers, rotate proxies, or impersonate browsers. HTML adapters use a fixed
+honest user agent, strict host allowlists, bounded responses, and ordinary
+search/detail pages only. EZTV remains excluded because its API lacks free-text
+search, while AniDex remains challenge-only.
+
+Search results can include content that Cloud Torrent's maintainers have not
+reviewed. Only search for, download, and share content you have permission to
+use, and follow each provider's terms.
 
 ## Low-memory operation
 

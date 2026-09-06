@@ -4,6 +4,7 @@ ARG TARGETARCH=amd64
 ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY third_party/torrent ./third_party/torrent
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal

@@ -169,7 +169,7 @@ func readLibrary(ctx context.Context, directory string, q libraryQuery) (library
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
-			if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 ||
+			if !validDownloadPath(entry.Name()) || entry.Type()&os.ModeSymlink != 0 ||
 				(!entry.IsDir() && !entry.Type().IsRegular()) ||
 				!strings.Contains(strings.ToLower(entry.Name()), q.Filter) {
 				continue

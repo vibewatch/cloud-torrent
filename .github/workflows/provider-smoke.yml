@@ -1,0 +1,29 @@
+name: Search provider smoke test
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-provider-smoke
+  cancel-in-progress: false
+
+jobs:
+  providers:
+    name: Verify public search providers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test live provider contracts
+        env:
+          CLOUD_TORRENT_LIVE_SEARCH: "1"
+        run: go test -run '^TestLiveSearchProviders$' -count=1 ./internal/server
