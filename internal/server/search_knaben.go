@@ -63,6 +63,9 @@ func (provider *knabenProvider) search(ctx context.Context, client *http.Client,
 		return nil, false, err
 	}
 	cacheKey := strings.ToLower(strings.TrimSpace(query)) + "\x00" + strconv.Itoa(page)
+	if categories := selectedSearchCategories(ctx); len(categories) != 0 {
+		cacheKey += "\x00categories:" + searchCategoryKey(categories)
+	}
 	now := time.Now()
 	provider.mu.Lock()
 	if cached, ok := provider.cache[cacheKey]; ok && now.Before(cached.expires) {
@@ -121,6 +124,14 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 		defer provider.release()
 	}
 
+	var categories []int
+	for _, key := range nativeCategoryKeys("knaben", selectedSearchCategories(ctx)) {
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			return nil, false, errors.New("invalid Knaben category")
+		}
+		categories = append(categories, id)
+	}
 	requestBody, err := json.Marshal(struct {
 		SearchType     string `json:"search_type"`
 		SearchField    string `json:"search_field"`
@@ -131,11 +142,12 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 		Size           int    `json:"size"`
 		HideUnsafe     bool   `json:"hide_unsafe"`
 		HideXXX        bool   `json:"hide_xxx"`
+		Categories     []int  `json:"categories,omitempty"`
 	}{
 		SearchType: "100%", SearchField: "title", Query: query,
 		OrderBy: "seeders", OrderDirection: "desc",
 		From: (page - 1) * searchPageSize, Size: searchPageSize,
-		HideUnsafe: true, HideXXX: true,
+		HideUnsafe: true, HideXXX: false, Categories: categories,
 	})
 	if err != nil {
 		return nil, false, err
@@ -163,16 +175,17 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 			Value int `json:"value"`
 		} `json:"total"`
 		Hits []struct {
-			Title     string  `json:"title"`
-			Bytes     int64   `json:"bytes"`
-			Date      string  `json:"date"`
-			Details   string  `json:"details"`
-			Hash      *string `json:"hash"`
-			Link      *string `json:"link"`
-			MagnetURL *string `json:"magnetUrl"`
-			Tracker   string  `json:"tracker"`
-			Seeders   int     `json:"seeders"`
-			Peers     int     `json:"peers"`
+			Title       string  `json:"title"`
+			Bytes       int64   `json:"bytes"`
+			Date        string  `json:"date"`
+			Details     string  `json:"details"`
+			Hash        *string `json:"hash"`
+			Link        *string `json:"link"`
+			MagnetURL   *string `json:"magnetUrl"`
+			Tracker     string  `json:"tracker"`
+			Seeders     int     `json:"seeders"`
+			Peers       int     `json:"peers"`
+			CategoryIDs []int   `json:"categoryId"`
 		} `json:"hits"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil || payload.Hits == nil {
@@ -199,13 +212,20 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 			continue
 		}
 		seeders, leechers := max(hit.Seeders, 0), max(hit.Peers, 0)
+		var categories []int
+		for _, category := range hit.CategoryIDs {
+			for _, id := range nativeResultCategories("knaben", strconv.Itoa(category)) {
+				categories = addSearchCategory(categories, id)
+			}
+		}
 		results = append(results, searchResult{
 			infoHash: canonicalInfoHash(optionalString(hit.Hash)),
 			Name:     name, Provider: "Knaben",
 			Indexer: boundedLabel(hit.Tracker),
 			Magnet:  magnet, Torrent: torrent, URL: validHTTPSource(hit.Details),
 			Size: max(hit.Bytes, 0), Seeders: &seeders, Leechers: &leechers,
-			Published: parseSearchDate(hit.Date),
+			Published:  parseSearchDate(hit.Date),
+			Categories: categories,
 		})
 	}
 

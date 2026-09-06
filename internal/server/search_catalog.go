@@ -69,7 +69,7 @@ func (s *Server) searchCatalog(
 	if err != nil {
 		return nil, false, err
 	}
-	results, more := searchCatalogEntries(entries, query, page)
+	results, more := searchCatalogEntriesFiltered(entries, query, page, selectedSearchCategories(ctx))
 	return results, more, nil
 }
 
@@ -131,11 +131,15 @@ func waitForCatalog(ctx context.Context, load *catalogLoad) ([]catalogEntry, err
 }
 
 func searchCatalogEntries(entries []catalogEntry, query string, page int) ([]searchResult, bool) {
+	return searchCatalogEntriesFiltered(entries, query, page, nil)
+}
+
+func searchCatalogEntriesFiltered(entries []catalogEntry, query string, page int, categories []int) ([]searchResult, bool) {
 	start, end := (page-1)*searchPageSize, page*searchPageSize
 	results := make([]searchResult, 0, searchPageSize)
 	matched := 0
 	for _, entry := range entries {
-		if !catalogMatches(entry.text, query) {
+		if !catalogMatches(entry.text, query) || !matchesSearchCategories(entry.result.Categories, categories) {
 			continue
 		}
 		if matched >= start && matched < end {

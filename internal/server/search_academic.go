@@ -32,10 +32,11 @@ func (s *Server) loadAcademicTorrents(ctx context.Context) ([]catalogEntry, erro
 		entries = append(entries, catalogEntry{
 			result: searchResult{
 				Name: name, Provider: "Academic Torrents",
-				Magnet:  magnetFromHash(hash, name),
-				Torrent: "https://academictorrents.com/download/" + hash + ".torrent",
-				URL:     validProviderURL(item.link, "academictorrents.com"),
-				Size:    parseCatalogSize(item.size),
+				Magnet:     magnetFromHash(hash, name),
+				Torrent:    "https://academictorrents.com/download/" + hash + ".torrent",
+				URL:        validProviderURL(item.link, "academictorrents.com"),
+				Size:       parseCatalogSize(item.size),
+				Categories: nativeResultCategories("academic", item.category),
 			},
 			text: catalogSearchText(name, item.category, item.description),
 		})

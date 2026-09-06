@@ -91,6 +91,14 @@ Correctness coverage includes shared piece boundaries, empty files, overlapping
 torrents, readiness without metadata, and media-cache limits across enumeration
 batches. Browser regressions cover a collapsed 1,000-file transfer, focus retention,
 inactive views, visibility-aware polling, and pending mutations during tab changes.
+They also exercise multi-file drag/drop, quiet file refreshes and error retries,
+post-mutation freshness, provider/category selection, search cancellation, and
+pagination bound to the submitted filters. Real-server browser coverage checks
+the search-options contract without contacting external providers.
+Category coverage includes complete provider menus, native parent/child labels,
+adult and unknown-category results, stable selection when a provider is
+deselected, automatic discovery with preserved filters and pagination, recovery
+from category-refresh errors, and bounded mobile layout with large catalogs.
 
 ## Dependency updates
 
@@ -149,13 +157,26 @@ integration orchestration in `scripts/`; use the root npm commands rather than
 depending on script working directories. Do not edit vendored hls.js manually.
 
 Browser modules separate application orchestration (`app.js`), library request
-ownership and bounded caching (`library-store.js`), keyed DOM updates (`dom.js`),
+ownership and bounded caching (`library-store.js`), search filters and request
+ownership (`search.js`), category metadata and hierarchy (`search-categories.js`),
+keyed DOM updates (`dom.js`),
 file icons (`icons.js`), and media playback (`player.js`). Keep file classification
 in `utils.js` so icons and playable extensions agree. SVG elements must use the
 SVG namespace. Library requests are coalesced and serialized; preserve generation
 guards and cancellation when changing navigation, refresh, or sorting. Common
 actions stay direct, while destructive and advanced options use inline
 disclosures, not modal dialogs.
+
+Search categories must come from native provider filters or trustworthy metadata,
+never title or extension guessing. Do not maintain category blocklists or hide
+adult categories. Advertise complete available provider taxonomies with stable
+IDs; preserve native subcategories instead of flattening everything into common
+groups. Keep capabilities aligned with adapters and isolate category-dependent
+cache entries. Unfiltered searches must retain every provider and valid results
+with unknown or missing category metadata. Preserve source/magnet validation and
+resource bounds independently of category selection. Preserve submitted
+query/filter snapshots across pagination and reject late responses after filter
+changes.
 
 Build the executable with `go build -o cloud-torrent ./cmd/cloud-torrent`, the
 container with `docker build -t cloud-torrent .`, and release snapshots with

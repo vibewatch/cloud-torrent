@@ -1,0 +1,59 @@
+export function searchCategoryMaps(options) {
+  const invalid = () => { throw new Error('Invalid search filter response.'); };
+  if (!options || !Array.isArray(options.providers) || !options.providers.length || !Array.isArray(options.categories) ||
+    !options.providers.every(provider => provider && typeof provider.id === 'string' && provider.id &&
+      typeof provider.name === 'string' && provider.name &&
+      (provider.categories == null || Array.isArray(provider.categories) && provider.categories.every(Number.isSafeInteger))) ||
+    !options.categories.every(category => category && Number.isSafeInteger(category.id) && category.id > 0 &&
+      typeof category.name === 'string' && category.name)) invalid();
+  const providers = new Map(options.providers.map(provider => [provider.id, provider]));
+  const categories = new Map(options.categories.map(category => [category.id, category]));
+  if (providers.size !== options.providers.length || categories.size !== options.categories.length) invalid();
+  for (const provider of providers.values()) {
+    if ((provider.categories || []).some(id => !categories.has(id))) invalid();
+  }
+  for (const category of categories.values()) {
+    if (category.provider != null && !providers.has(category.provider)) invalid();
+    const seen = new Set();
+    let current = category;
+    while (current) {
+      if (seen.has(current.id)) invalid();
+      seen.add(current.id);
+      if (current.parent == null) break;
+      if (!Number.isSafeInteger(current.parent) || !categories.has(current.parent)) invalid();
+      const parent = categories.get(current.parent);
+      if (parent.provider != null && parent.provider !== current.provider) invalid();
+      current = parent;
+    }
+  }
+  return { providers, categories };
+}
+
+function categoryLineage(categories, id) {
+  const lineage = [], seen = new Set();
+  for (let category = categories.get(id); category && !seen.has(category.id); category = categories.get(category.parent)) {
+    lineage.push(category);
+    seen.add(category.id);
+  }
+  return lineage;
+}
+
+export function searchCategoryLabel(categories, id) {
+  const lineage = categoryLineage(categories, id);
+  if (!lineage.length) return '';
+  let label = lineage[0].name;
+  if (!lineage[0].provider) return label;
+  for (const parent of lineage.slice(1)) {
+    if (parent.provider !== lineage[0].provider) break;
+    if (label !== parent.name && !label.startsWith(`${parent.name} / `)) label = `${parent.name} / ${label}`;
+  }
+  return label;
+}
+
+export function searchResultCategoryLabels(categories, ids = []) {
+  const known = [...new Set(ids)].map(id => categories.get(id)).filter(Boolean);
+  const native = known.filter(category => category.provider != null);
+  const choices = native.length ? native : known;
+  const ancestors = new Set(choices.flatMap(category => categoryLineage(categories, category.id).slice(1).map(parent => parent.id)));
+  return [...new Set(choices.filter(category => !ancestors.has(category.id)).map(category => searchCategoryLabel(categories, category.id)))];
+}

@@ -15,6 +15,7 @@ import (
 
 type nyaaItem struct {
 	title, link, details, published, size, infoHash string
+	categoryID                                      string
 	seedersRaw, leechersRaw                         string
 	seeders, leechers                               *int
 }
@@ -28,7 +29,7 @@ func (s *Server) searchNyaa(ctx context.Context, query string, page int) ([]sear
 	params := url.Values{
 		"page": {"rss"},
 		"q":    {query},
-		"c":    {"0_0"},
+		"c":    {nyaaNativeCategory(selectedSearchCategories(ctx))},
 		"f":    {"0"},
 		"m":    {"1"},
 	}
@@ -52,7 +53,8 @@ func (s *Server) searchNyaa(ctx context.Context, query string, page int) ([]sear
 		}
 		result := searchResult{
 			Name: name, Magnet: magnet, Provider: "Nyaa",
-			Seeders: item.seeders, Leechers: item.leechers,
+			Categories: nyaaSearchCategories(item.categoryID),
+			Seeders:    item.seeders, Leechers: item.leechers,
 			Size: parseHumanSize(item.size), Published: parseSearchDate(item.published),
 		}
 		if details, err := url.Parse(strings.TrimSpace(item.details)); err == nil &&
@@ -119,6 +121,8 @@ func parseNyaaFeed(reader io.Reader, limit int) ([]nyaaItem, error) {
 				current.size = appendBounded(current.size, text)
 			case "infohash":
 				current.infoHash = appendBounded(current.infoHash, text)
+			case "categoryid":
+				current.categoryID = appendBounded(current.categoryID, text)
 			case "seeders":
 				current.seedersRaw = appendBounded(current.seedersRaw, text)
 			case "leechers":

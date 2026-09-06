@@ -69,6 +69,7 @@ func (s *Server) searchSubsPlease(ctx context.Context, query string, page int) (
 		var release struct {
 			ReleaseDate string `json:"release_date"`
 			Page        string `json:"page"`
+			Episode     string `json:"episode"`
 			Downloads   []struct {
 				Resolution string `json:"res"`
 				Magnet     string `json:"magnet"`
@@ -93,9 +94,14 @@ func (s *Server) searchSubsPlease(ctx context.Context, query string, page int) (
 			if resolution := strings.TrimSpace(download.Resolution); resolution != "" {
 				name += " · " + resolution + "p"
 			}
+			categories := nativeResultCategories("subsplease", "anime")
+			if strings.EqualFold(release.Episode, "movie") {
+				categories = append(categories, nativeResultCategories("subsplease", "movie")...)
+			}
 			results = append(results, searchResult{
 				Name: boundedSearchValue(name, 500), Provider: "SubsPlease", Magnet: magnet, URL: details,
 				Size: magnetSize(magnet), Published: parseSearchDate(release.ReleaseDate),
+				Categories: categories,
 			})
 		}
 	}

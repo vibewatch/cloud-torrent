@@ -38,6 +38,7 @@ func (s *Server) fetchBangumi(ctx context.Context, query string, page int) ([]se
 			Seeders     int    `json:"seeders"`
 			Leechers    int    `json:"leechers"`
 			PublishedAt string `json:"publish_time"`
+			CategoryTag string `json:"category_tag_id"`
 		} `json:"torrents"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil || !response.Success {
@@ -60,7 +61,8 @@ func (s *Server) fetchBangumi(ctx context.Context, query string, page int) ([]se
 		results = append(results, searchResult{
 			Name: name, Provider: "Bangumi Moe", Magnet: magnet,
 			Size: parseHumanSize(item.Size), Seeders: &seeders, Leechers: &leechers,
-			Published: parseSearchDate(item.PublishedAt),
+			Published:  parseSearchDate(item.PublishedAt),
+			Categories: nativeResultCategories("bangumi", item.CategoryTag),
 		})
 	}
 	return results, page < response.PageCount, nil

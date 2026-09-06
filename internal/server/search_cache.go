@@ -19,11 +19,12 @@ const (
 var errProviderQuotaUnavailable = errors.New("provider request quota is nearly exhausted")
 
 type providerSearchCache struct {
-	mu       sync.Mutex
-	entries  map[string]providerSearchCacheEntry
-	inflight map[string]*providerSearchCall
-	ttl      time.Duration
-	slots    chan struct{}
+	mu                 sync.Mutex
+	entries            map[string]providerSearchCacheEntry
+	inflight           map[string]*providerSearchCall
+	ttl                time.Duration
+	slots              chan struct{}
+	observedCategories map[int]struct{}
 }
 
 type providerSearchCacheEntry struct {
@@ -75,6 +76,9 @@ func (s *Server) cachedProviderSearchLimited(
 	}
 	s.searchCacheMu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(query)) + "\x00" + strconv.Itoa(page)
+	if categories := selectedSearchCategories(ctx); len(categories) != 0 {
+		key += "\x00categories:" + searchCategoryKey(categories)
+	}
 	return cache.get(ctx, key, fetch)
 }
 
@@ -146,6 +150,17 @@ func waitForProviderSearch(ctx context.Context, call *providerSearchCall) ([]sea
 func (cache *providerSearchCache) storeLocked(key string, results []searchResult, more bool, err error, now time.Time) {
 	if errors.Is(err, errProviderQuotaUnavailable) {
 		return
+	}
+	if cache.observedCategories == nil {
+		cache.observedCategories = make(map[int]struct{})
+	}
+	base := searchCategoryNamespaces["bitsearch"]
+	for _, result := range results {
+		for _, id := range result.Categories {
+			if id >= base && id < base+1_000_000 && len(cache.observedCategories) < 1024 {
+				cache.observedCategories[id] = struct{}{}
+			}
+		}
 	}
 	for currentKey, entry := range cache.entries {
 		if now.After(entry.expires) {

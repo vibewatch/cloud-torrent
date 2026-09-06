@@ -3,12 +3,14 @@ import { Player } from './player.js';
 import { element, reconcile } from './dom.js';
 import { fileIcon } from './icons.js';
 import { LibraryStore } from './library-store.js';
+import { SearchView } from './search.js';
 
 const $ = id => document.getElementById(id);
 let state = { Torrents: {}, Downloads: { Children: [] }, Config: {}, Stats: {}, Media: {} };
-let folder = [], pollTask, pollTimer, configDraft, searchPage = 0, searchQuery = '', searchController;
+let folder = [], pollTask, pollTimer, configDraft;
 let activeView = 'overview', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath, libraryRestoring = false;
 let libraryNeedsRefresh = false;
+let transferRequestSequence = 0;
 let readiness;
 function fileReady(path, fallback = true) {
   readiness ??= fileReadiness(state.Torrents);
@@ -30,6 +32,7 @@ const button = (label, action, data = {}, style = 'small') => element('button', 
 const download = (path, label = 'Download') => element('a', { class: 'button small', href: `${fileURL(path)}?save=1` }, label);
 const moreActions = (name, ...actions) => element('details', { class: 'row-more', 'data-key': 'more-actions' },
   element('summary', { 'aria-label': `More actions for ${name}` }, 'More'), element('div', { class: 'row-more-actions' }, ...actions));
+const searchView = new SearchView(button);
 function notice(message) { $('notice').hidden = false; $('notice').firstElementChild.textContent = message; }
 document.addEventListener('player-notice', event => notice(event.detail));
 function report(error, panel) {
@@ -81,13 +84,13 @@ function renderTorrents() {
       element('div', { class: 'row-actions' }, button(retryable(torrent) ? 'Retry' : torrent.Started ? 'Pause' : 'Resume', 'torrent-toggle', { hash }),
         moreActions(torrent.Name || hash, button('Remove', 'torrent-delete', { hash }, 'small danger'))));
     const files = element('details', { class: 'torrent-files' }, element('summary', {}, `${torrent.FileCount ?? torrent.Files?.length ?? filesForTorrent.length} files`));
-    if (expanded.has(hash) && fileState?.loading) files.append(element('p', { class: 'muted' }, 'Loading files…'));
-    if (expanded.has(hash) && fileState?.error) files.append(element('p', { class: 'torrent-error', role: 'alert' }, fileState.error));
+    if (expanded.has(hash) && fileState?.loading && !fileState.loaded && !fileState.error) files.append(element('p', { class: 'muted', role: 'status', 'data-key': 'files-loading' }, 'Loading files…'));
+    if (expanded.has(hash) && fileState?.error) files.append(element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'files-error' }, fileState.error));
     for (const file of expanded.has(hash) ? filesForTorrent : []) {
       const controls = element('div', {}, element('span', { class: 'muted' }, `${clamp(file.Percent).toFixed(0)}% · ${bytes(file.Size)}`),
         button(file.Started ? 'Stop' : 'Start', 'file-toggle', { hash, path: file.Path }));
       if (isMedia(file.Path)) controls.append(button(fileComplete(file) ? 'Play' : 'Not ready', 'play', { path: file.Path, ready: fileComplete(file) }));
-      files.append(element('div', { class: 'torrent-file', 'data-key': file.Path }, element('span', {}, file.Path), controls));
+      files.append(element('div', { class: 'torrent-file', 'data-key': `file:${file.Path}` }, element('span', {}, file.Path), controls));
     }
     fragment.append(element('article', { 'data-key': hash }, row, files));
   }
@@ -98,27 +101,41 @@ function renderTorrents() {
   $('empty-add').hidden = entries.length > 0;
   $('torrent-filter-clear').hidden = !query;
 }
-async function loadTorrentFiles(hash, refresh = false) {
+async function loadTorrentFiles(hash, { refresh = false, newerThan } = {}) {
   if (!lazyTransferFiles() || !state.Torrents?.[hash]) return;
   const current = transferFiles.get(hash);
-  if (current?.loading || current?.loaded && !refresh) return current?.promise;
-  const entry = { files: current?.files || [], loaded: current?.loaded || false, loading: true, error: '', promise: null };
+  // A mutation can reuse a poll only if that request started after it completed.
+  if (newerThan != null && current?.requestId > newerThan) return current.promise;
+  if (current?.loading) {
+    if (newerThan == null) return current.promise;
+    await current.promise;
+    return loadTorrentFiles(hash, { refresh: true, newerThan });
+  }
+  if (current?.loaded && !refresh) return;
+  const entry = { files: current?.files || [], signature: current?.signature, loaded: current?.loaded || false,
+    loading: true, error: current?.error || '', promise: null, requestId: ++transferRequestSequence };
   transferFiles.set(hash, entry);
-  renderTorrents();
+  if (!entry.loaded) renderTorrents();
   entry.promise = (async () => {
+    let changed = !entry.loaded;
     try {
       const files = await (await request(`/api/torrent/files?hash=${encodeURIComponent(hash)}`, {
         signal: AbortSignal.timeout(12000), cache: 'no-store',
       })).json();
       if (!Array.isArray(files)) throw new Error('Invalid torrent file response.');
+      const signature = JSON.stringify(files);
+      changed = changed || signature !== entry.signature || !!entry.error;
       entry.files = files;
+      entry.signature = signature;
       entry.loaded = true;
+      entry.error = '';
     } catch (error) {
+      changed = changed || entry.error !== error.message;
       entry.error = error.message;
     } finally {
       entry.loading = false;
       entry.promise = null;
-      renderTorrents();
+      if (changed && transferFiles.get(hash) === entry) renderTorrents();
     }
   })();
   return entry.promise;
@@ -351,13 +368,9 @@ function navigate(view, path = folder.join('/'), push = true) {
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
     $(`${nav.dataset.view}-view`).hidden = !selected;
   }
-  const copy = {
-    overview: ['TRANSFERS', 'Download. Open. Play.', 'Everything important is one tap away.'],
-    library: ['MY LIBRARY', 'Your files, ready to play.', 'Open, download, or organize without leaving the page.'],
-    discover: ['DISCOVER', 'Find something worth keeping.', 'Search open collections and add a download in one tap.'],
-  }[activeView];
-  text('page-title', copy[1]); text('page-description', copy[2]);
-  for (const id of ['hero', 'add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
+  text('page-title', { overview: 'Transfers', library: 'My library', discover: 'Discover' }[activeView]);
+  for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
+  if (activeView === 'discover') searchView.loadOptions();
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set('view', activeView);
@@ -460,7 +473,7 @@ function poll(fresh = false) {
       render();
       if (activeView === 'overview') {
         for (const details of document.querySelectorAll('#torrents article[data-key] .torrent-files[open]')) {
-          loadTorrentFiles(details.closest('article').dataset.key, true);
+          loadTorrentFiles(details.closest('article').dataset.key, { refresh: true });
         }
       }
       text('connection', 'Connected'); $('connection').classList.add('online'); $('retry').hidden = true;
@@ -540,6 +553,7 @@ document.addEventListener('click', async event => {
   pending.add(key);
   target.disabled = true;
   if (hash || action.startsWith('bulk-')) renderTorrents();
+  if (action === 'search-add') searchView.renderResults();
   try {
     if (action === 'folder-retry') {
       await loadLibrary(path, libraryPage(path).retryMore);
@@ -555,8 +569,9 @@ document.addEventListener('click', async event => {
     else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
     else if (action === 'file-toggle') {
       const file = torrentFiles(hash, state.Torrents[hash]).find(file => file.Path === path);
-      await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`);
-      await loadTorrentFiles(hash, true);
+      let newerThan;
+      await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
+      await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
       if (await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target)) await mutate('/api/torrent', `delete:${hash}`);
     } else if (action === 'download-delete') {
@@ -575,6 +590,7 @@ document.addEventListener('click', async event => {
     pending.delete(key); target.disabled = false;
     renderTorrents();
     if (activeView === 'library') renderLibrary();
+    if (action === 'search-add') searchView.renderResults();
   }
 });
 for (const target of document.querySelectorAll('[data-view]')) target.addEventListener('click', () => navigate(target.dataset.view));
@@ -631,11 +647,16 @@ $('add-form').addEventListener('submit', async event => {
 });
 $('torrent-upload').addEventListener('change', event => upload([...event.target.files]));
 let dragDepth = 0;
-document.addEventListener('dragenter', event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth++; $('drop-overlay').hidden = false; } });
-document.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
-document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop-overlay').hidden = true; } });
+const draggingFiles = event => event.dataTransfer?.types.includes('Files');
+function endFileDrag() { dragDepth = 0; $('drop-overlay').hidden = true; }
+document.addEventListener('dragenter', event => { if (draggingFiles(event)) { event.preventDefault(); dragDepth++; $('drop-overlay').hidden = false; } });
+document.addEventListener('dragover', event => { if (draggingFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
+document.addEventListener('dragleave', event => { if (draggingFiles(event) && --dragDepth <= 0) endFileDrag(); });
+document.addEventListener('dragend', endFileDrag);
+window.addEventListener('blur', endFileDrag);
 document.addEventListener('drop', event => {
-  event.preventDefault(); dragDepth = 0; $('drop-overlay').hidden = true;
+  if (!draggingFiles(event)) return;
+  event.preventDefault(); endFileDrag();
   if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
 });
 $('settings-button').addEventListener('click', () => {
@@ -675,37 +696,5 @@ $('settings-form').addEventListener('invalid', event => {
   const details = event.target.closest('details');
   if (details) details.open = true;
 }, true);
-async function search(more = false) {
-  searchController?.abort(); const controller = new AbortController(); searchController = controller;
-  if (!more) { searchQuery = $('search-query').value.trim(); searchPage = 0; $('search-results').replaceChildren(); }
-  if (!searchQuery) return;
-  text('search-status', 'Searching…'); $('search-more').hidden = true;
-  const page = searchPage + 1;
-  try {
-    const data = await (await request(`/api/search?q=${encodeURIComponent(searchQuery)}&page=${page}`, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
-    })).json();
-    if (controller !== searchController) return;
-    searchPage = page;
-    for (const result of data.results || []) {
-      const source = result.magnet || result.torrent;
-      const actions = element('div', { class: 'row-actions' });
-      if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) actions.append(button('Add torrent', 'search-add', { source }));
-      if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));
-      const metadata = [result.provider || 'Search provider'];
-      if (result.indexer) metadata.push(result.indexer);
-      if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
-      if (Number.isInteger(result.seeders)) metadata.push(`${result.seeders} seeders`);
-      if (Number.isInteger(result.leechers)) metadata.push(`${result.leechers} leechers`);
-      if (result.published) metadata.push(new Date(result.published).toLocaleDateString());
-      $('search-results').append(element('div', { class: 'row' }, element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'), element('div', { class: 'row-meta' }, ...metadata)), actions));
-    }
-    const warning = data.warnings?.length ? ` ${data.warnings.join('. ')}.` : '';
-    text('search-status', `${$('search-results').children.length} results.${warning}`);
-    $('search-more').hidden = !data.more;
-  } catch (error) { if (controller === searchController) { text('search-status', `Search unavailable: ${error.message}`); $('search-more').hidden = !more; } }
-}
-$('search-form').addEventListener('submit', event => { event.preventDefault(); search(); });
-$('search-more').addEventListener('click', () => search(true));
 restoreNavigation();
 poll();

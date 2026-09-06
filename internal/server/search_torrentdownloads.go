@@ -39,12 +39,10 @@ func (s *Server) searchTorrentDownloads(ctx context.Context, query string, page 
 				return nil, false, err
 			}
 			category, known := parseTorrentDownloadsCategory(document)
-			if !known {
-				return nil, false, errors.New("invalid TorrentDownloads detail page")
+			if known {
+				result.Categories = torrentDownloadsSearchCategories(category)
 			}
-			if torrentDownloadsSafeCategory(category) {
-				classified = append(classified, result)
-			}
+			classified = append(classified, result)
 		}
 		return classified, end < len(results), nil
 	})
@@ -119,15 +117,6 @@ func normalizedRelativePath(value string) string {
 		return ""
 	}
 	return parsed.EscapedPath()
-}
-
-func torrentDownloadsSafeCategory(category int) bool {
-	switch category {
-	case 1, 2, 3, 4, 5, 7, 8:
-		return true
-	default:
-		return false
-	}
 }
 
 func escapeBareXMLAmpersands(data []byte) []byte {

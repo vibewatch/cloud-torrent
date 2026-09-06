@@ -129,7 +129,8 @@ func (s *Server) searchYTS(ctx context.Context, query string, page int) ([]searc
 				infoHash: canonicalInfoHash(torrent.Hash),
 				Name:     boundedSearchValue(name, 500), Provider: "YTS", Torrent: source, Magnet: magnet, URL: details,
 				Size: size, Seeders: &seeders, Leechers: &leechers,
-				Published: parseSearchDate(torrent.DateUploaded),
+				Published:  parseSearchDate(torrent.DateUploaded),
+				Categories: addSearchCategory(nativeResultCategories("yts", torrent.Quality), 2000),
 			})
 		}
 	}

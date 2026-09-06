@@ -52,8 +52,9 @@ func (s *Server) loadArchLinux(ctx context.Context) ([]catalogEntry, error) {
 		entries = append(entries, catalogEntry{
 			result: searchResult{
 				Name: name, Provider: "Arch Linux", Magnet: magnet, Torrent: torrent,
-				URL:       "https://archlinux.org/download/",
-				Published: parseSearchDate(release.ReleaseDate),
+				Categories: []int{4000},
+				URL:        "https://archlinux.org/download/",
+				Published:  parseSearchDate(release.ReleaseDate),
 			},
 			text: catalogSearchText("arch linux", release.Version, release.KernelVersion),
 		})

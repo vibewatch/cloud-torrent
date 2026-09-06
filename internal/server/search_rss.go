@@ -11,6 +11,28 @@ import (
 )
 
 func (s *Server) searchACGRip(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+	if categories := selectedSearchCategories(ctx); len(categories) != 0 {
+		var results []searchResult
+		more := false
+		for _, key := range nativeCategoryKeys("acgrip", categories) {
+			native := nativeResultCategories("acgrip", key)
+			categoryCtx := context.WithValue(ctx, searchCategoriesContextKey{}, []int{native[0]})
+			items, next, err := s.cachedProviderSearch(categoryCtx, "acg-rip", query, page, 30*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
+				params := url.Values{"term": {query}, "page": {strconv.Itoa(page)}}
+				items, next, err := s.fetchRSSResults(operationCtx, "https://acg.rip/"+key+".xml?"+params.Encode(), "ACG.RIP", "acg.rip", 30, true)
+				for index := range items {
+					items[index].Categories = native
+				}
+				return items, next, err
+			})
+			if err != nil {
+				return nil, false, err
+			}
+			results = append(results, items...)
+			more = more || next
+		}
+		return results, more, nil
+	}
 	return s.cachedProviderSearch(ctx, "acg-rip", query, page, 30*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
 		params := url.Values{"term": {query}, "page": {strconv.Itoa(page)}}
 		return s.fetchRSSResults(operationCtx, "https://acg.rip/.xml?"+params.Encode(), "ACG.RIP", "acg.rip", 30, true)
@@ -70,11 +92,15 @@ func (s *Server) fetchRSSResults(
 		if size == 0 && provider == "AniRena" {
 			size = parseRSSDescriptionSize(item.description)
 		}
-		results = append(results, searchResult{
+		result := searchResult{
 			Name: name, Provider: provider, Torrent: torrent,
 			URL: validProviderURL(item.link, host), Size: size,
 			Published: parseSearchDate(item.published),
-		})
+		}
+		if provider == "AniRena" {
+			result.Categories = aniRenaSearchCategories(item.category, item.description)
+		}
+		results = append(results, result)
 	}
 	return results, paginated && len(items) >= resultLimit, nil
 }

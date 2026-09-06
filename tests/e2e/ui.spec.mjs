@@ -12,6 +12,35 @@ const initialState = () => ({
   Stats: { Title: 'Test cloud', Version: '1.0', Runtime: 'go1.26', System: { set: true, cpu: 4.5, diskUsed: 1024, diskTotal: 4096, memoryUsed: 1024, memoryTotal: 4096, goMemory: 200, goRoutines: 12 } },
   Media: { Available: false },
 });
+const initialSearchOptions = () => ({
+  providers: [
+    { id: 'archive', name: 'Internet Archive', categories: [2000, 3000, 8000] },
+    { id: 'nyaa', name: 'Nyaa', categories: [5070] },
+    { id: 'yts', name: 'YTS', categories: [2000] },
+  ],
+  categories: [{ id: 2000, name: 'Movies' }, { id: 3000, name: 'Audio' }, { id: 5070, name: 'Anime' }, { id: 8000, name: 'Other' }],
+});
+function nativeSearchOptions() {
+  const options = initialSearchOptions();
+  options.categories.push(
+    { id: 6000, name: 'Adult' },
+    { id: 9000, name: 'Video' },
+    { id: 100400, name: 'Live Action', provider: 'nyaa', parent: 9000 },
+    { id: 100401, name: 'English', provider: 'nyaa', parent: 100400 },
+    { id: 100402, name: 'Raw', provider: 'nyaa', parent: 100400 },
+    { id: 200500, name: 'Adult', provider: 'apibay', parent: 6000 },
+    { id: 200501, name: 'Movies', provider: 'apibay', parent: 200500 },
+  );
+  options.providers[1].categories.push(9000, 100400, 100401, 100402);
+  options.providers.push({ id: 'apibay', name: 'APIBay', categories: [6000, 200500, 200501] });
+  return options;
+}
+function observedSearchOptions(ids = []) {
+  const options = nativeSearchOptions();
+  options.providers.push({ id: 'bitsearch', name: 'BitSearch', categories: ids, categoryFiltering: 'metadata' });
+  options.categories.push(...ids.map(id => ({ id, name: `Category ${id - 18000000}`, provider: 'bitsearch' })));
+  return options;
+}
 function wavFixture(seconds = 8) {
   const sampleRate = 8000, sampleCount = sampleRate * seconds;
   const wav = Buffer.alloc(44 + sampleCount * 2);
@@ -38,6 +67,7 @@ async function fixture(page, options = {}) {
     calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
     if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
     if (url.pathname === '/api/torrent/files') {
+      if (options.transferFilesRequest) return options.transferFilesRequest(route, url);
       const hash = url.searchParams.get('hash');
       return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
     }
@@ -45,7 +75,14 @@ async function fixture(page, options = {}) {
     if (url.pathname === '/api/media/info') return route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English' }] } });
     if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
-    if (url.pathname === '/api/search') return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });
+    if (url.pathname === '/api/search/options') {
+      if (typeof options.searchOptions === 'function') return options.searchOptions(route);
+      return route.fulfill({ json: options.searchOptions || initialSearchOptions() });
+    }
+    if (url.pathname === '/api/search') {
+      if (typeof options.search === 'function') return options.search(route, url);
+      return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });
+    }
     return route.fulfill({ body: 'OK' });
   });
   await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
@@ -53,6 +90,32 @@ async function fixture(page, options = {}) {
   await expect(page.locator('#connection')).toHaveText('Connected');
   return { state, calls, errors, polls: () => polls };
 }
+test('Transfers stays compact and accepts multiple dropped torrent files', async ({ page }) => {
+  const f = await fixture(page);
+  await expect(page.getByText('Download. Open. Play.', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Live progress and simple controls.', { exact: true })).toHaveCount(0);
+  expect((await page.locator('#torrents article').first().boundingBox()).y).toBeLessThan(460);
+  await expect(page.locator('.quick-add-help')).toContainText('Drag and drop');
+  const dataTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['first'], 'first.torrent', { type: 'application/x-bittorrent' }));
+    transfer.items.add(new File(['second'], 'second.torrent', { type: 'application/x-bittorrent' }));
+    return transfer;
+  });
+  await page.locator('#main').dispatchEvent('dragenter', { dataTransfer });
+  await expect(page.locator('#drop-overlay')).toBeVisible();
+  await page.locator('#main').dispatchEvent('drop', { dataTransfer });
+  await expect(page.locator('#drop-overlay')).toBeHidden();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/torrentfile').length).toBe(2);
+  await expect(page.getByRole('alert')).toContainText('Added 2 torrent files');
+  expect(await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', 'magnet:?xt=example');
+    return document.getElementById('torrent-source').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  })).toBe(true);
+  expect(f.errors).toEqual([]);
+  await dataTransfer.dispose();
+});
 test('dashboard renders safe text, preserves focus and expanded files while polling', async ({ page }) => {
   const f = await fixture(page);
   await expect(page.getByText('Open movie <img src=x onerror=alert(1)>')).toBeVisible();
@@ -142,6 +205,65 @@ test('capability-based transfer files load only while expanded', async ({ page }
   const count = f.calls.filter(call => call.path === '/api/torrent/files').length;
   await page.waitForTimeout(2200);
   expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(count);
+  expect(f.errors).toEqual([]);
+});
+test('transfer file refreshes stay quiet and mutations fetch fresh file state', async ({ page }) => {
+  const torrent = initialState().Torrents.abc;
+  delete torrent.Files;
+  torrent.FileCount = 1;
+  const files = [{ Path: 'movie.mp4', Size: 1000, Downloaded: 500, Percent: 50, Started: true, Ready: false }];
+  let fileCalls = 0, release;
+  const f = await fixture(page, {
+    state: { Capabilities: { TransferFiles: true }, Torrents: { abc: torrent } },
+    transferFilesRequest: async route => {
+      const response = structuredClone(files);
+      if (++fileCalls === 2) await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: response });
+    },
+  });
+  await page.locator('.torrent-files summary').click();
+  await expect(page.locator('.torrent-file')).toHaveCount(1);
+  await page.evaluate(() => {
+    window.loadingFlashes = 0;
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.textContent?.includes('Loading files')) window.loadingFlashes++;
+      }
+    }).observe(document.getElementById('torrents'), { childList: true, subtree: true });
+  });
+  await expect.poll(() => !!release).toBeTruthy();
+  await expect(page.locator('.torrent-files [data-key="files-loading"]')).toHaveCount(0);
+  await expect(page.locator('.torrent-file')).toHaveCount(1);
+  files[0].Started = false;
+  await page.locator('.torrent-file').getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/file')).toBe(true);
+  release();
+  await expect.poll(() => fileCalls, { timeout: 1000 }).toBeGreaterThanOrEqual(3);
+  await expect(page.locator('.torrent-file').getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => window.loadingFlashes)).toBe(0);
+  expect(f.errors).toEqual([]);
+});
+test('failed file-list retries keep the error visible without flashing loading text', async ({ page }) => {
+  const torrent = initialState().Torrents.abc;
+  delete torrent.Files;
+  torrent.FileCount = 1;
+  let calls = 0, release;
+  const f = await fixture(page, {
+    state: { Capabilities: { TransferFiles: true }, Torrents: { abc: torrent } },
+    transferFilesRequest: async route => {
+      if (++calls === 1) return route.fulfill({ status: 503, body: 'Files temporarily unavailable' });
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: [{ Path: 'file.bin', Size: 1, Percent: 0, Ready: false }] });
+    },
+  });
+  await page.locator('.torrent-files summary').click();
+  await expect(page.locator('.torrent-files').getByRole('alert')).toHaveText('Files temporarily unavailable');
+  await expect.poll(() => !!release).toBeTruthy();
+  await expect(page.locator('.torrent-files [data-key="files-loading"]')).toHaveCount(0);
+  await expect(page.locator('.torrent-files').getByRole('alert')).toBeVisible();
+  release();
+  await expect(page.locator('.torrent-file')).toHaveCount(1);
+  await expect(page.locator('.torrent-files').getByRole('alert')).toHaveCount(0);
   expect(f.errors).toEqual([]);
 });
 test('background tabs suspend state polling and refresh immediately on return', async ({ page }) => {
@@ -265,8 +387,280 @@ test('built-in search shows provider metadata and adds magnets directly', async 
   await expect(page.locator('#search-results')).toContainText('Nyaa');
   await expect(page.locator('#search-results')).toContainText('12 seeders');
   await expect(page.locator('#search-status')).toContainText('Internet Archive search is unavailable');
+  await expect(page.locator('.search-notices')).not.toHaveAttribute('open');
+  await page.locator('.search-notices summary').click();
+  await expect(page.locator('.search-notices p')).toBeVisible();
   await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
   await expect.poll(() => f.calls.some(call => call.path === '/api/magnet' && call.body.startsWith('magnet:?xt=urn:btih:'))).toBeTruthy();
+  expect(f.errors).toEqual([]);
+});
+test('search filters scope providers and categories and preserve pagination context', async ({ page }) => {
+  const queries = [];
+  const f = await fixture(page, {
+    search: (route, url) => {
+      queries.push(url.searchParams.toString());
+      return route.fulfill({ json: {
+        results: url.searchParams.get('page') === '1' ? [
+          { name: 'B release', provider: 'Internet Archive', categories: [2000], seeders: 1, size: 2000 },
+          { name: 'A release', provider: 'YTS', categories: [2000], seeders: 9, size: 1000 },
+        ] : [{ name: 'C release', provider: 'YTS', categories: [2000], seeders: 6, size: 5000 }],
+        more: url.searchParams.get('page') === '1',
+      } });
+    },
+  });
+  expect(f.calls.filter(call => call.path === '/api/search/options')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
+  await page.locator('#search-provider-summary').click();
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Internet Archive', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'YTS', exact: true }).check();
+  await page.getByLabel('Category', { exact: true }).selectOption('2000');
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-results')).toContainText('Movies');
+  const first = new URLSearchParams(queries[0]);
+  expect(first.getAll('provider')).toEqual(['archive', 'yts']);
+  expect(first.get('category')).toBe('2000');
+  await page.getByLabel('Sort loaded results', { exact: true }).selectOption('seeders');
+  await expect(page.locator('#search-results .row-title').first()).toHaveText('A release');
+  await page.getByLabel('Search torrents', { exact: true }).fill('unsubmitted query');
+  await page.locator('#search-more').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(3);
+  const next = new URLSearchParams(queries[1]);
+  expect(next.get('q')).toBe('release');
+  expect(next.get('page')).toBe('2');
+  expect(next.get('category')).toBe('2000');
+  expect(next.getAll('provider')).toEqual(['archive', 'yts']);
+  await expect(page.locator('#search-results .row-title').nth(1)).toHaveText('C release');
+  await page.getByLabel('Category', { exact: true }).selectOption('5070');
+  await expect(page.locator('#search-results .row')).toHaveCount(0);
+  await expect(page.locator('#search-more')).toBeHidden();
+  await expect(page.locator('#search-status')).toContainText('Filters changed');
+  expect(f.errors).toEqual([]);
+});
+test('search options recover explicitly and empty provider selections do not run', async ({ page }) => {
+  let optionCalls = 0;
+  const f = await fixture(page, {
+    searchOptions: route => ++optionCalls === 1 ?
+      route.fulfill({ status: 503, body: 'Filters temporarily unavailable' }) : route.fulfill({ json: initialSearchOptions() }),
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.locator('#search-submit')).toBeDisabled();
+  await page.getByRole('button', { name: 'Retry filters', exact: true }).click();
+  await expect(page.locator('#search-submit')).toBeEnabled();
+  await page.locator('#search-provider-summary').click();
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-status')).toHaveText('Select at least one provider.');
+  expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
+  await page.getByLabel('Filter providers', { exact: true }).fill('nyaa');
+  await expect(page.getByRole('checkbox', { name: 'Nyaa', exact: true })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'YTS', exact: true })).toBeHidden();
+  await page.getByRole('button', { name: 'Reset filters', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: 'YTS', exact: true })).toBeChecked();
+  await expect(page.locator('#search-provider-summary')).toContainText('All 3');
+  expect(f.errors).toEqual([]);
+});
+test('changing search filters rejects late responses from the old search', async ({ page }) => {
+  let release;
+  const f = await fixture(page, {
+    search: async (route, url) => {
+      const old = !url.searchParams.has('category');
+      if (old) await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: { results: [{ name: old ? 'Stale result' : 'Filtered result', provider: 'YTS' }], more: old } });
+    },
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect.poll(() => !!release).toBeTruthy();
+  await page.getByLabel('Category', { exact: true }).selectOption('2000');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results')).toContainText('Filtered result');
+  release();
+  await expect(page.locator('#search-results')).not.toContainText('Stale result');
+  await expect(page.locator('#search-more')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+test('empty searches expand provider notices instead of hiding the explanation', async ({ page }) => {
+  const f = await fixture(page, { search: { results: [], warnings: ['Selected providers do not support this category.'] } });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('example');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('.search-notices p')).toBeVisible();
+  await expect(page.locator('#search-status')).toContainText('0 results');
+  await page.getByLabel('Category', { exact: true }).selectOption('2000');
+  await expect(page.locator('.search-notices')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+test('all common and native categories remain selectable without losing their hierarchy', async ({ page }) => {
+  const options = nativeSearchOptions(), queries = [];
+  const f = await fixture(page, {
+    searchOptions: options,
+    search: (route, url) => {
+      queries.push(url.searchParams);
+      const categories = url.searchParams.get('category') === '6000' ? [6000, 200500, 200501] : [9000, 100400, 100401];
+      return route.fulfill({ json: { results: [{ name: 'Example release', provider: 'Example provider', categories }], more: true } });
+    },
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
+  await expect(page.locator('#search-category optgroup[label="Nyaa"] option')).toHaveCount(3);
+  await expect(page.locator('#search-category optgroup[label="APIBay"] option')).toHaveCount(2);
+  await page.getByLabel('Search torrents', { exact: true }).fill('example');
+  await page.getByLabel('Category', { exact: true }).selectOption('6000');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results')).toContainText('Adult / Movies');
+  expect(queries.at(-1).get('category')).toBe('6000');
+  await page.getByLabel('Category', { exact: true }).selectOption('100401');
+  await expect(page.locator('#search-category-help')).toContainText('Nyaa: Live Action / English');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results')).toContainText('Live Action / English');
+  expect(queries.at(-1).get('category')).toBe('100401');
+  expect((await page.locator('#search-results .row-meta').innerText()).match(/Live Action/g)).toHaveLength(1);
+  await expect(page.locator('#search-status')).toContainText('Nyaa: Live Action / English');
+  await page.locator('#search-more').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  expect(queries.at(-1).get('category')).toBe('100401');
+  expect(queries.at(-1).get('page')).toBe('2');
+  expect(f.errors).toEqual([]);
+});
+test('deselecting a native category provider never silently falls back to all categories', async ({ page }) => {
+  const f = await fixture(page, {
+    searchOptions: nativeSearchOptions(),
+    search: { results: [
+      { name: 'Unclassified example', provider: 'APIBay', categories: [987654321] },
+      { name: 'Classified example', provider: 'APIBay', categories: [6000, 200500, 200501] },
+    ] },
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByLabel('Category', { exact: true }).selectOption('100401');
+  await page.locator('#search-provider-summary').click();
+  await page.getByRole('checkbox', { name: 'Nyaa', exact: true }).uncheck();
+  await expect(page.getByLabel('Category', { exact: true })).toHaveValue('100401');
+  await expect(page.locator('#search-category optgroup[label="Nyaa"]')).toBeDisabled();
+  await page.getByLabel('Search torrents', { exact: true }).fill('example');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-status')).toContainText('Select Nyaa');
+  expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Reset filters', exact: true }).click();
+  await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
+  await expect(page.locator('#search-category optgroup[label="Nyaa"]')).toBeEnabled();
+  await expect(page.locator('#search-category-help')).toBeHidden();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-results')).toContainText('Unclassified example');
+  const query = new URLSearchParams(f.calls.find(call => call.path === '/api/search').query);
+  expect(query.has('category')).toBe(false);
+  expect(query.has('provider')).toBe(false);
+  expect(f.errors).toEqual([]);
+});
+test('newly observed categories refresh automatically without losing selection or pagination', async ({ page }) => {
+  let optionCalls = 0, release;
+  const f = await fixture(page, {
+    searchOptions: async route => {
+      const call = ++optionCalls;
+      if (call === 2) await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: observedSearchOptions(call === 1 ? [] : call === 2 ? [18000010] : [18000010, 18000011]) });
+    },
+    search: (route, url) => route.fulfill({ json: {
+      results: [{ name: `Example page ${url.searchParams.get('page')}`, provider: 'BitSearch', categories: [url.searchParams.get('page') === '1' ? 18000010 : 18000011] }],
+      more: url.searchParams.get('page') === '1',
+    } }),
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.locator('#search-provider-summary').click();
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'BitSearch', exact: true }).check();
+  await page.getByLabel('Search torrents', { exact: true }).fill('example');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await expect.poll(() => !!release).toBeTruthy();
+  await page.getByLabel('Search torrents', { exact: true }).fill('unsubmitted query');
+  await page.getByLabel('Filter providers', { exact: true }).fill('bitsearch');
+  await page.locator('#search-more').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  expect(optionCalls).toBe(2);
+  await page.getByRole('checkbox', { name: 'BitSearch', exact: true }).focus();
+  release();
+  await expect(page.locator('#search-category option[value="18000011"]')).toHaveCount(1);
+  await expect(page.locator('#search-results')).toContainText('Category 10');
+  await expect(page.locator('#search-results')).toContainText('Category 11');
+  await expect(page.getByRole('checkbox', { name: 'BitSearch', exact: true })).toBeFocused();
+  await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 1 of 5');
+  await expect(page.getByRole('checkbox', { name: 'Nyaa', exact: true })).toBeHidden();
+  await expect(page.getByLabel('Search torrents', { exact: true })).toHaveValue('unsubmitted query');
+  const query = new URLSearchParams(f.calls.filter(call => call.path === '/api/search')[1].query);
+  expect(query.get('q')).toBe('example');
+  expect(query.get('page')).toBe('2');
+  expect(query.getAll('provider')).toEqual(['bitsearch']);
+  await page.getByLabel('Category', { exact: true }).selectOption('18000011');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/search').length).toBe(3);
+  expect(new URLSearchParams(f.calls.filter(call => call.path === '/api/search')[2].query).get('category')).toBe('18000011');
+  expect(f.errors).toEqual([]);
+});
+test('category discovery errors preserve results and recover through inline retry', async ({ page }) => {
+  let optionCalls = 0;
+  const f = await fixture(page, {
+    searchOptions: route => {
+      const call = ++optionCalls;
+      return call === 2 ? route.fulfill({ status: 503, body: 'Category lookup failed' }) :
+        route.fulfill({ json: observedSearchOptions(call === 1 ? [] : [18000010]) });
+    },
+    search: { results: [{ name: 'Example release', provider: 'BitSearch', categories: [18000010] }], more: true },
+  });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('example');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-options-status')).toContainText('Category list refresh failed');
+  await expect(page.locator('#search-results')).toContainText('Example release');
+  await expect(page.locator('#search-submit')).toBeEnabled();
+  await expect(page.locator('#search-more')).toBeVisible();
+  expect(optionCalls).toBe(2);
+  await page.getByRole('button', { name: 'Retry filters', exact: true }).click();
+  await expect(page.locator('#search-results')).toContainText('Category 10');
+  await expect(page.locator('#search-options-state')).toBeHidden();
+  await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
+  expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(1);
+  expect(f.errors).toEqual([]);
+});
+test('complete native category catalogs remain compact on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const options = nativeSearchOptions();
+  for (let index = 0; index < 160; index++) {
+    const id = 110000 + index;
+    options.categories.push({ id, name: `Provider category ${index} ${'LongName'.repeat(8)}`, provider: 'nyaa', parent: 100400 });
+    options.providers[1].categories.push(id);
+  }
+  const f = await fixture(page, { searchOptions: options });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
+  await page.getByLabel('Category', { exact: true }).selectOption('110159');
+  await expect(page.locator('#search-category-help')).toContainText('Provider category 159');
+  await page.locator('#search-provider-summary').click();
+  await expect(page.getByRole('checkbox', { name: 'Nyaa', exact: true }).locator('..')).toContainText('163 provider categories');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('complete-categories-mobile.png'), fullPage: true });
+  expect(f.errors).toEqual([]);
+});
+test('inline provider selection stays usable on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const options = initialSearchOptions();
+  options.providers.push(...Array.from({ length: 19 }, (_, index) => ({
+    id: `source-${index}`, name: `Community provider ${index + 1}`, categories: [2000, 5070],
+  })));
+  const f = await fixture(page, { searchOptions: options });
+  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.locator('#search-provider-summary')).toContainText('All 22');
+  await page.locator('#search-provider-summary').click();
+  await expect(page.getByRole('checkbox', { name: 'YTS', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  expect(await page.locator('#search-provider-list').evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('search-filters-mobile.png'), fullPage: true });
   expect(f.errors).toEqual([]);
 });
 test('rate limits convert KiB/s, reject negatives, cancel cleanly, and preserve concurrent config changes', async ({ page }) => {

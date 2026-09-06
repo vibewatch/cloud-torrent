@@ -82,7 +82,7 @@ func TestNyaaRejectsInvalidMagnetsAndEmptyTitles(t *testing.T) {
 	}
 }
 
-func TestTorlockFiltersEveryAdultCategory(t *testing.T) {
+func TestTorlockRetainsEveryCategory(t *testing.T) {
 	s := &Server{remote: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		var body strings.Builder
 		body.WriteString(`<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>`)
@@ -100,8 +100,8 @@ func TestTorlockFiltersEveryAdultCategory(t *testing.T) {
 		return searchHTTPResponse(body.String()), nil
 	})}}
 	results, _, err := s.searchTorlock(context.Background(), "linux", 1)
-	if err != nil || len(results) != 1 || results[0].Name != "Item 4" {
-		t.Fatalf("adult or duplicate category bypassed filtering: %+v %v", results, err)
+	if err != nil || len(results) != 5 || results[4].Name != "Item 4" {
+		t.Fatalf("a category was excluded: %+v %v", results, err)
 	}
 }
 
@@ -258,8 +258,15 @@ func TestTorrentDownloadsEmptyAndUnclassifiedFeeds(t *testing.T) {
 					<img src="/icons/menu_icon7.png"/><a href="/torrent/2/related">Related safe item</a></div></html>`), nil
 			})}}
 			results, more, err := s.searchTorrentDownloads(context.Background(), "linux", 1)
-			if len(results) != 0 || more || (err == nil) != empty {
+			expected := 1
+			if empty {
+				expected = 0
+			}
+			if len(results) != expected || more || err != nil {
 				t.Fatalf("empty/unclassified feed result: %+v %v %v", results, more, err)
+			}
+			if !empty && len(results[0].Categories) != 0 {
+				t.Fatal("related item metadata classified an unknown result")
 			}
 			if empty && requests.Load() != 1 {
 				t.Fatal("empty feed triggered unnecessary HTML requests")

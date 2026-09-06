@@ -27,17 +27,18 @@ const (
 )
 
 type searchResult struct {
-	infoHash  string
-	Name      string `json:"name"`
-	Magnet    string `json:"magnet,omitempty"`
-	Torrent   string `json:"torrent,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Provider  string `json:"provider"`
-	Indexer   string `json:"indexer,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Seeders   *int   `json:"seeders,omitempty"`
-	Leechers  *int   `json:"leechers,omitempty"`
-	Published string `json:"published,omitempty"`
+	infoHash   string
+	Name       string `json:"name"`
+	Magnet     string `json:"magnet,omitempty"`
+	Torrent    string `json:"torrent,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Provider   string `json:"provider"`
+	Indexer    string `json:"indexer,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Seeders    *int   `json:"seeders,omitempty"`
+	Leechers   *int   `json:"leechers,omitempty"`
+	Published  string `json:"published,omitempty"`
+	Categories []int  `json:"categories,omitempty"`
 }
 
 type searchResponse struct {
@@ -47,9 +48,12 @@ type searchResponse struct {
 }
 
 type searchProvider struct {
-	name    string
-	maxPage int
-	search  func(context.Context, string, int) ([]searchResult, bool, error)
+	id, name      string
+	categories    []int
+	filtering     string
+	fixedCategory int
+	maxPage       int
+	search        func(context.Context, string, int) ([]searchResult, bool, error)
 }
 
 type providerSearchResponse struct {
@@ -65,13 +69,10 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET")
 		return
 	}
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	page, err := strconv.Atoi(r.URL.Query().Get("page"))
-	if r.URL.Query().Get("page") == "" {
-		page, err = 1, nil
-	}
-	if len(query) < 2 || len(query) > 200 || err != nil || page < 1 || page > 1000 {
-		http.Error(w, "Use a search of 2-200 characters and a page between 1 and 1000", http.StatusBadRequest)
+	registered := s.searchProviders()
+	selection, err := parseSearchSelection(r.URL.RawQuery, registered)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !s.acquireSearchSlot() {
@@ -81,40 +82,45 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.releaseSearchSlot()
 
-	providers := []searchProvider{
-		{name: "Internet Archive", search: s.searchInternetArchive},
-		{name: "Nyaa", maxPage: 1, search: s.searchNyaa},
-		{name: "YTS", search: s.searchYTS},
-		{name: "Knaben", search: s.searchKnaben},
-		{name: "Anime Tosho", search: s.searchAnimeTosho},
-		{name: "SubsPlease", maxPage: subsPleasePageLimit, search: s.searchSubsPlease},
-		{name: "YourBittorrent", maxPage: yourBittorrentPageLimit, search: s.searchYourBittorrent},
-		{name: "Bangumi Moe", search: s.searchBangumi},
-		{name: "Academic Torrents", search: s.searchAcademicTorrents},
-		{name: "FOSS Torrents", search: s.searchFOSSTorrents},
-		{name: "Arch Linux", search: s.searchArchLinux},
-		{name: "Torrents CSV", maxPage: 1, search: s.searchTorrentsCSV},
-		{name: "Torlock", search: s.searchTorlock},
-		{name: "ACG.RIP", search: s.searchACGRip},
-		{name: "Mikan", maxPage: 1, search: s.searchMikan},
-		{name: "AniRena", maxPage: 1, search: s.searchAniRena},
-		{name: "APIBay", maxPage: apibayPageLimit, search: s.searchAPIBay},
-		{name: "BitSearch", maxPage: bitSearchPageLimit, search: s.searchBitSearch},
-		{name: "TorrentDownloads", maxPage: torrentDownloadsPageLimit, search: s.searchTorrentDownloads},
-		{name: "1337x", maxPage: 8, search: s.search1337x},
-		{name: "LimeTorrents", maxPage: 20, search: s.searchLimeTorrents},
-		{name: "TorrentGalaxy clone", maxPage: 20, search: s.searchTorrentGalaxy},
+	query, page := selection.query, selection.page
+	response := searchResponse{Results: make([]searchResult, 0)}
+	var providers []searchProvider
+	var skipped []string
+	for _, provider := range registered {
+		if len(selection.providers) != 0 && !selection.providers[provider.id] {
+			continue
+		}
+		if !matchesSearchCategories(provider.categories, selection.categories) {
+			skipped = append(skipped, provider.name)
+			continue
+		}
+		if provider.maxPage > 0 && page > provider.maxPage {
+			continue
+		}
+		providers = append(providers, provider)
+	}
+	if len(skipped) != 0 {
+		response.Warnings = append(response.Warnings, "Skipped providers without matching category support: "+strings.Join(skipped, ", "))
+	}
+	if len(providers) == 0 {
+		response.Warnings = append(response.Warnings, "No selected providers support these categories on this page; the selection may be exhausted")
+		writeJSON(w, response)
+		return
 	}
 
 	responses := make(chan providerSearchResponse, len(providers))
 	for order, provider := range providers {
-		if provider.maxPage > 0 && page > provider.maxPage {
-			continue
-		}
 		go func() {
 			ctx, cancel := context.WithTimeout(r.Context(), searchProviderTimeout)
 			defer cancel()
+			ctx = context.WithValue(ctx, searchCategoriesContextKey{}, selection.categories)
 			results, more, err := provider.search(ctx, query, page)
+			if provider.fixedCategory != 0 {
+				for index := range results {
+					results[index].Categories = []int{provider.fixedCategory}
+				}
+			}
+			results = filterSearchResults(results, selection.categories)
 			responses <- providerSearchResponse{
 				results: results, more: more, err: err,
 				name: provider.name, order: order,
@@ -123,22 +129,12 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ordered := make([]providerSearchResponse, len(providers))
-	participating := 0
-	for _, provider := range providers {
-		if provider.maxPage == 0 || page <= provider.maxPage {
-			participating++
-		}
-	}
-	for range participating {
+	for range providers {
 		result := <-responses
 		ordered[result.order] = result
 	}
-	response := searchResponse{Results: make([]searchResult, 0, len(providers)*searchPageSize)}
 	successes := 0
 	for order, provider := range ordered {
-		if providers[order].maxPage > 0 && page > providers[order].maxPage {
-			continue
-		}
 		if provider.err != nil {
 			response.Warnings = append(response.Warnings, provider.name+" search is unavailable")
 			continue

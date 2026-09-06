@@ -56,7 +56,8 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 				t.Errorf("unexpected Knaben method: %s", r.Method)
 			}
 			body, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(body), `"query":"example"`) || !strings.Contains(string(body), `"hide_xxx":true`) {
+			if !strings.Contains(string(body), `"query":"example"`) || strings.Contains(string(body), `"hide_xxx":true`) ||
+				!strings.Contains(string(body), `"hide_unsafe":true`) {
 				t.Errorf("unexpected Knaben body: %s", body)
 			}
 			return searchHTTPResponse(`{"total":{"relation":"eq","value":21},"hits":[{
@@ -627,7 +628,7 @@ func TestHTMLProviderRejectsChallengePage(t *testing.T) {
 	}
 }
 
-func TestHTMLProviderFiltersAdultAndExternalRows(t *testing.T) {
+func TestHTMLProviderKeepsCategoriesAndRejectsExternalRows(t *testing.T) {
 	document, err := html.Parse(strings.NewReader(`<html><table>
 		<tr><td><a href="https://ads.example/search">Advertisement</a></td></tr>
 		<tr><td class="coll-1"><a href="/sub/48/">XXX</a><a href="/torrent/1/adult/">Adult</a></td></tr>
@@ -638,8 +639,8 @@ func TestHTMLProviderFiltersAdultAndExternalRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	results := parse1337xResults(document)
-	if len(results) != 1 || results[0].result.Name != "Safe" {
-		t.Fatalf("unsafe HTML rows were retained: %+v", results)
+	if len(results) != 2 || results[0].result.Name != "Adult" || results[1].result.Name != "Safe" {
+		t.Fatalf("categories were excluded or external rows retained: %+v", results)
 	}
 
 	document, err = html.Parse(strings.NewReader(`<html><table>
@@ -652,12 +653,12 @@ func TestHTMLProviderFiltersAdultAndExternalRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	results = parseLimeTorrentsResults(document)
-	if len(results) != 1 || results[0].result.Name != "Safe" {
-		t.Fatalf("unsafe LimeTorrents rows were retained: %+v", results)
+	if len(results) != 4 || results[0].result.Name != "Safe" || len(results[2].result.Categories) != 0 {
+		t.Fatalf("LimeTorrents lost categories or invented unknown metadata: %+v", results)
 	}
 }
 
-func TestTorrentDownloadsRequiresSafeKnownCategory(t *testing.T) {
+func TestTorrentDownloadsReadsOwnCategory(t *testing.T) {
 	document, err := html.Parse(strings.NewReader(`<html>
 		<h1 class="movies"><img src="/icons/menu_icon9.png"/><span>Other</span></h1>
 		<div class="grey_bar3"><p><img src="/icons/menu_icon7.png"/>
@@ -670,7 +671,7 @@ func TestTorrentDownloadsRequiresSafeKnownCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	category, known := parseTorrentDownloadsCategory(document)
-	if !known || category != 9 || torrentDownloadsSafeCategory(category) {
+	if !known || category != 9 {
 		t.Fatalf("related safe torrents overrode the detail category: %d %v", category, known)
 	}
 }
@@ -715,7 +716,7 @@ func TestHTMLProviderPaginationUsesUnfilteredRows(t *testing.T) {
 		return pathPageNumber(href, "/search/")
 	})
 	selected, more := selectHTMLCandidates(candidates, 10, found && hasNext)
-	if !found || !hasNext || len(candidates) != 19 || len(selected) != 9 || !more {
+	if !found || !hasNext || len(candidates) != 20 || len(selected) != 10 || !more {
 		t.Fatalf("filtered pagination ended early: found=%v next=%v candidates=%d selected=%d more=%v",
 			found, hasNext, len(candidates), len(selected), more)
 	}
@@ -733,7 +734,8 @@ func TestHTMLProviderContinuesAfterFullyFilteredPage(t *testing.T) {
 		body.WriteString(`</table></html>`)
 		return searchHTTPResponse(body.String()), nil
 	})}
-	results, more, err := s.search1337x(context.Background(), "example", 1)
+	ctx := context.WithValue(context.Background(), searchCategoriesContextKey{}, []int{2000})
+	results, more, err := s.search1337x(ctx, "example", 1)
 	if err != nil || len(results) != 0 || !more {
 		t.Fatalf("fully filtered page: results=%d more=%v err=%v", len(results), more, err)
 	}
@@ -794,9 +796,9 @@ func TestTorrentDownloadsCachesAndPaginatesClassifiedFeed(t *testing.T) {
 		return searchHTTPResponse(fmt.Sprintf(`<h1 class="movies"><img src="/icons/menu_icon%d.png"/></h1>`, category)), nil
 	})}
 	for applicationPage := 1; applicationPage <= 5; applicationPage++ {
-		expected := 9
+		expected := 10
 		if applicationPage == 5 {
-			expected = 6
+			expected = 7
 		}
 		results, more, err := s.searchTorrentDownloads(context.Background(), "example", applicationPage)
 		if err != nil || len(results) != expected || more != (applicationPage < 5) {
@@ -805,8 +807,8 @@ func TestTorrentDownloadsCachesAndPaginatesClassifiedFeed(t *testing.T) {
 		}
 		for _, result := range results {
 			index, _ := strconv.Atoi(strings.TrimPrefix(result.Name, "Item "))
-			if index%10 == 0 {
-				t.Fatalf("unsafe TorrentDownloads row survived: %+v", result)
+			if index%10 == 0 && !matchesSearchCategories(result.Categories, []int{8000}) {
+				t.Fatalf("TorrentDownloads lost Other category metadata: %+v", result)
 			}
 		}
 	}

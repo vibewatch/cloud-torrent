@@ -11,7 +11,8 @@ every device.
 - Torrent and individual-file pause/resume, persisted download state, and settings.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
   selected-file progress, and estimated completion time.
-- Built-in search across twenty-two public sources with no indexer service.
+- Built-in search across twenty-two public sources, with provider/category
+  filters and result sorting; no indexer service required.
 - Expandable, paginated library with file-type icons, filtering, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
 - Native audio/video playback, playback speed, keyboard shortcuts, playlists,
@@ -101,6 +102,11 @@ GHCR packages can initially be private: authenticate when pulling, or change the
 package visibility in GitHub if you intend to distribute public images.
 
 ## Transfer controls
+
+Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
+files anywhere in the browser window. Expanded transfer-file lists keep their
+rows visible during background refreshes; loading text is only shown for the
+initial load, not every poll.
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
 Incoming-port and encryption options are under **Advanced connection settings**.
@@ -266,13 +272,59 @@ Discover searches twenty-two public sources directly from the Cloud Torrent serv
 | BitSearch | Broad torrent index | Paginated, cached, and protected by provider quota headers |
 | TorrentDownloads | Broad torrent index | Five pages of ten RSS candidates, individually classified through ordinary detail pages |
 | 1337x | Broad torrent index | Best-effort ordinary HTML search |
-| LimeTorrents | Broad torrent index | Best-effort ordinary HTML search with an explicit non-adult category allowlist |
+| LimeTorrents | Broad torrent index | Best-effort ordinary HTML search with provider category labels |
 | TorrentGalaxy clone | Broad torrent index | Best effort; not an authenticated successor |
 
 No Jackett installation, .NET runtime, API key, provider setup, or companion
 container is required. The adapters are independently implemented in Go against
 the providers' public JSON, RSS, XML, or ordinary HTML interfaces; no Jackett
 source is included.
+
+Use **Providers** to select sources, and **Category** to narrow the search. All
+providers and categories are selected by default. Provider-name filtering only
+hides checkbox choices; it does not change the selected sources. Changes apply
+when you press **Search**. **Load more** retains the submitted query and filters,
+even if you have edited the search text.
+
+**All categories** applies no category exclusions: adult categories and results
+without recognized category metadata are included. Category filters use native
+provider categories or trustworthy result metadata, not guesses from titles or
+filenames. The menu groups common categories and each provider's own categories
+and subcategories; selecting a parent includes its descendants.
+
+Provider-specific choices are labeled with their source and only apply to that
+provider. If you deselect that source, the choice stays visible and Search asks
+you to select it again or choose another category; it never silently broadens
+the search. Sources without usable category metadata remain available under
+**All categories**. An explicit filter can produce a sparse page when only part
+of the provider's current page matches.
+
+The built-in registry includes 329 provider-native categories and 13 common
+groups. BitSearch's current API supplies numeric category IDs without a verified
+name mapping; new IDs become selectable automatically after they appear in
+search results, without resetting your filters or pagination. Torrents CSV
+supplies no category metadata, so it remains available for unfiltered search.
+Provider-side availability and category metadata can still change independently
+of Cloud Torrent.
+
+Sort **loaded results** by provider order, seeders, size, date, or name. This
+reorders the pages already fetched, not every result available at a provider.
+**Reset filters** restores all providers and all categories.
+Provider notices expand inline, so partial failures do not crowd out results;
+empty searches show their explanations automatically.
+
+`GET /api/search/options` returns provider IDs and category records containing
+`id`, `name`, and optional `provider` and `parent` fields. Common categories use
+Torznab-style IDs; provider-native categories have stable namespaced numeric IDs.
+Use IDs returned by this endpoint rather than deriving them from menu positions.
+`GET /api/search` accepts `q`, `page`,
+repeated `provider` IDs, and repeated numeric `category` IDs. Multiple categories
+are alternatives; omitted filters mean all/default. Unknown IDs and malformed
+filters return HTTP 400. For example:
+
+```text
+/api/search?q=linux&provider=arch&provider=foss&category=4000
+```
 
 Providers are queried concurrently. If one is unavailable, results from the
 others still appear with a warning. At most four aggregate searches and twelve
@@ -303,8 +355,8 @@ labeled as an unaffiliated clone. TorrentDownloads caches up to 50 RSS
 candidates for 15 minutes. The feed exposes infohashes directly; each candidate's
 ordinary detail page is used only to classify its category, avoiding advertising
 links and mismatched search-page ordering. It examines ten candidates per page
-across five pages, omits unsafe categories, and reports unavailable classification
-rather than silently losing valid results.
+across five pages. Categories are not a content blocklist; unclassified results
+remain available when no category filter is selected.
 
 The scheduled **Search provider smoke test** workflow checks each live contract
 weekly and can be run manually. To run the same check locally:

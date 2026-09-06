@@ -89,6 +89,35 @@ test.describe('real integrated media server', () => {
     await page.screenshot({ path: test.info().outputPath('real-mobile-library.png'), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
+  test('production search options populate inline filters without contacting providers', async ({ page, request }) => {
+    const response = await request.get(`${server}/api/search/options`);
+    expect(response.ok()).toBe(true);
+    const options = await response.json();
+    expect(options.providers).toHaveLength(22);
+    expect(options.categories).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 2000 }), expect.objectContaining({ id: 6000 }),
+    ]));
+    const nativeCategory = options.categories.find(category => category.provider && category.provider !== 'yts');
+    expect(nativeCategory).toBeTruthy();
+    await page.getByRole('button', { name: 'Discover', exact: true }).click();
+    await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
+    await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 22');
+    await page.locator('#search-provider-summary').click();
+    await expect(page.locator('#search-provider-list input:checked')).toHaveCount(22);
+    await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
+    const categoryIDs = await page.locator('#search-category option').evaluateAll(nodes => nodes.map(node => Number(node.value)).filter(Boolean));
+    expect(categoryIDs.sort((a, b) => a - b)).toEqual(options.categories.map(category => category.id).sort((a, b) => a - b));
+    const unavailableCategory = await request.get(`${server}/api/search?q=example&provider=yts&category=${nativeCategory.id}`);
+    expect(unavailableCategory.status()).toBe(200);
+    expect((await unavailableCategory.json()).results).toEqual([]);
+    const adultCategory = await request.get(`${server}/api/search?q=example&provider=yts&category=6000`);
+    expect(adultCategory.status()).toBe(200);
+    expect((await adultCategory.json()).results).toEqual([]);
+    const invalid = await request.get(`${server}/api/search?q=example&provider=unknown-provider`);
+    expect(invalid.status()).toBe(400);
+    const invalidCategory = await request.get(`${server}/api/search?q=example&category=-1`);
+    expect(invalidCategory.status()).toBe(400);
+  });
   test('production library contract supports lightweight state, bounded pages, and folder search', async ({ page, request }) => {
     const snapshot = await request.get(`${server}/api/state?files=0`);
     expect(snapshot.ok()).toBe(true);

@@ -17,7 +17,10 @@ const (
 
 func (s *Server) searchAPIBay(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
 	results, _, err := s.cachedProviderSearch(ctx, "apibay", query, 1, 15*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
-		params := url.Values{"q": {query}, "cat": {"100,200,300,400,600"}}
+		params := url.Values{"q": {query}}
+		if categories := apibayNativeCategories(selectedSearchCategories(operationCtx)); categories != "" {
+			params.Set("cat", categories)
+		}
 		data, err := s.fetchProviderBytes(operationCtx, apibayAPI+"?"+params.Encode(), maxSearchResponseBytes, "apibay.org")
 		if err != nil {
 			return nil, false, err
@@ -40,7 +43,7 @@ func (s *Server) searchAPIBay(ctx context.Context, query string, page int) ([]se
 			if len(results) == maxCachedProviderResults {
 				break
 			}
-			if item.ID == "0" || strings.HasPrefix(item.Category, "5") {
+			if item.ID == "0" {
 				continue
 			}
 			name := boundedSearchValue(item.Name, 500)
@@ -52,7 +55,8 @@ func (s *Server) searchAPIBay(ctx context.Context, query string, page int) ([]se
 			results = append(results, searchResult{
 				Name: name, Provider: "APIBay", Magnet: magnet,
 				Size: parseNonnegativeInt64(item.Size), Seeders: &seeders, Leechers: &leechers,
-				Published: unixSearchDate(parseNonnegativeInt64(item.Added)),
+				Published:  unixSearchDate(parseNonnegativeInt64(item.Added)),
+				Categories: apibaySearchCategories(item.Category),
 			})
 		}
 		return results, false, nil
@@ -60,7 +64,7 @@ func (s *Server) searchAPIBay(ctx context.Context, query string, page int) ([]se
 	if err != nil {
 		return nil, false, err
 	}
-	results, more := paginateSearchResults(results, page)
+	results, more := paginateSearchResults(filterSearchResults(results, selectedSearchCategories(ctx)), page)
 	return results, more, nil
 }
 

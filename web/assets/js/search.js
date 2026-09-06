@@ -1,0 +1,255 @@
+import { bytes, request } from './utils.js';
+import { element, reconcile } from './dom.js';
+import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
+
+export class SearchView {
+  constructor(button) {
+    this.button = button;
+    this.options = null;
+    this.optionsTask = null;
+    this.controller = null;
+    this.results = [];
+    this.page = 0;
+    this.query = '';
+    this.filters = null;
+    this.categoryMaps = { categories: new Map(), providers: new Map() };
+    this.more = false;
+    this.form = document.getElementById('search-form');
+    this.status = document.getElementById('search-status');
+    this.list = document.getElementById('search-results');
+    this.providerList = document.getElementById('search-provider-list');
+    this.category = document.getElementById('search-category');
+    this.categoryHelp = document.getElementById('search-category-help');
+    this.sort = document.getElementById('search-sort');
+    this.moreButton = document.getElementById('search-more');
+    this.form.addEventListener('submit', event => { event.preventDefault(); this.search(); });
+    this.moreButton.addEventListener('click', () => this.search(true));
+    this.category.addEventListener('change', () => { this.updateCategoryAvailability(); this.filtersChanged(); });
+    this.sort.addEventListener('change', () => this.renderResults());
+    this.providerList.addEventListener('change', () => { this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
+    document.getElementById('search-provider-all').addEventListener('click', () => this.selectProviders(true));
+    document.getElementById('search-provider-none').addEventListener('click', () => this.selectProviders(false));
+    document.getElementById('search-provider-filter').addEventListener('input', () => this.filterProviders());
+    document.getElementById('search-options-retry').addEventListener('click', () => this.loadOptions({ refresh: true }));
+    document.getElementById('search-reset').addEventListener('click', () => {
+      this.category.value = '';
+      document.getElementById('search-provider-filter').value = '';
+      this.filterProviders();
+      this.selectProviders(true);
+    });
+  }
+
+  loadOptions({ refresh = false } = {}) {
+    if (this.optionsTask || this.options && !refresh) return this.optionsTask;
+    const state = document.getElementById('search-options-state');
+    const status = document.getElementById('search-options-status');
+    const retry = document.getElementById('search-options-retry');
+    state.hidden = false;
+    retry.hidden = true;
+    status.textContent = this.options ? 'Updating category choices\u2026' : 'Loading search filters\u2026';
+    this.optionsTask = (async () => {
+      try {
+        const data = await (await request('/api/search/options', { signal: AbortSignal.timeout(10000) })).json();
+        const maps = searchCategoryMaps(data);
+        const categoryValue = this.category.value, selected = this.options ? new Set(this.selectedProviders()) : null;
+        if (categoryValue && !maps.categories.has(Number(categoryValue))) {
+          throw new Error('The selected category is no longer available. Choose All categories and retry filters.');
+        }
+        this.categoryMaps = maps;
+        const option = category => element('option', { value: category.id }, searchCategoryLabel(this.categoryMaps.categories, category.id));
+        this.category.replaceChildren(element('option', { value: '' }, 'All categories'),
+          element('optgroup', { label: 'Common categories' }, ...data.categories.filter(category => !category.provider).map(option)));
+        for (const provider of data.providers) {
+          const categories = data.categories.filter(category => category.provider === provider.id);
+          if (categories.length) this.category.append(element('optgroup', { label: provider.name, 'data-provider': provider.id }, ...categories.map(option)));
+        }
+        this.category.value = categoryValue;
+        const choices = document.createDocumentFragment();
+        choices.append(...data.providers.map(provider => {
+          const categories = (provider.categories || []).map(id => this.categoryMaps.categories.get(id));
+          const common = categories.filter(category => !category.provider && !category.parent);
+          const native = categories.filter(category => category.provider).length;
+          const summary = [];
+          if (common.length) summary.push(common.length > 4 ? `${common.length} common categories` : common.map(category => category.name).join(', '));
+          if (native) summary.push(`${native} provider ${native === 1 ? 'category' : 'categories'}`);
+          return element('label', { class: 'search-provider-choice', 'data-key': provider.id, 'data-name': provider.name.toLowerCase() },
+            element('input', { type: 'checkbox', value: provider.id, checked: selected ? selected.has(provider.id) : true, 'aria-label': provider.name }),
+            element('span', {}, provider.name, element('small', {}, summary.join(' \u00b7 ') ||
+              (provider.categoryFiltering === 'metadata' ? 'Categories appear after searching' : 'Unfiltered search'))));
+        }));
+        reconcile(this.providerList, choices);
+        this.options = data;
+        this.updateProviderSummary();
+        this.updateCategoryAvailability();
+        this.filterProviders();
+        this.renderResults();
+        document.getElementById('search-filters').disabled = false;
+        document.getElementById('search-submit').disabled = false;
+        state.hidden = true;
+      } catch (error) {
+        status.textContent = `${this.options ? 'Category list refresh failed' : 'Search filters unavailable'}: ${error.message}`;
+        retry.hidden = false;
+      } finally {
+        this.optionsTask = null;
+      }
+    })();
+    return this.optionsTask;
+  }
+
+  async refreshResultCategories() {
+    if (this.optionsTask) await this.optionsTask;
+    if (this.results.some(result => (result.categories || []).some(id => !this.categoryMaps.categories.has(id)))) {
+      await this.loadOptions({ refresh: true });
+    }
+  }
+
+  selectedProviders() {
+    return [...this.providerList.querySelectorAll('input:checked')].map(input => input.value);
+  }
+
+  updateProviderSummary() {
+    const count = this.selectedProviders().length, total = this.options?.providers.length || 0;
+    document.getElementById('search-provider-summary').textContent =
+      count === total ? `Providers \u00b7 All ${total}` : `Providers \u00b7 ${count} of ${total}`;
+  }
+
+  selectProviders(checked) {
+    for (const input of this.providerList.querySelectorAll('input')) input.checked = checked;
+    this.updateProviderSummary();
+    this.updateCategoryAvailability();
+    this.filtersChanged();
+  }
+
+  updateCategoryAvailability() {
+    const selected = new Set(this.selectedProviders());
+    for (const group of this.category.querySelectorAll('optgroup[data-provider]')) group.disabled = !selected.has(group.dataset.provider);
+    const category = this.categoryMaps.categories.get(Number(this.category.value));
+    const provider = this.categoryMaps.providers.get(category?.provider);
+    this.categoryHelp.hidden = !provider;
+    this.categoryHelp.textContent = provider ? selected.has(provider.id) ?
+      `${provider.name}: ${searchCategoryLabel(this.categoryMaps.categories, category.id)}. Only this provider uses this category.` :
+      `Select ${provider.name} in Providers to use this category, or choose another category.` : '';
+  }
+
+  filterProviders() {
+    const query = document.getElementById('search-provider-filter').value.trim().toLowerCase();
+    for (const choice of this.providerList.children) choice.hidden = !choice.dataset.name.includes(query);
+  }
+
+  filtersChanged() {
+    this.controller?.abort();
+    this.controller = null;
+    this.results = [];
+    this.page = 0;
+    this.more = false;
+    this.moreButton.hidden = true;
+    this.renderResults();
+    this.status.textContent = this.query ? 'Filters changed. Search to apply them.' : '';
+  }
+
+  async search(more = false) {
+    if (!this.options) return;
+    if (!more) {
+      const query = document.getElementById('search-query').value.trim();
+      const providers = this.selectedProviders();
+      if (query.length < 2 || query.length > 200) {
+        this.status.textContent = 'Enter a search of 2-200 characters.';
+        return;
+      }
+      if (!providers.length) {
+        this.status.textContent = 'Select at least one provider.';
+        document.getElementById('search-providers').open = true;
+        return;
+      }
+      const category = this.categoryMaps.categories.get(Number(this.category.value));
+      if (category?.provider && !providers.includes(category.provider)) {
+        this.status.textContent = this.categoryHelp.textContent;
+        document.getElementById('search-providers').open = true;
+        return;
+      }
+      this.query = query;
+      this.filters = { providers, category: this.category.value };
+      this.page = 0;
+      this.results = [];
+      this.more = false;
+      this.renderResults();
+    } else if (!this.more || !this.filters) {
+      return;
+    }
+    this.controller?.abort();
+    const controller = new AbortController();
+    this.controller = controller;
+    this.status.textContent = 'Searching\u2026';
+    this.moreButton.hidden = true;
+    const page = this.page + 1;
+    const params = new URLSearchParams({ q: this.query, page });
+    if (this.filters.providers.length !== this.options.providers.length) {
+      for (const id of this.filters.providers) params.append('provider', id);
+    }
+    if (this.filters.category) params.append('category', this.filters.category);
+    try {
+      const data = await (await request(`/api/search?${params}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+      })).json();
+      if (controller !== this.controller) return;
+      if (!Array.isArray(data.results) || !data.results.every(result => result &&
+        (result.categories == null || Array.isArray(result.categories) && result.categories.every(Number.isSafeInteger))) ||
+        data.warnings != null && (!Array.isArray(data.warnings) || !data.warnings.every(warning => typeof warning === 'string'))) {
+        throw new Error('Invalid search response.');
+      }
+      this.results.push(...data.results);
+      this.page = page;
+      this.more = data.more === true;
+      this.renderResults();
+      const category = this.categoryMaps.categories.get(Number(this.filters.category));
+      const categoryName = searchCategoryLabel(this.categoryMaps.categories, category?.id);
+      const providerName = this.categoryMaps.providers.get(category?.provider)?.name;
+      const count = this.filters.providers.length;
+      const scope = `${count} provider${count === 1 ? '' : 's'} selected${categoryName ? ` \u00b7 ${providerName ? `${providerName}: ` : ''}${categoryName}` : ''}`;
+      this.status.textContent = `${this.results.length} results \u00b7 ${scope}.`;
+      if (data.warnings?.length) {
+        this.status.append(element('details', { class: 'search-notices', open: this.results.length === 0 },
+          element('summary', {}, `Provider notices \u00b7 ${data.warnings.length}`),
+          ...data.warnings.map(warning => element('p', {}, warning))));
+      }
+      this.refreshResultCategories();
+    } catch (error) {
+      if (controller === this.controller) this.status.textContent = `Search unavailable: ${error.message}`;
+    } finally {
+      if (controller === this.controller) {
+        this.controller = null;
+        this.moreButton.hidden = !this.more;
+      }
+    }
+  }
+
+  renderResults() {
+    const rows = this.results.map((result, index) => ({ result, index }));
+    const numeric = value => Number.isFinite(value) ? value : -Infinity;
+    rows.sort((a, b) => {
+      if (this.sort.value === 'name') return String(a.result.name).localeCompare(String(b.result.name)) || a.index - b.index;
+      if (this.sort.value === 'provider') return a.index - b.index;
+      const value = result => this.sort.value === 'newest' ? Date.parse(result.published) : result[this.sort.value];
+      return numeric(value(b.result)) - numeric(value(a.result)) || a.index - b.index;
+    });
+    const fragment = document.createDocumentFragment();
+    for (const { result, index } of rows) {
+      const source = result.magnet || result.torrent;
+      const actions = element('div', { class: 'row-actions' });
+      if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) actions.append(this.button('Add torrent', 'search-add', { source }));
+      if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));
+      const metadata = [result.provider || 'Search provider'];
+      if (result.indexer) metadata.push(result.indexer);
+      metadata.push(...searchResultCategoryLabels(this.categoryMaps.categories, result.categories));
+      if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
+      if (Number.isInteger(result.seeders)) metadata.push(`${result.seeders} seeders`);
+      if (Number.isInteger(result.leechers)) metadata.push(`${result.leechers} leechers`);
+      const date = Date.parse(result.published);
+      if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString());
+      fragment.append(element('div', { class: 'row', 'data-key': String(index) },
+        element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'),
+          element('div', { class: 'row-meta' }, ...metadata)), actions));
+    }
+    reconcile(this.list, fragment);
+  }
+}

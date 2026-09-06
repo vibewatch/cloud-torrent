@@ -30,6 +30,7 @@ func (s *Server) search1337x(ctx context.Context, query string, page int) ([]sea
 			upstreamHasMore = rawRows >= 20
 		}
 		selected, more := selectHTMLCandidates(candidates, start, upstreamHasMore)
+		selected = filterHTMLSearchCandidates(selected, selectedSearchCategories(operationCtx))
 		results, err := s.resolveHTMLCandidates(operationCtx, selected, "1337x.to")
 		return results, more, err
 	})
@@ -41,7 +42,7 @@ func parse1337xResults(document *html.Node) []htmlSearchCandidate {
 	})
 	candidates := make([]htmlSearchCandidate, 0, htmlProviderResultLimit)
 	for _, row := range rows {
-		if len(candidates) == maxHTMLSearchCandidates || hasAdult1337xCategory(row) {
+		if len(candidates) == maxHTMLSearchCandidates {
 			continue
 		}
 		anchor := htmlFirst(row, func(node *html.Node) bool {
@@ -57,6 +58,17 @@ func parse1337xResults(document *html.Node) []htmlSearchCandidate {
 			continue
 		}
 		result := searchResult{Name: name, Provider: "1337x"}
+		for _, link := range htmlDescendants(row, func(node *html.Node) bool {
+			return node.Type == html.ElementNode && node.Data == "a"
+		}) {
+			href, _ := htmlAttr(link, "href")
+			if id, ok := strings.CutPrefix(href, "/sub/"); ok {
+				id = strings.TrimSuffix(id, "/")
+				for _, category := range nativeResultCategories("1337x", id) {
+					result.Categories = addSearchCategory(result.Categories, category)
+				}
+			}
+		}
 		for _, cell := range htmlDescendants(row, func(node *html.Node) bool {
 			return node.Type == html.ElementNode && node.Data == "td"
 		}) {
@@ -78,39 +90,19 @@ func parse1337xResults(document *html.Node) []htmlSearchCandidate {
 	return candidates
 }
 
-func limeTorrentsSafeCategory(row *html.Node) bool {
+func limeTorrentsSearchCategories(row *html.Node) []int {
 	cells := htmlDescendants(row, func(node *html.Node) bool {
 		return node.Type == html.ElementNode && node.Data == "td"
 	})
 	if len(cells) < 2 {
-		return false
+		return nil
 	}
 	text := strings.ToLower(strings.TrimSpace(htmlText(cells[1])))
 	index := strings.LastIndex(text, "- in ")
 	if index < 0 {
-		return false
+		return nil
 	}
-	switch strings.TrimSpace(text[index+len("- in "):]) {
-	case "anime", "applications", "games", "movies", "music", "tv shows", "e-books":
-		return true
-	default:
-		return false
-	}
-}
-
-func hasAdult1337xCategory(row *html.Node) bool {
-	adult := false
-	walkHTML(row, func(node *html.Node) bool {
-		href, _ := htmlAttr(node, "href")
-		for _, category := range []string{"/sub/48/", "/sub/49/", "/sub/50/", "/sub/51/", "/sub/67/"} {
-			if strings.Contains(href, category) {
-				adult = true
-				return false
-			}
-		}
-		return true
-	})
-	return adult
+	return nativeResultCategories("limetorrents", strings.TrimSpace(text[index+len("- in "):]))
 }
 
 func (s *Server) searchLimeTorrents(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
@@ -133,6 +125,7 @@ func (s *Server) searchLimeTorrents(ctx context.Context, query string, page int)
 			upstreamHasMore = rawRows >= 40
 		}
 		selected, more := selectHTMLCandidates(candidates, start, upstreamHasMore)
+		selected = filterHTMLSearchCandidates(selected, selectedSearchCategories(operationCtx))
 		results, err := s.resolveHTMLCandidates(operationCtx, selected, "www.limetorrents.fun")
 		return results, more, err
 	})
@@ -157,10 +150,10 @@ func parseLimeTorrentsResults(document *html.Node) []htmlSearchCandidate {
 		}
 		href, _ := htmlAttr(anchor, "href")
 		name := boundedSearchValue(htmlText(anchor), 500)
-		if name == "" || !limeTorrentsSafeCategory(row) {
+		if name == "" {
 			continue
 		}
-		result := searchResult{Name: name, Provider: "LimeTorrents"}
+		result := searchResult{Name: name, Provider: "LimeTorrents", Categories: limeTorrentsSearchCategories(row)}
 		if node := htmlFirst(row, func(node *html.Node) bool { return htmlHasClass(node, "tdseed") }); node != nil {
 			value := parseHTMLInt(node)
 			result.Seeders = &value
@@ -200,6 +193,7 @@ func (s *Server) searchTorrentGalaxy(ctx context.Context, query string, page int
 			upstreamHasMore = rawRows >= 50
 		}
 		selected, more := selectHTMLCandidates(candidates, start, upstreamHasMore)
+		selected = filterHTMLSearchCandidates(selected, selectedSearchCategories(operationCtx))
 		results, err := s.resolveHTMLCandidates(operationCtx, selected, "torrentgalaxy.info")
 		return results, more, err
 	})
@@ -259,12 +253,6 @@ func parseTorrentGalaxyResults(document *html.Node) []htmlSearchCandidate {
 		if len(candidates) == maxHTMLSearchCandidates {
 			break
 		}
-		if htmlFirst(row, func(node *html.Node) bool {
-			href, _ := htmlAttr(node, "href")
-			return strings.Contains(strings.ToLower(href), "category:xxx")
-		}) != nil {
-			continue
-		}
 		anchor := htmlFirst(row, func(node *html.Node) bool {
 			href, _ := htmlAttr(node, "href")
 			return node.Type == html.ElementNode && node.Data == "a" && strings.HasPrefix(href, "/post-detail/")
@@ -281,6 +269,16 @@ func parseTorrentGalaxyResults(document *html.Node) []htmlSearchCandidate {
 			continue
 		}
 		result := searchResult{Name: name, Provider: "TorrentGalaxy clone"}
+		for _, link := range htmlDescendants(row, func(node *html.Node) bool {
+			return node.Type == html.ElementNode && node.Data == "a"
+		}) {
+			href, _ := htmlAttr(link, "href")
+			if category, ok := strings.CutPrefix(href, "/get-posts/category:"); ok {
+				for _, id := range nativeResultCategories("torrentgalaxy", strings.TrimSuffix(category, "/")) {
+					result.Categories = addSearchCategory(result.Categories, id)
+				}
+			}
+		}
 		for _, node := range htmlDescendants(row, func(node *html.Node) bool {
 			return node.Type == html.ElementNode && htmlHasClass(node, "badge-secondary")
 		}) {
@@ -304,4 +302,17 @@ func parseTorrentGalaxyResults(document *html.Node) []htmlSearchCandidate {
 		})
 	}
 	return candidates
+}
+
+func filterHTMLSearchCandidates(candidates []htmlSearchCandidate, categories []int) []htmlSearchCandidate {
+	if len(categories) == 0 {
+		return candidates
+	}
+	filtered := make([]htmlSearchCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if matchesSearchCategories(candidate.result.Categories, categories) {
+			filtered = append(filtered, candidate)
+		}
+	}
+	return filtered
 }

@@ -53,7 +53,7 @@ func (s *Server) searchBitSearch(ctx context.Context, query string, page int) ([
 				InfoHash string `json:"infohash"`
 				Title    string `json:"title"`
 				Size     int64  `json:"size"`
-				Category int    `json:"category"`
+				Category *int   `json:"category"`
 				Seeders  int    `json:"seeders"`
 				Leechers int    `json:"leechers"`
 				Created  string `json:"createdAt"`
@@ -72,9 +72,6 @@ func (s *Server) searchBitSearch(ctx context.Context, query string, page int) ([
 			if len(results) == searchPageSize {
 				break
 			}
-			if item.Category == 10 {
-				continue
-			}
 			name := boundedSearchValue(item.Title, 500)
 			magnet := magnetFromHash(item.InfoHash, name)
 			if name == "" || magnet == "" {
@@ -85,10 +82,15 @@ func (s *Server) searchBitSearch(ctx context.Context, query string, page int) ([
 				published = item.Updated
 			}
 			seeders, leechers := max(item.Seeders, 0), max(item.Leechers, 0)
+			var categories []int
+			if item.Category != nil {
+				categories = bitSearchResultCategories(*item.Category)
+			}
 			results = append(results, searchResult{
 				Name: name, Provider: "BitSearch", Magnet: magnet,
 				Size: max(item.Size, 0), Seeders: &seeders, Leechers: &leechers,
-				Published: parseSearchDate(published),
+				Published:  parseSearchDate(published),
+				Categories: categories,
 			})
 		}
 		return results, page < bitSearchPageLimit && response.Pagination.HasNext, nil

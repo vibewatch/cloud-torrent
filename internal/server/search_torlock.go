@@ -15,14 +15,13 @@ import (
 )
 
 const (
-	torlockAPI      = "https://www.torlock.com/torznab/api"
-	torlockSafeCats = "1000,2000,3000,4000,5000,7000,8000"
+	torlockAPI = "https://www.torlock.com/torznab/api"
 )
 
 type torlockItem struct {
 	title, magnet, link, details, published, size, infoHash, category string
 	seeders, peers                                                    int
-	unsafe                                                            bool
+	categories                                                        []int
 }
 
 func (s *Server) searchTorlock(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
@@ -34,9 +33,12 @@ func (s *Server) searchTorlock(ctx context.Context, query string, page int) ([]s
 			return nil, false, err
 		}
 		params := url.Values{
-			"t": {"search"}, "q": {query}, "cat": {torlockSafeCats},
+			"t": {"search"}, "q": {query},
 			"limit":  {strconv.Itoa(searchPageSize)},
 			"offset": {strconv.Itoa((page - 1) * searchPageSize)},
+		}
+		if categories := nativeCategoryKeys("torlock", selectedSearchCategories(operationCtx)); len(categories) != 0 {
+			params.Set("cat", strings.Join(categories, ","))
 		}
 		data, err := s.fetchProviderBytes(
 			operationCtx, torlockAPI+"?"+params.Encode(), maxSearchResponseBytes, "www.torlock.com",
@@ -50,9 +52,6 @@ func (s *Server) searchTorlock(ctx context.Context, query string, page int) ([]s
 		}
 		results := make([]searchResult, 0, len(items))
 		for _, item := range items {
-			if item.unsafe {
-				continue
-			}
 			name := boundedSearchValue(item.title, 500)
 			magnet := validMagnet(item.magnet)
 			if magnet == "" {
@@ -74,7 +73,8 @@ func (s *Server) searchTorlock(ctx context.Context, query string, page int) ([]s
 				Name: name, Provider: "Torlock", Magnet: magnet,
 				URL:  details,
 				Size: parseCatalogSize(item.size), Seeders: &seeders, Leechers: &leechers,
-				Published: parseSearchDate(item.published),
+				Published:  parseSearchDate(item.published),
+				Categories: item.categories,
 			})
 		}
 		return results, len(items) == searchPageSize, nil
@@ -139,7 +139,9 @@ func parseTorlockFeed(reader io.Reader) ([]torlockItem, error) {
 				case "infohash":
 					current.infoHash = boundedSearchValue(attributeValue, 100)
 				case "category":
-					current.unsafe = current.unsafe || torlockAdultCategory(attributeValue)
+					for _, id := range torlockSearchCategories(attributeValue) {
+						current.categories = addSearchCategory(current.categories, id)
+					}
 				case "seeders":
 					current.seeders, _ = strconv.Atoi(attributeValue)
 				case "peers":
@@ -166,7 +168,9 @@ func parseTorlockFeed(reader io.Reader) ([]torlockItem, error) {
 			}
 		case xml.EndElement:
 			if strings.EqualFold(value.Name.Local, "category") && current != nil {
-				current.unsafe = current.unsafe || torlockAdultCategory(current.category)
+				for _, id := range torlockSearchCategories(current.category) {
+					current.categories = addSearchCategory(current.categories, id)
+				}
 			}
 			if strings.EqualFold(value.Name.Local, "item") && current != nil {
 				current.title = strings.TrimSpace(current.title)
@@ -187,9 +191,4 @@ func parseTorlockFeed(reader io.Reader) ([]torlockItem, error) {
 			stack = stack[:len(stack)-1]
 		}
 	}
-}
-
-func torlockAdultCategory(value string) bool {
-	category, err := strconv.Atoi(strings.TrimSpace(value))
-	return err == nil && category >= 6000 && category < 7000
 }

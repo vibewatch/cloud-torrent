@@ -32,7 +32,8 @@ func (s *Server) loadFOSSTorrents(ctx context.Context) ([]catalogEntry, error) {
 		entries = append(entries, catalogEntry{
 			result: searchResult{
 				Name: name, Provider: "FOSS Torrents", Torrent: torrent,
-				Published: parseSearchDate(item.published),
+				Categories: []int{4000},
+				Published:  parseSearchDate(item.published),
 			},
 			text: catalogSearchText(name, item.description),
 		})

@@ -286,7 +286,11 @@ func (s *Server) handler() http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
-			s.serveAPI(w, r)
+			if r.URL.Path == "/api/search/options" {
+				s.serveSearchOptions(w, r)
+			} else {
+				s.serveAPI(w, r)
+			}
 		} else if strings.HasPrefix(r.URL.Path, "/download/") {
 			s.serveFiles(w, r)
 		} else if strings.HasPrefix(r.URL.Path, "/media/") {

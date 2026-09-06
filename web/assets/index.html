@@ -35,6 +35,7 @@
   </header>
 
   <main id="main">
+    <h1 id="page-title" class="sr-only">Transfers</h1>
     <div id="notice" role="alert" class="notice" hidden><span></span><button aria-label="Dismiss notification">×</button></div>
     <div id="health-warning" role="status" class="inline-alert warning" hidden></div>
 
@@ -98,23 +99,14 @@
       </details>
     </section>
 
-    <section id="hero" class="hero">
-      <div class="hero-copy">
-        <span class="eyebrow">YOUR PERSONAL MEDIA CLOUD</span>
-        <h1 id="page-title">Download. Open. Play.</h1>
-        <p id="page-description">Everything important is one tap away.</p>
-      </div>
-    </section>
-
-    <section id="add-dialog" class="quick-add" aria-labelledby="add-title">
-      <div class="quick-add-heading"><div><span class="eyebrow">QUICK ADD</span><h2 id="add-title">Paste a magnet link or torrent URL</h2></div></div>
+    <section id="add-dialog" class="quick-add" aria-label="Add a torrent">
       <form id="add-form" class="quick-add-form">
         <label class="sr-only" for="torrent-source">Magnet link or HTTP(S) torrent URL</label>
-        <input id="torrent-source" placeholder="magnet:?xt=urn:btih:… or https://…" required>
+        <input id="torrent-source" placeholder="Magnet link or torrent URL" required>
         <button class="primary" type="submit">Start download</button>
         <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
       </form>
-      <p class="quick-add-help">You can also drop one or more .torrent files anywhere on this page.</p>
+      <p class="quick-add-help">Drag and drop .torrent files anywhere to add them.</p>
     </section>
 
     <section id="status-strip" class="status-strip" aria-label="Server statistics">
@@ -127,7 +119,7 @@
 
     <section id="overview-view" class="panel">
       <div class="section-heading">
-        <div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2><p>Live progress and simple controls.</p></div>
+        <div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2></div>
         <div class="toolbar transfer-toolbar">
           <label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label><button id="torrent-filter-clear" class="small secondary" hidden>Clear filter</button>
           <button id="resume-all" class="small" data-action="bulk-start" disabled>Resume all</button>
@@ -152,8 +144,26 @@
 
     <section id="discover-view" class="panel" hidden>
       <div class="section-heading"><div><h2>Discover</h2><p>Search multiple public torrent indexes in one place.</p></div></div>
-      <form id="search-form" class="discover-search"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" required minlength="2" maxlength="200" placeholder="What are you looking for?"><button class="primary" type="submit">Search</button></form>
-      <p id="search-status" role="status" class="muted search-status"></p>
+      <form id="search-form" class="discover-search">
+        <div class="search-query-row"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" type="search" required minlength="2" maxlength="200" placeholder="Search torrents"><button id="search-submit" class="primary" type="submit" disabled>Search</button></div>
+        <div id="search-options-state" class="search-options-state"><span id="search-options-status" role="status">Loading search filters…</span><button id="search-options-retry" type="button" class="small" hidden>Retry filters</button></div>
+        <fieldset id="search-filters" class="search-filters" disabled>
+          <legend class="sr-only">Search filters</legend>
+          <div class="search-filter-bar">
+            <div class="search-filter-field"><label for="search-category">Category</label><select id="search-category" aria-describedby="search-category-help"><option value="">All categories</option></select></div>
+            <div class="search-filter-field"><label for="search-sort">Sort loaded results</label><select id="search-sort"><option value="provider">Provider order</option><option value="seeders">Most seeders</option><option value="size">Largest first</option><option value="newest">Newest first</option><option value="name">Name</option></select></div>
+            <button id="search-reset" type="button" class="small secondary">Reset filters</button>
+          </div>
+          <p id="search-category-help" class="search-filter-help" role="status" hidden></p>
+          <details id="search-providers" class="search-providers">
+            <summary id="search-provider-summary">Providers</summary>
+            <div class="search-provider-tools"><label class="sr-only" for="search-provider-filter">Filter providers</label><input id="search-provider-filter" type="search" placeholder="Filter providers…"><button id="search-provider-all" type="button" class="small">Select all</button><button id="search-provider-none" type="button" class="small secondary">Clear all</button></div>
+            <div id="search-provider-list" class="search-provider-list"></div>
+            <p class="search-filter-help">All categories applies no category exclusions. The Category menu also includes provider-specific categories and subcategories.</p>
+          </details>
+        </fieldset>
+      </form>
+      <div id="search-status" role="status" class="muted search-status"></div>
       <div id="search-results" class="rows"></div>
       <button id="search-more" class="secondary load-more" hidden>Load more</button>
     </section>

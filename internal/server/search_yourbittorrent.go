@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -60,9 +59,6 @@ func (s *Server) fetchYourBittorrent(ctx context.Context, query string, page int
 		if len(results) == searchPageSize {
 			break
 		}
-		if strings.EqualFold(item.Category, "adult") || strings.EqualFold(item.Category, "xxx") {
-			continue
-		}
 		name := boundedSearchValue(item.Name, 500)
 		magnet := validMagnet(item.Magnet)
 		if magnet == "" {
@@ -77,7 +73,8 @@ func (s *Server) fetchYourBittorrent(ctx context.Context, query string, page int
 			Name: name, Provider: "YourBittorrent", Magnet: magnet, Torrent: torrent,
 			URL:  validProviderURL(item.URL, "yourbittorrent.com"),
 			Size: max(item.Size, 0), Seeders: &seeders, Leechers: &leechers,
-			Published: parseSearchDate(item.Added),
+			Published:  parseSearchDate(item.Added),
+			Categories: yourBittorrentSearchCategories(item.Category),
 		})
 	}
 	return results, page < yourBittorrentPageLimit && response.TotalFound > page*searchPageSize, nil
