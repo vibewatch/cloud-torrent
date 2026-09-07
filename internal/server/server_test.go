@@ -21,12 +21,7 @@ import (
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
+	port := freeIncomingPort(t)
 	s := &Server{Title: "Test Cloud", ConfigPath: filepath.Join(t.TempDir(), "config.json"), engine: engine.New(),
 		static: http.NotFoundHandler(), remote: remoteClient()}
 	t.Cleanup(func() { s.engine.Close() })
@@ -34,6 +29,25 @@ func testServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func freeIncomingPort(t *testing.T) int {
+	t.Helper()
+	for range 100 {
+		listener, err := net.Listen("tcp4", "0.0.0.0:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		packet, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+		listener.Close()
+		if err == nil {
+			packet.Close()
+			return port
+		}
+	}
+	t.Fatal("could not find a free TCP and UDP port")
+	return 0
 }
 
 func request(s *Server, method, target, body string) *httptest.ResponseRecorder {
