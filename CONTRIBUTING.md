@@ -12,11 +12,11 @@ go run ./cmd/cloud-torrent --host 127.0.0.1
 ```
 
 The UI is plain JavaScript modules and CSS. `npm run build` copies the pinned
-hls.js browser bundle and license into `web/assets/js/vendor`, plus the pinned
-Mona Sans variable font and license into `web/assets/fonts`; commit those
-generated assets along with the npm lockfile. Node.js is only needed to update
-these assets or run frontend tests, not to build or run the Go application from
-a checkout containing the vendored files.
+Video.js browser bundle, stylesheet, and license into `web/assets`, plus the
+pinned Mona Sans variable font and license into `web/assets/fonts`; commit
+those generated assets along with the npm lockfile. Node.js is only needed to
+update these assets or run frontend tests, not to build or run the Go
+application from a checkout containing the vendored files.
 
 ## Regression coverage
 
@@ -104,7 +104,7 @@ from category-refresh errors, and bounded mobile layout with large catalogs.
 
 Go dependencies are resolved through Go modules; frontend dependencies use
 `package-lock.json`. Remove unused dependencies instead of retaining legacy
-frameworks. After changing hls.js or Mona Sans, run `npm run build` to refresh
+frameworks. After changing Video.js or Mona Sans, run `npm run build` to refresh
 the embedded asset and license copies.
 
 The v2-capable torrent engine is pinned to
@@ -154,7 +154,8 @@ the JavaScript test directories.
 Add new HTTP features in focused files in `internal/server/`, torrent behavior
 in `internal/engine/`, and browser features in `web/assets/js/`. Keep build and
 integration orchestration in `scripts/`; use the root npm commands rather than
-depending on script working directories. Do not edit vendored hls.js manually.
+depending on script working directories. Do not edit vendored Video.js assets
+manually.
 
 Browser modules separate application orchestration (`app.js`), library request
 ownership and bounded caching (`library-store.js`), search filters and request

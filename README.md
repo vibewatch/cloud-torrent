@@ -15,8 +15,8 @@ every device.
   filters and result sorting; no indexer service required.
 - Expandable, paginated library with file-type icons, filtering, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
-- Compact native audio/video playback with speed control, keyboard shortcuts,
-  playlists, resume position, and fullscreen.
+- Embedded Video.js audio/video playback with HLS, speed control, keyboard
+  shortcuts, playlists, resume position, captions, and fullscreen.
 - Local SRT/WebVTT captions, audio-track selection, and embedded text subtitles.
 - Optional FFmpeg compatible playback for formats the browser cannot decode.
 - A single Go binary with locally embedded UI assets; no CDN or frontend build
@@ -162,14 +162,15 @@ Select **Play** on a completed media file to start it in the inline player.
 Playlists contain ready media loaded in the same folder, in the current sort
 order, so finishing a video does not jump into an unrelated folder. If browser
 autoplay policy blocks playback, use the player's play control.
-Cloud Torrent tries the original file first, preserving quality and avoiding
-server CPU use. Common native formats
+Video.js tries the original file first, preserving quality and avoiding server
+CPU use. Common native formats
 include MP4/H.264/AAC, WebM/VP8/VP9/Opus, MP3, WAV, FLAC, and Ogg, depending on
 your browser and operating system. A file extension alone does not guarantee
 that its codecs are supported.
 
 If native decoding fails, **compatible playback** uses FFmpeg on the server and
-HLS in the browser. It can handle common MKV, AVI, MOV, WMV, MPEG/TS, FLV, and
+Video.js HTTP Streaming (VHS) for HLS in the browser. It can handle common MKV,
+AVI, MOV, WMV, MPEG/TS, FLV, and
 audio containers and codecs supported by your FFmpeg build. Compatible H.264
 video is remuxed instead of re-encoded when possible; other video becomes
 H.264, and unsupported audio becomes AAC. Audio-only files are supported too.

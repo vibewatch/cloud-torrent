@@ -43,6 +43,15 @@ func request(s *Server, method, target, body string) *httptest.ResponseRecorder 
 	return w
 }
 
+func TestAppContentSecurityPolicySupportsEmbeddedPlayerAssets(t *testing.T) {
+	csp := request(testServer(t), "GET", "/", "").Header().Get("Content-Security-Policy")
+	for _, directive := range []string{"script-src 'self'", "style-src 'self'", "font-src 'self' data:", "media-src 'self' blob:", "connect-src 'self' blob:"} {
+		if !strings.Contains(csp, directive) {
+			t.Errorf("Content-Security-Policy missing %q: %s", directive, csp)
+		}
+	}
+}
+
 func TestDownloadConfinementAndRanges(t *testing.T) {
 	s := testServer(t)
 	dir := s.engine.Config().DownloadDirectory

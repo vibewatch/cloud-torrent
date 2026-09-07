@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 
+const mediaTech = page => page.locator('#video .vjs-tech');
 const initialState = () => ({
   Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007 },
   Torrents: {
@@ -1358,23 +1359,23 @@ test('native audio player is compact and stable across polling without FFmpeg', 
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-dialog')).toBeVisible();
-  await expect(page.locator('#video')).toBeFocused();
+  await expect.poll(() => page.evaluate(() => document.querySelector('#video').contains(document.activeElement))).toBe(true);
   await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
   expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(54);
-  await expect(page.locator('#video')).toHaveAttribute('disablepictureinpicture', '');
+  await expect(mediaTech(page)).toHaveAttribute('disablepictureinpicture', '');
   await expect(page.locator('#player-pip, #player-loop, #player-fullscreen')).toHaveCount(0);
   await expect(page.locator('#player-more')).toBeHidden();
   const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   expect(playerBox.x).toBeLessThan(libraryBox.x);
-  await expect(page.locator('#video')).toHaveAttribute('src', '/download/song.mp3');
-  await page.locator('#video').evaluate(video => { video.dataset.identity = 'retained'; });
+  await expect(mediaTech(page)).toHaveAttribute('src', /\/download\/song\.mp3$/);
+  await mediaTech(page).evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
-  await expect(page.locator('#video')).toHaveAttribute('data-identity', 'retained');
+  await expect(mediaTech(page)).toHaveAttribute('data-identity', 'retained');
   await page.getByLabel('Close player').click();
   await expect(page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' })).toBeFocused();
-  await expect(page.locator('#video')).not.toHaveAttribute('src');
-  await expect(page.locator('#video track')).toHaveCount(0);
+  await expect(mediaTech(page)).not.toHaveAttribute('src');
+  await expect(mediaTech(page).locator('track')).toHaveCount(0);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
   expect(f.errors).toEqual([]);
 });
@@ -1388,7 +1389,7 @@ test('native video keeps local captions available without exposing unavailable c
   await page.locator('.player-more summary').click();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
   await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
-  await expect(page.locator('#player-captions')).toHaveValue('0');
+  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
   expect(f.errors).toEqual([]);
 });
@@ -1421,7 +1422,6 @@ test('desktop player stays visible while browsing and switching distant library 
 });
 test('conversion waits for readiness, supports track selection and releases jobs', async ({ page }) => {
   const f = await fixture(page, { media: true });
-  await page.addScriptTag({ content: `window.Hls = class { static isSupported(){return true} static Events={ERROR:'error'}; constructor(){ window.testHls=this; } on(){} loadSource(url){window.loadedHlsURL=url} attachMedia(){} destroy(){window.hlsDestroyed=true} }` });
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
@@ -1429,7 +1429,7 @@ test('conversion waits for readiness, supports track selection and releases jobs
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText('Preparing compatible playback');
-  await expect.poll(() => page.evaluate(() => window.loadedHlsURL)).toContain('/media/job1/index.m3u8');
+  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
   expect(f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).audio === 2)).toBeTruthy();
   await page.getByLabel('Embedded subtitles', { exact: true }).selectOption('3');
   await expect.poll(() => f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).subtitle === 3)).toBeTruthy();
@@ -1450,7 +1450,7 @@ test('a late prepare response after player close releases its orphaned job', asy
   await page.getByLabel('Close player').click();
   finish();
   await expect.poll(() => f.calls.some(call => call.path === '/api/media/jobs/late' && call.method === 'DELETE')).toBeTruthy();
-  await expect(page.locator('#video')).not.toHaveAttribute('src');
+  await expect(mediaTech(page)).not.toHaveAttribute('src');
 });
 test('closing during media inspection focuses the active visible navigation', async ({ page }) => {
   await fixture(page, { media: true });
@@ -1548,17 +1548,17 @@ test('form API errors remain visible beside the inline form', async ({ page }) =
 });
 test('HLS fatal errors are explicit and never trigger a fallback loop', async ({ page }) => {
   const f = await fixture(page, { media: true });
-  await page.addScriptTag({ content: `window.Hls = class { static isSupported(){return true} static Events={ERROR:'error'}; constructor(){window.testHls=this} on(event, fn){this.error=fn} loadSource(){} attachMedia(){this.error('error',{fatal:true,details:'manifestParsingError'})} destroy(){window.hlsDestroyed=true} }` });
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
+  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
+  await page.evaluate(() => videojs.getPlayer('video').error({ code: 3, message: 'manifestParsingError' }));
   await expect(page.locator('#player-status')).toContainText('manifestParsingError', { timeout: 5000 });
   await page.waitForTimeout(2200);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(1);
   await page.locator('#video').focus();
   await page.keyboard.press('m');
-  expect(await page.locator('#video').evaluate(video => video.muted)).toBe(true);
-  await page.locator('#player-speed').selectOption('1.5');
-  expect(await page.locator('#video').evaluate(video => video.playbackRate)).toBe(1.5);
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
   expect(f.errors).toEqual([]);
 });
 test('native audio actually plays, restores position, and keyboard controls work', async ({ page }) => {
@@ -1568,18 +1568,18 @@ test('native audio actually plays, restores position, and keyboard controls work
   await page.evaluate(() => localStorage.setItem('cloud-torrent:resume:song.mp3', '2'));
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
-  await expect.poll(() => page.locator('#video').evaluate(video => video.duration)).toBe(8);
-  await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBeGreaterThan(2.1);
-  expect(await page.locator('#video').evaluate(video => video.paused)).toBe(false);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(8);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(2.1);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(false);
   await page.locator('#video').focus();
   await page.keyboard.press('k');
-  expect(await page.locator('#video').evaluate(video => video.paused)).toBe(true);
-  const paused = await page.locator('#video').evaluate(video => video.currentTime);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  const paused = await mediaTech(page).evaluate(video => video.currentTime);
   await page.keyboard.press('k');
-  await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBeGreaterThan(paused + .1);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(paused + .1);
   await page.keyboard.press('k');
   await page.keyboard.press('m');
-  expect(await page.locator('#video').evaluate(video => video.muted)).toBe(true);
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
   await page.getByLabel('Close player').click();
   await expect.poll(async () => Number(await page.evaluate(() => localStorage.getItem('cloud-torrent:resume:song.mp3')))).toBeGreaterThan(2);
   expect(f.calls.filter(call => call.path.startsWith('/api/media/'))).toHaveLength(0);
@@ -1630,12 +1630,12 @@ test('playlist stays in the current folder and reports blocked automatic playbac
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
-  await page.locator('#video').evaluate(video => video.dispatchEvent(new Event('ended')));
+  await mediaTech(page).evaluate(video => video.dispatchEvent(new Event('ended')));
   await expect(page.locator('#player-title')).toHaveText('movie #2.mp4');
-  await page.locator('#video').evaluate(video => video.dispatchEvent(new Event('canplay')));
+  await mediaTech(page).evaluate(video => video.dispatchEvent(new Event('canplay')));
   await expect(page.locator('#player-status')).toContainText('Automatic playback was blocked');
   await expect(page.locator('#player-next')).toBeDisabled();
-  await page.locator('#video').evaluate(video => video.dispatchEvent(new Event('ended')));
+  await mediaTech(page).evaluate(video => video.dispatchEvent(new Event('ended')));
   await expect(page.locator('#player-title')).toHaveText('movie #2.mp4');
 });
 test('an already expired conversion does not block compatible playback', async ({ page }) => {

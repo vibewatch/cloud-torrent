@@ -1,14 +1,19 @@
 import { test, expect } from '@playwright/test';
 
 const server = process.env.E2E_REAL_URL;
+const mediaTech = page => page.locator('#video .vjs-tech');
 test.describe('real integrated media server', () => {
   test.skip(!server, 'Set E2E_REAL_URL to an integrated server with the documented media fixtures.');
   test.describe.configure({ mode: 'serial', timeout: 90000 });
-  let consoleErrors, pageErrors;
+  let consoleErrors, pageErrors, externalRequests;
   test.beforeEach(async ({ page }) => {
-    consoleErrors = []; pageErrors = [];
+    consoleErrors = []; pageErrors = []; externalRequests = [];
     page.on('console', message => { if (message.type() === 'error' && /content security|refused to|csp/i.test(message.text())) consoleErrors.push(message.text()); });
     page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (!['blob:', 'data:'].includes(url.protocol) && url.origin !== new URL(server).origin) externalRequests.push(request.url());
+    });
     await page.goto(server);
     await expect(page.locator('#connection')).toHaveText('Connected');
     await page.getByRole('button', { name: 'My library', exact: true }).click();
@@ -17,33 +22,35 @@ test.describe('real integrated media server', () => {
     if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
+    expect(externalRequests).toEqual([]);
   });
   async function open(page, name) {
     await page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) }).getByRole('button', { name: 'Play' }).click();
     await expect(page.locator('#player-title')).toHaveText(name);
   }
   async function playAndAdvance(page) {
-    await expect.poll(() => page.locator('#video').evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
-    await page.locator('#video').evaluate(video => video.play());
-    const start = await page.locator('#video').evaluate(video => video.currentTime);
-    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
+    await mediaTech(page).evaluate(video => video.play());
+    const start = await mediaTech(page).evaluate(video => video.currentTime);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
   }
   test('native video plays, seeks, changes speed and resumes without conversion', async ({ page }) => {
     const prepares = [];
     page.on('request', request => { if (request.url().endsWith('/api/media/prepare')) prepares.push(request.postData()); });
     await open(page, 'native movie #1.mp4');
-    await expect.poll(() => page.locator('#video').evaluate(video => video.duration)).toBeGreaterThan(15);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBeGreaterThan(15);
     await playAndAdvance(page);
     await page.locator('#video').focus(); await page.keyboard.press('k');
-    expect(await page.locator('#video').evaluate(video => video.paused)).toBe(true);
-    await page.locator('#video').evaluate(video => { video.currentTime = 5; });
-    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBe(5);
-    await page.locator('#player-speed').selectOption('1.5');
-    expect(await page.locator('#video').evaluate(video => video.playbackRate)).toBe(1.5);
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+    await mediaTech(page).evaluate(video => { video.currentTime = 5; });
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBe(5);
+    await expect(page.getByTitle('Playback Rate')).toBeVisible();
+    await page.evaluate(() => videojs.getPlayer('video').playbackRate(1.5));
+    expect(await mediaTech(page).evaluate(video => video.playbackRate)).toBe(1.5);
     await page.getByLabel('Close player').click();
-    await expect(page.locator('#video')).not.toHaveAttribute('src');
+    await expect(mediaTech(page)).not.toHaveAttribute('src');
     await open(page, 'native movie #1.mp4');
-    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(5);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(5);
     await expect(page.locator('#player-status')).toBeEmpty();
     expect(prepares).toEqual([]);
     await page.screenshot({ path: test.info().outputPath('real-native-player.png'), fullPage: true });
@@ -55,14 +62,14 @@ test.describe('real integrated media server', () => {
     });
     page.on('request', request => { if (request.method() === 'DELETE' && request.url().includes('/api/media/jobs/')) deleted.push(request.url().split('/').pop()); });
     await open(page, 'compatible movie.mkv');
-    await page.locator('#video').evaluate(video => { video.play().catch(() => {}); });
+    await mediaTech(page).evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
     await page.locator('.player-more summary').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
     if (prepared.length === 0) await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);
     await playAndAdvance(page);
-    expect(await page.locator('#video').evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+    expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(2);
     await playAndAdvance(page);
@@ -70,8 +77,8 @@ test.describe('real integrated media server', () => {
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(3);
     await playAndAdvance(page);
     await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
-    await expect(page.locator('#player-captions')).toBeEnabled();
-    await expect.poll(() => page.locator('#video').evaluate(video => [...video.textTracks].some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+    await expect(page.getByTitle('Captions')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
     await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
     await page.getByLabel('Close player').click();
     await expect.poll(() => deleted.length).toBeGreaterThanOrEqual(prepared.length);
@@ -79,7 +86,7 @@ test.describe('real integrated media server', () => {
       const result = await request.get(`${server}/api/media/jobs/${job.id}`);
       expect(result.status()).toBe(404);
     }
-    await expect(page.locator('#video track')).toHaveCount(0);
+    await expect(mediaTech(page).locator('track')).toHaveCount(0);
   });
   test('real audio and desktop/mobile library screenshots', async ({ page }) => {
     await open(page, 'music.flac');

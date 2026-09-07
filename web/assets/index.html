@@ -7,8 +7,9 @@
   <meta name="theme-color" content="#f8fbff">
   <title>Cloud Torrent</title>
   <link rel="icon" href="/cloud-favicon.png">
+  <link rel="stylesheet" href="/css/video-js.min.css">
   <link rel="stylesheet" href="/css/app.css">
-  <script defer src="/js/vendor/hls.min.js"></script>
+  <script defer src="/js/vendor/video.min.js"></script>
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
@@ -104,7 +105,7 @@
           <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
           <button id="player-close" class="icon-button" aria-label="Close player">×</button>
         </div>
-        <video id="video" controls playsinline preload="metadata" tabindex="0" disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback"></video>
+        <video id="video" class="video-js vjs-big-play-centered" playsinline preload="metadata" tabindex="0" disablepictureinpicture disableremoteplayback></video>
         <p id="player-status" role="status"></p>
         <div class="player-toolbar player-primary-controls">
           <div class="player-navigation">
@@ -112,7 +113,6 @@
             <button id="player-next" title="Next file">Next →</button>
           </div>
           <div class="player-utilities">
-            <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
             <a id="player-download" class="button" download title="Download original file">Download</a>
           </div>
         </div>
@@ -121,7 +121,6 @@
           <div class="player-toolbar tracks">
             <label id="player-audio-option">Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
             <label id="player-subtitle-option">Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
-            <label id="player-caption-option">Local captions <select id="player-captions"><option value="">Off</option></select></label>
             <label id="player-caption-upload-option" class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
             <button id="player-compatible">Convert for browser</button>
           </div>

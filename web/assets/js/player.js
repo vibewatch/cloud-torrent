@@ -7,52 +7,61 @@ export class Player {
     this.getState = getState;
     this.onVisibilityChange = onVisibilityChange;
     this.video = document.getElementById('video');
+    this.playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2];
+    this.media = globalThis.videojs(this.video, {
+      controls: true,
+      fluid: true,
+      responsive: true,
+      liveui: true,
+      preload: 'metadata',
+      playbackRates: this.playbackRates,
+      disablePictureInPicture: true,
+      experimentalSvgIcons: true,
+      userActions: { hotkeys: true },
+      controlBar: { pictureInPictureToggle: false },
+      html5: { vhs: { overrideNative: false } },
+    });
+    this.media.el().tabIndex = 0;
     this.panel = $('dialog');
     this.generation = 0;
     this.captionURLs = [];
+    this.captionTracks = [];
     this.pendingReleases = new Set();
     this.releasing = new Map();
     $('close').addEventListener('click', () => this.close());
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
-    $('speed').addEventListener('change', () => { this.video.playbackRate = Number($('speed').value); });
     $('compatible').addEventListener('click', () => this.prepare('transcode'));
     for (const id of ['audio', 'subtitle']) $(id).addEventListener('change', () => this.prepare('auto'));
     $('caption-upload').addEventListener('change', event => this.addCaption(event.target.files[0]));
-    $('captions').addEventListener('change', () => {
-      for (let index = 0; index < this.video.textTracks.length; index++) this.video.textTracks[index].mode = String(index) === $('captions').value ? 'showing' : 'disabled';
-    });
-    this.video.addEventListener('loadedmetadata', () => {
+    this.media.on('loadedmetadata', () => {
       if (!this.path) return;
-      this.video.playbackRate = Number($('speed').value);
       this.applyResume();
     });
-    this.video.addEventListener('durationchange', () => this.applyResume());
-    this.video.addEventListener('progress', () => this.applyResume());
-    this.video.addEventListener('canplay', () => { this.applyResume(); this.autoPlay(); });
-    this.video.addEventListener('timeupdate', () => this.savePosition());
-    this.video.addEventListener('ended', () => {
+    this.media.on('durationchange', () => this.applyResume());
+    this.media.on('progress', () => this.applyResume());
+    this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
+    this.media.on('timeupdate', () => this.savePosition());
+    this.media.on('ended', () => {
       this.storage(() => localStorage.removeItem(`cloud-torrent:resume:${this.path}`));
       if (this.playlist?.indexOf(this.path) < this.playlist.length - 1) this.navigate(1, true);
     });
-    this.video.addEventListener('error', () => {
+    this.media.on('error', () => {
       if (!this.path || this.preparing) return;
       if (this.compatible) {
-        if (!this.hls) this.status('Compatible playback failed in this browser. Retry conversion or download the original to open in VLC.');
+        const detail = this.media.error()?.message || 'unknown playback error';
+        this.status(`Compatible playback could not continue (${detail}). Retry conversion or download the original.`);
         return;
       }
       if (this.getState().Media?.Available) this.prepare('transcode');
       else this.status(`Your browser cannot play this file. ${missingTools}`);
     });
     this.panel.addEventListener('keydown', event => {
-      if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input, select, textarea, button, a, summary')) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input, select, textarea, button, a, summary, .vjs-control')) return;
       const key = event.key.toLowerCase();
-      if (![' ', 'k', 'j', 'l', 'm', 'f'].includes(key)) return;
+      if (!['j', 'l'].includes(key)) return;
       event.preventDefault();
-      if (key === ' ' || key === 'k') this.video.paused ? this.safely(() => this.video.play()) : this.video.pause();
-      if (key === 'j' || key === 'l') this.safely(() => { this.video.currentTime = Math.max(0, Math.min(Number.isFinite(this.video.duration) ? this.video.duration : Infinity, this.video.currentTime + (key === 'j' ? -10 : 10))); });
-      if (key === 'm') this.video.muted = !this.video.muted;
-      if (key === 'f') this.fullscreen();
+      this.safely(() => this.media.currentTime(Math.max(0, Math.min(Number.isFinite(this.media.duration()) ? this.media.duration() : Infinity, this.media.currentTime() + (key === 'j' ? -10 : 10)))));
     });
     window.addEventListener('pagehide', () => this.cleanup());
   }
@@ -78,35 +87,28 @@ export class Player {
     if (!this.autoplayRequested || this.preparing) return;
     this.autoplayRequested = false;
     const generation = this.generation;
-    this.video.play().catch(error => {
+    Promise.resolve(this.media.play()).catch(error => {
       if (generation === this.generation && !this.preparing) this.status(`Automatic playback was blocked: ${error.message}. Press play in the player to continue.`);
     });
   }
   async safely(callback) {
-    try { await callback(); } catch (error) { this.status(`Playback action unavailable: ${error.message}. Try the native player controls or download the original.`); }
-  }
-  fullscreen() {
-    this.safely(async () => {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (document.fullscreenEnabled) await this.video.requestFullscreen();
-      else this.status('Fullscreen is not supported in this browser.');
-    });
+    try { await callback(); } catch (error) { this.status(`Playback action unavailable: ${error.message}. Try the player controls or download the original.`); }
   }
   savePosition() {
-    if (!this.path || this.video.currentTime < 1 || this.video.ended || this.pendingResume) return;
+    if (!this.path || this.media.currentTime() < 1 || this.media.ended() || this.pendingResume) return;
     const now = Date.now();
     if (now - (this.lastSaved || 0) < 2000) return;
     this.lastSaved = now;
-    this.storage(() => localStorage.setItem(`cloud-torrent:resume:${this.path}`, String(this.video.currentTime)));
+    this.storage(() => localStorage.setItem(`cloud-torrent:resume:${this.path}`, String(this.media.currentTime())));
   }
   applyResume() {
     if (!this.pendingResume) return;
-    const duration = this.video.duration;
-    if (this.video.readyState < 1 || !Number.isFinite(duration) || duration <= this.pendingResume + 1) return;
-    const ranges = this.video.seekable;
+    const duration = this.media.duration();
+    if (this.media.readyState() < 1 || !Number.isFinite(duration) || duration <= this.pendingResume + 1) return;
+    const ranges = this.media.seekable();
     if (![...Array(ranges.length).keys()].some(index => ranges.start(index) <= this.pendingResume && ranges.end(index) >= this.pendingResume)) return;
     try {
-      this.video.currentTime = this.pendingResume;
+      this.media.currentTime(this.pendingResume);
       this.pendingResume = 0;
       if ($('status').textContent.startsWith('Resuming at ')) this.status('');
     }
@@ -134,11 +136,37 @@ export class Player {
     this.releasing.set(id, operation);
     return operation;
   }
-  clearMedia() {
+  clearCaptions(revoke = true) {
+    for (const caption of this.captionTracks) {
+      if (caption.element) this.media.removeRemoteTextTrack(caption.element);
+      caption.element = null;
+    }
+    if (!revoke) return;
+    for (const url of this.captionURLs) URL.revokeObjectURL(url);
+    this.captionURLs = [];
+    this.captionTracks = [];
+    $('caption-upload').value = '';
+  }
+  attachCaptions() {
+    for (const caption of this.captionTracks) {
+      if (caption.element) continue;
+      caption.element = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true);
+      caption.element.track.mode = 'showing';
+      caption.element.addEventListener('error', () => {
+        if (this.captionURLs.includes(caption.url)) this.status('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.');
+      });
+    }
+  }
+  clearMedia(preserveCaptions = false) {
     clearTimeout(this.jobTimer);
-    this.hls?.destroy(); this.hls = null;
-    this.video.pause();
-    this.video.removeAttribute('src'); this.video.load();
+    const preferences = { volume: this.media.volume(), muted: this.media.muted(), rate: this.media.playbackRate() };
+    this.media.pause();
+    this.clearCaptions(!preserveCaptions);
+    this.media.reset();
+    this.media.playbackRates(this.playbackRates);
+    this.media.volume(preferences.volume);
+    this.media.muted(preferences.muted);
+    this.media.playbackRate(preferences.rate);
   }
   cleanup() {
     this.lastSaved = 0; this.savePosition();
@@ -148,10 +176,6 @@ export class Player {
     this.release(this.job?.id); this.job = null;
     this.path = null; this.preparing = false; this.compatible = false;
     this.autoplayRequested = false;
-    this.video.querySelectorAll('track').forEach(track => track.remove());
-    for (const url of this.captionURLs) URL.revokeObjectURL(url);
-    this.captionURLs = [];
-    $('caption-upload').value = '';
   }
   setOptions(id, streams, initial) {
     const select = $(id);
@@ -165,10 +189,10 @@ export class Player {
     this.opener = opener;
     this.path = path; this.playlist = playlist;
     const kind = fileKind(path), conversionAvailable = this.getState().Media?.Available === true;
+    this.media.audioOnlyMode(kind === 'audio');
     this.panel.classList.toggle('audio-only', kind === 'audio');
     $('audio-option').hidden = !conversionAvailable;
     $('subtitle-option').hidden = !conversionAvailable || kind !== 'video';
-    $('caption-option').hidden = kind !== 'video';
     $('caption-upload-option').hidden = kind !== 'video';
     $('compatible').hidden = !conversionAvailable;
     $('conversion-help').hidden = !conversionAvailable;
@@ -178,7 +202,6 @@ export class Player {
     this.autoplayRequested = autoplay;
     this.setOptions('audio', [], 'Original audio');
     this.setOptions('subtitle', [], 'Off');
-    this.setOptions('captions', [], 'Off');
     $('title').textContent = path.split('/').pop();
     $('download').href = `${fileURL(path)}?save=1`;
     $('prev').disabled = playlist.indexOf(path) <= 0;
@@ -187,10 +210,10 @@ export class Player {
     this.panel.hidden = false;
     this.onVisibilityChange(true);
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    this.video.focus({ preventScroll: true });
+    this.media.el().focus({ preventScroll: true });
     this.status(this.pendingResume ? `Resuming at ${timeLabel(this.pendingResume)}.` : '');
-    this.video.src = fileURL(path);
-    this.video.load();
+    this.media.src(fileURL(path));
+    this.media.load();
     // Keep native playback usable even without FFmpeg or a successful metadata probe.
     if (this.getState().Media?.Available) {
       const controller = new AbortController(); this.probeController = controller;
@@ -206,7 +229,7 @@ export class Player {
       }
     }
   }
-  navigate(direction, autoplay = !this.video.paused) {
+  navigate(direction, autoplay = !this.media.paused()) {
     const path = this.playlist?.[this.playlist.indexOf(this.path) + direction];
     if (path) this.open(path, this.playlist, autoplay);
   }
@@ -217,10 +240,10 @@ export class Player {
     let finishPreparation;
     this.preparation = new Promise(resolve => { finishPreparation = resolve; });
     const path = this.path, generation = ++this.generation;
-    const position = this.video.currentTime || this.pendingResume || 0;
-    this.autoplayRequested ||= !this.video.paused;
+    const position = this.media.currentTime() || this.pendingResume || 0;
+    this.autoplayRequested ||= !this.media.paused();
     this.preparing = true; this.compatible = true;
-    this.clearMedia(); this.pendingResume = position;
+    this.clearMedia(true); this.pendingResume = position;
     const previous = this.job; this.job = null;
     $('compatible').disabled = true;
     this.status('Preparing compatible playback… Seeking becomes available as conversion proceeds.');
@@ -255,7 +278,7 @@ export class Player {
     }
     if ((job.status === 'ready' || job.status === 'complete') && this.preparing) {
       this.preparing = false; $('compatible').disabled = false;
-      this.loadHLS(job.url, generation);
+      this.loadHLS(job.url);
     }
     if (job.status === 'complete') return;
     this.jobTimer = setTimeout(async () => {
@@ -269,22 +292,14 @@ export class Player {
       }
     }, 1000);
   }
-  loadHLS(url, generation) {
+  loadHLS(url) {
     let resolved;
     try { resolved = new URL(url, location.origin); if (resolved.origin !== location.origin || !resolved.pathname.startsWith('/media/')) throw new Error(); }
     catch { this.status('The server returned an invalid playback URL. Download the original instead.'); return; }
     this.status('Compatible playback · seeking becomes available as conversion proceeds. Press play to begin.');
-    if (globalThis.Hls?.isSupported()) {
-      const hls = this.hls = new Hls({ startPosition: this.pendingResume || 0 });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (generation !== this.generation || !data.fatal) return;
-        hls.destroy(); if (this.hls === hls) this.hls = null;
-        this.status(`Compatible playback could not continue (${data.details || data.type}). Retry compatible playback or download the original. Browser support is not guaranteed.`);
-      });
-      hls.loadSource(resolved.href); hls.attachMedia(this.video);
-    } else if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
-      this.video.src = resolved.href; this.video.load();
-    } else this.status('This browser does not support HLS playback. Use a current browser, or download the original to open in VLC.');
+    this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
+    this.attachCaptions();
+    this.media.load();
   }
   async addCaption(file) {
     if (!file || !this.path) return;
@@ -296,16 +311,10 @@ export class Player {
       if (generation !== this.generation) return;
       const url = URL.createObjectURL(new Blob([srtToVtt(content)], { type: 'text/vtt' }));
       this.captionURLs.push(url);
-      const track = document.createElement('track');
-      track.kind = 'subtitles'; track.label = file.name; track.src = url;
-      this.video.append(track);
-      const index = this.video.textTracks.length - 1;
-      $('captions').add(new Option(file.name, String(index)));
-      $('captions').disabled = false; $('captions').value = String(index);
-      for (const textTrack of this.video.textTracks) textTrack.mode = textTrack === track.track ? 'showing' : 'disabled';
-      track.addEventListener('error', () => {
-        if (this.captionURLs.includes(url)) this.status('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.');
-      });
+      const caption = { label: file.name, url, element: null };
+      this.captionTracks.push(caption);
+      this.attachCaptions();
+      for (const textTrack of Array.from(this.media.textTracks())) textTrack.mode = textTrack === caption.element.track ? 'showing' : 'disabled';
       this.status(`Local captions loaded: ${file.name}`);
     } catch (error) { if (generation === this.generation) this.status(error.message); }
     $('caption-upload').value = '';
