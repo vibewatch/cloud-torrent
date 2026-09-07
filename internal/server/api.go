@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +102,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "configure", "url", "magnet", "torrentfile", "torrent", "torrents", "file":
+	case "configure", "url", "magnet", "torrentfile", "torrent", "torrents", "file", "selection":
 	default:
 		http.NotFound(w, r)
 		return
@@ -119,6 +120,26 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Request body is too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
 	}
+	review := false
+	if action == "url" || action == "magnet" || action == "torrentfile" {
+		values := r.URL.Query()["review"]
+		if len(values) > 1 {
+			http.Error(w, "review must appear once", http.StatusBadRequest)
+			return
+		}
+		value := ""
+		if len(values) == 1 {
+			value = values[0]
+		}
+		switch value {
+		case "", "0":
+		case "1":
+			review = true
+		default:
+			http.Error(w, "review must be 0 or 1", http.StatusBadRequest)
+			return
+		}
+	}
 	if action == "url" {
 		data, err = s.fetchRemote(r.Context(), strings.TrimSpace(string(data)), maxRequestBytes)
 		if err != nil {
@@ -129,7 +150,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	if err := s.mutate(action, data); err != nil {
+	if err := s.mutate(action, data, review); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -137,7 +158,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "OK")
 }
 
-func (s *Server) mutate(action string, data []byte) error {
+func (s *Server) mutate(action string, data []byte, review bool) error {
 	switch action {
 	case "torrents":
 		command := strings.TrimSpace(string(data))
@@ -152,7 +173,7 @@ func (s *Server) mutate(action string, data []byte) error {
 		}
 		return s.reconfigure(c)
 	case "magnet":
-		return s.engine.NewMagnet(strings.TrimSpace(string(data)))
+		return s.engine.NewMagnetWithOptions(strings.TrimSpace(string(data)), engine.AddOptions{Review: review})
 	case "torrentfile":
 		info, err := metainfo.Load(bytes.NewReader(data))
 		if err != nil {
@@ -162,7 +183,30 @@ func (s *Server) mutate(action string, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("invalid torrent metadata: %w", err)
 		}
-		return s.engine.NewTorrent(spec)
+		return s.engine.NewTorrentWithOptions(spec, engine.AddOptions{Review: review})
+	case "selection":
+		var selection struct {
+			InfoHash       string   `json:"infoHash"`
+			All            bool     `json:"all"`
+			Files          []string `json:"files"`
+			FileIndices    []int    `json:"fileIndices"`
+			ExcludeIndices []int    `json:"excludeIndices"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&selection); err != nil {
+			return fmt.Errorf("invalid file selection: %w", err)
+		}
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			return errors.New("invalid file selection: expected one JSON object")
+		}
+		if selection.InfoHash == "" {
+			return errors.New("file selection requires an infohash")
+		}
+		return s.engine.ConfirmSelection(selection.InfoHash, engine.Selection{
+			All: selection.All, Files: selection.Files,
+			FileIndices: selection.FileIndices, ExcludeIndices: selection.ExcludeIndices,
+		})
 	case "torrent":
 		command, hash, ok := strings.Cut(string(data), ":")
 		if !ok {

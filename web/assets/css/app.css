@@ -117,7 +117,8 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
   border-radius: 10px;
   background: var(--surface);
 }
-.quick-add-form { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 9px; }
+.quick-add-form { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 9px; }
+.add-review-option { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .upload-button { overflow: hidden; }
 .upload-button:focus-within { border-color: var(--blue); outline: 3px solid rgba(52, 120, 246, .3); outline-offset: 3px; }
 
@@ -172,6 +173,10 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .torrent-file span { min-width: 0; overflow-wrap: anywhere; }
 .torrent-file > div { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
 .torrent-file button { min-height: 30px; padding: 4px 9px; font-size: 10px; }
+.torrent-file-select { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.torrent-file-select input { flex: 0 0 auto; }
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 0; border-top: 1px solid var(--line); }
+.review-actions .muted { margin-right: auto; font-size: 11px; }
 .library-heading-copy { min-width: 0; }
 .library-toolbar { justify-content: flex-end; }
 .library-search-field { width: 196px; }
@@ -255,7 +260,7 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .confirm-actions { display: flex; flex: 0 0 auto; gap: 8px; }
 
 .settings-panel { background: var(--surface); }
-.settings-grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+.settings-grid { display: grid; grid-template-columns: 2fr repeat(4, 1fr); gap: 12px; }
 .settings-grid label { min-width: 0; color: var(--muted); font-size: 11px; font-weight: 650; }
 .settings-grid label small { color: #8d98aa; font-size: 9px; font-weight: 500; }
 .settings-grid input { display: block; width: 100%; margin-top: 6px; }
@@ -455,6 +460,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px
   .quick-add-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quick-add-form > input { grid-column: 1 / -1; }
   .upload-button { grid-column: auto; }
+  .add-review-option { grid-column: 1 / -1; }
   .status-strip > div { padding-inline: 9px; }
   .status-strip > div:first-child { padding-left: 2px; }
   .status-strip small { display: none; }

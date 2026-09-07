@@ -326,7 +326,10 @@ export class SearchView {
             this.button('View transfers', 'view-transfers', {}, 'small primary'),
           );
         } else {
-          actions.append(this.button('Add torrent', 'search-add', { source }, 'small primary'));
+          actions.append(
+            this.button('Add torrent', 'search-add', { source }, 'small primary'),
+            this.button('Choose files', 'search-review', { source }, 'small secondary'),
+          );
         }
       }
       if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));

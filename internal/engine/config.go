@@ -12,14 +12,16 @@ import (
 )
 
 type Config struct {
-	AutoStart         bool
-	DisableEncryption bool
-	DownloadDirectory string
-	EnableUpload      bool
-	EnableSeeding     bool
-	IncomingPort      int
-	DownloadRateLimit int64
-	UploadRateLimit   int64
+	AutoStart               bool
+	DisableEncryption       bool
+	DownloadDirectory       string
+	EnableUpload            bool
+	EnableSeeding           bool
+	IncomingPort            int
+	DownloadRateLimit       int64
+	UploadRateLimit         int64
+	MaxActiveDownloads      int
+	CompletedRetentionHours int
 }
 
 func (c Config) Validate() error {
@@ -30,6 +32,12 @@ func (c Config) Validate() error {
 	}
 	if c.IncomingPort < 1 || c.IncomingPort > 65535 {
 		return fmt.Errorf("invalid incoming port %d (must be 1–65535)", c.IncomingPort)
+	}
+	if c.MaxActiveDownloads < 0 || c.MaxActiveDownloads > 10000 {
+		return fmt.Errorf("invalid maximum active downloads %d (must be 0–10000)", c.MaxActiveDownloads)
+	}
+	if c.CompletedRetentionHours < 0 || c.CompletedRetentionHours > 87600 {
+		return fmt.Errorf("invalid completed retention %d hours (must be 0–87600)", c.CompletedRetentionHours)
 	}
 	if strings.TrimSpace(c.DownloadDirectory) == "" {
 		return fmt.Errorf("download directory must not be empty")

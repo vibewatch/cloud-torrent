@@ -1,0 +1,345 @@
+package engine
+
+import (
+	"crypto/sha1"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+)
+
+func singleFileSpec(t *testing.T, name string, fill byte) *torrent.TorrentSpec {
+	t.Helper()
+	data := make([]byte, 16384)
+	for i := range data {
+		data[i] = fill
+	}
+	hash := sha1.Sum(data)
+	info := metainfo.Info{
+		Name: name, PieceLength: int64(len(data)), Pieces: hash[:],
+		Files: []metainfo.FileInfo{{Length: int64(len(data)), Path: []string{"data.bin"}}},
+	}
+	infoBytes, err := bencode.Marshal(info)
+	requireOK(t, err)
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(&metainfo.MetaInfo{InfoBytes: infoBytes})
+	requireOK(t, err)
+	return spec
+}
+
+func TestReviewSelectionStartsOnlyChosenFiles(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	e := testEngine(t, config)
+	spec := testSpec(t)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrentWithOptions(spec, AddOptions{Review: true}))
+	snapshot := e.GetTorrents()[hash]
+	if !snapshot.Review || snapshot.Started || snapshot.Active || snapshot.Status != "review" {
+		t.Fatalf("review torrent started before confirmation: %+v", snapshot)
+	}
+	requireOK(t, e.Close())
+	e = testEngine(t, config)
+	snapshot = e.GetTorrents()[hash]
+	if !snapshot.Review || snapshot.Started || snapshot.Status != "review" {
+		t.Fatalf("review state was not restored: %+v", snapshot)
+	}
+	if err := e.StartTorrent(hash); err == nil {
+		t.Fatal("review torrent bypassed confirmation")
+	}
+	requireOK(t, e.SetAllStarted(true))
+	if e.GetTorrents()[hash].Started {
+		t.Fatal("bulk resume bypassed review")
+	}
+	for _, files := range [][]string{
+		nil,
+		{"sample/first.bin", "sample/first.bin"},
+		{"missing.bin"},
+	} {
+		if err := e.ConfirmSelection(hash, Selection{Files: files}); err == nil {
+			t.Fatalf("invalid review selection accepted: %v", files)
+		}
+	}
+	if err := e.ConfirmSelection(hash, Selection{All: true, Files: []string{"sample/first.bin"}}); err == nil {
+		t.Fatal("conflicting all-files and path selection was accepted")
+	}
+	requireOK(t, e.ConfirmSelection(hash, Selection{Files: []string{"sample/second.bin"}}))
+	snapshot = e.GetTorrents()[hash]
+	if snapshot.Review || !snapshot.Started || !snapshot.Active ||
+		snapshot.Files[0].Selected || !snapshot.Files[1].Selected {
+		t.Fatalf("confirmed selection was not applied: %+v", snapshot)
+	}
+}
+
+func TestDuplicateAddReportsReviewModeConflicts(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	e := testEngine(t, config)
+	spec := testSpec(t)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrent(spec))
+	if err := e.NewTorrentWithOptions(spec, AddOptions{Review: true}); err == nil {
+		t.Fatal("active duplicate falsely accepted review mode")
+	}
+	if snapshot := e.GetTorrents()[hash]; snapshot.Review || !snapshot.Started {
+		t.Fatalf("review duplicate changed active transfer: %+v", snapshot)
+	}
+	e.mut.Lock()
+	priority := e.ts[hash].t.Files()[0].Priority()
+	e.mut.Unlock()
+	if priority != torrent.PiecePriorityNormal {
+		t.Fatal("conflicting duplicate left the active transfer paused")
+	}
+
+	otherConfig := testConfig(t)
+	otherConfig.AutoStart = true
+	review := testEngine(t, otherConfig)
+	requireOK(t, review.NewTorrentWithOptions(spec, AddOptions{Review: true}))
+	if err := review.NewTorrent(spec); err == nil {
+		t.Fatal("review duplicate falsely accepted immediate start")
+	}
+	if snapshot := review.GetTorrents()[hash]; !snapshot.Review || snapshot.Started {
+		t.Fatalf("normal duplicate changed review transfer: %+v", snapshot)
+	}
+}
+
+func TestReviewSelectionSupportsCompactIndices(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	e := testEngine(t, config)
+	spec := testSpec(t)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrentWithOptions(spec, AddOptions{Review: true}))
+	for _, selection := range []Selection{
+		{FileIndices: []int{-1}},
+		{All: true, ExcludeIndices: []int{0, 0}},
+		{All: true, ExcludeIndices: []int{0, 1}},
+	} {
+		if err := e.ConfirmSelection(hash, selection); err == nil {
+			t.Fatalf("invalid compact selection accepted: %+v", selection)
+		}
+	}
+	requireOK(t, e.ConfirmSelection(hash, Selection{All: true, ExcludeIndices: []int{0}}))
+	snapshot := e.GetTorrents()[hash]
+	if snapshot.Files[0].Selected || !snapshot.Files[1].Selected {
+		t.Fatalf("excluded file index was not applied: %+v", snapshot.Files)
+	}
+}
+
+func TestActiveDownloadQueuePromotesInOrder(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	config.MaxActiveDownloads = 1
+	e := testEngine(t, config)
+	first, second := singleFileSpec(t, "first", 1), singleFileSpec(t, "second", 2)
+	requireOK(t, e.NewTorrent(first))
+	requireOK(t, e.NewTorrent(second))
+	firstHash, secondHash := first.InfoHash.HexString(), second.InfoHash.HexString()
+	snapshot := e.GetTorrents()
+	if !snapshot[firstHash].Active || snapshot[firstHash].Queued ||
+		snapshot[secondHash].Active || !snapshot[secondHash].Queued ||
+		snapshot[secondHash].Status != "queued" {
+		t.Fatalf("unexpected initial queue: first=%+v second=%+v", snapshot[firstHash], snapshot[secondHash])
+	}
+	requireOK(t, e.Close())
+	e = testEngine(t, config)
+	snapshot = e.GetTorrents()
+	if !snapshot[firstHash].Active || !snapshot[secondHash].Queued {
+		t.Fatalf("queue order was not restored: first=%+v second=%+v", snapshot[firstHash], snapshot[secondHash])
+	}
+	requireOK(t, e.StopTorrent(firstHash))
+	snapshot = e.GetTorrents()
+	if !snapshot[secondHash].Active || snapshot[secondHash].Queued {
+		t.Fatalf("queued torrent was not promoted: %+v", snapshot[secondHash])
+	}
+
+	requireOK(t, e.StartTorrent(firstHash))
+	snapshot = e.GetTorrents()
+	if !snapshot[firstHash].Queued || snapshot[firstHash].Active {
+		t.Fatalf("resumed torrent did not move to the queue tail: %+v", snapshot[firstHash])
+	}
+	requireOK(t, e.StopTorrent(secondHash))
+	if !e.GetTorrents()[firstHash].Active {
+		t.Fatal("tail torrent was not promoted")
+	}
+}
+
+func TestWriteFailureReleasesQueueSlot(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	config.MaxActiveDownloads = 1
+	e := testEngine(t, config)
+	first, second := singleFileSpec(t, "write-failure", 4), singleFileSpec(t, "queued-after-failure", 5)
+	requireOK(t, e.NewTorrent(first))
+	requireOK(t, e.NewTorrent(second))
+	firstHash, secondHash := first.InfoHash.HexString(), second.InfoHash.HexString()
+	e.mut.Lock()
+	entry, cancel := e.ts[firstHash], e.cancel
+	underlying := entry.t
+	generation := entry.writeGeneration
+	e.mut.Unlock()
+	e.handleWriteError(cancel, entry, underlying, generation, errors.New("disk full"))
+	snapshot := e.GetTorrents()
+	if snapshot[firstHash].Started || snapshot[firstHash].Active || snapshot[firstHash].Error == "" {
+		t.Fatalf("write failure did not pause the active transfer: %+v", snapshot[firstHash])
+	}
+	if !snapshot[secondHash].Active || snapshot[secondHash].Queued {
+		t.Fatalf("write failure did not promote the queue: %+v", snapshot[secondHash])
+	}
+	requireOK(t, e.StartTorrent(firstHash))
+	snapshot = e.GetTorrents()
+	if snapshot[firstHash].Error != "" || !snapshot[firstHash].Queued {
+		t.Fatalf("retry did not rejoin the queue: %+v", snapshot[firstHash])
+	}
+	e.handleWriteError(cancel, entry, underlying, generation, errors.New("late disk full"))
+	snapshot = e.GetTorrents()
+	if !snapshot[firstHash].Started || snapshot[firstHash].Error != "" {
+		t.Fatalf("late write callback cancelled a successful retry: %+v", snapshot[firstHash])
+	}
+}
+
+func TestSelectionChangeResetsCompletionRetention(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	for _, name := range []string{"first.bin", "second.bin"} {
+		requireOK(t, os.MkdirAll(filepath.Join(config.DownloadDirectory, "sample"), 0750))
+		requireOK(t, os.WriteFile(filepath.Join(config.DownloadDirectory, "sample", name), make([]byte, 16384), 0600))
+	}
+	e := testEngine(t, config)
+	spec := testSpec(t)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrent(spec))
+	waitFor(t, "selection verification", func() bool { return e.GetTorrents()[hash].Ready })
+	requireOK(t, e.StopFile(hash, "sample/second.bin"))
+	old := time.Now().Add(-48 * time.Hour).Unix()
+	e.mut.Lock()
+	e.ts[hash].CompletedAt = old
+	e.mut.Unlock()
+	requireOK(t, e.StartFile(hash, "sample/second.bin"))
+	if completedAt := e.GetTorrents()[hash].CompletedAt; completedAt == old {
+		t.Fatal("expanded selection retained its obsolete completion timestamp")
+	}
+}
+
+func TestMergedLifecycleIgnoresPausedQueuePriority(t *testing.T) {
+	paused := &Torrent{Started: false, queueOrder: 1, CompletedAt: 10}
+	active := &Torrent{Started: true, queueOrder: 3, CompletedAt: 30}
+	review, order, completedAt := mergedLifecycle([]*Torrent{paused, active}, true)
+	if review || order != 3 || completedAt != 30 {
+		t.Fatalf("paused alias affected active lifecycle: review=%t order=%d completed=%d", review, order, completedAt)
+	}
+	activeEarlier := &Torrent{Started: true, queueOrder: 4, CompletedAt: 20}
+	_, _, completedAt = mergedLifecycle([]*Torrent{active, activeEarlier}, true)
+	if completedAt != 30 {
+		t.Fatalf("merged selection did not preserve the latest completion: %d", completedAt)
+	}
+	activeEarlier.CompletedAt = 0
+	_, _, completedAt = mergedLifecycle([]*Torrent{active, activeEarlier}, true)
+	if completedAt != 0 {
+		t.Fatalf("unknown contributor completion was treated as complete: %d", completedAt)
+	}
+}
+
+func TestCompletedRetentionSaveFailureKeepsRecordAndHandle(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	data := make([]byte, 16384)
+	for i := range data {
+		data[i] = 9
+	}
+	requireOK(t, os.MkdirAll(filepath.Join(config.DownloadDirectory, "retained"), 0750))
+	requireOK(t, os.WriteFile(filepath.Join(config.DownloadDirectory, "retained", "data.bin"), data, 0600))
+	e := testEngine(t, config)
+	spec := singleFileSpec(t, "retained", 9)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrent(spec))
+	waitFor(t, "retained torrent verification", func() bool { return e.GetTorrents()[hash].Ready })
+
+	statePath := filepath.Join(e.cacheDir, "state.json")
+	backup := filepath.Join(e.cacheDir, "state-backup.json")
+	requireOK(t, os.Rename(statePath, backup))
+	requireOK(t, os.Mkdir(statePath, 0750))
+	e.mut.Lock()
+	e.config.CompletedRetentionHours = 1
+	e.ts[hash].CompletedAt = time.Now().Add(-2 * time.Hour).Unix()
+	underlying := e.ts[hash].t
+	err := e.maintainLocked(time.Now())
+	_, retained := e.ts[hash]
+	e.mut.Unlock()
+	if err == nil || !retained {
+		t.Fatal("failed cleanup checkpoint removed the transfer")
+	}
+	select {
+	case <-underlying.Closed():
+		t.Fatal("failed cleanup checkpoint dropped the torrent handle")
+	default:
+	}
+	requireOK(t, os.Remove(statePath))
+	requireOK(t, os.Rename(backup, statePath))
+}
+
+func TestCompletedRetentionRemovesRecordButKeepsFiles(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	config.CompletedRetentionHours = 1
+	data := make([]byte, 16384)
+	for i := range data {
+		data[i] = 7
+	}
+	requireOK(t, os.MkdirAll(filepath.Join(config.DownloadDirectory, "complete"), 0750))
+	path := filepath.Join(config.DownloadDirectory, "complete", "data.bin")
+	requireOK(t, os.WriteFile(path, data, 0600))
+	e := testEngine(t, config)
+	spec := singleFileSpec(t, "complete", 7)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrent(spec))
+	waitFor(t, "completed torrent verification", func() bool { return e.GetTorrents()[hash].Ready })
+	e.mut.Lock()
+	e.ts[hash].CompletedAt = time.Now().Add(-2 * time.Hour).Unix()
+	saveErr := e.saveLocked()
+	maintainErr := e.maintainLocked(time.Now())
+	e.mut.Unlock()
+	requireOK(t, saveErr)
+	requireOK(t, maintainErr)
+	if _, ok := e.GetTorrents()[hash]; ok {
+		t.Fatal("expired completed transfer was not removed")
+	}
+	if actual, err := os.ReadFile(path); err != nil || len(actual) != len(data) {
+		t.Fatalf("cleanup removed downloaded data: size=%d err=%v", len(actual), err)
+	}
+}
+
+func TestVersionOneStateMigratesQueueOrder(t *testing.T) {
+	config := testConfig(t)
+	cache, err := prepareStateDirectory(config.DownloadDirectory)
+	requireOK(t, err)
+	spec := singleFileSpec(t, "legacy", 3)
+	record := savedTorrent{
+		InfoHash: spec.InfoHash.HexString(), Magnet: specMagnet(spec),
+		Started: true, AllFiles: true,
+	}
+	data, err := json.Marshal(savedState{Version: 1, Torrents: []savedTorrent{record}})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(cache, "state.json"), data, 0600))
+	e := New()
+	requireOK(t, e.Configure(config))
+	e.mut.Lock()
+	order := e.ts[record.InfoHash].queueOrder
+	e.mut.Unlock()
+	if order == 0 {
+		t.Fatal("legacy started torrent was not assigned a queue order")
+	}
+	requireOK(t, e.Close())
+	saved, err := os.ReadFile(filepath.Join(cache, "state.json"))
+	requireOK(t, err)
+	var migrated savedState
+	requireOK(t, json.Unmarshal(saved, &migrated))
+	if migrated.Version != 2 || migrated.Torrents[0].QueueOrder == 0 {
+		t.Fatalf("legacy state was not migrated: %+v", migrated)
+	}
+}

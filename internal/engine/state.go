@@ -18,13 +18,16 @@ import (
 )
 
 type savedTorrent struct {
-	InfoHash string          `json:"infoHash"`
-	Magnet   string          `json:"magnet"`
-	MetaInfo []byte          `json:"metainfo,omitempty"`
-	Started  bool            `json:"started"`
-	AllFiles bool            `json:"allFiles"`
-	Files    map[string]bool `json:"files,omitempty"`
-	Uploaded int64           `json:"uploaded,omitempty"`
+	InfoHash    string          `json:"infoHash"`
+	Magnet      string          `json:"magnet"`
+	MetaInfo    []byte          `json:"metainfo,omitempty"`
+	Started     bool            `json:"started"`
+	Review      bool            `json:"review,omitempty"`
+	AllFiles    bool            `json:"allFiles"`
+	Files       map[string]bool `json:"files,omitempty"`
+	QueueOrder  uint64          `json:"queueOrder,omitempty"`
+	CompletedAt int64           `json:"completedAt,omitempty"`
+	Uploaded    int64           `json:"uploaded,omitempty"`
 }
 
 type savedState struct {
@@ -66,7 +69,7 @@ func loadState(dir string) ([]savedTorrent, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("reading torrent state: %w", err)
 	}
-	if state.Version != 1 {
+	if state.Version != 1 && state.Version != 2 {
 		return nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
 	}
 	return state.Torrents, nil
@@ -116,6 +119,12 @@ func validateRecords(records []savedTorrent) error {
 		if record.Uploaded < 0 {
 			return errors.New("negative uploaded total in torrent state")
 		}
+		if record.CompletedAt < 0 {
+			return errors.New("negative completion timestamp in torrent state")
+		}
+		if record.Review && record.Started {
+			return errors.New("review torrent cannot be started in torrent state")
+		}
 		if _, err := normalizeInfoHash(record.InfoHash); err != nil {
 			return err
 		}
@@ -159,7 +168,8 @@ func (e *Engine) recordsLocked() ([]savedTorrent, error) {
 			}
 		}
 		records = append(records, savedTorrent{InfoHash: t.InfoHash, Magnet: t.magnet,
-			MetaInfo: metadata, Started: t.Started, AllFiles: t.allFiles, Files: t.selected,
+			MetaInfo: metadata, Started: t.Started, Review: t.Review, AllFiles: t.allFiles,
+			Files: t.selected, QueueOrder: t.queueOrder, CompletedAt: t.CompletedAt,
 			Uploaded: t.uploadedTotal()})
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].InfoHash < records[j].InfoHash })
@@ -181,7 +191,7 @@ func (e *Engine) saveLocked() error {
 	}
 	name := file.Name()
 	defer os.Remove(name)
-	if err = json.NewEncoder(file).Encode(savedState{Version: 1, Torrents: records}); err == nil {
+	if err = json.NewEncoder(file).Encode(savedState{Version: 2, Torrents: records}); err == nil {
 		err = file.Sync()
 	}
 	err = errors.Join(err, file.Close())

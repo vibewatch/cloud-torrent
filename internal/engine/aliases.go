@@ -88,6 +88,7 @@ func (e *Engine) mergeKnownAliasesLocked(keep *Torrent, spec *torrent.TorrentSpe
 		spec.Sources = append(spec.Sources, original.Sources...)
 		spec.PeerAddrs = append(spec.PeerAddrs, original.PeerAddrs...)
 	}
+	review, queueOrder, completedAt := mergedLifecycle(contributors, started)
 	allFiles, selected := false, make(map[string]bool)
 	for _, entry := range contributors {
 		// A paused duplicate must not expand an active partial selection.
@@ -101,7 +102,9 @@ func (e *Engine) mergeKnownAliasesLocked(keep *Torrent, spec *torrent.TorrentSpe
 			}
 		}
 	}
-	keep.Started, keep.allFiles, keep.selected = started, allFiles, selected
+	keep.Started, keep.Review = started, review
+	keep.allFiles, keep.selected = allFiles, selected
+	keep.queueOrder, keep.CompletedAt = queueOrder, completedAt
 	keep.metadataReady = true
 	keep.magnet = specMagnet(spec)
 	uploaded := make([]int64, len(duplicates))
@@ -132,6 +135,29 @@ func (e *Engine) mergeKnownAliasesLocked(keep *Torrent, spec *torrent.TorrentSpe
 	if err := keep.t.MergeSpec(spec); err != nil {
 		return err
 	}
-	e.applyLocked(keep)
+	e.scheduleLocked(true)
 	return nil
+}
+
+func mergedLifecycle(contributors []*Torrent, started bool) (review bool, queueOrder uint64, completedAt int64) {
+	review = true
+	completionKnown := true
+	for _, entry := range contributors {
+		review = review && entry.Review
+		if started && !entry.Started {
+			continue
+		}
+		if entry.queueOrder != 0 && (queueOrder == 0 || entry.queueOrder < queueOrder) {
+			queueOrder = entry.queueOrder
+		}
+		if entry.CompletedAt == 0 {
+			completionKnown = false
+		} else if entry.CompletedAt > completedAt {
+			completedAt = entry.CompletedAt
+		}
+	}
+	if !completionKnown {
+		completedAt = 0
+	}
+	return review && !started, queueOrder, completedAt
 }

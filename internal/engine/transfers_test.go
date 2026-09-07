@@ -32,6 +32,18 @@ func TestTransferLimits(t *testing.T) {
 		if bad.Validate() == nil {
 			t.Fatalf("unsafe download limit accepted: %d", limit)
 		}
+		for _, change := range []func(*Config){
+			func(c *Config) { c.MaxActiveDownloads = -1 },
+			func(c *Config) { c.MaxActiveDownloads = 10001 },
+			func(c *Config) { c.CompletedRetentionHours = -1 },
+			func(c *Config) { c.CompletedRetentionHours = 87601 },
+		} {
+			bad := c
+			change(&bad)
+			if bad.Validate() == nil {
+				t.Fatalf("unsafe transfer policy accepted: %+v", bad)
+			}
+		}
 		bad = c
 		bad.UploadRateLimit = limit
 		if bad.Validate() == nil {
@@ -83,6 +95,12 @@ func TestLiveLimitsAndReady(t *testing.T) {
 		if e.client != client || e.ts[spec.InfoHash.HexString()].t != underlying ||
 			e.downloadLimiter != download || e.uploadLimiter != upload {
 			t.Fatal("limit-only configuration recreated a client or limiter")
+		}
+		c.MaxActiveDownloads, c.CompletedRetentionHours = 2, 24
+		requireOK(t, e.Configure(c))
+		if e.client != client || e.ts[spec.InfoHash.HexString()].t != underlying ||
+			e.downloadLimiter != download || e.uploadLimiter != upload {
+			t.Fatal("queue or retention update recreated the torrent client")
 		}
 		if download.Limit() != transferLimit(limit) || upload.Limit() != transferLimit(limit) || !e.Ready() {
 			t.Fatal("live limit not applied")

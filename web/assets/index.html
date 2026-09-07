@@ -51,6 +51,8 @@
           <label for="config-directory">Download directory<input id="config-directory" name="DownloadDirectory" required></label>
           <label for="config-download-limit"><span>Download limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
           <label for="config-upload-limit"><span>Upload limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
+          <label for="config-active-limit"><span>Active downloads</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required></label>
+          <label for="config-retention"><span>Remove completed after (hours)</span><small aria-hidden="true"> · 0 keeps them</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required></label>
         </div>
         <div class="settings-checks">
           <label><input name="AutoStart" type="checkbox"> Start new torrents automatically</label>
@@ -76,6 +78,7 @@
         <input id="torrent-source" placeholder="Magnet link or torrent URL" required>
         <button class="primary" type="submit">Start download</button>
         <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
+        <label class="add-review-option"><input id="add-review" type="checkbox"> Choose files first</label>
       </form>
     </section>
 

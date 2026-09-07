@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 type Engine struct {
 	mut             sync.Mutex
 	workers         sync.WaitGroup
+	maintenance     sync.WaitGroup
 	cacheDir        string
 	client          *torrent.Client
 	storage         storage.ClientImplCloser
@@ -31,6 +34,8 @@ type Engine struct {
 	closed          bool
 	downloadLimiter *rate.Limiter
 	uploadLimiter   *rate.Limiter
+	nextQueueOrder  uint64
+	maintenanceErr  string
 }
 
 func New() *Engine {
@@ -68,10 +73,26 @@ func (e *Engine) Configure(c Config) error {
 	}
 	withoutLimits := c
 	withoutLimits.DownloadRateLimit, withoutLimits.UploadRateLimit = e.config.DownloadRateLimit, e.config.UploadRateLimit
+	withoutLimits.MaxActiveDownloads = e.config.MaxActiveDownloads
+	withoutLimits.CompletedRetentionHours = e.config.CompletedRetentionHours
 	if e.client != nil && withoutLimits == e.config {
+		previous := e.config
 		e.downloadLimiter.SetLimit(transferLimit(c.DownloadRateLimit))
 		e.uploadLimiter.SetLimit(transferLimit(c.UploadRateLimit))
 		e.config = c
+		var policyErr error
+		if c.CompletedRetentionHours != previous.CompletedRetentionHours {
+			policyErr = e.maintainLocked(time.Now())
+		} else if c.MaxActiveDownloads != previous.MaxActiveDownloads {
+			e.scheduleLocked(false)
+		}
+		if policyErr != nil {
+			e.config = previous
+			e.downloadLimiter.SetLimit(transferLimit(previous.DownloadRateLimit))
+			e.uploadLimiter.SetLimit(transferLimit(previous.UploadRateLimit))
+			e.scheduleLocked(false)
+			return policyErr
+		}
 		return nil
 	}
 	if len(e.ts) != 0 && c.DownloadDirectory != e.config.DownloadDirectory {
@@ -163,7 +184,10 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 	e.client, e.storage, e.config, e.cacheDir = client, data, c, cacheDir
 	e.downloadLimiter, e.uploadLimiter = clientConfig.DownloadRateLimiter, clientConfig.UploadRateLimiter
 	e.ts = make(map[string]*Torrent)
+	e.nextQueueOrder = 0
+	e.maintenanceErr = ""
 	e.cancel = make(chan struct{})
+	sort.Slice(records, func(i, j int) bool { return records[i].InfoHash < records[j].InfoHash })
 	for _, record := range records {
 		spec, err := record.spec()
 		if err != nil {
@@ -176,13 +200,28 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 		if !fresh {
 			return errors.Join(fmt.Errorf("duplicate torrent identity in state: %s", record.InfoHash), e.closeClientLocked())
 		}
-		entry := &Torrent{InfoHash: record.InfoHash, Started: record.Started,
-			allFiles: record.AllFiles, selected: record.Files, magnet: record.Magnet, t: t,
+		selected := record.Files
+		if selected == nil {
+			selected = make(map[string]bool)
+		}
+		entry := &Torrent{InfoHash: record.InfoHash, Started: record.Started, Review: record.Review,
+			CompletedAt: record.CompletedAt, queueOrder: record.QueueOrder,
+			allFiles: record.AllFiles, selected: selected, magnet: record.Magnet, t: t,
 			uploadedBase: record.Uploaded, metadataReady: len(spec.InfoBytes) != 0}
+		if entry.Review {
+			entry.Started = false
+		}
+		if entry.Started && entry.queueOrder == 0 {
+			entry.queueOrder = e.allocateQueueOrderLocked()
+		} else if entry.queueOrder > e.nextQueueOrder {
+			e.nextQueueOrder = entry.queueOrder
+		}
 		e.ts[entry.InfoHash] = entry
-		e.applyLocked(entry)
+		e.watchWriteErrorsLocked(entry)
 		e.watchLocked(entry)
 	}
+	e.scheduleLocked(true)
+	e.startMaintenanceLocked()
 	return nil
 }
 
@@ -200,6 +239,8 @@ func (e *Engine) closeClientLocked() error {
 		err = errors.Join(err, e.storage.Close())
 		e.storage = nil
 	}
+	e.nextQueueOrder = 0
+	e.maintenanceErr = ""
 	return err
 }
 
@@ -209,6 +250,7 @@ func (e *Engine) Close() error {
 	if e.closed {
 		e.mut.Unlock()
 		e.workers.Wait()
+		e.maintenance.Wait()
 		return nil
 	}
 	e.closed = true
@@ -223,15 +265,24 @@ func (e *Engine) Close() error {
 	}
 	e.mut.Unlock()
 	e.workers.Wait()
+	e.maintenance.Wait()
 	return err
 }
 
 func (e *Engine) NewMagnet(uri string) error {
+	return e.NewMagnetWithOptions(uri, AddOptions{})
+}
+
+type AddOptions struct {
+	Review bool
+}
+
+func (e *Engine) NewMagnetWithOptions(uri string, options AddOptions) error {
 	spec, err := torrent.TorrentSpecFromMagnetUri(uri)
 	if err != nil {
 		return err
 	}
-	return e.NewTorrent(spec)
+	return e.NewTorrentWithOptions(spec, options)
 }
 
 func addTorrentPaused(client *torrent.Client, spec *torrent.TorrentSpec) (*torrent.Torrent, bool, error) {
@@ -253,6 +304,10 @@ func addTorrentPaused(client *torrent.Client, spec *torrent.TorrentSpec) (*torre
 }
 
 func (e *Engine) NewTorrent(spec *torrent.TorrentSpec) error {
+	return e.NewTorrentWithOptions(spec, AddOptions{})
+}
+
+func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOptions) error {
 	e.mut.Lock()
 	defer e.mut.Unlock()
 	if e.client == nil || e.closed {
@@ -291,22 +346,34 @@ func (e *Engine) NewTorrent(spec *torrent.TorrentSpec) error {
 				if err := e.mergeAliasesLocked(entry); err != nil {
 					return err
 				}
-				e.applyLocked(entry)
+				if entry.Review != options.Review {
+					e.scheduleLocked(true)
+					if options.Review {
+						return errors.New("torrent already exists without file review")
+					}
+					return errors.New("torrent already exists and is awaiting file review")
+				}
+				e.scheduleLocked(true)
 				return nil
 			}
 		}
 		return errors.New("torrent engine returned an unmanaged torrent")
 	}
-	t := &Torrent{InfoHash: specInfoHashes(spec)[0], Started: e.config.AutoStart,
+	t := &Torrent{InfoHash: specInfoHashes(spec)[0], Started: e.config.AutoStart && !options.Review,
+		Review:   options.Review,
 		allFiles: true, selected: make(map[string]bool), magnet: specMagnet(spec), t: tt,
 		metadataReady: len(spec.InfoBytes) != 0}
+	if t.Started {
+		t.queueOrder = e.allocateQueueOrderLocked()
+	}
 	e.ts[t.InfoHash] = t
 	if err := e.saveLocked(); err != nil {
 		delete(e.ts, t.InfoHash)
 		tt.Drop()
 		return err
 	}
-	e.applyLocked(t)
+	e.watchWriteErrorsLocked(t)
+	e.scheduleLocked(true)
 	e.watchLocked(t)
 	return nil
 }
@@ -332,43 +399,48 @@ func (e *Engine) watchLocked(t *Torrent) {
 		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
 			t.Error = err.Error()
 			t.Started = false
-			e.applyLocked(t)
+			e.scheduleLocked(true)
 			return
 		}
 		if err := e.mergeAliasesLocked(t); err != nil {
 			t.Error = fmt.Sprintf("merging torrent identities: %v", err)
 			t.Started = false
-			e.applyLocked(t)
+			e.scheduleLocked(true)
 			return
 		}
 		if err := e.saveLocked(); err != nil {
 			t.Error = fmt.Sprintf("saving metadata: %v", err)
-			e.applyLocked(t)
+			e.scheduleLocked(true)
 			return
 		}
-		e.applyLocked(t)
+		e.scheduleLocked(true)
 	}()
 }
 
 func (e *Engine) applyLocked(t *Torrent) {
 	t.Update(t.t)
-	if t.Started && t.Loaded && t.metadataReady && t.Error == "" {
+	if t.Active && t.Loaded && t.metadataReady && t.Error == "" {
 		t.t.AllowDataDownload()
 	}
 	for _, f := range t.Files {
-		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
+		f.Selected = t.allFiles || t.selected[f.Path]
+		f.Started = t.Started && f.Selected
 		priority := torrent.PiecePriorityNone
-		if f.Started && t.metadataReady && t.Error == "" {
+		if t.Active && f.Selected && t.metadataReady && t.Error == "" {
 			priority = torrent.PiecePriorityNormal
 		}
 		f.f.SetPriority(priority)
 	}
 	// Clear file priorities before disabling data to keep the pending-piece
 	// index consistent with paused selections.
-	if !t.Started || !t.Loaded || !t.metadataReady || t.Error != "" {
+	if !t.Active || !t.Loaded || !t.metadataReady || t.Error != "" {
 		t.t.DisallowDataDownload()
-		t.t.DisallowDataUpload()
 		t.DownloadRate = 0
+		if e.config.EnableUpload && e.config.EnableSeeding && t.Started && t.SelectedReady {
+			t.t.AllowDataUpload()
+		} else {
+			t.t.DisallowDataUpload()
+		}
 	} else if e.config.EnableUpload {
 		t.t.AllowDataUpload()
 	} else {
@@ -474,25 +546,53 @@ func (e *Engine) changeSelection(hash string, change func(*Torrent) error) error
 		}
 	}
 	started, allFiles, selected := t.Started, t.allFiles, t.selected
+	queueOrder, completedAt := t.queueOrder, t.CompletedAt
+	hadError := t.Error != ""
 	t.selected = make(map[string]bool, len(selected))
 	for path, enabled := range selected {
 		t.selected[path] = enabled
 	}
 	if err := change(t); err != nil {
 		t.Started, t.allFiles, t.selected = started, allFiles, selected
+		t.queueOrder, t.CompletedAt = queueOrder, completedAt
 		return err
+	}
+	if !sameSelectedTarget(t, allFiles, selected) {
+		t.CompletedAt = 0
 	}
 	if err := e.saveLocked(); err != nil {
 		t.Started, t.allFiles, t.selected = started, allFiles, selected
+		t.queueOrder, t.CompletedAt = queueOrder, completedAt
 		return err
 	}
+	if hadError {
+		e.watchWriteErrorsLocked(t)
+	}
 	t.Error = ""
-	e.applyLocked(t)
+	e.scheduleLocked(true)
 	return nil
+}
+
+func sameSelectedTarget(t *Torrent, allFiles bool, selected map[string]bool) bool {
+	if !t.Loaded {
+		return allFiles == t.allFiles && maps.Equal(selected, t.selected)
+	}
+	for _, file := range t.Files {
+		if (allFiles || selected[file.Path]) != (t.allFiles || t.selected[file.Path]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) StartTorrent(hash string) error {
 	return e.changeSelection(hash, func(t *Torrent) error {
+		if t.Review {
+			return errors.New("choose files before starting this torrent")
+		}
+		if !t.Started {
+			t.queueOrder = e.allocateQueueOrderLocked()
+		}
 		t.setStarted(true)
 		return nil
 	})
@@ -526,19 +626,49 @@ func (e *Engine) SetAllStarted(start bool) error {
 	type previousSelection struct {
 		t                 *Torrent
 		started, allFiles bool
+		queueOrder        uint64
+		completedAt       int64
 	}
 	previous := make([]previousSelection, 0, len(e.ts))
+	entries := make([]*Torrent, 0, len(e.ts))
 	for _, t := range e.ts {
+		entries = append(entries, t)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].queueOrder == entries[j].queueOrder {
+			return entries[i].InfoHash < entries[j].InfoHash
+		}
+		if entries[i].queueOrder == 0 {
+			return false
+		}
+		if entries[j].queueOrder == 0 {
+			return true
+		}
+		return entries[i].queueOrder < entries[j].queueOrder
+	})
+	for _, t := range entries {
+		if start && t.Review {
+			continue
+		}
 		if start && t.t.Info() != nil {
 			if _, err := entryMetadataSpec(t); err != nil {
 				return err
 			}
 		}
-		previous = append(previous, previousSelection{t, t.Started, t.allFiles})
+		previous = append(previous, previousSelection{
+			t: t, started: t.Started, allFiles: t.allFiles,
+			queueOrder: t.queueOrder, completedAt: t.CompletedAt,
+		})
 	}
 	changed := false
 	for _, p := range previous {
+		if start && !p.t.Started {
+			p.t.queueOrder = e.allocateQueueOrderLocked()
+		}
 		p.t.setStarted(start)
+		if p.allFiles != p.t.allFiles {
+			p.t.CompletedAt = 0
+		}
 		changed = changed || p.started != p.t.Started || p.allFiles != p.t.allFiles ||
 			(start && p.t.Error != "" && p.t.t.Info() != nil)
 	}
@@ -548,6 +678,7 @@ func (e *Engine) SetAllStarted(start bool) error {
 	if err := e.saveLocked(); err != nil {
 		for _, p := range previous {
 			p.t.Started, p.t.allFiles = p.started, p.allFiles
+			p.t.queueOrder, p.t.CompletedAt = p.queueOrder, p.completedAt
 		}
 		return err
 	}
@@ -555,10 +686,13 @@ func (e *Engine) SetAllStarted(start bool) error {
 		// A successful metadata checkpoint can recover a previous save error,
 		// but pausing must never erase an invalid-metadata error.
 		if start && p.t.t.Info() != nil {
+			if p.t.Error != "" {
+				e.watchWriteErrorsLocked(p.t)
+			}
 			p.t.Error = ""
 		}
-		e.applyLocked(p.t)
 	}
+	e.scheduleLocked(true)
 	return nil
 }
 
@@ -575,6 +709,7 @@ func (e *Engine) DeleteTorrent(hash string) error {
 		return err
 	}
 	t.t.Drop()
+	e.scheduleLocked(false)
 	return nil
 }
 
@@ -588,6 +723,9 @@ func (e *Engine) StopFile(hash, path string) error {
 
 func (e *Engine) setFile(hash, path string, start bool) error {
 	return e.changeSelection(hash, func(t *Torrent) error {
+		if t.Review {
+			return errors.New("confirm the file selection before starting files")
+		}
 		var found bool
 		for _, f := range t.Files {
 			if f.Path == path {
@@ -605,6 +743,9 @@ func (e *Engine) setFile(hash, path string, start bool) error {
 		t.allFiles = false
 		if start {
 			t.selected[path] = true
+			if !t.Started {
+				t.queueOrder = e.allocateQueueOrderLocked()
+			}
 			t.Started = true
 		} else {
 			delete(t.selected, path)

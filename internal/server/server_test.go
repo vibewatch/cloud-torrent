@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
 	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
@@ -38,6 +42,7 @@ func freeIncomingPort(t *testing.T) int {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		port := listener.Addr().(*net.TCPAddr).Port
 		packet, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
 		listener.Close()
@@ -48,6 +53,24 @@ func freeIncomingPort(t *testing.T) int {
 	}
 	t.Fatal("could not find a free TCP and UDP port")
 	return 0
+}
+
+func torrentFileFixture(t *testing.T) ([]byte, string) {
+	t.Helper()
+	piece := sha1.Sum(make([]byte, 16384))
+	info, err := bencode.Marshal(metainfo.Info{
+		Name: "sample", PieceLength: 16384, Pieces: piece[:],
+		Files: []metainfo.FileInfo{{Length: 16384, Path: []string{"data.bin"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metainfo.MetaInfo{InfoBytes: info}
+	var data bytes.Buffer
+	if err := meta.Write(&data); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes(), meta.HashInfoBytes().HexString()
 }
 
 func request(s *Server, method, target, body string) *httptest.ResponseRecorder {
@@ -180,6 +203,9 @@ func TestAPIValidationAndAuth(t *testing.T) {
 		{"POST", "/api/magnet", "magnet:?xt=urn:btmh:1220" + strings.Repeat("0", 64), 400},
 		{"POST", "/api/magnet", "magnet:?xt=urn:btih:" + strings.Repeat("1", 40) + "&xt=urn:btmh:1220" + strings.Repeat("1", 64), 400},
 		{"POST", "/api/torrentfile", "not a torrent", 400},
+		{"POST", "/api/magnet?review=2", "magnet:?xt=urn:btih:" + strings.Repeat("0", 40), 400},
+		{"POST", "/api/magnet?review=1&review=0", "magnet:?xt=urn:btih:" + strings.Repeat("0", 40), 400},
+		{"POST", "/api/selection", `{"infoHash":"abc","files":[],"unknown":true}`, 400},
 		{"POST", "/api/configure", `{"DownloadDirectory":"","IncomingPort":1234}`, 400},
 		{"POST", "/api/configure", `{} {}`, 400},
 		{"POST", "/api/configure", `{"Unknown":true}`, 400},
@@ -227,6 +253,30 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	}
 	if !json.Valid(w.Body.Bytes()) {
 		t.Fatal("state is not JSON")
+	}
+}
+
+func TestAPIReviewsAndConfirmsTorrentFiles(t *testing.T) {
+	s := testServer(t)
+	data, hash := torrentFileFixture(t)
+	if w := request(s, "POST", "/api/torrentfile?review=1", string(data)); w.Code != http.StatusOK {
+		t.Fatalf("add review torrent: %d %s", w.Code, w.Body)
+	}
+	torrent := s.engine.GetTorrents()[hash]
+	if torrent == nil || !torrent.Review || torrent.Started || torrent.Status != "review" {
+		t.Fatalf("torrent was not held for review: %+v", torrent)
+	}
+	mixed := fmt.Sprintf(`{"infoHash":%q,"all":true,"files":["sample/data.bin"]}`, hash)
+	if w := request(s, "POST", "/api/selection", mixed); w.Code != http.StatusBadRequest {
+		t.Fatalf("mixed all/path selection accepted: %d %s", w.Code, w.Body)
+	}
+	body := fmt.Sprintf(`{"infoHash":%q,"all":false,"files":["sample/data.bin"]}`, hash)
+	if w := request(s, "POST", "/api/selection", body); w.Code != http.StatusOK {
+		t.Fatalf("confirm review torrent: %d %s", w.Code, w.Body)
+	}
+	torrent = s.engine.GetTorrents()[hash]
+	if torrent.Review || !torrent.Started || !torrent.Files[0].Selected {
+		t.Fatalf("review confirmation did not start selection: %+v", torrent)
 	}
 }
 

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 const mediaTech = page => page.locator('#video .vjs-tech');
 const initialState = () => ({
-  Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007 },
+  Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007, MaxActiveDownloads: 0, CompletedRetentionHours: 0 },
   Torrents: {
     abc: { InfoHash: 'abc', Name: 'Open movie <img src=x onerror=alert(1)>', Loaded: true, Downloaded: 500, Size: 1000, Started: true, Percent: 50, DownloadRate: 1024, Files: [{ Path: 'films/unfinished.mkv', Size: 1000, Started: true, Percent: 50 }] },
   },
@@ -117,6 +117,79 @@ test('Transfers stays compact and accepts multiple dropped torrent files', async
   })).toBe(true);
   expect(f.errors).toEqual([]);
   await dataTransfer.dispose();
+});
+test('review mode selects files inline before starting a download', async ({ page }) => {
+  const state = initialState();
+  state.Capabilities = { TransferFiles: true };
+  state.Torrents = {
+    abc: {
+      InfoHash: 'abc', Name: 'Choose this download', Loaded: true, Started: false, Review: true,
+      Active: false, Status: 'review', Size: 3000, Downloaded: 0, Percent: 0, FileCount: 2,
+    },
+  };
+  const f = await fixture(page, {
+    state,
+    transferFiles: {
+      abc: [
+        { Path: 'movie.mkv', Size: 2000, Percent: 0, Selected: true },
+        { Path: 'extras.txt', Size: 1000, Percent: 0, Selected: true },
+      ],
+    },
+  });
+  await expect(page.getByText('Choose files', { exact: true }).first()).toBeVisible();
+  const checkboxes = page.locator('.review-file-checkbox');
+  await expect(checkboxes).toHaveCount(2);
+  await expect(checkboxes.first()).toBeChecked();
+  const details = page.locator('.torrent-files');
+  await details.locator('summary').click();
+  await expect(details).not.toHaveAttribute('open', '');
+  await page.waitForTimeout(2200);
+  await expect(details).not.toHaveAttribute('open', '');
+  await details.locator('summary').click();
+  await checkboxes.nth(1).uncheck();
+  await expect(page.getByText('1 of 2 selected')).toBeVisible();
+  await page.getByRole('button', { name: 'Download selected' }).click();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/selection')).toBeTruthy();
+  expect(JSON.parse(f.calls.find(call => call.path === '/api/selection').body)).toEqual({
+    infoHash: 'abc', all: false, fileIndices: [0],
+  });
+  await page.getByRole('button', { name: 'Select all' }).click();
+  await page.getByRole('button', { name: 'Download selected' }).click();
+  const selections = f.calls.filter(call => call.path === '/api/selection');
+  expect(JSON.parse(selections.at(-1).body)).toEqual({ infoHash: 'abc', all: true, excludeIndices: [] });
+  expect(f.errors).toEqual([]);
+});
+test('quick add and search can request file review without changing one-click add', async ({ page }) => {
+  const f = await fixture(page);
+  await page.getByLabel('Choose files first').check();
+  await page.locator('#torrent-source').fill('magnet:?xt=urn:btih:abc');
+  await page.getByRole('button', { name: 'Start download' }).click();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/magnet' && call.query === '?review=1')).toBeTruthy();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('open movie');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose files', exact: true }).last().click();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/url' && call.query === '?review=1')).toBeTruthy();
+  expect(f.errors).toEqual([]);
+});
+test('queue and cleanup settings are saved and queued transfers are not counted active', async ({ page }) => {
+  const state = initialState();
+  state.Config.MaxActiveDownloads = 1;
+  state.Config.CompletedRetentionHours = 24;
+  state.Torrents.abc.Active = false;
+  state.Torrents.abc.Queued = true;
+  state.Torrents.abc.Status = 'queued';
+  const f = await fixture(page, { state });
+  await expect(page.locator('#stat-active')).toHaveText('0');
+  await expect(page.getByText('Queued', { exact: true })).toBeVisible();
+  await page.locator('#settings-button').click();
+  await expect(page.getByLabel('Active downloads')).toHaveValue('1');
+  await expect(page.getByLabel('Remove completed after (hours)')).toHaveValue('24');
+  await page.getByLabel('Active downloads').fill('2');
+  await page.getByLabel('Remove completed after (hours)').fill('48');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
+  expect(config).toMatchObject({ MaxActiveDownloads: 2, CompletedRetentionHours: 48 });
 });
 test('empty transfers lead directly to torrent search', async ({ page }) => {
   const state = initialState();

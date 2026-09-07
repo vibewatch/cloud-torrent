@@ -8,9 +8,11 @@ every device.
 
 - Compact, responsive interface with live transfer progress and server statistics.
 - Magnet links, remote `.torrent` URLs, multi-file upload, and drag and drop.
-- Torrent and individual-file pause/resume, persisted download state, and settings.
+- Optional file review before download, individual-file selection, persisted
+  download state, and pause/resume controls.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
-  selected-file progress, and estimated completion time.
+  selected-file progress, active-download queue limits, and estimated completion time.
+- Optional automatic cleanup of completed transfer records without deleting files.
 - Built-in search across twenty-two public sources, with provider/category
   filters and result sorting; no indexer service required.
 - Expandable, paginated library with file-type icons, filtering, sorting, and
@@ -104,24 +106,40 @@ package visibility in GitHub if you intend to distribute public images.
 ## Transfer controls
 
 Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
-files anywhere in the browser window. Expanded transfer-file lists keep their
-rows visible during background refreshes; loading text is only shown for the
-initial load, not every poll.
+files anywhere in the browser window. One-click adds still start immediately.
+Enable **Choose files first**, or use **Choose files** on a search result, to
+fetch metadata without downloading file data. The transfer expands automatically
+when its file list is ready; select the files inline and start them together.
+Removing a review entry cancels it. Expanded transfer-file lists keep their rows
+visible during background refreshes; loading text is only shown for the initial
+load, not every poll.
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
+**Active downloads** limits simultaneous piece downloads; `0` preserves the
+unlimited behavior. Metadata retrieval does not occupy a slot, completed
+selections release their slot immediately, and queued transfers start in order
+as slots become available. Pausing and resuming a transfer moves it to the end
+of the queue. Resume all skips transfers still awaiting file review.
+
+**Remove completed after** controls automatic transfer-record cleanup in hours;
+`0` keeps completed records indefinitely. Cleanup is based on verified completion
+of the selected files, leaves downloaded files in the library, and stops seeding
+that transfer when its record is removed.
+
 Incoming-port and encryption options are under **Advanced connection settings**.
 They limit BitTorrent traffic, not browser downloads or media playback. Existing
 configurations without limits remain unlimited. The API stores limits as bytes
 per second in `DownloadRateLimit` and `UploadRateLimit`.
-Limit-only changes keep existing peers connected. The token buckets allow a
-1 MiB protocol burst; already-reserved requests can retain their previous delay
-briefly after a change.
+Bandwidth, queue, and retention changes keep existing peers connected. The token
+buckets allow a 1 MiB protocol burst; already-reserved requests can retain their
+previous delay briefly after a change. The corresponding JSON settings are
+`MaxActiveDownloads` and `CompletedRetentionHours`.
 
 Pause all and Resume all operate on the current transfer list and preserve
 individual-file selections. Transfer details distinguish waiting for peers,
-metadata retrieval, downloading, verification, seeding, paused, completed, and completed
-selections. ETA refers to the selected remaining data and is unavailable until
-there is a useful download-rate sample.
+metadata retrieval, file review, queued, downloading, verification, seeding,
+paused, completed, and completed selections. ETA refers to the selected remaining
+data and is unavailable until there is a useful download-rate sample.
 Completion and playback readiness require verified pieces, not just received
 bytes or a rounded progress percentage. Transfer-file API responses expose this
 as `Ready`; the `checking` status means received data is still being verified.

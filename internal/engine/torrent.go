@@ -16,6 +16,10 @@ type Torrent struct {
 	Files              []*File `json:",omitempty"`
 	FileCount          int
 	Started            bool
+	Review             bool
+	Active             bool
+	Queued             bool
+	CompletedAt        int64
 	Dropped            bool
 	Percent            float32
 	DownloadRate       float32
@@ -37,6 +41,8 @@ type Torrent struct {
 	uploadedBase       int64
 	allFiles           bool
 	selected           map[string]bool
+	queueOrder         uint64
+	writeGeneration    uint64
 	magnet             string
 	verified           bool
 	metadataReady      bool
@@ -49,6 +55,7 @@ type File struct {
 	Completed  int
 	Downloaded int64
 	Started    bool
+	Selected   bool
 	Percent    float32
 	Ready      bool
 	f          *torrent.File
@@ -94,7 +101,8 @@ func (t *Torrent) updateFiles(source *torrent.Torrent, files []*torrent.File) {
 		}
 		f.Percent = percent(f.Downloaded, f.Size)
 		f.Ready = t.metadataReady && f.Completed == f.Chunks
-		f.Started = t.Started && (t.allFiles || t.selected[f.Path])
+		f.Selected = t.allFiles || t.selected[f.Path]
+		f.Started = t.Started && f.Selected
 		f.f = sourceFile
 	}
 }
@@ -203,10 +211,16 @@ func (t *Torrent) updateDiagnostics(config Config) {
 	switch {
 	case t.Error != "":
 		t.Status = "error"
+	case t.Review && !t.Loaded:
+		t.Status = "review-metadata"
+	case t.Review:
+		t.Status = "review"
 	case !t.Started:
 		t.Status = "paused"
 	case !t.Loaded:
 		t.Status = "metadata"
+	case t.Queued:
+		t.Status = "queued"
 	case t.verified:
 		t.Status = "complete"
 		t.ETASeconds = 0
@@ -231,7 +245,10 @@ func (t *Torrent) updateDiagnostics(config Config) {
 	if !t.Started || t.Error != "" || !t.Loaded {
 		t.DownloadRate, t.UploadRate = 0, 0
 	}
-	if !config.EnableUpload {
+	if !t.Active {
+		t.DownloadRate = 0
+	}
+	if !config.EnableUpload || (!t.Active && !(t.Started && t.SelectedReady && config.EnableSeeding)) {
 		t.UploadRate = 0
 	}
 }
