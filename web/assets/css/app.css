@@ -174,7 +174,11 @@ main { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 12px 0 30
 .torrent-file span { min-width: 0; overflow-wrap: anywhere; }
 .torrent-file > div { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
 .torrent-file button { min-height: 30px; padding: 4px 9px; font-size: 10px; }
-.library-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 18px 14px; font-size: 12px; }
+.library-heading-copy { min-width: 0; }
+.library-toolbar { justify-content: flex-end; }
+.library-search-field { width: 196px; }
+.library-sort-field { width: 130px; }
+.library-sort-field select { width: 100%; }
 .library-tree { padding-bottom: 14px; }
 .library-entry { min-width: 0; }
 .library-row { padding-left: min(calc(var(--tree-depth) * 22px), 132px); }
@@ -267,13 +271,20 @@ main { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 12px 0 30
 .dialog-error { margin-top: 13px; padding-top: 12px; border-top: 1px solid #f3bbc5; color: var(--red); font-size: 12px; }
 
 .player-panel { padding: 0; background: #101725; border-color: #1f2c42; color: white; }
-.player-heading { margin: 0; padding: 18px 20px; }
+.panel-heading.player-heading { flex-wrap: nowrap; margin: 0; padding: 18px 20px; }
 .player-heading .eyebrow, .player-panel p { color: #9fb2ce; }
 .player-heading .icon-button { border-color: #31415b; color: white; background: #1b273a; }
+#player-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 #video { width: 100%; background: #05070c; font-family: inherit; }
 #video.vjs-fluid { padding-top: 56.25%; }
 #video .vjs-control-bar { height: 3.6em; background: linear-gradient(transparent, rgba(5, 7, 12, .88)); }
 #video .vjs-button > .vjs-icon-placeholder::before { line-height: 1.7; }
+#video .vjs-current-time, #video .vjs-time-divider, #video .vjs-duration { display: block; }
+#video .vjs-remaining-time { display: none; }
+#video.vjs-layout-small .vjs-current-time, #video.vjs-layout-small .vjs-time-divider, #video.vjs-layout-small .vjs-duration,
+#video.vjs-layout-x-small .vjs-current-time, #video.vjs-layout-x-small .vjs-time-divider, #video.vjs-layout-x-small .vjs-duration,
+#video.vjs-layout-tiny .vjs-current-time, #video.vjs-layout-tiny .vjs-time-divider, #video.vjs-layout-tiny .vjs-duration { display: none; }
+#video.vjs-layout-small .vjs-remaining-time, #video.vjs-layout-x-small .vjs-remaining-time, #video.vjs-layout-tiny .vjs-remaining-time { display: block; }
 #video .vjs-play-progress, #video .vjs-volume-level { background: var(--blue); }
 #video .vjs-load-progress { background: rgba(255, 255, 255, .28); }
 #video .vjs-slider { background: rgba(255, 255, 255, .22); }
@@ -348,7 +359,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   .status-strip small { display: none; }
   .panel, .inline-panel { border-radius: 16px; }
   .section-heading, .panel-heading { align-items: flex-start; flex-wrap: wrap; }
-  .section-heading { padding: 17px 15px 14px; }
+  .section-heading { gap: 12px; padding: 17px 15px 14px; }
   .section-heading .toolbar { width: 100%; }
   .transfer-toolbar .search-field { flex-basis: 100%; }
   .rows { padding: 0 15px; }
@@ -358,7 +369,8 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   .torrent-files { padding-left: 0; }
   .torrent-file { align-items: flex-start; flex-wrap: wrap; }
   .torrent-file > div { width: 100%; justify-content: flex-end; }
-  .library-controls { margin-inline: 15px; }
+  .library-search-field { flex: 1 1 100%; width: 100%; }
+  .library-sort-field { flex: 1 1 110px; width: auto; }
   .library-row { padding-left: min(calc(var(--tree-depth) * 12px), 48px); }
   .library-row .row-actions { width: 100%; padding-left: 0; gap: 8px; }
   .library-folder-row .row-actions { width: auto; margin-left: auto; }
@@ -376,7 +388,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   .confirm-bar { align-items: flex-start; flex-direction: column; }
   .confirm-actions { width: 100%; }
   .confirm-actions button { flex: 1; }
-  .player-heading { padding: 15px; }
+  .panel-heading.player-heading { padding: 15px; }
   .player-primary-controls { padding: 10px 15px 15px; }
   .player-navigation, .player-utilities { justify-content: flex-start; }
   .player-more { margin-inline: 15px; }

@@ -1,4 +1,9 @@
 export const clamp = (value, min = 0, max = 100) => Math.min(max, Math.max(min, Number(value) || 0));
+const mediaCodecNames = {
+  aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', flac: 'FLAC',
+  h264: 'H.264', hevc: 'H.265 / HEVC', mp3: 'MP3', mov_text: 'Timed text',
+  opus: 'Opus', pcm_s16le: 'PCM', subrip: 'SRT', vorbis: 'Vorbis',
+};
 export function bytes(value) {
   let size = Math.max(0, Number(value) || 0), unit = 0;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -57,6 +62,20 @@ export function timeLabel(seconds) {
   seconds = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
   return `${hours ? `${hours}:` : ''}${hours ? String(minutes).padStart(2, '0') : minutes}:${String(seconds % 60).padStart(2, '0')}`;
+}
+export function mediaStreamLabel(stream) {
+  const language = String(stream.language || '').trim().toLowerCase();
+  let name = String(stream.title || '').trim();
+  if (!name && language && language !== 'und') {
+    name = language.toUpperCase();
+    try {
+      const displayName = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }).of(language) : '';
+      if (displayName && displayName.toLowerCase() !== language) name = displayName;
+    } catch {}
+  }
+  if (!name) name = `Track ${Number(stream.index) + 1}`;
+  const codec = String(stream.codec || stream.type || '').trim().toLowerCase();
+  return codec ? `${name} · ${mediaCodecNames[codec] || codec.toUpperCase()}` : name;
 }
 export async function request(url, { body, method = 'GET', ...options } = {}) {
   const response = await fetch(url, { method, body, credentials: 'same-origin', ...options });

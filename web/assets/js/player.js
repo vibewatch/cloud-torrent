@@ -1,4 +1,4 @@
-import { fileKind, fileURL, request, srtToVtt, timeLabel } from './utils.js';
+import { fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
 
 const $ = id => document.getElementById(`player-${id}`);
 const missingTools = 'Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.';
@@ -180,7 +180,7 @@ export class Player {
   setOptions(id, streams, initial) {
     const select = $(id);
     select.replaceChildren(new Option(initial, ''));
-    for (const stream of streams) select.add(new Option(`${stream.title || stream.language || `Track ${stream.index + 1}`} (${stream.codec || stream.type})`, String(stream.index)));
+    for (const stream of streams) select.add(new Option(mediaStreamLabel(stream), String(stream.index)));
     select.disabled = streams.length === 0;
   }
   async open(path, playlist, autoplay = false, opener = this.opener) {
@@ -203,6 +203,7 @@ export class Player {
     this.setOptions('audio', [], 'Original audio');
     this.setOptions('subtitle', [], 'Off');
     $('title').textContent = path.split('/').pop();
+    $('title').title = $('title').textContent;
     $('download').href = `${fileURL(path)}?save=1`;
     $('prev').disabled = playlist.indexOf(path) <= 0;
     $('next').disabled = playlist.indexOf(path) >= playlist.length - 1;

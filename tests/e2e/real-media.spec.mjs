@@ -39,6 +39,10 @@ test.describe('real integrated media server', () => {
     page.on('request', request => { if (request.url().endsWith('/api/media/prepare')) prepares.push(request.postData()); });
     await open(page, 'native movie #1.mp4');
     await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBeGreaterThan(15);
+    await page.locator('#video').hover();
+    await expect(page.locator('#video .vjs-current-time')).toBeVisible();
+    await expect(page.locator('#video .vjs-duration')).toBeVisible();
+    await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
     await playAndAdvance(page);
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
@@ -70,6 +74,8 @@ test.describe('real integrated media server', () => {
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);
     await playAndAdvance(page);
     expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+    await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
+    await expect(page.getByLabel('Embedded subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(2);
     await playAndAdvance(page);
@@ -95,6 +101,8 @@ test.describe('real integrated media server', () => {
     await page.screenshot({ path: test.info().outputPath('real-desktop-library.png'), fullPage: true });
     await page.setViewportSize({ width: 375, height: 812 });
     await page.screenshot({ path: test.info().outputPath('real-mobile-library.png'), fullPage: true });
+    const [panel, firstRow] = await Promise.all([page.locator('#library-view').boundingBox(), page.locator('#library .row').first().boundingBox()]);
+    expect(firstRow.y - panel.y).toBeLessThan(190);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
   test('production search options populate inline filters without contacting providers', async ({ page, request }) => {

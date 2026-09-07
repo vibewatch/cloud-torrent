@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, srtToVtt, timeLabel, torrentStatus, etaLabel } from '../../web/assets/js/utils.js';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, etaLabel } from '../../web/assets/js/utils.js';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 
@@ -50,6 +50,19 @@ test('SRT conversion preserves caption text and normalizes timestamp punctuation
   assert.equal(srtToVtt('\uFEFF1\r\n00:00:01,200 --> 00:00:02,500\r\nHello, world\r\n'), 'WEBVTT\n\n1\n00:00:01.200 --> 00:00:02.500\nHello, world\n');
   assert.equal(srtToVtt('WEBVTT\n\n'), 'WEBVTT\n\n');
   assert.equal(timeLabel(3723), '1:02:03');
+});
+test('media stream labels replace technical language and codec codes', () => {
+  assert.equal(mediaStreamLabel({ index: 1, language: 'fra', codec: 'pcm_s16le' }), 'French · PCM');
+  assert.equal(mediaStreamLabel({ index: 2, language: 'eng', codec: 'subrip' }), 'English · SRT');
+  assert.equal(mediaStreamLabel({ index: 0, language: 'und', codec: 'aac' }), 'Track 1 · AAC');
+  assert.equal(mediaStreamLabel({ index: 3, title: 'Director commentary', codec: 'ac3' }), 'Director commentary · Dolby Digital');
+  const displayNames = Intl.DisplayNames;
+  try {
+    Intl.DisplayNames = undefined;
+    assert.equal(mediaStreamLabel({ index: 1, language: 'fra', codec: 'aac' }), 'FRA · AAC');
+  } finally {
+    Intl.DisplayNames = displayNames;
+  }
 });
 test('library readiness falls back to the page but live verification takes precedence', () => {
   assert.equal(fileReady('a.mp4', {}, false), false);

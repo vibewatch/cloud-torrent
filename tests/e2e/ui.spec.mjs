@@ -904,10 +904,14 @@ test('paginated library is bounded, cursor-safe, readiness-aware, and stable acr
   expect(f.calls.filter(call => call.path === '/api/library')).toHaveLength(0);
   expect(new URLSearchParams(f.calls.find(call => call.path === '/api/state').query).toString()).toBe('files=0&torrentFiles=0');
   await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await expect(page.locator('#library-view .section-heading #library-status')).toBeHidden();
+  await expect(page.locator('#library-view .section-heading #library-refresh')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Collapse all' })).toBeHidden();
   await expect(page.locator('#library .row-meta')).toContainText('Folder');
   await expect(page.locator('#library')).toContainText('ZIP not ready');
   await page.getByRole('button', { name, exact: true }).focus();
   await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Collapse all' })).toBeVisible();
   await expect(page.locator('#library .row')).toHaveCount(101);
   await expect(page.locator(`[data-key="${name}"]`)).toContainText('ZIP not ready');
   await expect(page.locator(`[data-key="${name}"]`).getByRole('link', { name: 'ZIP' })).toHaveCount(0);
@@ -1385,6 +1389,9 @@ test('native video keeps local captions available without exposing unavailable c
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-dialog')).not.toHaveClass(/audio-only/);
+  await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'block');
+  await expect(page.locator('#video .vjs-duration')).toHaveCSS('display', 'block');
+  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'none');
   await expect(page.locator('#player-more')).toBeVisible();
   await page.locator('.player-more summary').click();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
@@ -1498,6 +1505,17 @@ test('long names wrap in inline confirmation and player without horizontal overf
   await page.getByRole('button', { name: 'Keep it', exact: true }).click();
   await page.locator('[data-action="play"]').click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.locator('#player-title')).toHaveAttribute('title', longName);
+  const [headingBox, titleBox, closeBox] = await Promise.all([
+    page.locator('.player-heading').boundingBox(),
+    page.locator('#player-title').boundingBox(),
+    page.getByLabel('Close player').boundingBox(),
+  ]);
+  expect(titleBox.height).toBeLessThan(55);
+  expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(headingBox.y + headingBox.height);
+  await expect(page.locator('#video')).toHaveClass(/vjs-layout-(small|x-small|tiny)/);
+  await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'none');
+  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'block');
 });
 test('offline polling is single flight and retry reconnects without losing entered text', async ({ page }) => {
   await fixture(page);

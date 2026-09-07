@@ -176,9 +176,11 @@ function renderLibrary() {
   const loading = pages.some(page => page.loading);
   const firstError = library.nodes.get('')?.error || '';
   $('library-truncated').hidden = paginated || !state.Downloads?.Truncated;
-  $('library-controls').hidden = !paginated;
+  $('library-refresh').hidden = !paginated;
   $('library-refresh').disabled = loading || libraryRestoring;
-  $('library-collapse').disabled = !library.expanded.size && !query;
+  const canCollapse = !!library.expanded.size || !!query;
+  $('library-collapse').hidden = !canCollapse;
+  $('library-collapse').disabled = !canCollapse;
   $('library-filter-clear').hidden = !query;
   $('library-filter-help').hidden = !query;
   $('library').setAttribute('aria-busy', String(paginated && loading));
@@ -241,8 +243,10 @@ function renderLibrary() {
   reconcile($('library'), fragment);
   text('library-count', shown);
   const root = rootPage;
-  text('library-status', loading ? 'Loading files…' : firstError ? `Could not load folder: ${firstError}` :
-    root ? `${root.items.length} of ${root.total} top-level items loaded` : `${shown} items shown`);
+  const libraryStatus = loading ? 'Loading files…' : firstError ? `Could not load folder: ${firstError}` :
+    root && root.items.length < root.total ? `${root.items.length} of ${root.total} top-level items loaded` : '';
+  text('library-status', libraryStatus);
+  $('library-status').hidden = !paginated || !libraryStatus;
   $('library-empty').hidden = shown > 0 || loading || !!firstError;
   text('library-empty-title', query ? 'No matching loaded files' : 'No files here yet');
   text('library-empty-description', query ? 'Clear the filter to expand folders or load more files.' : 'Completed downloads appear here automatically.');

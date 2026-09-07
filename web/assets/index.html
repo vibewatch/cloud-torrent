@@ -129,13 +129,21 @@
       </section>
 
       <section id="library-view" class="panel">
-        <div class="section-heading">
-          <div><h2>My library <span id="library-count" class="badge">0</span></h2></div>
-          <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label><button id="library-filter-clear" class="small secondary" hidden>Clear filter</button><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label><button id="library-collapse" class="small secondary" disabled>Collapse all</button></div>
+        <div class="section-heading library-heading">
+          <div class="library-heading-copy">
+            <h2>My library <span id="library-count" class="badge">0</span></h2>
+            <p id="library-status" role="status" hidden></p>
+          </div>
+          <div class="toolbar library-toolbar">
+            <label class="library-search-field"><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label>
+            <button id="library-filter-clear" class="small secondary" hidden>Clear filter</button>
+            <label class="library-sort-field"><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label>
+            <button id="library-collapse" class="small secondary" hidden disabled>Collapse all</button>
+            <button id="library-refresh" class="small" hidden>Refresh</button>
+          </div>
         </div>
         <p id="library-filter-help" class="library-filter-help" hidden>Filters files already loaded. Clear the filter to expand other folders or load more files.</p>
         <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Expand a folder to browse it and download its ZIP.</p>
-        <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
         <div id="library" class="rows library-tree" aria-label="Library files"></div>
         <div id="library-empty" class="empty"><h3 id="library-empty-title">No files here yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
       </section>
