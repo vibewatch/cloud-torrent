@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -147,17 +146,9 @@ func (s *Server) mutate(action string, data []byte) error {
 		}
 		return s.engine.SetAllStarted(command == "start")
 	case "configure":
-		if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
-			return errors.New("configuration must be a JSON object")
-		}
 		c := s.engine.Config()
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&c); err != nil {
+		if err := decodeConfiguration(data, &c); err != nil {
 			return err
-		}
-		if err := decoder.Decode(new(any)); err != io.EOF {
-			return errors.New("expected one configuration object")
 		}
 		return s.reconfigure(c)
 	case "magnet":

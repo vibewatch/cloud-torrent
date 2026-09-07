@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -102,7 +104,7 @@ func (s *Server) Run(version string) error {
 		return fmt.Errorf("read configuration: %w", err)
 	}
 	if len(b) != 0 {
-		if err := json.Unmarshal(b, &c); err != nil {
+		if err := decodeConfiguration(b, &c); err != nil {
 			return fmt.Errorf("decode configuration: %w", err)
 		}
 	}
@@ -147,6 +149,22 @@ func (s *Server) Run(version string) error {
 		}
 		return server.ListenAndServe()
 	})
+}
+
+func decodeConfiguration(data []byte, config *engine.Config) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("configuration must be a JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(config); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("expected one configuration object")
+	}
+	return nil
 }
 
 func serveUntilShutdown(ctx context.Context, server *http.Server, serve func() error) error {

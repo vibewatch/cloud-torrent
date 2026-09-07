@@ -192,6 +192,31 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	}
 }
 
+func TestConfigurationDecodeIsStrictAndPreservesMissingFields(t *testing.T) {
+	config := engine.Config{
+		AutoStart: true, DownloadDirectory: "/existing", EnableUpload: true,
+		IncomingPort: 50007, DownloadRateLimit: 1024,
+	}
+	if err := decodeConfiguration([]byte(`{"IncomingPort":43100,"EnableUpload":false}`), &config); err != nil {
+		t.Fatal(err)
+	}
+	if !config.AutoStart || config.DownloadDirectory != "/existing" || config.EnableUpload ||
+		config.IncomingPort != 43100 || config.DownloadRateLimit != 1024 {
+		t.Fatalf("partial configuration discarded existing values: %+v", config)
+	}
+	for _, data := range []string{
+		`null`,
+		`[]`,
+		`{"DownloadDirecotry":"/unexpected"}`,
+		`{"IncomingPort":50007} {}`,
+	} {
+		current := config
+		if err := decodeConfiguration([]byte(data), &current); err == nil {
+			t.Errorf("invalid configuration accepted: %s", data)
+		}
+	}
+}
+
 func TestPublicRemoteAddresses(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "fc00::1", "100.100.100.200", "198.18.0.1", "64:ff9b::7f00:1", "2002:7f00:1::"} {
 		if publicIP(netip.MustParseAddr(ip)) {
