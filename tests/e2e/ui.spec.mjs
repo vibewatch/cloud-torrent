@@ -1393,6 +1393,14 @@ test('native video keeps local captions available without exposing unavailable c
   await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'block');
   await expect(page.locator('#video .vjs-duration')).toHaveCSS('display', 'block');
   await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'none');
+  const [panelBox, videoBox, headingBox] = await Promise.all([
+    page.locator('#player-dialog').boundingBox(),
+    page.locator('#video').boundingBox(),
+    page.locator('.player-heading').boundingBox(),
+  ]);
+  expect(videoBox.y - panelBox.y).toBeLessThan(3);
+  expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
+  await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('#player-more')).toBeVisible();
   await page.locator('.player-more summary').click();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
@@ -1507,13 +1515,19 @@ test('long names wrap in inline confirmation and player without horizontal overf
   await page.locator('[data-action="play"]').click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.locator('#player-title')).toHaveAttribute('title', longName);
-  const [headingBox, titleBox, closeBox] = await Promise.all([
+  const [playerBox, videoBox, headingBox, titleBox, closeBox, libraryBox] = await Promise.all([
+    page.locator('#player-dialog').boundingBox(),
+    page.locator('#video').boundingBox(),
     page.locator('.player-heading').boundingBox(),
     page.locator('#player-title').boundingBox(),
     page.getByLabel('Close player').boundingBox(),
+    page.locator('#library-view').boundingBox(),
   ]);
   expect(titleBox.height).toBeLessThan(55);
+  expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
+  expect(headingBox.y + headingBox.height).toBeLessThan(videoBox.y + videoBox.height);
   expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(headingBox.y + headingBox.height);
+  expect(libraryBox.y).toBeGreaterThanOrEqual(playerBox.y + playerBox.height);
   await expect(page.locator('#video')).toHaveClass(/vjs-layout-(small|x-small|tiny)/);
   await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'none');
   await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'block');

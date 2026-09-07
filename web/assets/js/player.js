@@ -27,11 +27,23 @@ export class Player {
     });
     this.media.el().tabIndex = 0;
     this.panel = $('dialog');
+    this.heading = this.panel.querySelector('.player-heading');
     this.generation = 0;
     this.captionURLs = [];
     this.captionTracks = [];
     this.pendingReleases = new Set();
     this.releasing = new Map();
+    const activateControls = () => {
+      this.panel.classList.remove('controls-idle');
+      this.media.userActive(true);
+    };
+    this.media.on('useractive', activateControls);
+    this.media.on('userinactive', () => {
+      if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !this.heading.contains(document.activeElement)) this.panel.classList.add('controls-idle');
+    });
+    this.media.on('pause', () => this.panel.classList.remove('controls-idle'));
+    this.panel.addEventListener('pointermove', activateControls, { passive: true });
+    this.panel.addEventListener('focusin', activateControls);
     $('close').addEventListener('click', () => this.close());
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
@@ -47,6 +59,7 @@ export class Player {
     this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
     this.media.on('timeupdate', () => this.savePosition());
     this.media.on('ended', () => {
+      this.panel.classList.remove('controls-idle');
       this.storage(() => localStorage.removeItem(`cloud-torrent:resume:${this.path}`));
       if (this.playlist?.indexOf(this.path) < this.playlist.length - 1) this.navigate(1, true);
     });
@@ -180,6 +193,7 @@ export class Player {
     this.release(this.job?.id); this.job = null;
     this.path = null; this.preparing = false; this.compatible = false;
     this.autoplayRequested = false;
+    this.panel.classList.remove('controls-idle');
   }
   setOptions(id, streams, initial) {
     const select = $(id);

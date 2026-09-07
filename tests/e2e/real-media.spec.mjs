@@ -29,6 +29,7 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#player-title')).toHaveText(name);
   }
   async function playAndAdvance(page) {
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentSrc), { timeout: 45000 }).not.toBe('');
     await expect.poll(() => mediaTech(page).evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
     await mediaTech(page).evaluate(video => video.play());
     const start = await mediaTech(page).evaluate(video => video.currentTime);
@@ -45,8 +46,27 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
     await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
     await expect(page.getByTitle('Skip forward 10 seconds')).toBeVisible();
+    const [panelBox, videoBox, headingBox] = await Promise.all([
+      page.locator('#player-dialog').boundingBox(),
+      page.locator('#video').boundingBox(),
+      page.locator('.player-heading').boundingBox(),
+    ]);
+    expect(videoBox.y - panelBox.y).toBeLessThan(3);
+    expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
+    expect(headingBox.y + headingBox.height).toBeLessThan(videoBox.y + videoBox.height);
+    await page.locator('#video .vjs-mute-control').hover();
+    await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     expect(await page.evaluate(() => videojs.getPlayer('video').options().enableSmoothSeeking)).toBe(true);
     await playAndAdvance(page);
+    await page.evaluate(() => videojs.getPlayer('video').trigger('userinactive'));
+    await expect(page.locator('#player-dialog')).toHaveClass(/controls-idle/);
+    await expect(page.locator('.player-heading')).toHaveCSS('opacity', '0');
+    await expect(page.locator('.player-heading-actions')).toHaveCSS('pointer-events', 'none');
+    await page.getByLabel('Close player').focus();
+    await expect(page.locator('#player-dialog')).not.toHaveClass(/controls-idle/);
+    await expect(page.locator('.player-heading')).toHaveCSS('opacity', '1');
+    await page.evaluate(() => videojs.getPlayer('video').trigger('useractive'));
+    await expect(page.locator('.player-heading')).toHaveCSS('opacity', '1');
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await mediaTech(page).evaluate(video => { video.currentTime = 12; });
@@ -112,6 +132,15 @@ test.describe('real integrated media server', () => {
     await open(page, 'native movie #1.mp4');
     await expect(page.locator('#video')).toHaveClass(/vjs-layout-small/);
     await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
+    const [mobilePlayerBox, mobileVideoBox, mobileHeadingBox, mobileLibraryBox] = await Promise.all([
+      page.locator('#player-dialog').boundingBox(),
+      page.locator('#video').boundingBox(),
+      page.locator('.player-heading').boundingBox(),
+      page.locator('#library-view').boundingBox(),
+    ]);
+    expect(mobileHeadingBox.y).toBeGreaterThanOrEqual(mobileVideoBox.y);
+    expect(mobileHeadingBox.y + mobileHeadingBox.height).toBeLessThan(mobileVideoBox.y + mobileVideoBox.height);
+    expect(mobileLibraryBox.y).toBeGreaterThanOrEqual(mobilePlayerBox.y + mobilePlayerBox.height);
     await page.screenshot({ path: test.info().outputPath('real-mobile-player.png'), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.setViewportSize({ width: 320, height: 700 });

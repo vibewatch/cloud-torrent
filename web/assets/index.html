@@ -102,20 +102,24 @@
     <div id="library-workspace" class="library-workspace" hidden>
       <section id="player-dialog" class="inline-panel player-panel" aria-labelledby="player-title" hidden>
         <div class="panel-heading player-heading">
-          <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
-          <button id="player-close" class="icon-button" aria-label="Close player">×</button>
+          <h2 id="player-title"></h2>
+          <div class="player-heading-actions">
+            <button id="player-prev" class="player-overlay-button" aria-label="Previous file" title="Previous file">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
+            </button>
+            <button id="player-next" class="player-overlay-button" aria-label="Next file" title="Next file">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"></path></svg>
+            </button>
+            <a id="player-download" class="player-overlay-button" download aria-label="Download original file" title="Download original file">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4h2v9l3.5-3.5 1.4 1.4-5.9 5.9-5.9-5.9 1.4-1.4L11 13zM5 18h14v2H5z"></path></svg>
+            </a>
+            <button id="player-close" class="player-overlay-button" aria-label="Close player" title="Close player">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.7 5.3 5.3 5.3 5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3z"></path></svg>
+            </button>
+          </div>
         </div>
         <video id="video" class="video-js vjs-big-play-centered" playsinline preload="metadata" tabindex="0" disablepictureinpicture disableremoteplayback></video>
         <p id="player-status" role="status"></p>
-        <div class="player-toolbar player-primary-controls">
-          <div class="player-navigation">
-            <button id="player-prev" title="Previous file">← Previous</button>
-            <button id="player-next" title="Next file">Next →</button>
-          </div>
-          <div class="player-utilities">
-            <a id="player-download" class="button" download title="Download original file">Download</a>
-          </div>
-        </div>
         <details id="player-more" class="player-more">
           <summary>Playback options</summary>
           <div class="player-toolbar tracks">
