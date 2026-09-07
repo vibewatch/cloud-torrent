@@ -2,6 +2,8 @@ import { bytes, request } from './utils.js';
 import { element, reconcile } from './dom.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
 
+const RESULT_BATCH_SIZE = 40;
+
 export class SearchView {
   constructor(button) {
     this.button = button;
@@ -14,6 +16,7 @@ export class SearchView {
     this.filters = null;
     this.categoryMaps = { categories: new Map(), providers: new Map() };
     this.more = false;
+    this.visibleResults = RESULT_BATCH_SIZE;
     this.addedSources = new Set();
     this.form = document.getElementById('search-form');
     this.status = document.getElementById('search-status');
@@ -22,8 +25,14 @@ export class SearchView {
     this.category = document.getElementById('search-category');
     this.categoryHelp = document.getElementById('search-category-help');
     this.sort = document.getElementById('search-sort');
+    this.resultActions = document.getElementById('search-result-actions');
+    this.showMoreButton = document.getElementById('search-show-more');
     this.moreButton = document.getElementById('search-more');
     this.form.addEventListener('submit', event => { event.preventDefault(); this.search(); });
+    this.showMoreButton.addEventListener('click', () => {
+      this.visibleResults += RESULT_BATCH_SIZE;
+      this.renderResults();
+    });
     this.moreButton.addEventListener('click', () => this.search(true));
     this.category.addEventListener('change', () => { this.updateCategoryAvailability(); this.filtersChanged(); });
     this.sort.addEventListener('change', () => this.renderResults());
@@ -143,7 +152,7 @@ export class SearchView {
     this.results = [];
     this.page = 0;
     this.more = false;
-    this.moreButton.hidden = true;
+    this.visibleResults = RESULT_BATCH_SIZE;
     this.renderResults();
     this.status.textContent = this.query ? 'Filters changed. Search to apply them.' : '';
   }
@@ -173,6 +182,7 @@ export class SearchView {
       this.page = 0;
       this.results = [];
       this.more = false;
+      this.visibleResults = RESULT_BATCH_SIZE;
       this.renderResults();
     } else if (!this.more || !this.filters) {
       return;
@@ -181,7 +191,7 @@ export class SearchView {
     const controller = new AbortController();
     this.controller = controller;
     this.status.textContent = 'Searching\u2026';
-    this.moreButton.hidden = true;
+    this.resultActions.hidden = true;
     const page = this.page + 1;
     const params = new URLSearchParams({ q: this.query, page });
     if (this.filters.providers.length !== this.options.providers.length) {
@@ -215,11 +225,13 @@ export class SearchView {
       }
       this.refreshResultCategories();
     } catch (error) {
-      if (controller === this.controller) this.status.textContent = `Search unavailable: ${error.message}`;
+      if (controller === this.controller) {
+        this.status.textContent = `Search unavailable: ${error.message}`;
+        this.renderResults();
+      }
     } finally {
       if (controller === this.controller) {
         this.controller = null;
-        this.moreButton.hidden = !this.more;
       }
     }
   }
@@ -238,8 +250,9 @@ export class SearchView {
       const value = result => this.sort.value === 'newest' ? Date.parse(result.published) : result[this.sort.value];
       return numeric(value(b.result)) - numeric(value(a.result)) || a.index - b.index;
     });
+    const visibleRows = rows.slice(0, this.visibleResults);
     const fragment = document.createDocumentFragment();
-    for (const { result, index } of rows) {
+    for (const { result, index } of visibleRows) {
       const source = result.magnet || result.torrent;
       const actions = element('div', { class: 'row-actions' });
       if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) {
@@ -266,5 +279,11 @@ export class SearchView {
           element('div', { class: 'row-meta' }, ...metadata)), actions));
     }
     reconcile(this.list, fragment);
+    const remaining = rows.length - visibleRows.length;
+    this.showMoreButton.hidden = remaining === 0;
+    this.showMoreButton.textContent = remaining ?
+      `Show ${Math.min(RESULT_BATCH_SIZE, remaining)} more` : 'Show more results';
+    this.moreButton.hidden = !this.more || remaining > 0;
+    this.resultActions.hidden = this.showMoreButton.hidden && this.moreButton.hidden;
   }
 }

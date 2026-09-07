@@ -405,6 +405,41 @@ test('built-in search shows provider metadata and adds magnets directly', async 
   await expect(page.getByRole('button', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page');
   expect(f.errors).toEqual([]);
 });
+test('large search results disclose progressively before loading another page', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const results = Array.from({ length: 95 }, (_, index) => ({
+    name: `Result ${index + 1}`,
+    magnet: `magnet:?xt=urn:btih:${String(index).padStart(40, '0')}`,
+    provider: 'Archive',
+    seeders: 95 - index,
+  }));
+  const f = await fixture(page, {
+    search: (route, url) => route.fulfill({ json: {
+      results: url.searchParams.get('page') === '1' ? results : [{
+        name: 'Next page result',
+        magnet: 'magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff',
+        provider: 'Archive',
+      }],
+      more: url.searchParams.get('page') === '1',
+    } }),
+  });
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(40);
+  await expect(page.getByRole('button', { name: 'Show 40 more', exact: true })).toBeVisible();
+  await expect(page.locator('#search-more')).toBeHidden();
+  await page.getByRole('button', { name: 'Show 40 more', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(80);
+  await page.getByRole('button', { name: 'Show 15 more', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(95);
+  await expect(page.getByRole('button', { name: 'Load more results', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Load more results', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(96);
+  await expect(page.locator('#search-result-actions')).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
 test('search filters scope providers and categories and preserve pagination context', async ({ page }) => {
   const queries = [];
   const f = await fixture(page, {

@@ -226,7 +226,7 @@ main { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 18px 0 30
 .search-notices { margin-top: 6px; }
 .search-notices summary { cursor: pointer; color: var(--blue); font-weight: 600; }
 .search-notices p { margin: 8px 0 0; }
-.load-more { margin: 16px 22px 20px; }
+.search-result-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 22px 20px; }
 .empty { padding: 50px 24px 54px; text-align: center; }
 .empty > span { display: inline-grid; place-items: center; width: 54px; height: 54px; margin-bottom: 14px; border-radius: 18px; color: var(--blue); background: var(--surface-soft); font-size: 25px; }
 .empty p { margin: 7px 0 17px; font-size: 12px; }
@@ -355,6 +355,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   #search-reset { margin-left: auto; }
   .search-filter-bar select { width: 100%; min-width: 0; }
   .search-status { padding-inline: 15px; }
+  .search-result-actions { padding-inline: 15px; }
   .settings-grid { grid-template-columns: 1fr; }
   .settings-checks { display: grid; }
   .confirm-bar { align-items: flex-start; flex-direction: column; }
