@@ -22,13 +22,13 @@
       <nav class="main-nav" aria-label="Main navigation">
         <button class="nav active" data-view="overview" aria-current="page">Transfers</button>
         <button class="nav" data-view="library">My library</button>
-        <button class="nav" data-view="discover">Discover</button>
+        <button class="nav" data-view="discover">Find torrents</button>
       </nav>
       <div class="header-actions">
         <span id="rate-cap" class="badge" hidden>Speed limited</span>
         <span id="connection" class="connection" role="status">Connecting…</span>
         <button id="retry" class="small" hidden>Retry</button>
-        <button id="add-button" class="icon-button" aria-label="Add download" title="Add download">＋</button>
+        <button id="add-button" class="icon-button header-add-button" aria-label="Add download" title="Add download"><span aria-hidden="true">＋</span><span class="add-label">Add</span></button>
         <button id="settings-button" class="icon-button" aria-expanded="false" aria-controls="settings-dialog" title="Settings"><span aria-hidden="true">⚙</span><span class="settings-label">Settings</span></button>
       </div>
     </div>
@@ -127,7 +127,7 @@
         </div>
       </div>
       <div id="torrents" class="rows"></div>
-      <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a magnet link above or choose a .torrent file.</p><button id="empty-add" class="secondary">Add your first torrent</button></div>
+      <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a link, choose a .torrent file, or search public indexes.</p><button id="empty-search" class="primary">Search for torrents</button></div>
     </section>
 
     <section id="library-view" class="panel" hidden>
@@ -143,7 +143,7 @@
     </section>
 
     <section id="discover-view" class="panel" hidden>
-      <div class="section-heading"><div><h2>Discover</h2><p>Search multiple public torrent indexes in one place.</p></div></div>
+      <div class="section-heading"><div><h2>Search torrents</h2><p>Search multiple public torrent indexes in one place.</p></div></div>
       <form id="search-form" class="discover-search">
         <div class="search-query-row"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" type="search" required minlength="2" maxlength="200" placeholder="Search torrents"><button id="search-submit" class="primary" type="submit" disabled>Search</button></div>
         <div id="search-options-state" class="search-options-state"><span id="search-options-status" role="status">Loading search filters…</span><button id="search-options-retry" type="button" class="small" hidden>Retry filters</button></div>

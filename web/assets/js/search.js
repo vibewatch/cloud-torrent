@@ -14,6 +14,7 @@ export class SearchView {
     this.filters = null;
     this.categoryMaps = { categories: new Map(), providers: new Map() };
     this.more = false;
+    this.addedSources = new Set();
     this.form = document.getElementById('search-form');
     this.status = document.getElementById('search-status');
     this.list = document.getElementById('search-results');
@@ -223,6 +224,11 @@ export class SearchView {
     }
   }
 
+  markAdded(source) {
+    this.addedSources.add(source);
+    this.renderResults();
+  }
+
   renderResults() {
     const rows = this.results.map((result, index) => ({ result, index }));
     const numeric = value => Number.isFinite(value) ? value : -Infinity;
@@ -236,7 +242,16 @@ export class SearchView {
     for (const { result, index } of rows) {
       const source = result.magnet || result.torrent;
       const actions = element('div', { class: 'row-actions' });
-      if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) actions.append(this.button('Add torrent', 'search-add', { source }));
+      if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) {
+        if (this.addedSources.has(source)) {
+          actions.append(
+            element('button', { type: 'button', class: 'small', disabled: true }, 'Added'),
+            this.button('View transfers', 'view-transfers', {}, 'small primary'),
+          );
+        } else {
+          actions.append(this.button('Add torrent', 'search-add', { source }, 'small primary'));
+        }
+      }
       if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));
       const metadata = [result.provider || 'Search provider'];
       if (result.indexer) metadata.push(result.indexer);

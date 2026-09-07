@@ -99,7 +99,7 @@ test.describe('real integrated media server', () => {
     ]));
     const nativeCategory = options.categories.find(category => category.provider && category.provider !== 'yts');
     expect(nativeCategory).toBeTruthy();
-    await page.getByRole('button', { name: 'Discover', exact: true }).click();
+    await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
     await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 22');
     await page.locator('#search-provider-summary').click();

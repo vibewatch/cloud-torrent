@@ -110,6 +110,8 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px soli
 .connection::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--orange); }
 .connection.online::before { background: var(--green); }
 .icon-button { min-width: 38px; padding: 7px 10px; box-shadow: none; }
+.header-add-button { padding-inline: 11px 13px; }
+.add-label { font-size: 12px; font-weight: 650; }
 
 main { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 18px 0 30px; }
 .eyebrow { color: var(--blue-dark); font-size: 10px; line-height: 1.2; font-weight: 780; letter-spacing: .13em; }
@@ -313,6 +315,8 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   .brand { font-size: 14px; }
   .brand-mark { width: 30px; height: 30px; flex-basis: 30px; font-size: 17px; }
   .instance-title { max-width: 46vw; }
+  .header-add-button { padding-inline: 10px; }
+  .add-label { display: none; }
   .main-nav { grid-column: 1 / -1; grid-row: 2; width: 100%; }
   .main-nav .nav { flex: 1; }
   .connection { width: 10px; overflow: hidden; font-size: 0; white-space: nowrap; }

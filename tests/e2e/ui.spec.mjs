@@ -116,6 +116,14 @@ test('Transfers stays compact and accepts multiple dropped torrent files', async
   expect(f.errors).toEqual([]);
   await dataTransfer.dispose();
 });
+test('empty transfers lead directly to torrent search', async ({ page }) => {
+  const state = initialState();
+  state.Torrents = {};
+  await fixture(page, { state });
+  await page.getByRole('button', { name: 'Search for torrents', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Find torrents', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByLabel('Search torrents', { exact: true })).toBeFocused();
+});
 test('dashboard renders safe text, preserves focus and expanded files while polling', async ({ page }) => {
   const f = await fixture(page);
   await expect(page.getByText('Open movie <img src=x onerror=alert(1)>')).toBeVisible();
@@ -349,7 +357,7 @@ test('nested library, encoded links, incomplete playback, search and deletion co
   await expect(page.getByRole('alert')).toContainText('Remove the torrent');
   await page.getByRole('searchbox', { name: 'Search library' }).fill('nothing');
   await expect(page.locator('#library-empty')).toBeVisible();
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('open movie');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Add torrent', exact: true }).last().click();
@@ -381,7 +389,7 @@ test('built-in search shows provider metadata and adds magnets directly', async 
       warnings: ['Internet Archive search is unavailable'],
     },
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('public release');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.locator('#search-results')).toContainText('Nyaa');
@@ -392,6 +400,9 @@ test('built-in search shows provider metadata and adds magnets directly', async 
   await expect(page.locator('.search-notices p')).toBeVisible();
   await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
   await expect.poll(() => f.calls.some(call => call.path === '/api/magnet' && call.body.startsWith('magnet:?xt=urn:btih:'))).toBeTruthy();
+  await expect(page.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'View transfers', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page');
   expect(f.errors).toEqual([]);
 });
 test('search filters scope providers and categories and preserve pagination context', async ({ page }) => {
@@ -409,7 +420,7 @@ test('search filters scope providers and categories and preserve pagination cont
     },
   });
   expect(f.calls.filter(call => call.path === '/api/search/options')).toHaveLength(0);
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
   await page.locator('#search-provider-summary').click();
   await page.getByRole('button', { name: 'Clear all', exact: true }).click();
@@ -446,7 +457,7 @@ test('search options recover explicitly and empty provider selections do not run
     searchOptions: route => ++optionCalls === 1 ?
       route.fulfill({ status: 503, body: 'Filters temporarily unavailable' }) : route.fulfill({ json: initialSearchOptions() }),
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await expect(page.locator('#search-submit')).toBeDisabled();
   await page.getByRole('button', { name: 'Retry filters', exact: true }).click();
   await expect(page.locator('#search-submit')).toBeEnabled();
@@ -473,7 +484,7 @@ test('changing search filters rejects late responses from the old search', async
       return route.fulfill({ json: { results: [{ name: old ? 'Stale result' : 'Filtered result', provider: 'YTS' }], more: old } });
     },
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('release');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect.poll(() => !!release).toBeTruthy();
@@ -487,7 +498,7 @@ test('changing search filters rejects late responses from the old search', async
 });
 test('empty searches expand provider notices instead of hiding the explanation', async ({ page }) => {
   const f = await fixture(page, { search: { results: [], warnings: ['Selected providers do not support this category.'] } });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('example');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.locator('.search-notices p')).toBeVisible();
@@ -506,7 +517,7 @@ test('all common and native categories remain selectable without losing their hi
       return route.fulfill({ json: { results: [{ name: 'Example release', provider: 'Example provider', categories }], more: true } });
     },
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
   await expect(page.locator('#search-category optgroup[label="Nyaa"] option')).toHaveCount(3);
   await expect(page.locator('#search-category optgroup[label="APIBay"] option')).toHaveCount(2);
@@ -536,7 +547,7 @@ test('deselecting a native category provider never silently falls back to all ca
       { name: 'Classified example', provider: 'APIBay', categories: [6000, 200500, 200501] },
     ] },
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Category', { exact: true }).selectOption('100401');
   await page.locator('#search-provider-summary').click();
   await page.getByRole('checkbox', { name: 'Nyaa', exact: true }).uncheck();
@@ -571,7 +582,7 @@ test('newly observed categories refresh automatically without losing selection o
       more: url.searchParams.get('page') === '1',
     } }),
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.locator('#search-provider-summary').click();
   await page.getByRole('button', { name: 'Clear all', exact: true }).click();
   await page.getByRole('checkbox', { name: 'BitSearch', exact: true }).check();
@@ -613,7 +624,7 @@ test('category discovery errors preserve results and recover through inline retr
     },
     search: { results: [{ name: 'Example release', provider: 'BitSearch', categories: [18000010] }], more: true },
   });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('example');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.locator('#search-options-status')).toContainText('Category list refresh failed');
@@ -637,7 +648,7 @@ test('complete native category catalogs remain compact on mobile', async ({ page
     options.providers[1].categories.push(id);
   }
   const f = await fixture(page, { searchOptions: options });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
   await page.getByLabel('Category', { exact: true }).selectOption('110159');
   await expect(page.locator('#search-category-help')).toContainText('Provider category 159');
@@ -654,7 +665,7 @@ test('inline provider selection stays usable on mobile', async ({ page }) => {
     id: `source-${index}`, name: `Community provider ${index + 1}`, categories: [2000, 5070],
   })));
   const f = await fixture(page, { searchOptions: options });
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await expect(page.locator('#search-provider-summary')).toContainText('All 22');
   await page.locator('#search-provider-summary').click();
   await expect(page.getByRole('checkbox', { name: 'YTS', exact: true })).toBeVisible();
@@ -1206,7 +1217,7 @@ test('real SVG icons and inline actions survive polling and filters explain empt
   const f = await fixture(page);
   await page.locator('#torrent-filter').fill('absent');
   await expect(page.locator('#torrent-empty')).toContainText('No matching transfers');
-  await expect(page.locator('#empty-add')).toBeHidden();
+  await expect(page.locator('#empty-search')).toBeHidden();
   await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
   await expect(page.locator('#torrents article')).toHaveCount(1);
   await page.getByRole('button', { name: 'My library', exact: true }).click();

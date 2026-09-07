@@ -97,8 +97,8 @@ function renderTorrents() {
   reconcile($('torrents'), fragment);
   $('torrent-empty').hidden = shown > 0;
   text('torrent-empty-title', entries.length ? 'No matching transfers' : 'Nothing downloading yet');
-  text('torrent-empty-description', entries.length ? 'Try a different filter or clear it to see all transfers.' : 'Paste a magnet link above or choose a .torrent file.');
-  $('empty-add').hidden = entries.length > 0;
+  text('torrent-empty-description', entries.length ? 'Try a different filter or clear it to see all transfers.' : 'Paste a link, choose a .torrent file, or search public indexes.');
+  $('empty-search').hidden = entries.length > 0;
   $('torrent-filter-clear').hidden = !query;
 }
 async function loadTorrentFiles(hash, { refresh = false, newerThan } = {}) {
@@ -368,7 +368,7 @@ function navigate(view, path = folder.join('/'), push = true) {
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
     $(`${nav.dataset.view}-view`).hidden = !selected;
   }
-  text('page-title', { overview: 'Transfers', library: 'My library', discover: 'Discover' }[activeView]);
+  text('page-title', { overview: 'Transfers', library: 'My library', discover: 'Search torrents' }[activeView]);
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
   if (activeView === 'discover') searchView.loadOptions();
   if (push) {
@@ -545,6 +545,10 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled || busy(target.dataset)) return;
   const { action, hash, path } = target.dataset;
+  if (action === 'view-transfers') {
+    navigate('overview');
+    return;
+  }
   if (action === 'folder-toggle') {
     await toggleLibraryFolder(path, target.getAttribute('aria-expanded') === 'true');
     return;
@@ -584,7 +588,11 @@ document.addEventListener('click', async event => {
         }
         catch (error) { throw new Error(`${error.message} Remove the torrent from Transfers first if it still references this file.`); }
       }
-    } else if (action === 'search-add') { await addSource(target.dataset.source); notice('Torrent added to transfers.'); }
+    } else if (action === 'search-add') {
+      await addSource(target.dataset.source);
+      searchView.markAdded(target.dataset.source);
+      notice('Torrent added to transfers.');
+    }
   } catch (error) { report(error); }
   finally {
     pending.delete(key); target.disabled = false;
@@ -604,10 +612,14 @@ for (const button of document.querySelectorAll('[data-close]')) button.addEventL
     $('settings-button').focus();
   }
 });
-for (const id of ['add-button', 'empty-add']) $(id).addEventListener('click', () => {
+$('add-button').addEventListener('click', () => {
   if (activeView !== 'overview') navigate('overview');
   $('add-dialog').scrollIntoView({ behavior: 'smooth', block: 'center' });
   $('torrent-source').focus({ preventScroll: true });
+});
+$('empty-search').addEventListener('click', () => {
+  navigate('discover');
+  $('search-query').focus();
 });
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 $('confirm-delete').addEventListener('click', () => closeConfirmation(true));
