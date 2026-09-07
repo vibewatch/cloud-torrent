@@ -43,11 +43,17 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video .vjs-current-time')).toBeVisible();
     await expect(page.locator('#video .vjs-duration')).toBeVisible();
     await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
+    await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
+    await expect(page.getByTitle('Skip forward 10 seconds')).toBeVisible();
+    expect(await page.evaluate(() => videojs.getPlayer('video').options().enableSmoothSeeking)).toBe(true);
     await playAndAdvance(page);
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
-    await mediaTech(page).evaluate(video => { video.currentTime = 5; });
-    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBe(5);
+    await mediaTech(page).evaluate(video => { video.currentTime = 12; });
+    await page.getByTitle('Skip backward 10 seconds').click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(3);
+    await page.getByTitle('Skip forward 10 seconds').click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(11);
     await expect(page.getByTitle('Playback Rate')).toBeVisible();
     await page.evaluate(() => videojs.getPlayer('video').playbackRate(1.5));
     expect(await mediaTech(page).evaluate(video => video.playbackRate)).toBe(1.5);
@@ -103,7 +109,21 @@ test.describe('real integrated media server', () => {
     await page.screenshot({ path: test.info().outputPath('real-mobile-library.png'), fullPage: true });
     const [panel, firstRow] = await Promise.all([page.locator('#library-view').boundingBox(), page.locator('#library .row').first().boundingBox()]);
     expect(firstRow.y - panel.y).toBeLessThan(190);
+    await open(page, 'native movie #1.mp4');
+    await expect(page.locator('#video')).toHaveClass(/vjs-layout-small/);
+    await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('real-mobile-player.png'), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(page.locator('#video')).toHaveClass(/vjs-layout-x-small/);
+    await expect(page.getByTitle('Skip backward 10 seconds')).toBeHidden();
+    await expect(page.getByTitle('Skip forward 10 seconds')).toBeHidden();
+    await expect(page.locator('#video .vjs-fullscreen-control')).toBeVisible();
+    const [videoBox, fullscreenBox] = await Promise.all([
+      page.locator('#video').boundingBox(),
+      page.locator('#video .vjs-fullscreen-control').boundingBox(),
+    ]);
+    expect(fullscreenBox.x + fullscreenBox.width).toBeLessThanOrEqual(videoBox.x + videoBox.width);
   });
   test('production search options populate inline filters without contacting providers', async ({ page, request }) => {
     const response = await request.get(`${server}/api/search/options`);

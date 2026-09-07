@@ -13,12 +13,16 @@ export class Player {
       fluid: true,
       responsive: true,
       liveui: true,
+      enableSmoothSeeking: true,
       preload: 'metadata',
       playbackRates: this.playbackRates,
       disablePictureInPicture: true,
       experimentalSvgIcons: true,
       userActions: { hotkeys: true },
-      controlBar: { pictureInPictureToggle: false },
+      controlBar: {
+        pictureInPictureToggle: false,
+        skipButtons: { backward: 10, forward: 10 },
+      },
       html5: { vhs: { overrideNative: false } },
     });
     this.media.el().tabIndex = 0;

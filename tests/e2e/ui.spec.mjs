@@ -1372,6 +1372,7 @@ test('native audio player is compact and stable across polling without FFmpeg', 
   const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   expect(playerBox.x).toBeLessThan(libraryBox.x);
+  expect(playerBox.width).toBeGreaterThan(600);
   await expect(mediaTech(page)).toHaveAttribute('src', /\/download\/song\.mp3$/);
   await mediaTech(page).evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
