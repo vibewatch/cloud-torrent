@@ -1,4 +1,4 @@
-import { fileURL, request, srtToVtt, timeLabel } from './utils.js';
+import { fileKind, fileURL, request, srtToVtt, timeLabel } from './utils.js';
 
 const $ = id => document.getElementById(`player-${id}`);
 const missingTools = 'Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.';
@@ -16,19 +16,12 @@ export class Player {
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
     $('speed').addEventListener('change', () => { this.video.playbackRate = Number($('speed').value); });
-    $('loop').addEventListener('change', () => { this.video.loop = $('loop').checked; });
     $('compatible').addEventListener('click', () => this.prepare('transcode'));
     for (const id of ['audio', 'subtitle']) $(id).addEventListener('change', () => this.prepare('auto'));
     $('caption-upload').addEventListener('change', event => this.addCaption(event.target.files[0]));
     $('captions').addEventListener('change', () => {
       for (let index = 0; index < this.video.textTracks.length; index++) this.video.textTracks[index].mode = String(index) === $('captions').value ? 'showing' : 'disabled';
     });
-    $('pip').hidden = !document.pictureInPictureEnabled || !this.video.requestPictureInPicture;
-    $('pip').addEventListener('click', () => this.safely(async () => {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await this.video.requestPictureInPicture();
-    }));
-    $('fullscreen').hidden = !document.fullscreenEnabled;
-    $('fullscreen').addEventListener('click', () => this.fullscreen());
     this.video.addEventListener('loadedmetadata', () => {
       if (!this.path) return;
       this.video.playbackRate = Number($('speed').value);
@@ -40,7 +33,7 @@ export class Player {
     this.video.addEventListener('timeupdate', () => this.savePosition());
     this.video.addEventListener('ended', () => {
       this.storage(() => localStorage.removeItem(`cloud-torrent:resume:${this.path}`));
-      if (!this.video.loop && this.playlist?.indexOf(this.path) < this.playlist.length - 1) this.navigate(1, true);
+      if (this.playlist?.indexOf(this.path) < this.playlist.length - 1) this.navigate(1, true);
     });
     this.video.addEventListener('error', () => {
       if (!this.path || this.preparing) return;
@@ -112,7 +105,11 @@ export class Player {
     if (this.video.readyState < 1 || !Number.isFinite(duration) || duration <= this.pendingResume + 1) return;
     const ranges = this.video.seekable;
     if (![...Array(ranges.length).keys()].some(index => ranges.start(index) <= this.pendingResume && ranges.end(index) >= this.pendingResume)) return;
-    try { this.video.currentTime = this.pendingResume; this.pendingResume = 0; }
+    try {
+      this.video.currentTime = this.pendingResume;
+      this.pendingResume = 0;
+      if ($('status').textContent.startsWith('Resuming at ')) this.status('');
+    }
     catch (error) {
       if (!this.seekWarned) { console.warn('Resume seeking is not yet available; playback will retry when more media is ready.', error); this.seekWarned = true; }
     }
@@ -127,7 +124,7 @@ export class Player {
         this.pendingReleases.delete(id); return true;
       } catch (error) {
         if (error.status === 404) { this.pendingReleases.delete(id); return true; }
-        const message = `Could not release the playback conversion: ${error.message}. Server capacity may remain occupied. Check the connection, then retry Compatible playback to release it.`;
+        const message = `Could not release the playback conversion: ${error.message}. Server capacity may remain occupied. Check the connection, then retry browser conversion to release it.`;
         console.warn(message);
         this.status(message);
         document.dispatchEvent(new CustomEvent('player-notice', { detail: message }));
@@ -167,6 +164,15 @@ export class Player {
     this.panel.querySelector('.player-more').open = false;
     this.opener = opener;
     this.path = path; this.playlist = playlist;
+    const kind = fileKind(path), conversionAvailable = this.getState().Media?.Available === true;
+    this.panel.classList.toggle('audio-only', kind === 'audio');
+    $('audio-option').hidden = !conversionAvailable;
+    $('subtitle-option').hidden = !conversionAvailable || kind !== 'video';
+    $('caption-option').hidden = kind !== 'video';
+    $('caption-upload-option').hidden = kind !== 'video';
+    $('compatible').hidden = !conversionAvailable;
+    $('conversion-help').hidden = !conversionAvailable;
+    $('more').hidden = kind === 'audio' && !conversionAvailable;
     this.pendingResume = 0;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.autoplayRequested = autoplay;
@@ -182,7 +188,7 @@ export class Player {
     this.onVisibilityChange(true);
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     this.video.focus({ preventScroll: true });
-    this.status(`Original file · browser codec support varies.${this.pendingResume ? ` Resuming at ${timeLabel(this.pendingResume)}.` : ''}`);
+    this.status(this.pendingResume ? `Resuming at ${timeLabel(this.pendingResume)}.` : '');
     this.video.src = fileURL(path);
     this.video.load();
     // Keep native playback usable even without FFmpeg or a successful metadata probe.

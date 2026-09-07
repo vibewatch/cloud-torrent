@@ -104,27 +104,28 @@
           <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
           <button id="player-close" class="icon-button" aria-label="Close player">×</button>
         </div>
-        <video id="video" controls playsinline preload="metadata" tabindex="0"></video>
+        <video id="video" controls playsinline preload="metadata" tabindex="0" disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback"></video>
         <p id="player-status" role="status"></p>
         <div class="player-toolbar player-primary-controls">
-          <button id="player-prev" title="Previous file">← Previous</button>
-          <button id="player-next" title="Next file">Next →</button>
-          <button id="player-fullscreen" hidden>Full screen</button>
-          <button id="player-pip" hidden>Picture in picture</button>
-          <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-          <label class="inline-check"><input id="player-loop" type="checkbox"> Loop</label>
-          <a id="player-download" class="button" download>Download original</a>
-        </div>
-        <details class="player-more">
-          <summary>More playback options</summary>
-          <div class="player-toolbar tracks">
-            <label>Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
-            <label>Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
-            <label>Local captions <select id="player-captions"><option value="">Off</option></select></label>
-            <label class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
-            <button id="player-compatible">Compatible playback</button>
+          <div class="player-navigation">
+            <button id="player-prev" title="Previous file">← Previous</button>
+            <button id="player-next" title="Next file">Next →</button>
           </div>
-          <p class="player-help">Try compatible playback when the original has no picture or sound. Keyboard: Space/K play, J/L seek, M mute, F fullscreen.</p>
+          <div class="player-utilities">
+            <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+            <a id="player-download" class="button" download title="Download original file">Download</a>
+          </div>
+        </div>
+        <details id="player-more" class="player-more">
+          <summary>Playback options</summary>
+          <div class="player-toolbar tracks">
+            <label id="player-audio-option">Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
+            <label id="player-subtitle-option">Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
+            <label id="player-caption-option">Local captions <select id="player-captions"><option value="">Off</option></select></label>
+            <label id="player-caption-upload-option" class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
+            <button id="player-compatible">Convert for browser</button>
+          </div>
+          <p id="player-conversion-help" class="player-help">Convert only when the original has no picture or sound.</p>
         </details>
       </section>
 

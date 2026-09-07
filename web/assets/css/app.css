@@ -271,17 +271,20 @@ main { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 12px 0 30
 .player-heading .eyebrow, .player-panel p { color: #9fb2ce; }
 .player-heading .icon-button { border-color: #31415b; color: white; background: #1b273a; }
 #video { display: block; width: 100%; max-height: 64vh; background: #05070c; }
-#player-status { min-height: 20px; padding: 13px 20px 0; font-size: 12px; }
+#player-status { padding: 12px 20px 0; font-size: 12px; }
+#player-status:empty { display: none; }
 .player-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .player-toolbar button, .player-toolbar .button, .player-toolbar select { min-height: 34px; border-color: #31415b; color: white; background: #1b273a; box-shadow: none; font-size: 11px; }
 .player-toolbar label { display: flex; align-items: center; gap: 6px; color: #b8c6da; font-size: 11px; }
-.player-primary-controls { padding: 12px 20px 18px; }
+.player-primary-controls { justify-content: space-between; padding: 12px 20px 18px; }
+.player-navigation, .player-utilities { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.player-utilities { justify-content: flex-end; }
 .player-more { margin: 0 20px 19px; border: 1px solid #2b3950; border-radius: 12px; color: #b8c6da; }
 .player-more summary { padding: 10px 12px; cursor: pointer; font-size: 12px; font-weight: 650; }
 .player-more[open] summary { border-bottom: 1px solid #2b3950; }
 .tracks { padding: 12px; }
 .player-help { padding: 0 12px 12px; font-size: 11px; }
-.inline-check { display: flex; align-items: center; }
+.player-panel.audio-only #video { height: 54px; }
 .library-workspace { min-width: 0; }
 .library-workspace.playing {
   display: grid;
@@ -367,6 +370,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 25px
   .confirm-actions button { flex: 1; }
   .player-heading { padding: 15px; }
   .player-primary-controls { padding: 10px 15px 15px; }
+  .player-navigation, .player-utilities { justify-content: flex-start; }
   .player-more { margin-inline: 15px; }
   #player-status { padding-inline: 15px; }
   footer { flex-direction: column; gap: 4px; }

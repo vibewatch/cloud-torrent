@@ -44,6 +44,7 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video')).not.toHaveAttribute('src');
     await open(page, 'native movie #1.mp4');
     await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(5);
+    await expect(page.locator('#player-status')).toBeEmpty();
     expect(prepares).toEqual([]);
     await page.screenshot({ path: test.info().outputPath('real-native-player.png'), fullPage: true });
   });
@@ -58,7 +59,7 @@ test.describe('real integrated media server', () => {
     await page.waitForTimeout(1500);
     await page.locator('.player-more summary').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
-    if (prepared.length === 0) await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
+    if (prepared.length === 0) await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);
     await playAndAdvance(page);
     expect(await page.locator('#video').evaluate(video => video.videoWidth)).toBeGreaterThan(0);

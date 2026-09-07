@@ -1353,12 +1353,17 @@ test('deleting during deep-link restoration cannot recreate the deleted branch',
   expect(f.calls.some(call => new URLSearchParams(call.query).get('path') === 'gone/nested')).toBe(false);
   expect(f.errors).toEqual([]);
 });
-test('native player is stable across polling and offers actionable codec guidance without FFmpeg', async ({ page }) => {
+test('native audio player is compact and stable across polling without FFmpeg', async ({ page }) => {
   const f = await fixture(page);
   await page.getByRole('button', { name: 'My library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-dialog')).toBeVisible();
   await expect(page.locator('#video')).toBeFocused();
+  await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
+  expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(54);
+  await expect(page.locator('#video')).toHaveAttribute('disablepictureinpicture', '');
+  await expect(page.locator('#player-pip, #player-loop, #player-fullscreen')).toHaveCount(0);
+  await expect(page.locator('#player-more')).toBeHidden();
   const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   expect(playerBox.x).toBeLessThan(libraryBox.x);
@@ -1366,15 +1371,24 @@ test('native player is stable across polling and offers actionable codec guidanc
   await page.locator('#video').evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
   await expect(page.locator('#video')).toHaveAttribute('data-identity', 'retained');
-  await page.locator('.player-more summary').click();
-  await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
-  await expect(page.locator('#player-status')).toContainText('Install ffmpeg and ffprobe');
-  await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
-  await expect(page.locator('#player-captions')).toHaveValue('0');
   await page.getByLabel('Close player').click();
   await expect(page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' })).toBeFocused();
   await expect(page.locator('#video')).not.toHaveAttribute('src');
   await expect(page.locator('#video track')).toHaveCount(0);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+test('native video keeps local captions available without exposing unavailable conversion', async ({ page }) => {
+  const f = await fixture(page);
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.getByRole('button', { name: 'films', exact: true }).click();
+  await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
+  await expect(page.locator('#player-dialog')).not.toHaveClass(/audio-only/);
+  await expect(page.locator('#player-more')).toBeVisible();
+  await page.locator('.player-more summary').click();
+  await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
+  await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
+  await expect(page.locator('#player-captions')).toHaveValue('0');
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
   expect(f.errors).toEqual([]);
 });
@@ -1409,7 +1423,8 @@ test('conversion waits for readiness, supports track selection and releases jobs
   const f = await fixture(page, { media: true });
   await page.addScriptTag({ content: `window.Hls = class { static isSupported(){return true} static Events={ERROR:'error'}; constructor(){ window.testHls=this; } on(){} loadSource(url){window.loadedHlsURL=url} attachMedia(){} destroy(){window.hlsDestroyed=true} }` });
   await page.getByRole('button', { name: 'My library', exact: true }).click();
-  await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await page.getByRole('button', { name: 'films', exact: true }).click();
+  await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
   await page.locator('.player-more summary').click();
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
@@ -1597,10 +1612,10 @@ test('failed job release is visible and blocks additional conversion capacity un
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText(/release|released/);
-  await expect(page.getByRole('button', { name: 'Compatible playback', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeEnabled();
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(1);
   releasesFail = false;
-  await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
+  await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(2);
   expect(f.errors).toEqual([]);
 });

@@ -15,8 +15,8 @@ every device.
   filters and result sorting; no indexer service required.
 - Expandable, paginated library with file-type icons, filtering, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
-- Native audio/video playback, playback speed, keyboard shortcuts, playlists,
-  resume position, looping, fullscreen, and picture-in-picture where supported.
+- Compact native audio/video playback with speed control, keyboard shortcuts,
+  playlists, resume position, and fullscreen.
 - Local SRT/WebVTT captions, audio-track selection, and embedded text subtitles.
 - Optional FFmpeg compatible playback for formats the browser cannot decode.
 - A single Go binary with locally embedded UI assets; no CDN or frontend build
@@ -201,8 +201,8 @@ media cache directories.
 | M | Mute |
 | F | Fullscreen |
 
-Shortcuts do not override typing in inputs. Fullscreen and picture-in-picture
-availability depend on the browser and device.
+Shortcuts do not override typing in inputs. Fullscreen availability depends on
+the browser and device.
 
 ## Configuration and access
 
