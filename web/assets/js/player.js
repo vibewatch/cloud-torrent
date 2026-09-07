@@ -3,22 +3,16 @@ import { fileURL, request, srtToVtt, timeLabel } from './utils.js';
 const $ = id => document.getElementById(`player-${id}`);
 const missingTools = 'Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.';
 export class Player {
-  constructor(getState) {
+  constructor(getState, onVisibilityChange = () => {}) {
     this.getState = getState;
+    this.onVisibilityChange = onVisibilityChange;
     this.video = document.getElementById('video');
     this.panel = $('dialog');
     this.generation = 0;
     this.captionURLs = [];
     this.pendingReleases = new Set();
     this.releasing = new Map();
-    $('close').addEventListener('click', () => {
-      const opener = this.opener;
-      this.panel.hidden = true;
-      this.cleanup();
-      const destination = opener?.isConnected && !opener.disabled && opener.getClientRects().length ? opener :
-        document.querySelector('[data-view][aria-current="page"]');
-      destination?.focus();
-    });
+    $('close').addEventListener('click', () => this.close());
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
     $('speed').addEventListener('change', () => { this.video.playbackRate = Number($('speed').value); });
@@ -70,6 +64,17 @@ export class Player {
     window.addEventListener('pagehide', () => this.cleanup());
   }
   status(message) { $('status').textContent = message; }
+  close(restoreFocus = true) {
+    if (this.panel.hidden && !this.path) return;
+    const opener = this.opener;
+    this.panel.hidden = true;
+    this.cleanup();
+    this.onVisibilityChange(false);
+    if (!restoreFocus) return;
+    const destination = opener?.isConnected && !opener.disabled && opener.getClientRects().length ? opener :
+      document.querySelector('[data-view][aria-current="page"]');
+    destination?.focus();
+  }
   storage(callback) {
     try { return callback(); }
     catch (error) {
@@ -174,7 +179,8 @@ export class Player {
     $('next').disabled = playlist.indexOf(path) >= playlist.length - 1;
     $('compatible').disabled = false;
     this.panel.hidden = false;
-    this.panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    this.onVisibilityChange(true);
+    this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     this.video.focus({ preventScroll: true });
     this.status(`Original file · browser codec support varies.${this.pendingResume ? ` Resuming at ${timeLabel(this.pendingResume)}.` : ''}`);
     this.video.src = fileURL(path);

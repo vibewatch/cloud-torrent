@@ -26,7 +26,7 @@ const lazyTransferFiles = () => state.Capabilities?.TransferFiles === true;
 const torrentFiles = (hash, torrent) => lazyTransferFiles() ? transferFiles.get(hash)?.files || [] : torrent.Files || [];
 const operationKey = ({ action, hash, path, source }) => hash ? `torrent:${hash}` : action?.startsWith('bulk-') ? 'bulk' : `${action}:${path || source || ''}`;
 const busy = data => pending.has(operationKey(data)) || ((data.hash || data.action?.startsWith('bulk-')) && pending.has('bulk'));
-const player = new Player(() => state);
+const player = new Player(() => state, open => $('library-workspace').classList.toggle('playing', open));
 const text = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
 const button = (label, action, data = {}, style = 'small') => element('button', { type: 'button', class: style, disabled: busy({ action, ...data }), 'data-action': action, ...Object.fromEntries(Object.entries(data).map(([key, value]) => [`data-${key}`, String(value)])) }, label);
 const download = (path, label = 'Download') => element('a', { class: 'button small', href: `${fileURL(path)}?save=1` }, label);
@@ -360,14 +360,16 @@ async function toggleLibraryFolder(path, wasExpanded) {
 }
 function navigate(view, path = folder.join('/'), push = true) {
   activeView = ['overview', 'library', 'discover'].includes(view) ? view : 'overview';
+  if (activeView !== 'library') player.close(false);
   const changed = folder.join('/') !== path;
   folder = path ? path.split('/').filter(Boolean) : [];
   for (const nav of document.querySelectorAll('[data-view]')) {
     const selected = nav.dataset.view === activeView;
     nav.classList.toggle('active', selected);
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
-    $(`${nav.dataset.view}-view`).hidden = !selected;
+    if (nav.dataset.view !== 'library') $(`${nav.dataset.view}-view`).hidden = !selected;
   }
+  $('library-workspace').hidden = activeView !== 'library';
   text('page-title', { overview: 'Transfers', library: 'My library', discover: 'Search torrents' }[activeView]);
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
   if (activeView === 'discover') searchView.loadOptions();
@@ -398,20 +400,21 @@ function render() {
   text('stat-speed', `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`);
   text('stat-active', torrents.filter(torrent => torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100).length);
   text('stat-total', `${torrents.length} total transfers`);
-  text('stat-storage', sys.set ? bytes(sys.diskUsed) : '—');
-  text('stat-disk', sys.set ? `${bytes(sys.diskTotal)} total capacity` : 'Statistics unavailable');
+  text('stat-storage', '—');
+  text('stat-disk', 'Statistics unavailable');
   text('stat-cpu', sys.set ? `${clamp(sys.cpu).toFixed(1)}% CPU` : '—');
   text('stat-memory', sys.set ? `${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)} memory` : 'Statistics unavailable');
   const diskFree = sys.diskFree ?? state.Health?.DiskFree ?? (sys.set ? Math.max(0, sys.diskTotal - sys.diskUsed) : null);
-  text('storage-label', diskFree != null ? `${bytes(diskFree)} available` : 'Statistics unavailable');
-  if (diskFree != null) text('stat-disk', `${bytes(diskFree)} available${sys.set ? ` · ${bytes(sys.diskTotal)} total` : ''}`);
+  if (diskFree != null) {
+    text('stat-storage', bytes(diskFree));
+    text('stat-disk', sys.set ? `of ${bytes(sys.diskTotal)}` : 'available');
+  }
   const warnings = state.Health?.Warnings || [];
   text('health-warning', warnings.join(' · ') || (state.Health?.Status === 'degraded' ? 'Server health is degraded.' : ''));
   $('health-warning').hidden = !$('health-warning').textContent;
   const caps = [['Download', state.Config?.DownloadRateLimit], ['Upload', state.Config?.UploadRateLimit]].filter(([, value]) => Number(value) > 0);
   $('rate-cap').hidden = !caps.length;
   $('rate-cap').title = caps.map(([name, value]) => `${name}: ${value / 1024} KiB/s`).join(' · ');
-  $('storage-progress').value = sys.diskTotal ? clamp(sys.diskUsed / sys.diskTotal * 100) : 0;
   text('version', `Cloud Torrent ${stats.Version || ''}`);
   const uptime = typeof stats.Uptime === 'string' ? Math.max(0, Math.floor((Date.now() - Date.parse(stats.Uptime)) / 3600000)) : null;
   text('system-details', `${stats.Runtime || ''}${sys.set ? ` · ${sys.goRoutines || 0} goroutines · ${bytes(sys.goMemory)} Go memory` : ''}${Number.isFinite(uptime) ? ` · Up ${uptime}h` : ''}`);
@@ -568,6 +571,7 @@ document.addEventListener('click', async event => {
       if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for the download and verification to finish.');
       const playlist = libraryFiles(path).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
       if (!playlist.includes(path)) playlist.push(path);
+      if (activeView !== 'library') navigate('library');
       await player.open(path, playlist, true, target);
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
@@ -611,11 +615,6 @@ for (const button of document.querySelectorAll('[data-close]')) button.addEventL
     $('settings-button').setAttribute('aria-expanded', 'false');
     $('settings-button').focus();
   }
-});
-$('add-button').addEventListener('click', () => {
-  if (activeView !== 'overview') navigate('overview');
-  $('add-dialog').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  $('torrent-source').focus({ preventScroll: true });
 });
 $('empty-search').addEventListener('click', () => {
   navigate('discover');

@@ -28,7 +28,6 @@
         <span id="rate-cap" class="badge" hidden>Speed limited</span>
         <span id="connection" class="connection" role="status">Connecting…</span>
         <button id="retry" class="small" hidden>Retry</button>
-        <button id="add-button" class="icon-button header-add-button" aria-label="Add download" title="Add download"><span aria-hidden="true">＋</span><span class="add-label">Add</span></button>
         <button id="settings-button" class="icon-button" aria-expanded="false" aria-controls="settings-dialog" title="Settings"><span aria-hidden="true">⚙</span><span class="settings-label">Settings</span></button>
       </div>
     </div>
@@ -46,7 +45,7 @@
 
     <section id="settings-dialog" class="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <form id="settings-form">
-        <div class="panel-heading"><div><span class="eyebrow">SERVER SETTINGS</span><h2 id="settings-title">Make it work your way</h2></div><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div>
+        <div class="panel-heading"><h2 id="settings-title">Settings</h2><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div>
         <div class="settings-grid">
           <label for="config-directory">Download directory<input id="config-directory" name="DownloadDirectory" required></label>
           <label for="config-download-limit"><span>Download limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
@@ -70,35 +69,6 @@
       </form>
     </section>
 
-    <section id="player-dialog" class="inline-panel player-panel" aria-labelledby="player-title" hidden>
-      <div class="panel-heading player-heading">
-        <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
-        <button id="player-close" class="icon-button" aria-label="Close player">×</button>
-      </div>
-      <video id="video" controls playsinline preload="metadata" tabindex="0"></video>
-      <p id="player-status" role="status"></p>
-      <div class="player-toolbar player-primary-controls">
-        <button id="player-prev" title="Previous file">← Previous</button>
-        <button id="player-next" title="Next file">Next →</button>
-        <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-        <label class="inline-check"><input id="player-loop" type="checkbox"> Loop</label>
-        <button id="player-pip" hidden>Picture in picture</button>
-        <button id="player-fullscreen" hidden>Fullscreen</button>
-        <a id="player-download" class="button" download>Download original</a>
-      </div>
-      <details class="player-more">
-        <summary>More playback options</summary>
-        <div class="player-toolbar tracks">
-          <label>Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
-          <label>Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
-          <label>Local captions <select id="player-captions"><option value="">Off</option></select></label>
-          <label class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
-          <button id="player-compatible">Compatible playback</button>
-        </div>
-        <p class="player-help">Try compatible playback when the original has no picture or sound. Keyboard: Space/K play, J/L seek, M mute, F fullscreen.</p>
-      </details>
-    </section>
-
     <section id="add-dialog" class="quick-add" aria-label="Add a torrent">
       <form id="add-form" class="quick-add-form">
         <label class="sr-only" for="torrent-source">Magnet link or HTTP(S) torrent URL</label>
@@ -106,14 +76,12 @@
         <button class="primary" type="submit">Start download</button>
         <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
       </form>
-      <p class="quick-add-help">Drag and drop .torrent files anywhere to add them.</p>
     </section>
 
     <section id="status-strip" class="status-strip" aria-label="Server statistics">
-      <div class="status-primary"><span>Download</span><strong id="stat-speed">—</strong></div>
+      <div><span>Download</span><strong id="stat-speed">—</strong></div>
       <div><span>Active</span><strong id="stat-active">—</strong><small id="stat-total">Waiting for server</small></div>
-      <div><span>Storage</span><strong id="stat-storage">—</strong><small id="stat-disk">On your server</small></div>
-      <div class="storage-meter"><span id="storage-label">Waiting for server</span><progress id="storage-progress" max="100" value="0" aria-label="Disk usage"></progress></div>
+      <div><span>Free space</span><strong id="stat-storage">—</strong><small id="stat-disk">Waiting for server</small></div>
     </section>
     <span id="stat-cpu" hidden></span><span id="stat-memory" hidden></span>
 
@@ -130,20 +98,51 @@
       <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a link, choose a .torrent file, or search public indexes.</p><button id="empty-search" class="primary">Search for torrents</button></div>
     </section>
 
-    <section id="library-view" class="panel" hidden>
-      <div class="section-heading">
-        <div><h2>My library <span id="library-count" class="badge">0</span></h2><p>Expand folders, play files, and manage everything in one view.</p></div>
-        <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label><button id="library-filter-clear" class="small secondary" hidden>Clear filter</button><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label><button id="library-collapse" class="small secondary" disabled>Collapse all</button></div>
-      </div>
-      <p id="library-filter-help" class="library-filter-help" hidden>Filters files already loaded. Clear the filter to expand other folders or load more files.</p>
-      <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Expand a folder to browse it and download its ZIP.</p>
-      <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
-      <div id="library" class="rows library-tree" aria-label="Library files"></div>
-      <div id="library-empty" class="empty"><h3 id="library-empty-title">No files here yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
-    </section>
+    <div id="library-workspace" class="library-workspace" hidden>
+      <section id="player-dialog" class="inline-panel player-panel" aria-labelledby="player-title" hidden>
+        <div class="panel-heading player-heading">
+          <div><span class="eyebrow">NOW PLAYING</span><h2 id="player-title"></h2></div>
+          <button id="player-close" class="icon-button" aria-label="Close player">×</button>
+        </div>
+        <video id="video" controls playsinline preload="metadata" tabindex="0"></video>
+        <p id="player-status" role="status"></p>
+        <div class="player-toolbar player-primary-controls">
+          <button id="player-prev" title="Previous file">← Previous</button>
+          <button id="player-next" title="Next file">Next →</button>
+          <button id="player-fullscreen" hidden>Full screen</button>
+          <button id="player-pip" hidden>Picture in picture</button>
+          <label>Speed <select id="player-speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+          <label class="inline-check"><input id="player-loop" type="checkbox"> Loop</label>
+          <a id="player-download" class="button" download>Download original</a>
+        </div>
+        <details class="player-more">
+          <summary>More playback options</summary>
+          <div class="player-toolbar tracks">
+            <label>Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
+            <label>Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
+            <label>Local captions <select id="player-captions"><option value="">Off</option></select></label>
+            <label class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
+            <button id="player-compatible">Compatible playback</button>
+          </div>
+          <p class="player-help">Try compatible playback when the original has no picture or sound. Keyboard: Space/K play, J/L seek, M mute, F fullscreen.</p>
+        </details>
+      </section>
+
+      <section id="library-view" class="panel">
+        <div class="section-heading">
+          <div><h2>My library <span id="library-count" class="badge">0</span></h2></div>
+          <div class="toolbar"><label><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label><button id="library-filter-clear" class="small secondary" hidden>Clear filter</button><label><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label><button id="library-collapse" class="small secondary" disabled>Collapse all</button></div>
+        </div>
+        <p id="library-filter-help" class="library-filter-help" hidden>Filters files already loaded. Clear the filter to expand other folders or load more files.</p>
+        <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Expand a folder to browse it and download its ZIP.</p>
+        <div id="library-controls" class="library-controls" hidden><p id="library-status" role="status"></p><button id="library-refresh" class="small">Refresh</button></div>
+        <div id="library" class="rows library-tree" aria-label="Library files"></div>
+        <div id="library-empty" class="empty"><h3 id="library-empty-title">No files here yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
+      </section>
+    </div>
 
     <section id="discover-view" class="panel" hidden>
-      <div class="section-heading"><div><h2>Search torrents</h2><p>Search multiple public torrent indexes in one place.</p></div></div>
+      <div class="section-heading"><div><h2>Find torrents</h2></div></div>
       <form id="search-form" class="discover-search">
         <div class="search-query-row"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" type="search" required minlength="2" maxlength="200" placeholder="Search torrents"><button id="search-submit" class="primary" type="submit" disabled>Search</button></div>
         <div id="search-options-state" class="search-options-state"><span id="search-options-status" role="status">Loading search filters…</span><button id="search-options-retry" type="button" class="small" hidden>Retry filters</button></div>

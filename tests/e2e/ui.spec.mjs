@@ -94,8 +94,9 @@ test('Transfers stays compact and accepts multiple dropped torrent files', async
   const f = await fixture(page);
   await expect(page.getByText('Download. Open. Play.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Live progress and simple controls.', { exact: true })).toHaveCount(0);
-  expect((await page.locator('#torrents article').first().boundingBox()).y).toBeLessThan(460);
-  await expect(page.locator('.quick-add-help')).toContainText('Drag and drop');
+  expect((await page.locator('#torrents article').first().boundingBox()).y).toBeLessThan(350);
+  await expect(page.locator('#add-button')).toHaveCount(0);
+  expect((await page.locator('#status-strip').boundingBox()).height).toBeLessThan(40);
   const dataTransfer = await page.evaluateHandle(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(['first'], 'first.torrent', { type: 'application/x-bittorrent' }));
@@ -308,13 +309,11 @@ test('asynchronous torrent errors remain accessible, safe, and update with state
 test('magnet, URL, multiple files, torrent controls, and per-file controls use API contract', async ({ page }) => {
   const f = await fixture(page);
   for (const source of ['magnet:?xt=urn:btih:abc', 'https://example.org/a.torrent']) {
-    await page.locator('#add-button').click();
     await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill(source);
     await page.getByRole('button', { name: 'Start download', exact: true }).click();
     await expect(page.locator('#add-dialog')).toBeVisible();
     await expect(page.getByLabel('Magnet link or HTTP(S) torrent URL')).toHaveValue('');
   }
-  await page.locator('#add-button').click();
   await page.locator('#torrent-upload').setInputFiles([{ name: 'one.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('one') }, { name: 'two.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('two') }]);
   await expect(page.locator('#add-dialog')).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -813,7 +812,8 @@ test('server statuses, upload metrics and persistent health warnings survive ord
   await expect(page.locator('#torrents .row-meta')).toContainText('↑ 2.0 KB/s');
   await expect(page.locator('#torrents .row-meta')).toContainText('4.0 KB uploaded');
   await expect(page.locator('#torrents .row-meta')).toContainText('0 / 5 peers');
-  await expect(page.locator('#storage-label')).toHaveText('256 B available');
+  await expect(page.locator('#stat-storage')).toHaveText('256 B');
+  await expect(page.locator('#stat-disk')).toHaveText('of 4.0 KB');
   await expect(page.locator('#health-warning')).toHaveText('Disk space is running low <safe>');
   await page.locator('#health-warning').evaluate(node => {
     window.warningMutations = 0;
@@ -1359,8 +1359,9 @@ test('native player is stable across polling and offers actionable codec guidanc
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-dialog')).toBeVisible();
   await expect(page.locator('#video')).toBeFocused();
-  const [headerBox, titleBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox()]);
+  const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+  expect(playerBox.x).toBeLessThan(libraryBox.x);
   await expect(page.locator('#video')).toHaveAttribute('src', '/download/song.mp3');
   await page.locator('#video').evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
@@ -1375,6 +1376,33 @@ test('native player is stable across polling and offers actionable codec guidanc
   await expect(page.locator('#video')).not.toHaveAttribute('src');
   await expect(page.locator('#video track')).toHaveCount(0);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+test('playing a completed transfer file opens the library player workspace', async ({ page }) => {
+  const state = initialState();
+  Object.assign(state.Torrents.abc, { Downloaded: 1000, Percent: 100 });
+  Object.assign(state.Torrents.abc.Files[0], { Downloaded: 1000, Percent: 100, Ready: true });
+  const f = await fixture(page, { state });
+  await page.locator('.torrent-files summary').click();
+  await page.locator('.torrent-files').getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'My library', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('#library-workspace')).toBeVisible();
+  await expect(page.locator('#player-title')).toHaveText('unfinished.mkv');
+  expect(f.errors).toEqual([]);
+});
+test('desktop player stays visible while browsing and switching distant library files', async ({ page }) => {
+  const state = initialState();
+  state.Downloads.Children = Array.from({ length: 45 }, (_, index) => ({ Name: `track-${String(index + 1).padStart(2, '0')}.mp3`, Size: 2000 }));
+  const f = await fixture(page, { state });
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.locator('[data-key="track-01.mp3"]').getByRole('button', { name: 'Play' }).click();
+  const player = page.locator('#player-dialog');
+  await page.locator('[data-key="track-30.mp3"]').scrollIntoViewIfNeeded();
+  const playerBox = await player.boundingBox();
+  expect(playerBox.y).toBeGreaterThanOrEqual(60);
+  expect(playerBox.y).toBeLessThan(page.viewportSize().height);
+  await page.locator('[data-key="track-30.mp3"]').getByRole('button', { name: 'Play' }).click();
+  await expect(page.locator('#player-title')).toHaveText('track-30.mp3');
   expect(f.errors).toEqual([]);
 });
 test('conversion waits for readiness, supports track selection and releases jobs', async ({ page }) => {
@@ -1435,7 +1463,7 @@ test('mobile layout stays within viewport and navigation remains usable', async 
   await expect(page.locator('#add-dialog')).toBeHidden();
   expect(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth).map(node => `${node.tagName}.${node.className}: ${node.getBoundingClientRect().right}`))).toEqual([]);
   await page.screenshot({ path: test.info().outputPath('mobile.png'), fullPage: true });
-  await page.locator('#add-button').click();
+  await page.getByRole('button', { name: 'Transfers', exact: true }).click();
   await expect(page.getByLabel('Magnet link or HTTP(S) torrent URL')).toBeVisible();
   expect(await page.evaluate(() => document.querySelector('#add-dialog').getBoundingClientRect().width <= innerWidth)).toBeTruthy();
   await page.locator('#torrent-upload').focus();
@@ -1498,7 +1526,6 @@ test('progress alone never enables playback before verification completes', asyn
 test('form API errors remain visible beside the inline form', async ({ page }) => {
   await fixture(page);
   await page.route('**/api/magnet', route => route.fulfill({ status: 400, body: 'Invalid magnet hash' }));
-  await page.locator('#add-button').click();
   await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill('magnet:?bad');
   await page.getByRole('button', { name: 'Start download', exact: true }).click();
   await expect(page.locator('#add-dialog').getByRole('alert')).toHaveText('Invalid magnet hash');
