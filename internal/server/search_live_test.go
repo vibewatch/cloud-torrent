@@ -11,41 +11,56 @@ func TestLiveSearchProviders(t *testing.T) {
 	if os.Getenv("CLOUD_TORRENT_LIVE_SEARCH") != "1" {
 		t.Skip("set CLOUD_TORRENT_LIVE_SEARCH=1 to test public provider contracts")
 	}
-	s := &Server{remote: remoteClient()}
 	providers := []struct {
 		name     string
 		query    string
 		optional bool
-		search   func(context.Context, string, int) ([]searchResult, bool, error)
+		search   func(*Server, context.Context, string, int) ([]searchResult, bool, error)
 	}{
-		{name: "Internet Archive", query: "ubuntu", search: s.searchInternetArchive},
-		{name: "Nyaa", query: "one piece", search: s.searchNyaa},
-		{name: "YTS", query: "matrix", search: s.searchYTS},
-		{name: "Knaben", query: "ubuntu", search: s.searchKnaben},
-		{name: "Anime Tosho", query: "one piece", search: s.searchAnimeTosho},
-		{name: "SubsPlease", query: "one piece", search: s.searchSubsPlease},
-		{name: "YourBittorrent", query: "ubuntu", search: s.searchYourBittorrent},
-		{name: "Bangumi Moe", query: "one piece", search: s.searchBangumi},
-		{name: "Academic Torrents", query: "machine learning", search: s.searchAcademicTorrents},
-		{name: "FOSS Torrents", query: "ubuntu", search: s.searchFOSSTorrents},
-		{name: "Arch Linux", query: "arch linux", search: s.searchArchLinux},
-		{name: "Torrents CSV", query: "ubuntu", search: s.searchTorrentsCSV},
-		{name: "Torlock", query: "ubuntu", search: s.searchTorlock},
-		{name: "ACG.RIP", query: "1080p", search: s.searchACGRip},
-		{name: "Mikan", query: "初音", search: s.searchMikan},
-		{name: "AniRena", query: "one piece", search: s.searchAniRena},
-		{name: "APIBay", query: "ubuntu", optional: true, search: s.searchAPIBay},
-		{name: "BitSearch", query: "ubuntu", optional: true, search: s.searchBitSearch},
-		{name: "TorrentDownloads", query: "ubuntu", search: s.searchTorrentDownloads},
-		{name: "1337x", query: "ubuntu", optional: true, search: s.search1337x},
-		{name: "LimeTorrents", query: "ubuntu", optional: true, search: s.searchLimeTorrents},
-		{name: "TorrentGalaxy clone", query: "ubuntu", optional: true, search: s.searchTorrentGalaxy},
+		{name: "Internet Archive", query: "ubuntu", search: (*Server).searchInternetArchive},
+		{name: "Nyaa", query: "one piece", search: (*Server).searchNyaa},
+		{name: "YTS", query: "matrix", search: (*Server).searchYTS},
+		{name: "Knaben", query: "ubuntu", search: (*Server).searchKnaben},
+		{name: "Anime Tosho", query: "one piece", search: (*Server).searchAnimeTosho},
+		{name: "SubsPlease", query: "one piece", search: (*Server).searchSubsPlease},
+		{name: "YourBittorrent", query: "ubuntu", search: (*Server).searchYourBittorrent},
+		{name: "Bangumi Moe", query: "one piece", search: (*Server).searchBangumi},
+		{name: "Academic Torrents", query: "machine learning", search: (*Server).searchAcademicTorrents},
+		{name: "FOSS Torrents", query: "ubuntu", search: (*Server).searchFOSSTorrents},
+		{name: "Arch Linux", query: "arch linux", search: (*Server).searchArchLinux},
+		{name: "Torrents CSV", query: "ubuntu", search: (*Server).searchTorrentsCSV},
+		{name: "Torlock", query: "ubuntu", search: (*Server).searchTorlock},
+		{name: "ACG.RIP", query: "1080p", search: (*Server).searchACGRip},
+		{name: "Mikan", query: "初音", search: (*Server).searchMikan},
+		{name: "AniRena", query: "one piece", optional: true, search: (*Server).searchAniRena},
+		{name: "APIBay", query: "ubuntu", optional: true, search: (*Server).searchAPIBay},
+		{name: "BitSearch", query: "ubuntu", optional: true, search: (*Server).searchBitSearch},
+		{name: "TorrentDownloads", query: "ubuntu", search: (*Server).searchTorrentDownloads},
+		{name: "1337x", query: "ubuntu", optional: true, search: (*Server).search1337x},
+		{name: "LimeTorrents", query: "ubuntu", optional: true, search: (*Server).searchLimeTorrents},
+		{name: "TorrentGalaxy clone", query: "ubuntu", optional: true, search: (*Server).searchTorrentGalaxy},
 	}
 	for _, provider := range providers {
 		t.Run(provider.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			results, _, err := provider.search(ctx, provider.query, 1)
+			var results []searchResult
+			var err error
+			attempts := 1
+			if !provider.optional {
+				attempts = 2
+			}
+			for attempt := 1; attempt <= attempts; attempt++ {
+				s := &Server{remote: remoteClient()}
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				results, _, err = provider.search(s, ctx, provider.query, 1)
+				cancel()
+				if err == nil && len(results) != 0 {
+					break
+				}
+				if attempt < attempts {
+					t.Logf("provider attempt %d returned %d results with error %v; retrying once", attempt, len(results), err)
+					time.Sleep(time.Second)
+				}
+			}
 			if err != nil {
 				if provider.optional {
 					t.Skipf("best-effort provider unavailable: %v", err)

@@ -268,7 +268,7 @@ Discover searches twenty-two public sources directly from the Cloud Torrent serv
 | Torlock | Broad torrent index | Paginated, cached and rate-limited |
 | ACG.RIP | Chinese and Japanese anime releases | Paginated |
 | Mikan | Chinese and Japanese anime releases | First 20 matching results |
-| AniRena | Anime and related media | First 20 matching results |
+| AniRena | Anime and related media | First 20 matching results; availability varies by network |
 | APIBay | The Pirate Bay metadata API | Up to five locally paginated result pages; availability varies by network |
 | BitSearch | Broad torrent index | Paginated, cached, and protected by provider quota headers |
 | TorrentDownloads | Broad torrent index | Five pages of ten RSS candidates, individually classified through ordinary detail pages |
@@ -285,7 +285,10 @@ Use **Providers** to select sources, and **Category** to narrow the search. All
 providers and categories are selected by default. Provider-name filtering only
 hides checkbox choices; it does not change the selected sources. Changes apply
 when you press **Search**. **Load more** retains the submitted query and filters,
-even if you have edited the search text.
+even if you have edited the search text. Pressing **Search** again with the same
+query, providers, and category refreshes the first provider page without clearing
+the results already loaded. Only newly discovered torrents are appended, and the
+status reports how many were added.
 
 **All categories** applies no category exclusions: adult categories and results
 without recognized category metadata are included. Category filters use native
@@ -348,7 +351,7 @@ and reset time prevent Cloud Torrent from consuming the provider's final request
 reserve. The RSS/API adapters return direct magnets or torrent files, so Cloud
 Torrent never needs to visit provider advertising or interstitial pages.
 
-The requested 1337x, LimeTorrents, APIBay, BitSearch, and TorrentGalaxy
+The requested AniRena, 1337x, LimeTorrents, APIBay, BitSearch, and TorrentGalaxy
 integrations are best effort. Availability varies by hosting network, and
 challenge-protected providers may return a warning instead of results. The
 original TorrentGalaxy service is no longer operating; its adapter is explicitly
@@ -360,7 +363,9 @@ across five pages. Categories are not a content blocklist; unclassified results
 remain available when no category filter is selected.
 
 The scheduled **Search provider smoke test** workflow checks each live contract
-weekly and can be run manually. To run the same check locally:
+weekly and can be run manually. Required providers are retried once before the
+workflow reports a failure, avoiding alerts for a single transient request while
+still detecting persistent contract changes. To run the same check locally:
 
 ```sh
 CLOUD_TORRENT_LIVE_SEARCH=1 go test -run '^TestLiveSearchProviders$' -count=1 ./internal/server

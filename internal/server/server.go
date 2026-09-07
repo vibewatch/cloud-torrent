@@ -326,13 +326,20 @@ func sameOrigin(r *http.Request) bool {
 		return false
 	}
 	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true // Non-browser clients still support the command-line API.
+	if origin != "" {
+		return matchesRequestOrigin(origin, r.Host, true)
 	}
-	u, err := url.Parse(origin)
+	if referer := r.Header.Get("Referer"); referer != "" {
+		return matchesRequestOrigin(referer, r.Host, false)
+	}
+	return true // Non-browser clients still support the command-line API.
+}
+
+func matchesRequestOrigin(value, host string, requireOriginOnly bool) bool {
+	u, err := url.Parse(value)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" &&
-		strings.EqualFold(u.Host, r.Host)
+		u.User == nil && (!requireOriginOnly || u.Path == "" && u.RawQuery == "" && u.Fragment == "") &&
+		strings.EqualFold(u.Host, host)
 }
 
 func methodError(w http.ResponseWriter, allow string) {

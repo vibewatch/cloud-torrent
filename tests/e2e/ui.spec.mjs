@@ -324,6 +324,9 @@ test('magnet, URL, multiple files, torrent controls, and per-file controls use A
   const remove = page.getByRole('button', { name: 'Remove', exact: true });
   await remove.click();
   await expect(page.getByRole('button', { name: 'Keep it', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  await remove.click();
   await page.getByRole('button', { name: 'Keep it', exact: true }).click();
   await expect(remove).toBeFocused();
   await remove.click();
@@ -403,6 +406,96 @@ test('built-in search shows provider metadata and adds magnets directly', async 
   await expect(page.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'View transfers', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page');
+  expect(f.errors).toEqual([]);
+});
+test('repeating the same search keeps prior results and merges only new torrents', async ({ page }) => {
+  const queries = [];
+  let firstPageCalls = 0, secondPageCalls = 0;
+  const hash = '1111111111111111111111111111111111111111';
+  const f = await fixture(page, {
+    search: (route, url) => {
+      queries.push(url.searchParams);
+      if (url.searchParams.get('q') === 'different') {
+        return route.fulfill({ json: { results: [{ name: 'Different result', provider: 'Nyaa' }], more: false } });
+      }
+      if (url.searchParams.get('page') === '2') {
+        secondPageCalls++;
+        return route.fulfill({ json: { results: [
+          {
+            name: 'Second page result',
+            torrent: 'https://example.test/second.torrent',
+            provider: 'Nyaa',
+          },
+          ...(secondPageCalls > 1 ? [{
+            name: 'Shifted page result',
+            torrent: 'https://example.test/shifted.torrent',
+            provider: 'Nyaa',
+          }] : []),
+        ], more: secondPageCalls === 1 } });
+      }
+      firstPageCalls++;
+      return route.fulfill({ json: {
+        results: firstPageCalls === 1 ? [{
+          name: 'Original result',
+          magnet: `magnet:?xt=urn:btih:${hash}&dn=Original`,
+          provider: 'Nyaa',
+        }] : [
+          {
+            name: 'Renamed duplicate',
+            magnet: 'magnet:?dn=Renamed&xt=urn:btih:CEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIR',
+            provider: 'Nyaa',
+          },
+          {
+            name: 'Newly discovered result',
+            magnet: 'magnet:?xt=urn:btih:2222222222222222222222222222222222222222',
+            provider: 'Nyaa',
+          },
+          {
+            name: 'Same title and size',
+            url: 'https://example.test/releases/one',
+            provider: 'Nyaa',
+            size: 1024,
+          },
+          {
+            name: 'Same title and size',
+            url: 'https://example.test/releases/two',
+            provider: 'Nyaa',
+            size: 1024,
+          },
+        ],
+        more: true,
+      } });
+    },
+  });
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Load more results', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-more')).toBeVisible();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(5);
+  await expect(page.locator('#search-results')).toContainText('Original result');
+  await expect(page.locator('#search-results')).toContainText('Second page result');
+  await expect(page.locator('#search-results')).toContainText('Newly discovered result');
+  await expect(page.locator('#search-results .row-title').filter({ hasText: 'Same title and size' })).toHaveCount(2);
+  await expect(page.locator('#search-results')).not.toContainText('Renamed duplicate');
+  await expect(page.locator('#search-status')).toContainText('5 results \u00b7 3 new');
+  await expect(page.locator('#search-more')).toBeVisible();
+  await page.getByRole('button', { name: 'Load more results', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(6);
+  await expect(page.locator('#search-results')).toContainText('Shifted page result');
+  await expect(page.locator('#search-more')).toBeHidden();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(6);
+  await expect(page.locator('#search-status')).toContainText('No new results');
+  expect(queries.map(query => query.get('page'))).toEqual(['1', '2', '1', '2', '1']);
+  await page.getByLabel('Search torrents', { exact: true }).fill('different');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await expect(page.locator('#search-results')).toContainText('Different result');
+  await expect(page.locator('#search-results')).not.toContainText('Original result');
   expect(f.errors).toEqual([]);
 });
 test('large search results disclose progressively before loading another page', async ({ page }) => {
@@ -549,7 +642,7 @@ test('all common and native categories remain selectable without losing their hi
     search: (route, url) => {
       queries.push(url.searchParams);
       const categories = url.searchParams.get('category') === '6000' ? [6000, 200500, 200501] : [9000, 100400, 100401];
-      return route.fulfill({ json: { results: [{ name: 'Example release', provider: 'Example provider', categories }], more: true } });
+      return route.fulfill({ json: { results: [{ name: `Example release ${url.searchParams.get('page')}`, provider: 'Example provider', categories }], more: true } });
     },
   });
   await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
@@ -1377,7 +1470,7 @@ test('native audio player is compact and stable across polling without FFmpeg', 
   await mediaTech(page).evaluate(video => { video.dataset.identity = 'retained'; });
   await page.waitForTimeout(2200);
   await expect(mediaTech(page)).toHaveAttribute('data-identity', 'retained');
-  await page.getByLabel('Close player').click();
+  await page.keyboard.press('Escape');
   await expect(page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' })).toBeFocused();
   await expect(mediaTech(page)).not.toHaveAttribute('src');
   await expect(mediaTech(page).locator('track')).toHaveCount(0);
@@ -1401,6 +1494,7 @@ test('native video keeps local captions available without exposing unavailable c
   expect(videoBox.y - panelBox.y).toBeLessThan(3);
   expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
   await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '11px');
   await expect(page.locator('#player-more')).toBeVisible();
   await page.locator('.player-more summary').click();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
@@ -1533,6 +1627,7 @@ test('long names wrap in inline confirmation and player without horizontal overf
   await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'block');
 });
 test('offline polling is single flight and retry reconnects without losing entered text', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
   await fixture(page);
   let calls = 0, inFlight = 0, maxInFlight = 0;
   await page.route('**/api/state*', async route => {
@@ -1542,9 +1637,11 @@ test('offline polling is single flight and retry reconnects without losing enter
     await route.fulfill(calls === 1 ? { status: 503, body: 'Maintenance' } : { json: initialState() });
   });
   await page.getByRole('searchbox', { name: 'Filter torrents' }).fill('Open');
-  await expect(page.locator('#connection')).toHaveText('Offline · retrying', { timeout: 5000 });
+  await expect(page.locator('#connection')).toHaveText('Offline', { timeout: 5000 });
   await expect(page.locator('#connection')).toBeVisible();
+  await expect(page.locator('#connection')).not.toHaveCSS('font-size', '0px');
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.locator('#connection')).toHaveText('Connected');
   await expect(page.getByRole('searchbox', { name: 'Filter torrents' })).toHaveValue('Open');

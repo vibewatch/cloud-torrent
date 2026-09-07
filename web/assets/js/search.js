@@ -3,6 +3,44 @@ import { element, reconcile } from './dom.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
 
 const RESULT_BATCH_SIZE = 40;
+const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function canonicalBTIH(value) {
+  const hash = value.trim();
+  if (/^[a-f0-9]{40}$/i.test(hash)) return hash.toLowerCase();
+  if (!/^[a-z2-7]{32}$/i.test(hash)) return hash.toLowerCase();
+  let buffer = 0, bits = 0, hex = '';
+  for (const character of hash.toUpperCase()) {
+    buffer = (buffer << 5) | BASE32.indexOf(character);
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      hex += ((buffer >> bits) & 0xff).toString(16).padStart(2, '0');
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  return hex;
+}
+
+function searchResultKeys(result) {
+  const keys = [];
+  if (typeof result.magnet === 'string' && /^magnet:\?/i.test(result.magnet)) {
+    const query = result.magnet.indexOf('?');
+    const params = new URLSearchParams(result.magnet.slice(query + 1));
+    for (const topic of params.getAll('xt')) {
+      const normalized = topic.trim().toLowerCase();
+      if (normalized.startsWith('urn:btih:')) keys.push(`hash:urn:btih:${canonicalBTIH(normalized.slice(9))}`);
+      else if (normalized.startsWith('urn:btmh:')) keys.push(`hash:${normalized}`);
+    }
+  }
+  if (typeof result.torrent === 'string' && result.torrent) keys.push(`torrent:${result.torrent}`);
+  if (!keys.length && typeof result.url === 'string' && /^https?:\/\//i.test(result.url)) keys.push(`url:${result.url}`);
+  if (!keys.length) {
+    const size = Number.isFinite(result.size) ? result.size : 0;
+    keys.push(`title:${String(result.provider || '').trim().toLowerCase()}\0${String(result.indexer || '').trim().toLowerCase()}\0${String(result.name || '').trim().toLowerCase()}\0${size}`);
+  }
+  return keys;
+}
 
 export class SearchView {
   constructor(button) {
@@ -157,8 +195,23 @@ export class SearchView {
     this.status.textContent = this.query ? 'Filters changed. Search to apply them.' : '';
   }
 
+  mergeResults(results) {
+    const seen = new Set(this.results.flatMap(searchResultKeys));
+    let added = 0;
+    for (const result of results) {
+      const keys = searchResultKeys(result);
+      const duplicate = keys.some(key => seen.has(key));
+      for (const key of keys) seen.add(key);
+      if (duplicate) continue;
+      this.results.push(result);
+      added++;
+    }
+    return added;
+  }
+
   async search(more = false) {
     if (!this.options) return;
+    let repeatedSearch = false;
     if (!more) {
       const query = document.getElementById('search-query').value.trim();
       const providers = this.selectedProviders();
@@ -177,13 +230,18 @@ export class SearchView {
         document.getElementById('search-providers').open = true;
         return;
       }
+      repeatedSearch = this.query === query && this.filters?.category === this.category.value &&
+        this.filters.providers.length === providers.length &&
+        providers.every(provider => this.filters.providers.includes(provider));
       this.query = query;
       this.filters = { providers, category: this.category.value };
-      this.page = 0;
-      this.results = [];
-      this.more = false;
-      this.visibleResults = RESULT_BATCH_SIZE;
-      this.renderResults();
+      if (!repeatedSearch) {
+        this.page = 0;
+        this.results = [];
+        this.more = false;
+        this.visibleResults = RESULT_BATCH_SIZE;
+        this.renderResults();
+      }
     } else if (!this.more || !this.filters) {
       return;
     }
@@ -192,7 +250,7 @@ export class SearchView {
     this.controller = controller;
     this.status.textContent = 'Searching\u2026';
     this.resultActions.hidden = true;
-    const page = this.page + 1;
+    const page = more ? this.page + 1 : 1;
     const params = new URLSearchParams({ q: this.query, page });
     if (this.filters.providers.length !== this.options.providers.length) {
       for (const id of this.filters.providers) params.append('provider', id);
@@ -208,16 +266,22 @@ export class SearchView {
         data.warnings != null && (!Array.isArray(data.warnings) || !data.warnings.every(warning => typeof warning === 'string'))) {
         throw new Error('Invalid search response.');
       }
-      this.results.push(...data.results);
-      this.page = page;
-      this.more = data.more === true;
+      const added = this.mergeResults(data.results);
+      if (more || !repeatedSearch) {
+        this.page = page;
+        this.more = data.more === true;
+      } else {
+        this.page = 1;
+        this.more = data.more === true;
+      }
       this.renderResults();
       const category = this.categoryMaps.categories.get(Number(this.filters.category));
       const categoryName = searchCategoryLabel(this.categoryMaps.categories, category?.id);
       const providerName = this.categoryMaps.providers.get(category?.provider)?.name;
       const count = this.filters.providers.length;
       const scope = `${count} provider${count === 1 ? '' : 's'} selected${categoryName ? ` \u00b7 ${providerName ? `${providerName}: ` : ''}${categoryName}` : ''}`;
-      this.status.textContent = `${this.results.length} results \u00b7 ${scope}.`;
+      const update = repeatedSearch ? ` \u00b7 ${added ? `${added} new` : 'No new results'}` : '';
+      this.status.textContent = `${this.results.length} results${update} \u00b7 ${scope}.`;
       if (data.warnings?.length) {
         this.status.append(element('details', { class: 'search-notices', open: this.results.length === 0 },
           element('summary', {}, `Provider notices \u00b7 ${data.warnings.length}`),

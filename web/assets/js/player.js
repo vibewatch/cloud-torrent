@@ -23,7 +23,6 @@ export class Player {
         pictureInPictureToggle: false,
         skipButtons: { backward: 10, forward: 10 },
       },
-      html5: { vhs: { overrideNative: false } },
     });
     this.media.el().tabIndex = 0;
     this.panel = $('dialog');
@@ -74,12 +73,18 @@ export class Player {
       else this.status(`Your browser cannot play this file. ${missingTools}`);
     });
     this.panel.addEventListener('keydown', event => {
+      const openMenu = event.target.closest('.vjs-menu, .vjs-menu-button.vjs-hover');
+      if (event.key === 'Escape' && !this.media.isFullscreen() && !openMenu) {
+        event.preventDefault();
+        this.close();
+        return;
+      }
       if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input, select, textarea, button, a, summary, .vjs-control')) return;
       const key = event.key.toLowerCase();
       if (!['j', 'l'].includes(key)) return;
       event.preventDefault();
       this.safely(() => this.media.currentTime(Math.max(0, Math.min(Number.isFinite(this.media.duration()) ? this.media.duration() : Infinity, this.media.currentTime() + (key === 'j' ? -10 : 10)))));
-    });
+    }, true);
     window.addEventListener('pagehide', () => this.cleanup());
   }
   status(message) { $('status').textContent = message; }

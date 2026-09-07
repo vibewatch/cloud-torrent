@@ -485,8 +485,8 @@ function poll(fresh = false) {
       }
       text('connection', 'Connected'); $('connection').classList.add('online'); $('retry').hidden = true;
     } catch (error) {
-      text('connection', 'Offline · retrying'); $('connection').classList.remove('online'); $('retry').hidden = false;
-      $('connection').title = error.message;
+      text('connection', 'Offline'); $('connection').classList.remove('online'); $('retry').hidden = false;
+      $('connection').title = `Retrying automatically. ${error.message}`;
     } finally {
       pollTask = null;
       if (!document.hidden) pollTimer = setTimeout(poll, 2000);
@@ -626,6 +626,11 @@ $('empty-search').addEventListener('click', () => {
 });
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 $('confirm-delete').addEventListener('click', () => closeConfirmation(true));
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('confirm-dialog').hidden) return;
+  event.preventDefault();
+  closeConfirmation(false);
+});
 $('notice').lastElementChild.addEventListener('click', () => { $('notice').hidden = true; });
 $('retry').addEventListener('click', poll);
 $('torrents').addEventListener('toggle', event => {

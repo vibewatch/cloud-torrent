@@ -198,6 +198,21 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("cross-origin request: %d", w.Code)
 	}
+	r = httptest.NewRequest("POST", "/api/torrent", strings.NewReader("delete:abc"))
+	r.Header.Set("Referer", "https://evil.example/transfers")
+	w = httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("cross-origin referer: %d", w.Code)
+	}
+	r = httptest.NewRequest("POST", "/api/missing", nil)
+	r.Host = "cloud-torrent.example"
+	r.Header.Set("Referer", "https://cloud-torrent.example/transfers")
+	w = httptest.NewRecorder()
+	s.handler().ServeHTTP(w, r)
+	if w.Code != 404 {
+		t.Fatalf("same-origin referer: %d", w.Code)
+	}
 	s.Auth = "user:password:with:colons"
 	w = request(s, "GET", "/api/state", "")
 	if w.Code != 401 {

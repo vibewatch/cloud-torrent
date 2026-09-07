@@ -30,8 +30,8 @@ test.describe('real integrated media server', () => {
   }
   async function playAndAdvance(page) {
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentSrc), { timeout: 45000 }).not.toBe('');
+    await page.evaluate(() => videojs.getPlayer('video').play());
     await expect.poll(() => mediaTech(page).evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
-    await mediaTech(page).evaluate(video => video.play());
     const start = await mediaTech(page).evaluate(video => video.currentTime);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
   }
@@ -56,6 +56,17 @@ test.describe('real integrated media server', () => {
     expect(headingBox.y + headingBox.height).toBeLessThan(videoBox.y + videoBox.height);
     await page.locator('#video .vjs-mute-control').hover();
     await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(page.locator('#video .vjs-volume-control')).toBeVisible();
+    await expect.poll(async () => (await page.locator('#video .vjs-volume-bar').boundingBox()).width).toBeGreaterThanOrEqual(64);
+    await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '11px');
+    await page.screenshot({ path: test.info().outputPath('real-volume-control.png'), fullPage: true });
+    await page.getByTitle('Playback Rate').click();
+    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeVisible();
+    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-item').first()).toHaveCSS('font-size', '11px');
+    await page.screenshot({ path: test.info().outputPath('real-speed-menu.png'), fullPage: true });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#player-dialog')).toBeVisible();
+    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeHidden();
     expect(await page.evaluate(() => videojs.getPlayer('video').options().enableSmoothSeeking)).toBe(true);
     await playAndAdvance(page);
     await page.evaluate(() => videojs.getPlayer('video').trigger('userinactive'));
@@ -96,17 +107,19 @@ test.describe('real integrated media server', () => {
     await page.waitForTimeout(1500);
     await page.locator('.player-more summary').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
-    if (prepared.length === 0) await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
-    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(1);
+    const convert = page.getByRole('button', { name: 'Convert for browser', exact: true });
+    if (prepared.length === 0 && await convert.isEnabled()) await convert.click();
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(1);
     await playAndAdvance(page);
+    expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
     expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
     await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
     await expect(page.getByLabel('Embedded subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
-    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(2);
     await playAndAdvance(page);
     await page.getByLabel('Embedded subtitles', { exact: true }).selectOption('3');
-    await expect.poll(() => prepared.length, { timeout: 45000 }).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(3);
     await playAndAdvance(page);
     await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
     await expect(page.getByTitle('Captions')).toBeVisible();
