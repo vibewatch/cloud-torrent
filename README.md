@@ -113,6 +113,9 @@ when its file list is ready; select the files inline and start them together.
 Removing a review entry cancels it. Expanded transfer-file lists keep their rows
 visible during background refreshes; loading text is only shown for the initial
 load, not every poll.
+You can prepare the next link while an add is pending; completing the earlier
+request does not clear newer input. A successful file upload clears previous
+inline upload errors.
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
 **Active downloads** limits simultaneous piece downloads; `0` preserves the
@@ -134,6 +137,8 @@ Bandwidth, queue, and retention changes keep existing peers connected. The token
 buckets allow a 1 MiB protocol burst; already-reserved requests can retain their
 previous delay briefly after a change. The corresponding JSON settings are
 `MaxActiveDownloads` and `CompletedRetentionHours`.
+If you edit settings while a save is pending, the panel stays open with those
+newer edits unsaved. Save again to apply them.
 
 Pause all and Resume all operate on the current transfer list and preserve
 individual-file selections. Transfer details distinguish waiting for peers,
@@ -307,6 +312,9 @@ even if you have edited the search text. Pressing **Search** again with the same
 query, providers, and category refreshes the first provider page without clearing
 the results already loaded. Only newly discovered torrents are appended, and the
 status reports how many were added.
+Successful additions show **Added** and a shortcut to Transfers; removing a
+transfer makes its search actions available again. Sorting or adding a result
+does not allow another **Load more** request while one is already pending.
 
 **All categories** applies no category exclusions: adult categories and results
 without recognized category metadata are included. Category filters use native

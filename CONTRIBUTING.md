@@ -95,6 +95,9 @@ They also exercise multi-file drag/drop, quiet file refreshes and error retries,
 post-mutation freshness, provider/category selection, search cancellation, and
 pagination bound to the submitted filters. Real-server browser coverage checks
 the search-options contract without contacting external providers.
+Request-race coverage preserves newer add/settings drafts, rebases saved settings
+without overwriting edits, clears recovered upload errors, restores search
+actions after transfer removal, and keeps pagination single-flight across rerenders.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery

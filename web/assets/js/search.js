@@ -55,7 +55,7 @@ export class SearchView {
     this.categoryMaps = { categories: new Map(), providers: new Map() };
     this.more = false;
     this.visibleResults = RESULT_BATCH_SIZE;
-    this.addedSources = new Set();
+    this.addedSources = new Map();
     this.form = document.getElementById('search-form');
     this.status = document.getElementById('search-status');
     this.list = document.getElementById('search-results');
@@ -210,7 +210,7 @@ export class SearchView {
   }
 
   async search(more = false) {
-    if (!this.options) return;
+    if (!this.options || more && this.controller) return;
     let repeatedSearch = false;
     if (!more) {
       const query = document.getElementById('search-query').value.trim();
@@ -274,7 +274,6 @@ export class SearchView {
         this.page = 1;
         this.more = data.more === true;
       }
-      this.renderResults();
       const category = this.categoryMaps.categories.get(Number(this.filters.category));
       const categoryName = searchCategoryLabel(this.categoryMaps.categories, category?.id);
       const providerName = this.categoryMaps.providers.get(category?.provider)?.name;
@@ -291,18 +290,38 @@ export class SearchView {
     } catch (error) {
       if (controller === this.controller) {
         this.status.textContent = `Search unavailable: ${error.message}`;
-        this.renderResults();
       }
     } finally {
       if (controller === this.controller) {
         this.controller = null;
+        this.renderResults();
       }
     }
   }
 
-  markAdded(source) {
-    this.addedSources.add(source);
+  markAdded(source, torrents = {}) {
+    const keys = new Set(searchResultKeys({ magnet: source }));
+    const hashes = Object.entries(torrents).filter(([key, torrent]) => {
+      const hash = (torrent.InfoHash || key).toLowerCase();
+      return keys.has(`hash:urn:btih:${hash}`) || keys.has(`hash:urn:btmh:1220${hash}`);
+    }).map(([hash]) => hash);
+    this.addedSources.set(source, hashes);
     this.renderResults();
+  }
+
+  updateTransfers(previous, current) {
+    const removed = new Set(Object.keys(previous).filter(hash => !current[hash]));
+    if (!removed.size || !this.addedSources.size) return;
+    let changed = false;
+    for (const [source, hashes] of this.addedSources) {
+      // URL-only additions have no identity in the add response. Re-enable them
+      // conservatively when transfers disappear rather than leave a stale lock.
+      if (!hashes.length || hashes.every(hash => !current[hash])) {
+        this.addedSources.delete(source);
+        changed = true;
+      }
+    }
+    if (changed) this.renderResults();
   }
 
   renderResults() {
@@ -351,6 +370,7 @@ export class SearchView {
     this.showMoreButton.textContent = remaining ?
       `Show ${Math.min(RESULT_BATCH_SIZE, remaining)} more` : 'Show more results';
     this.moreButton.hidden = !this.more || remaining > 0;
+    this.moreButton.disabled = !!this.controller;
     this.resultActions.hidden = this.showMoreButton.hidden && this.moreButton.hidden;
   }
 }

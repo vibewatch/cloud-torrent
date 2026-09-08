@@ -8,6 +8,7 @@ import { SearchView } from './search.js';
 const $ = id => document.getElementById(id);
 let state = { Torrents: {}, Downloads: { Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder = [], pollTask, pollTimer, configDraft;
+let settingsRevision = 0;
 let activeView = 'overview', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let transferRequestSequence = 0;
@@ -509,6 +510,7 @@ function poll(fresh = false) {
       const previous = state;
       state = await result.json();
       updateLibraryState(previous);
+      searchView.updateTransfers(previous.Torrents || {}, state.Torrents || {});
       for (const hash of transferFiles.keys()) if (!state.Torrents?.[hash]) transferFiles.delete(hash);
       for (const hash of reviewSelections.keys()) if (!state.Torrents?.[hash]?.Review) reviewSelections.delete(hash);
       for (const hash of reviewAutoExpanded) if (!state.Torrents?.[hash]?.Review) reviewAutoExpanded.delete(hash);
@@ -578,16 +580,20 @@ async function addSource(source, review = false) {
 }
 async function upload(files) {
   const errors = [];
-  const suffix = $('add-review').checked ? '?review=1' : '';
+  const review = $('add-review').checked;
+  const suffix = review ? '?review=1' : '';
   for (const file of files) {
     if (!file.name.toLowerCase().endsWith('.torrent')) { errors.push(`${file.name}: choose a .torrent file.`); continue; }
     try { await mutate(`/api/torrentfile${suffix}`, file); } catch (error) { errors.push(`${file.name}: ${error.message}`); }
   }
   $('torrent-upload').value = '';
   if (errors.length) report(new Error(errors.join(' ')), $('add-dialog'));
-  else notice($('add-review').checked ?
-    `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}. Choose files when ready.` :
-    `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
+  else {
+    $('add-dialog').querySelector('.dialog-error')?.remove();
+    notice(review ?
+      `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}. Choose files when ready.` :
+      `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
+  }
 }
 document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
@@ -659,11 +665,11 @@ document.addEventListener('click', async event => {
       }
     } else if (action === 'search-add') {
       await addSource(target.dataset.source, false);
-      searchView.markAdded(target.dataset.source);
+      searchView.markAdded(target.dataset.source, state.Torrents);
       notice('Torrent added to transfers.');
     } else if (action === 'search-review') {
       await addSource(target.dataset.source, true);
-      searchView.markAdded(target.dataset.source);
+      searchView.markAdded(target.dataset.source, state.Torrents);
       navigate('overview');
       notice('Torrent added. Choose files when the file list is ready.');
     }
@@ -735,10 +741,11 @@ $('library-sort').addEventListener('change', () => {
 $('library-refresh').addEventListener('click', reloadLibrary);
 $('add-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
+  const source = $('torrent-source').value;
   try {
     const review = $('add-review').checked;
-    await addSource($('torrent-source').value, review);
-    $('torrent-source').value = '';
+    await addSource(source, review);
+    if ($('torrent-source').value === source) $('torrent-source').value = '';
     $('add-dialog').querySelector('.dialog-error')?.remove();
     notice(review ? 'Torrent added. Choose files when the file list is ready.' : 'Torrent added to transfers.');
   }
@@ -759,6 +766,10 @@ document.addEventListener('drop', event => {
   event.preventDefault(); endFileDrag();
   if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
 });
+function showSetting(field, value) {
+  if (field.type === 'checkbox') field.checked = !!value;
+  else field.value = field.name.endsWith('RateLimit') ? value / 1024 : value;
+}
 $('settings-button').addEventListener('click', () => {
   if (!$('settings-dialog').hidden) {
     $('settings-dialog').hidden = true;
@@ -767,8 +778,7 @@ $('settings-button').addEventListener('click', () => {
   }
   configDraft = structuredClone({ DownloadRateLimit: 0, UploadRateLimit: 0, MaxActiveDownloads: 0, CompletedRetentionHours: 0, ...state.Config });
   for (const field of $('settings-form').elements) if (field.name in configDraft) {
-    if (field.type === 'checkbox') field.checked = !!configDraft[field.name];
-    else field.value = field.name.endsWith('RateLimit') ? configDraft[field.name] / 1024 : configDraft[field.name];
+    showSetting(field, configDraft[field.name]);
   }
   $('settings-dialog').querySelector('.dialog-error')?.remove();
   $('settings-dialog').hidden = false;
@@ -777,21 +787,36 @@ $('settings-button').addEventListener('click', () => {
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
+  const draft = configDraft, revision = settingsRevision;
   const config = { ...state.Config };
+  const submittedFields = new Map();
   for (const field of event.target.elements) if (field.name) {
+    submittedFields.set(field, field.type === 'checkbox' ? field.checked : field.value);
     const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ? (field.name.endsWith('RateLimit') ? Math.round(Number(field.value) * 1024) : Number(field.value)) : field.value;
     if (value !== configDraft[field.name] || !(field.name in config)) config[field.name] = value;
   }
   try {
     await mutate('/api/configure', JSON.stringify(config));
-    $('settings-dialog').hidden = true;
-    $('settings-button').setAttribute('aria-expanded', 'false');
-    $('settings-button').focus();
-    notice('Server settings saved.');
+    const sameDraft = configDraft === draft;
+    if (sameDraft) {
+      for (const [field, value] of submittedFields) {
+        if ((field.type === 'checkbox' ? field.checked : field.value) === value) showSetting(field, config[field.name]);
+      }
+      configDraft = config;
+      $('settings-dialog').querySelector('.dialog-error')?.remove();
+    }
+    if (sameDraft && settingsRevision === revision && !$('settings-dialog').hidden) {
+      $('settings-dialog').hidden = true;
+      $('settings-button').setAttribute('aria-expanded', 'false');
+      $('settings-button').focus();
+    }
+    notice(sameDraft && settingsRevision !== revision && !$('settings-dialog').hidden ?
+      'Server settings saved. Your newer edits are still unsaved.' : 'Server settings saved.');
   }
   catch (error) { report(error, $('settings-dialog')); }
   finally { submit.disabled = false; }
 });
+$('settings-form').addEventListener('input', () => { settingsRevision++; });
 $('settings-form').addEventListener('invalid', event => {
   const details = event.target.closest('details');
   if (details) details.open = true;

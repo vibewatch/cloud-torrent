@@ -84,6 +84,7 @@ async function fixture(page, options = {}) {
       if (typeof options.search === 'function') return options.search(route, url);
       return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });
     }
+    if (options.mutation && req.method() === 'POST') return options.mutation(route, url, state);
     return route.fulfill({ body: 'OK' });
   });
   await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
@@ -457,6 +458,50 @@ test('settings are a draft, survive polling, and cancel does not mutate live con
   expect(JSON.parse(f.calls.find(call => call.path === '/api/configure').body).DownloadDirectory).toBe('/saved');
   expect(f.state.Config.DownloadDirectory).toBe('./downloads');
 });
+test('quick add preserves a newer source typed while adding', async ({ page }) => {
+  let release;
+  const f = await fixture(page, {
+    mutation: async route => {
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  const source = page.locator('#torrent-source');
+  const first = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+  const next = 'https://example.test/next.torrent';
+  await source.fill(first);
+  await page.locator('#add-form button[type="submit"]').click();
+  await expect.poll(() => !!release).toBeTruthy();
+  await source.fill(next);
+  release();
+  await expect(page.locator('#notice')).toContainText('Torrent added');
+  await expect(page.locator('#add-form button[type="submit"]')).toBeEnabled();
+  await expect(source).toHaveValue(next);
+  expect(f.calls.filter(call => call.path === '/api/magnet').map(call => call.body)).toEqual([first]);
+  expect(f.errors).toEqual([]);
+});
+test('upload recovery clears stale errors and keeps the submitted review mode', async ({ page }) => {
+  let release;
+  const f = await fixture(page);
+  const valid = { name: 'release.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('fixture') };
+  await page.locator('#torrent-upload').setInputFiles([
+    { name: 'wrong.txt', mimeType: 'text/plain', buffer: Buffer.from('not a torrent') }, valid,
+  ]);
+  await expect(page.locator('#add-dialog .dialog-error')).toContainText('wrong.txt');
+  await page.route('**/api/torrentfile*', async route => {
+    expect(new URL(route.request().url()).searchParams.get('review')).toBe('1');
+    await new Promise(resolve => { release = resolve; });
+    return route.fulfill({ body: 'OK' });
+  });
+  await page.locator('#add-review').check();
+  await page.locator('#torrent-upload').setInputFiles(valid);
+  await expect.poll(() => !!release).toBeTruthy();
+  await page.locator('#add-review').uncheck();
+  release();
+  await expect(page.locator('#notice')).toContainText('Choose files when ready');
+  await expect(page.locator('#add-dialog .dialog-error')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
 test('built-in search shows provider metadata and adds magnets directly', async ({ page }) => {
   const f = await fixture(page, {
     search: {
@@ -479,6 +524,56 @@ test('built-in search shows provider metadata and adds magnets directly', async 
   await expect(page.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'View transfers', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Transfers', exact: true })).toHaveAttribute('aria-current', 'page');
+  expect(f.errors).toEqual([]);
+});
+for (const kind of ['base32', 'v2', 'hybrid', 'url']) test(`search can re-add a removed ${kind} torrent without unlocking unrelated magnets`, async ({ page }) => {
+  const v1 = '1111111111111111111111111111111111111111', v2 = '2'.repeat(64);
+  const hash = kind === 'v2' ? v2 : v1, otherHash = '3333333333333333333333333333333333333333';
+  const source = kind === 'base32' ? 'magnet:?xt=urn:btih:CEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIR' :
+    kind === 'v2' ? `magnet:?xt=urn:btmh:1220${v2}` :
+    kind === 'hybrid' ? `magnet:?xt=urn:btih:${v1}&xt=urn:btmh:1220${v2}` :
+    'https://example.test/release.torrent';
+  const other = `magnet:?xt=urn:btih:${otherHash}`;
+  const f = await fixture(page, {
+    search: { results: [
+      { name: 'Removable result', [kind === 'url' ? 'torrent' : 'magnet']: source, provider: 'Archive' },
+      { name: 'Retained result', magnet: other, provider: 'Archive' },
+    ], more: false },
+    mutation: (route, url, state) => {
+      const body = route.request().postData();
+      if (url.pathname === '/api/torrent') delete state.Torrents[body.slice('delete:'.length)];
+      else {
+        const id = body === other ? otherHash : hash;
+        state.Torrents[id] = { InfoHash: id, Name: id === hash ? 'Removable transfer' : 'Retained transfer', Loaded: true, Size: 1000 };
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  const removable = page.locator('#search-results .row').filter({ hasText: 'Removable result' });
+  const retained = page.locator('#search-results .row').filter({ hasText: 'Retained result' });
+  await removable.getByRole('button', { name: 'Add torrent', exact: true }).click();
+  await expect(removable.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await retained.getByRole('button', { name: 'Add torrent', exact: true }).click();
+  await expect(retained.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await removable.getByRole('button', { name: 'View transfers', exact: true }).click();
+  await page.locator(`#torrents article[data-key="${hash}"] .row-more summary`).click();
+  await page.locator(`#torrents article[data-key="${hash}"] [data-action="torrent-delete"]`).click();
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator(`#torrents article[data-key="${hash}"]`)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await expect(removable.getByRole('button', { name: 'Add torrent', exact: true })).toBeEnabled();
+  await expect(removable.getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(retained.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await removable.getByRole('button', { name: 'Choose files', exact: true }).click();
+  await expect(page.locator(`#torrents article[data-key="${hash}"]`)).toBeVisible();
+  expect(f.calls.filter(call => ['/api/magnet', '/api/url'].includes(call.path)).map(call => call.query)).toEqual(['', '', '?review=1']);
+  delete f.state.Torrents[hash];
+  await expect(page.locator(`#torrents article[data-key="${hash}"]`)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await expect(removable.getByRole('button', { name: 'Add torrent', exact: true })).toBeEnabled();
   expect(f.errors).toEqual([]);
 });
 test('repeating the same search keeps prior results and merges only new torrents', async ({ page }) => {
@@ -604,6 +699,41 @@ test('large search results disclose progressively before loading another page', 
   await expect(page.locator('#search-results .row')).toHaveCount(96);
   await expect(page.locator('#search-result-actions')).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+for (const fails of [false, true]) test(`search pagination stays single-flight across sorting and adding${fails ? ' and recovers from failure' : ''}`, async ({ page }) => {
+  let release, pages = 0;
+  const f = await fixture(page, {
+    search: async (route, url) => {
+      if (url.searchParams.get('page') === '2') {
+        pages++;
+        if (pages === 1) await new Promise(resolve => { release = resolve; });
+        if (fails && pages === 1) return route.fulfill({ status: 503, body: 'Temporary search failure' });
+        return route.fulfill({ json: { results: [{ name: 'Next result', torrent: 'https://example.test/next.torrent' }], more: false } });
+      }
+      return route.fulfill({ json: { results: [{ name: 'First result', torrent: 'https://example.test/first.torrent' }], more: true } });
+    },
+  });
+  await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+  await page.getByLabel('Search torrents', { exact: true }).fill('release');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: 'Load more results', exact: true }).click();
+  await expect.poll(() => !!release).toBeTruthy();
+  await page.getByLabel('Sort loaded results').selectOption('name');
+  await expect(page.locator('#search-more')).toBeDisabled();
+  await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await expect(page.locator('#search-more')).toBeDisabled();
+  expect(pages).toBe(1);
+  release();
+  if (fails) {
+    await expect(page.locator('#search-status')).toContainText('Temporary search failure');
+    await expect(page.locator('#search-more')).toBeEnabled();
+    await page.locator('#search-more').click();
+  }
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-result-actions')).toBeHidden();
+  expect(pages).toBe(fails ? 2 : 1);
   expect(f.errors).toEqual([]);
 });
 test('search filters scope providers and categories and preserve pagination context', async ({ page }) => {
@@ -899,6 +1029,43 @@ test('rate limits convert KiB/s, reject negatives, cancel cleanly, and preserve 
   await expect(page.locator('#settings-dialog')).not.toBeVisible();
   const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
   expect(config).toMatchObject({ DownloadRateLimit: 12800, UploadRateLimit: 4096, ExtraOption: 'preserved' });
+});
+for (const reopen of [false, true]) test(`settings save preserves newer edits${reopen ? ' in a reopened panel' : ' and rebases unchanged fields'}`, async ({ page }) => {
+  let release, saves = 0;
+  const f = await fixture(page, {
+    mutation: async (route, url, state) => {
+      expect(url.pathname).toBe('/api/configure');
+      if (++saves === 1) await new Promise(resolve => { release = resolve; });
+      state.Config = JSON.parse(route.request().postData());
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  await page.locator('#settings-button').click();
+  const active = page.getByRole('spinbutton', { name: 'Active downloads', exact: true });
+  const upload = page.getByRole('spinbutton', { name: 'Upload limit (KiB/s)', exact: true });
+  await active.fill('2');
+  f.state.Config.UploadRateLimit = 4096;
+  await expect(page.locator('#rate-cap')).toHaveAttribute('title', /Upload: 4 KiB\/s/);
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(() => !!release).toBeTruthy();
+  if (reopen) {
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('#settings-button').click();
+  }
+  await active.fill('3');
+  release();
+  await expect(page.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+  await expect(page.locator('#settings-dialog')).toBeVisible();
+  await expect(active).toHaveValue('3');
+  await expect(upload).toHaveValue('4');
+  await expect(page.locator('#settings-button')).toHaveAttribute('aria-expanded', 'true');
+  if (!reopen) await expect(page.locator('#notice')).toContainText('newer edits are still unsaved');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.locator('#settings-dialog')).toBeHidden();
+  const configs = f.calls.filter(call => call.path === '/api/configure').map(call => JSON.parse(call.body));
+  expect(configs.map(config => config.MaxActiveDownloads)).toEqual([2, 3]);
+  expect(configs.map(config => config.UploadRateLimit)).toEqual([4096, 4096]);
+  expect(f.errors).toEqual([]);
 });
 test('bulk and per-file pending controls remain disabled across polling and failures recover', async ({ page }) => {
   const f = await fixture(page);
