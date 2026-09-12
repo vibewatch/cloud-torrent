@@ -13,7 +13,7 @@ export class LibraryStore {
   page(path = '') {
     let page = this.nodes.get(path);
     if (!page) {
-      page = { items: [], nextCursor: '', total: 0, loaded: false, loading: false, error: '', status: 0, retryMore: false, promise: null, controller: null };
+      page = { items: [], nextCursor: '', total: 0, pages: 0, refreshPages: 0, loaded: false, loading: false, error: '', status: 0, retryMore: false, promise: null, controller: null };
       this.nodes.set(path, page);
     }
     return page;
@@ -27,9 +27,18 @@ export class LibraryStore {
       page.loading = false;
     }
   }
-  invalidate() {
+  invalidate({ preserve = false } = {}) {
     this.cancel();
-    this.nodes.clear();
+    if (!preserve) return this.nodes.clear();
+    for (const [path, page] of this.nodes) {
+      if (path && !this.expanded.has(path)) { this.nodes.delete(path); continue; }
+      page.refreshPages = Math.max(page.pages, page.refreshPages);
+      page.loaded = false;
+      page.nextCursor = '';
+      page.error = '';
+      page.status = 0;
+      page.retryMore = false;
+    }
   }
   forget(path) {
     for (const key of this.nodes.keys()) {
@@ -62,12 +71,27 @@ export class LibraryStore {
       const params = new URLSearchParams({ path, sort, limit: '100' });
       if (more) params.set('cursor', page.nextCursor);
       try {
-        const data = await this.fetchPage(params, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
-        if (!current() || controller.signal.aborted) return;
-        if (!Array.isArray(data.items) || !Number.isInteger(data.total) || data.total < 0) throw new Error('Invalid library response. Try refreshing.');
-        page.items = more ? [...new Map([...page.items, ...data.items].map(file => [file.Path, file])).values()] : data.items;
+        const requestedPages = more ? 1 : Math.max(1, page.refreshPages);
+        const items = new Map(more ? page.items.map(file => [file.Path, file]) : []);
+        const cursors = new Set();
+        let data, pages = 0;
+        do {
+          data = await this.fetchPage(params, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+          if (!current() || controller.signal.aborted) return;
+          if (!Array.isArray(data.items) || !Number.isInteger(data.total) || data.total < 0) throw new Error('Invalid library response. Try refreshing.');
+          for (const file of data.items) items.set(file.Path, file);
+          pages++;
+          if (!data.nextCursor || pages >= requestedPages) break;
+          if (cursors.has(data.nextCursor)) throw new Error('Library pagination did not advance. Try refreshing.');
+          cursors.add(data.nextCursor);
+          params.set('cursor', data.nextCursor);
+        } while (pages < requestedPages);
+        // Replace a refreshed folder atomically, keeping its old rows on failure.
+        page.items = [...items.values()];
         page.nextCursor = data.nextCursor || '';
         page.total = data.total;
+        page.pages = more ? page.pages + pages : pages;
+        page.refreshPages = 0;
         page.loaded = true;
       } catch (error) {
         if (!current() || controller.signal.aborted) return;

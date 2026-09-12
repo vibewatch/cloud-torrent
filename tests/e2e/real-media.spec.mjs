@@ -290,4 +290,34 @@ test.describe('real integrated media server', () => {
     await page.reload();
     await expect(page.locator('[data-key="shelf # &"] .library-children > .library-entry')).toHaveCount(100);
   });
+  test('production library deletion keeps your position and loaded pages on desktop and mobile', async ({ page, request }) => {
+    await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
+    const shelf = page.locator('[data-key="shelf # &"]');
+    await shelf.getByRole('button', { name: 'Load more', exact: true }).click();
+    for (const [index, mobile] of [[120, false], [121, true]]) {
+      if (mobile) await page.setViewportSize({ width: 375, height: 812 });
+      const row = page.locator(`[data-key="shelf # &/note ${index}.txt"]`);
+      await row.locator('summary').click();
+      const before = await page.evaluate(() => scrollY);
+      await row.getByRole('button', { name: 'Delete', exact: true }).click();
+      await expect(page.locator('#confirm-dialog')).toBeVisible();
+      expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThan(2);
+      await page.screenshot({ path: test.info().outputPath(`real-delete-${mobile ? 'mobile' : 'desktop'}.png`) });
+      await page.keyboard.press('Escape');
+      await expect(row.getByRole('button', { name: 'Delete', exact: true })).toBeFocused();
+      await row.getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+      await expect(page.locator('#confirm-dialog')).toBeHidden();
+      await expect(row).toHaveCount(0);
+      await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(mobile ? 123 : 124);
+      const neighbor = page.locator(`[data-key="shelf # &/note ${index + 1}.txt"]`);
+      await expect(neighbor.locator('summary')).toBeFocused();
+      await expect(neighbor).toBeInViewport();
+      const deleted = await request.get(`${server}/download/${encodeURIComponent('shelf # &')}/note%20${index}.txt`);
+      expect(deleted.status()).toBe(404);
+    }
+    await page.locator('#library-refresh').click();
+    await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(123);
+    await expect(page.locator('#library-refresh')).toBeEnabled();
+  });
 });

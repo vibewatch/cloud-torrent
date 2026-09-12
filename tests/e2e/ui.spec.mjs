@@ -206,7 +206,8 @@ test('dashboard renders safe text, preserves focus and expanded files while poll
   await expect(page.locator('#instance-title')).toHaveText('Test cloud');
   await expect(page).toHaveTitle('Test cloud');
   await expect(page.locator('#torrents img')).toHaveCount(0);
-  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(page.locator('#confirm-dialog')).toBeHidden();
   await expect(page.locator('#add-dialog')).toBeVisible();
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('Mona Sans');
   await page.locator('.torrent-files summary').click();
@@ -425,13 +426,13 @@ test('nested library, encoded links, incomplete playback, search and deletion co
   await expect(page.locator('[data-key="films"] .library-icon-folder-open')).toBeVisible();
   await expect(page.locator('[data-key="films/movie #1.mp4"] .library-icon-video')).toBeVisible();
   await expect(page.locator('[data-key="films/movie #1.mp4"] a')).toHaveAttribute('href', '/download/films/movie%20%231.mp4?save=1');
-  await page.getByRole('button', { name: 'Not ready', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('not ready');
+  await expect(page.getByRole('button', { name: 'Not ready', exact: true })).toBeDisabled();
   await page.route('**/download/films/movie*', route => route.fulfill({ status: 409, body: 'File in use' }));
   await page.locator('[data-key="films/movie #1.mp4"] .row-more > summary').click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete permanently' }).click();
-  await expect(page.getByRole('alert')).toContainText('Remove the torrent');
+  await expect(page.locator('#confirm-error')).toContainText('remove any torrent');
+  await page.getByRole('button', { name: 'Keep it', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Search library' }).fill('nothing');
   await expect(page.locator('#library-empty')).toBeVisible();
   await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
@@ -1253,8 +1254,7 @@ test('paginated library is bounded, cursor-safe, readiness-aware, and stable acr
   await expect(page.locator('#library .row')).toHaveCount(102);
   await expect(page.locator('#library-count')).toHaveText('102');
   await expect(page.locator(`[data-key="${name}"]`).getByRole('button', { name: 'Load more' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Not ready', exact: true }).click();
-  await expect(page.locator('#notice')).toContainText('not ready');
+  await expect(page.getByRole('button', { name: 'Not ready', exact: true })).toBeDisabled();
   await page.locator('#library-filter').focus();
   const count = f.calls.filter(call => call.path === '/api/library').length;
   const polls = f.polls();
@@ -1636,6 +1636,175 @@ test('deep library folders stay usable on narrow mobile screens', async ({ page 
   await page.screenshot({ path: test.info().outputPath('review-library-deep-mobile.png'), fullPage: true });
   expect(f.errors).toEqual([]);
 });
+async function longLibrary(page) {
+  let items = Array.from({ length: 140 }, (_, index) => {
+    const Name = `note ${String(index).padStart(3, '0')}.txt`;
+    return { Name, Path: `Shelf/${Name}`, Ready: true, Size: 32 };
+  });
+  let failRefresh = false;
+  const f = await fixture(page, {
+    state: { Capabilities: { Library: true }, Downloads: null, Torrents: {} },
+    library: (route, url) => {
+      const path = url.searchParams.get('path'), cursor = Number(url.searchParams.get('cursor') || 0);
+      if (!path) return route.fulfill({ json: { path, total: 1, items: [{ Name: 'Shelf', Path: 'Shelf', Directory: true, Ready: true }] } });
+      if (failRefresh) return route.fulfill({ status: 503, body: 'Storage temporarily unavailable' });
+      return route.fulfill({ json: { path, total: items.length, items: items.slice(cursor, cursor + 100), nextCursor: cursor + 100 < items.length ? String(cursor + 100) : '' } });
+    },
+  });
+  await page.route('**/download/Shelf/**', route => {
+    if (route.request().method() === 'DELETE') {
+      const path = decodeURIComponent(new URL(route.request().url()).pathname.slice('/download/'.length));
+      items = items.filter(item => item.Path !== path);
+    }
+    return route.fulfill({ status: 204 });
+  });
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.getByRole('button', { name: 'Shelf', exact: true }).click();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect(page.locator('[data-key="Shelf"] .library-children > .library-entry')).toHaveCount(140);
+  return { ...f, failRefresh: value => { failRefresh = value; } };
+}
+for (const mobile of [false, true]) test(`library deletion confirmation keeps your place${mobile ? ' on mobile' : ''}`, async ({ page }) => {
+  if (mobile) await page.setViewportSize({ width: 375, height: 812 });
+  const f = await longLibrary(page);
+  const row = page.locator('[data-key="Shelf/note 120.txt"]');
+  await row.locator('summary').click();
+  expect((await row.getByRole('link', { name: 'Download', exact: true }).boundingBox()).height).toBeLessThanOrEqual(mobile ? 40 : 32);
+  const remove = row.getByRole('button', { name: 'Delete', exact: true });
+  const before = await page.evaluate(() => scrollY);
+  const beforeBox = await row.boundingBox();
+  await remove.click();
+  await expect(page.getByRole('dialog', { name: 'Delete from your library?' })).toBeVisible();
+  expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThan(2);
+  const afterBox = await row.boundingBox();
+  expect(Math.abs(afterBox.width - beforeBox.width)).toBeLessThan(2);
+  expect(Math.abs(afterBox.y - beforeBox.y)).toBeLessThan(2);
+  await expect(page.locator('#confirm-message')).toContainText('Shelf/note 120.txt');
+  await expect(page.getByRole('button', { name: 'Keep it', exact: true })).toBeFocused();
+  await page.screenshot({ path: test.info().outputPath(`delete-confirmation-${mobile ? 'mobile' : 'desktop'}.png`) });
+  await page.keyboard.press('Shift+Tab');
+  expect(await page.locator('#confirm-dialog').evaluate(dialog => dialog.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThan(2);
+  expect(f.errors).toEqual([]);
+});
+test('library deletion retains loaded pages and focuses a nearby file', async ({ page }) => {
+  const f = await longLibrary(page);
+  const row = page.locator('[data-key="Shelf/note 120.txt"]');
+  await row.locator('summary').click();
+  await row.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('[data-key="Shelf"] .library-children > .library-entry')).toHaveCount(139);
+  const neighbor = page.locator('[data-key="Shelf/note 121.txt"]');
+  await expect.poll(() => neighbor.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  expect((await neighbor.boundingBox()).y).toBeLessThan(page.viewportSize().height);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(500);
+  expect(f.errors).toEqual([]);
+});
+test('library refresh keeps loaded pages on failure and retries without losing your place', async ({ page }) => {
+  const f = await longLibrary(page);
+  f.failRefresh(true);
+  await page.locator('#library-refresh').click();
+  await expect(page.locator('[data-key="Shelf"]').getByRole('alert')).toContainText('Storage temporarily unavailable');
+  await expect(page.locator('[data-key="Shelf"] .library-children > .library-entry')).toHaveCount(140);
+  f.failRefresh(false);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.locator('[data-key="Shelf"]').getByRole('alert')).toHaveCount(0);
+  await expect(page.locator('[data-key="Shelf"] .library-children > .library-entry')).toHaveCount(140);
+  expect(f.errors).toEqual([]);
+});
+for (const mobile of [false, true]) test(`library browsing controls stay reachable in a long folder${mobile ? ' on mobile' : ''}`, async ({ page }) => {
+  if (mobile) await page.setViewportSize({ width: 375, height: 812 });
+  const f = await longLibrary(page);
+  await page.locator('[data-key="Shelf/note 120.txt"]').scrollIntoViewIfNeeded();
+  const box = await page.locator('.library-heading').boundingBox();
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThan(page.viewportSize().height / 2);
+  await expect(page.getByRole('button', { name: 'Collapse all', exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath(`library-sticky-toolbar-${mobile ? 'mobile' : 'desktop'}.png`) });
+  expect(f.errors).toEqual([]);
+});
+test('library incomplete files explain readiness without offering broken actions', async ({ page }) => {
+  const f = await fixture(page);
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.getByRole('button', { name: 'films', exact: true }).click();
+  const row = page.locator('[data-key="films/unfinished.mkv"]');
+  await expect(row.getByRole('button', { name: 'Not ready', exact: true })).toBeDisabled();
+  await expect(row.getByRole('link', { name: 'Download', exact: true })).toHaveCount(0);
+  await expect(row).toContainText('Download in progress');
+  f.state.Torrents.abc.Files[0].Ready = true;
+  await expect(row.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
+  await expect(row.getByRole('link', { name: 'Download', exact: true })).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+test('library deletion failures stay in the dialog and retry only once while pending', async ({ page }) => {
+  const f = await longLibrary(page);
+  let requests = 0, release;
+  await page.route('**/download/Shelf/note%20120.txt', async route => {
+    requests++;
+    if (requests === 1) return route.fulfill({ status: 409, body: 'File is still in use' });
+    await new Promise(resolve => { release = resolve; });
+    return route.fallback();
+  });
+  const row = page.locator('[data-key="Shelf/note 120.txt"]');
+  await row.locator('summary').click();
+  await row.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await expect(page.locator('#confirm-error')).toContainText('File is still in use');
+  await expect(page.locator('#confirm-dialog')).toBeVisible();
+  await expect(page.locator('#notice')).toBeHidden();
+  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await expect.poll(() => !!release).toBe(true);
+  await expect(page.locator('#confirm-delete')).toBeDisabled();
+  await expect(page.locator('#confirm-cancel')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#confirm-dialog')).toBeVisible();
+  expect(requests).toBe(2);
+  release();
+  await expect(page.locator('#confirm-dialog')).toBeHidden();
+  await expect(row).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+test('library pagination focuses new items and keeps errors beside the retry action', async ({ page }) => {
+  const f = await longLibrary(page);
+  await expect(page.locator('[data-key="Shelf/note 100.txt"] summary')).toBeFocused();
+  const row = page.locator('[data-key="Shelf"]');
+  await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+  await page.locator('#library-refresh').click();
+  await page.getByRole('button', { name: 'Shelf', exact: true }).click();
+  await expect(row.locator('.library-children > .library-entry')).toHaveCount(100);
+  f.failRefresh(true);
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
+  await expect(row.getByRole('alert')).toBeInViewport();
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(500);
+  f.failRefresh(false);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.locator('[data-key="Shelf/note 100.txt"] summary')).toBeFocused();
+  expect(f.errors).toEqual([]);
+});
+test('deleting a playing library file closes only its player after successful deletion', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  await page.route('**/download/keyboard.mp4', route => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    f.state.Downloads.Children = [];
+    return route.fulfill({ status: 204 });
+  });
+  const row = page.locator('[data-key="keyboard.mp4"]');
+  await row.locator('summary').click();
+  await row.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await row.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(mediaTech(page)).not.toHaveAttribute('src');
+  await expect(page.locator('#library-empty')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
 test('deleting an expanded folder prunes its cached branch and deep link', async ({ page }) => {
   let deleted = false;
   const f = await fixture(page, {
@@ -1836,7 +2005,7 @@ test('mobile layout stays within viewport and navigation remains usable', async 
   await page.locator('#torrent-upload').focus();
   await expect(page.locator('.upload-button')).toHaveCSS('outline-style', 'solid');
 });
-test('long names wrap in inline confirmation and player without horizontal overflow', async ({ page }) => {
+test('long names wrap in deletion dialog and player without horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const longName = `${'very-long-name-'.repeat(14)}.mp4`;
   const state = initialState();

@@ -6,6 +6,14 @@ import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 
 const $ = id => document.getElementById(id);
+const headerObserver = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    const property = target.classList.contains('app-header') ? '--app-header-height' : '--library-heading-height';
+    document.documentElement.style.setProperty(property, `${target.getBoundingClientRect().height}px`);
+  }
+});
+headerObserver.observe(document.querySelector('.app-header'));
+headerObserver.observe(document.querySelector('.library-heading'));
 let state = { Torrents: {}, Downloads: { Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder = [], pollTask, pollTimer, configDraft;
 let settingsRevision = 0;
@@ -231,9 +239,14 @@ function renderLibrary() {
         libraryMatches(child, child.Path ?? `${itemPath}/${child.Name}`, query));
       const expanded = !!file.Directory && !filteredClosedFolders.has(itemPath) && (library.expanded.has(itemPath) || descendantMatch);
       const actions = element('div', { class: 'row-actions' });
-      if (!file.Directory && isMedia(itemPath)) actions.append(button(ready ? 'Play' : 'Not ready', 'play', { path: itemPath, ready }, ready ? 'small primary' : 'small'));
-      actions.append(file.Directory && !ready ?
-        element('span', { class: 'not-ready small', title: 'Wait for all files to finish before downloading a ZIP.' }, 'ZIP not ready') :
+      if (!file.Directory && isMedia(itemPath)) {
+        const play = button(ready ? 'Play' : 'Not ready', 'play', { path: itemPath, ready }, ready ? 'small primary' : 'small');
+        play.disabled ||= !ready;
+        if (!ready) play.title = 'Available after downloading and verification finish.';
+        actions.append(play);
+      }
+      actions.append(!ready ?
+        element('span', { class: 'not-ready small', title: 'Available after downloading and verification finish.' }, file.Directory ? 'ZIP not ready' : 'Download not ready') :
         download(itemPath, file.Directory ? 'ZIP' : 'Download'),
       moreActions(file.Name, button('Delete', 'download-delete', { path: itemPath, directory: !!file.Directory }, 'small danger')));
       const date = Date.parse(file.Modified);
@@ -258,11 +271,13 @@ function renderLibrary() {
       const entry = element('div', { class: 'library-entry', 'data-key': itemPath }, row);
       if (file.Directory && expanded) {
         const group = element('div', { class: 'library-children', style: `--tree-depth:${depth + 1}` });
-        if (childPage?.loading) group.append(element('p', { class: 'library-node-status muted', role: 'status' }, 'Loading folder…'));
-        else if (childPage?.error) group.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, childPage.error),
+        if (childPage?.loading && !childPage.items.length) group.append(element('p', { class: 'library-node-status muted', role: 'status' }, 'Loading folder…'));
+        else if (childPage?.error && !childPage.retryMore) group.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, childPage.error),
           button('Retry', 'folder-retry', { path: itemPath }, 'small secondary'));
         appendItems(group, itemPath, depth + 1);
-        if (childPage?.nextCursor) group.append(button('Load more', 'library-more', { path: itemPath }, 'small secondary library-node-more'));
+        if (childPage?.error && childPage.retryMore) group.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, childPage.error),
+          button('Retry', 'folder-retry', { path: itemPath }, 'small secondary library-node-more'));
+        else if (childPage?.nextCursor) group.append(button('Load more', 'library-more', { path: itemPath }, 'small secondary library-node-more'));
         const empty = paginated ? childPage?.loaded && !childPage.loading && !childPage.error && !childPage.items.length : !file.Children?.length;
         if (empty) {
           group.append(element('p', { class: 'library-node-status muted' }, 'This folder is empty.'));
@@ -274,7 +289,9 @@ function renderLibrary() {
   }
   appendItems(fragment, '', 0);
   const rootPage = paginated ? libraryPage('') : null;
-  if (rootPage?.nextCursor) fragment.append(button('Load more top-level files', 'library-more', { path: '' }, 'small secondary library-node-more library-root-more'));
+  if (rootPage?.error && rootPage.retryMore) fragment.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, rootPage.error),
+    button('Retry', 'folder-retry', { path: '' }, 'small secondary library-node-more'));
+  else if (rootPage?.nextCursor) fragment.append(button('Load more top-level files', 'library-more', { path: '' }, 'small secondary library-node-more library-root-more'));
   reconcile($('library'), fragment);
   text('library-count', shown);
   const root = rootPage;
@@ -287,7 +304,7 @@ function renderLibrary() {
   text('library-empty-description', query ? 'Clear the filter to expand folders or load more files.' : 'Completed downloads appear here automatically.');
 }
 function invalidateLibrary() {
-  library.invalidate();
+  library.invalidate({ preserve: true });
 }
 async function loadLibrary(path = '', more = false) {
   if (!paginatedLibrary() || activeView !== 'library') return;
@@ -301,7 +318,11 @@ async function reloadLibrary() {
 function removeLibraryEntry(path) {
   const parent = path.split('/').slice(0, -1).join('/');
   const page = library.nodes.get(parent);
-  if (page) page.items = page.items.filter(file => file.Path !== path);
+  if (page) {
+    const remaining = page.items.filter(file => file.Path !== path);
+    page.total = Math.max(0, page.total - (page.items.length - remaining.length));
+    page.items = remaining;
+  }
 }
 function ensureLibraryAncestor(path) {
   const parts = path.split('/'), name = parts.pop(), parent = parts.join('/');
@@ -398,6 +419,7 @@ async function toggleLibraryFolder(path, wasExpanded) {
   if (token === libraryOpenToken && activeView === 'library' && paginatedLibrary()) await resumeLibrary();
 }
 function navigate(view, path = folder.join('/'), push = true) {
+  closeConfirmation(false);
   activeView = ['overview', 'library', 'discover'].includes(view) ? view : 'overview';
   if (activeView !== 'library') player.close(false);
   const changed = folder.join('/') !== path;
@@ -539,8 +561,15 @@ async function mutate(url, body, method = 'POST', onSuccess) {
   await poll(true);
   if (paginatedLibrary() && activeView === 'library') await reloadLibrary();
 }
-let confirmResolve;
-let confirmAnchor;
+let confirmation;
+function focusLibraryControl(control) {
+  control.focus({ preventScroll: true });
+  const bounds = control.getBoundingClientRect(), heading = document.querySelector('.library-heading').getBoundingClientRect();
+  if (bounds.top < Math.max(0, heading.bottom) || bounds.bottom > innerHeight) control.scrollIntoView({ block: 'nearest' });
+}
+function libraryEntryControl(entry) {
+  return entry?.querySelector(':scope > .library-row .library-folder-toggle, :scope > .library-row button[data-action="play"]:not(:disabled), :scope > .library-row .row-more > summary');
+}
 function liveControl(anchor) {
   if (!anchor) return null;
   if (anchor.isConnected) return anchor;
@@ -548,27 +577,70 @@ function liveControl(anchor) {
     ['hash', 'path', 'directory'].every(key => candidate.dataset[key] === anchor.dataset[key]));
 }
 function closeConfirmation(result) {
-  $('confirm-dialog').hidden = true;
-  const resolve = confirmResolve;
-  const anchor = confirmAnchor;
-  confirmResolve = null;
-  confirmAnchor = null;
-  resolve?.(result);
-  if (resolve || anchor) setTimeout(() => {
-    if (!result && anchor) liveControl(anchor)?.focus();
-    else document.querySelector('[data-view][aria-current="page"]')?.focus();
+  if (!confirmation || confirmation.working) return;
+  const { resolve, anchor, neighbors, view } = confirmation;
+  confirmation = null;
+  $('confirm-dialog').close();
+  document.documentElement.classList.remove('confirming');
+  document.documentElement.style.removeProperty('--scrollbar-width');
+  resolve(result);
+  setTimeout(() => {
+    if (confirmation || activeView !== view) return;
+    if (!result && liveControl(anchor)) {
+      liveControl(anchor).focus({ preventScroll: true });
+      return;
+    }
+    if (neighbors) {
+      const entries = new Map([...$('library').querySelectorAll('.library-entry')].map(entry => [entry.dataset.key, entry]));
+      const next = neighbors.map(path => entries.get(path)).find(entry => entry?.getClientRects().length);
+      focusLibraryControl(libraryEntryControl(next) || $('library-filter'));
+    } else document.querySelector('[data-view][aria-current="page"]')?.focus({ preventScroll: true });
   }, 0);
 }
-function confirmAction(title, message, label, anchor) {
+function confirmAction(title, message, label, anchor, perform) {
   closeConfirmation(false);
   const panel = $('confirm-dialog');
-  confirmAnchor = liveControl(anchor) || anchor;
+  const entry = anchor.closest('.library-entry');
+  const entries = entry ? [...$('library').querySelectorAll('.library-entry')] : [];
+  const index = entries.indexOf(entry);
+  const neighbors = entry ? [...entries.slice(index + 1).filter(candidate => !entry.contains(candidate)), ...entries.slice(0, index).reverse()].map(candidate => candidate.dataset.key) : null;
   text('confirm-title', title); text('confirm-message', message); text('confirm-delete', label);
-  anchor?.closest('.panel')?.before(panel);
-  panel.hidden = false;
-  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('confirm-error').hidden = true;
+  text('confirm-error', '');
+  $('confirm-delete').disabled = false;
+  $('confirm-cancel').disabled = false;
+  panel.setAttribute('aria-busy', 'false');
+  const promise = new Promise(resolve => { confirmation = { resolve, anchor, neighbors, view: activeView, perform, label, working: false }; });
+  document.documentElement.style.setProperty('--scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
+  document.documentElement.classList.add('confirming');
+  panel.showModal();
   $('confirm-cancel').focus({ preventScroll: true });
-  return new Promise(resolve => { confirmResolve = resolve; });
+  return promise;
+}
+async function performConfirmation() {
+  if (!confirmation || confirmation.working) return;
+  const current = confirmation;
+  current.working = true;
+  $('confirm-delete').disabled = true;
+  $('confirm-cancel').disabled = true;
+  $('confirm-dialog').setAttribute('aria-busy', 'true');
+  $('confirm-error').hidden = true;
+  text('confirm-delete', 'Working…');
+  try {
+    await current.perform();
+    current.working = false;
+    closeConfirmation(true);
+  } catch (error) {
+    text('confirm-error', error.message || String(error));
+    $('confirm-error').hidden = false;
+  } finally {
+    current.working = false;
+    $('confirm-dialog').setAttribute('aria-busy', 'false');
+    $('confirm-delete').disabled = false;
+    $('confirm-cancel').disabled = false;
+    text('confirm-delete', current.label);
+    if (confirmation === current) $('confirm-cancel').focus({ preventScroll: true });
+  }
 }
 async function addSource(source, review = false) {
   source = source.trim();
@@ -613,11 +685,17 @@ document.addEventListener('click', async event => {
   if (hash || action.startsWith('bulk-')) renderTorrents();
   if (action === 'search-add' || action === 'search-review') searchView.renderResults();
   try {
-    if (action === 'folder-retry') {
-      await loadLibrary(path, libraryPage(path).retryMore);
-      if (activeView === 'library') await resumeLibrary();
+    if (action === 'folder-retry' || action === 'library-more') {
+      const more = action === 'library-more' || libraryPage(path).retryMore;
+      const previous = new Set(libraryItems(path).map(item => item.Path));
+      await loadLibrary(path, more);
+      if (action === 'folder-retry' && activeView === 'library') await resumeLibrary();
+      if (more && activeView === 'library' && (document.activeElement === target || document.activeElement === document.body)) {
+        const added = new Set(libraryItems(path).filter(item => !previous.has(item.Path)).map(item => item.Path));
+        const entry = [...$('library').querySelectorAll('.library-entry')].find(node => added.has(node.dataset.key));
+        if (entry) focusLibraryControl(libraryEntryControl(entry));
+      }
     }
-    else if (action === 'library-more') await loadLibrary(path, true);
     else if (action === 'play') {
       if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for the download and verification to finish.');
       const playlist = libraryFiles(path).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
@@ -652,17 +730,23 @@ document.addEventListener('click', async event => {
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
-      if (await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target)) await mutate('/api/torrent', `delete:${hash}`);
+      await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target, () => mutate('/api/torrent', `delete:${hash}`));
     } else if (action === 'download-delete') {
-      if (await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? Remove any torrent referencing these files first.`, 'Delete permanently', target)) {
+      await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? This cannot be undone.`, 'Delete permanently', target, async () => {
         try {
-          await mutate(fileURL(path), undefined, 'DELETE', target.dataset.directory === 'true' ? () => {
+          await mutate(fileURL(path), undefined, 'DELETE', () => {
             libraryOpenToken++; libraryRestoring = false;
+            library.cancel();
+            removeLibraryEntry(path);
             pruneLibraryPath(path);
-          } : undefined);
+            if (player.path === path || player.path?.startsWith(path + '/')) player.close(false);
+          });
         }
-        catch (error) { throw new Error(`${error.message} Remove the torrent from Transfers first if it still references this file.`); }
-      }
+        catch (error) {
+          if (error.status === 409) throw new Error(`${error.message}. Close its player and remove any torrent referencing these files from Transfers before retrying.`);
+          throw error;
+        }
+      });
     } else if (action === 'search-add') {
       await addSource(target.dataset.source, false);
       searchView.markAdded(target.dataset.source, state.Torrents);
@@ -678,6 +762,11 @@ document.addEventListener('click', async event => {
     pending.delete(key); target.disabled = false;
     renderTorrents();
     if (activeView === 'library') renderLibrary();
+    if (activeView === 'library' && ['library-more', 'folder-retry'].includes(action) && libraryPage(path).error && libraryPage(path).retryMore &&
+      (document.activeElement === target || document.activeElement === document.body)) {
+      const retry = [...$('library').querySelectorAll('[data-action="folder-retry"]')].find(control => control.dataset.path === path);
+      if (retry) focusLibraryControl(retry);
+    }
     if (action === 'search-add' || action === 'search-review') searchView.renderResults();
   }
 });
@@ -697,11 +786,20 @@ $('empty-search').addEventListener('click', () => {
   $('search-query').focus();
 });
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
-$('confirm-delete').addEventListener('click', () => closeConfirmation(true));
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || $('confirm-dialog').hidden) return;
+$('confirm-delete').addEventListener('click', performConfirmation);
+$('confirm-dialog').addEventListener('cancel', event => {
   event.preventDefault();
   closeConfirmation(false);
+});
+$('confirm-dialog').addEventListener('keydown', event => {
+  if (event.key !== 'Tab') return;
+  const controls = [...$('confirm-dialog').querySelectorAll('button:not(:disabled)')];
+  const destination = event.shiftKey ? controls.at(-1) : controls[0];
+  const boundary = event.shiftKey ? controls[0] : controls.at(-1);
+  if (!controls.length || document.activeElement === boundary) {
+    event.preventDefault();
+    destination?.focus({ preventScroll: true });
+  }
 });
 $('notice').lastElementChild.addEventListener('click', () => { $('notice').hidden = true; });
 $('retry').addEventListener('click', poll);
@@ -733,6 +831,7 @@ $('library-collapse').addEventListener('click', () => {
   libraryOpenToken++; libraryRestoring = false; library.cancel();
   library.expanded.clear(); filteredClosedFolders.clear(); $('library-filter').value = '';
   folder = []; libraryResolvedPath = ''; library.trim(); setLibraryURL(''); renderLibrary();
+  $('library-filter').focus({ preventScroll: true });
 });
 $('library-sort').addEventListener('change', () => {
   if (!paginatedLibrary()) return renderLibrary();

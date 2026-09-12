@@ -39,10 +39,12 @@
     <div id="notice" role="alert" class="notice" hidden><span></span><button aria-label="Dismiss notification">×</button></div>
     <div id="health-warning" role="status" class="inline-alert warning" hidden></div>
 
-    <section id="confirm-dialog" class="confirm-bar" role="region" aria-live="polite" aria-labelledby="confirm-title" aria-describedby="confirm-message" hidden>
-      <div><strong id="confirm-title">Confirm action</strong><p id="confirm-message"></p></div>
-      <div class="confirm-actions"><button id="confirm-cancel" type="button">Keep it</button><button id="confirm-delete" class="danger" type="button">Delete</button></div>
-    </section>
+    <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h2 id="confirm-title">Confirm action</h2>
+      <p id="confirm-message"></p>
+      <p id="confirm-error" class="dialog-error" role="alert" hidden></p>
+      <div class="confirm-actions"><button id="confirm-cancel" type="button" autofocus>Keep it</button><button id="confirm-delete" class="danger" type="button">Delete</button></div>
+    </dialog>
 
     <section id="settings-dialog" class="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <form id="settings-form">

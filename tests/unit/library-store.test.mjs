@@ -97,3 +97,71 @@ test('closed folder caches are bounded while expanded folders remain available',
   assert.equal(store.nodes.has('pinned'), false);
   assert.equal(store.expanded.has('pinned'), false);
 });
+
+test('refresh preserves rows and loaded page depth through partial failure and retry', async () => {
+  let refreshing = false, fail = false;
+  const calls = [];
+  const store = new LibraryStore(() => {}, async params => {
+    const cursor = params.get('cursor') || '';
+    calls.push(cursor);
+    if (fail && cursor === 'page-two') throw new Error('Storage unavailable');
+    return response('A', `${refreshing ? 'new-' : ''}${cursor ? 'second' : 'first'}.txt`, cursor ? 'unopened-page' : 'page-two');
+  });
+  store.expanded.add('A');
+  await store.load('A');
+  await store.load('A', true);
+  const old = store.page('A').items;
+  refreshing = true; fail = true;
+  store.invalidate({ preserve: true });
+  assert.equal(store.page('A').items, old);
+  await store.load('A');
+  assert.equal(store.page('A').items, old);
+  assert.match(store.page('A').error, /Storage unavailable/);
+  assert.equal(store.page('A').retryMore, false);
+  fail = false;
+  await store.load('A');
+  assert.deepEqual(store.page('A').items.map(item => item.Name), ['new-first.txt', 'new-second.txt']);
+  assert.equal(store.page('A').pages, 2);
+  assert.equal(store.page('A').nextCursor, 'unopened-page');
+  assert.deepEqual(calls, ['', 'page-two', '', 'page-two', '', 'page-two']);
+});
+
+test('refresh cancellation cannot replace retained rows or start queued pages', async () => {
+  let refreshing = false;
+  const delayed = deferred(), calls = [];
+  const store = new LibraryStore(() => {}, async params => {
+    calls.push(params.toString());
+    if (refreshing && !params.has('cursor')) return delayed.promise;
+    return response('A', params.has('cursor') ? 'second.txt' : 'first.txt', params.has('cursor') ? '' : 'page-two');
+  });
+  store.expanded.add('A');
+  await store.load('A'); await store.load('A', true);
+  const old = store.page('A').items;
+  refreshing = true;
+  store.invalidate({ preserve: true });
+  const refresh = store.load('A');
+  await Promise.resolve();
+  store.cancel();
+  delayed.resolve(response('A', 'stale.txt', 'page-two'));
+  await refresh;
+  assert.equal(store.page('A').items, old);
+  assert.equal(calls.length, 3);
+  assert.equal(store.page('A').refreshPages, 2);
+});
+
+test('refresh drops closed caches and stops when the new listing has fewer pages', async () => {
+  let refreshing = false, calls = 0;
+  const store = new LibraryStore(() => {}, async params => {
+    calls++;
+    return response(params.get('path'), 'file.txt', !refreshing && !params.has('cursor') ? 'page-two' : '');
+  });
+  store.expanded.add('A');
+  await store.load('A'); await store.load('A', true); await store.load('closed');
+  refreshing = true;
+  store.invalidate({ preserve: true });
+  assert.equal(store.nodes.has('closed'), false);
+  await store.load('A');
+  assert.equal(store.page('A').pages, 1);
+  assert.equal(store.page('A').nextCursor, '');
+  assert.equal(calls, 4);
+});

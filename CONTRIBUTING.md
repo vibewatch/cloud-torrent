@@ -101,6 +101,9 @@ actions after transfer removal, and keeps pagination single-flight across rerend
 Player keyboard coverage checks seeking, volume, playback, focus ownership,
 native control/menu navigation, modifiers, key repeat, and seekable stream bounds.
 Real-player tests exercise shortcuts with native video, HLS and fullscreen.
+Library usability coverage checks modal cancellation/retry and focus restoration,
+sticky desktop/mobile toolbars, readiness-gated actions, pagination focus, and
+atomic refresh of previously loaded pages without discarding rows on failure.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery
@@ -172,7 +175,9 @@ in `utils.js` so icons and playable extensions agree. SVG elements must use the
 SVG namespace. Library requests are coalesced and serialized; preserve generation
 guards and cancellation when changing navigation, refresh, or sorting. Common
 actions stay direct, while destructive and advanced options use inline
-disclosures, not modal dialogs.
+disclosures. Destructive actions then use a native confirmation dialog so users
+can confirm or recover from errors without leaving their browsing position.
+Keep advanced settings and ordinary browsing inline.
 
 Search categories must come from native provider filters or trustworthy metadata,
 never title or extension guessing. Do not maintain category blocklists or hide

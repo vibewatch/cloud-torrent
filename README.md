@@ -159,18 +159,27 @@ verification.
 
 Expand folders directly in the library without navigating away. **Play** and
 **Download** stay on each file row; **More** reveals deletion inline, with an
-inline confirmation rather than a popup. **Collapse all** closes open branches.
+accessible confirmation dialog centered over your current position. It names the
+file or folder, warns that deletion is permanent, and keeps errors and retry
+controls in the dialog. Cancel returns focus to the original action; successful
+deletion returns it to a nearby item without jumping to the top.
+**Collapse all** closes open branches.
 Folder and file-type icons distinguish folders, videos, audio, images, documents,
 archives, subtitles, and torrent files.
 
 Folders load lazily in bounded pages instead of walking the whole download tree
-every two seconds. Filtering covers names already loaded, including files in
+every two seconds. The library toolbar stays within reach as you scroll, on
+desktop and mobile. Filtering covers names already loaded, including files in
 expanded branches; clear the filter to browse other folders. Sort by name,
 newest, or largest, and load more when needed. Direct links and browser
 back/forward navigation restore the view and folder. Completed download
 selections refresh the listing automatically; use **Refresh** for changes made
-outside the app. Leaving the library cancels pending scans and preserves loaded
-rows; unused closed-folder caches are bounded.
+outside the app. Refreshing or deleting retains expanded folders and the pages
+you have already loaded; failed refreshes keep the previous rows available.
+**Load more** moves keyboard focus to the newly loaded items, with pagination
+errors and retries beside that action. Play and download actions become
+available only after verification finishes. Leaving the library cancels pending
+scans and preserves loaded rows; unused closed-folder caches are bounded.
 
 `GET /api/library` accepts `path`, `q`, `sort`, `limit` (1-200), and an opaque
 `cursor`. Responses include `items`, `total`, and `nextCursor`. Cursors apply
