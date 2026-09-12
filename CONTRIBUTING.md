@@ -117,11 +117,15 @@ frameworks. After changing Video.js or Mona Sans, run `npm run build` to refresh
 the embedded asset and license copies.
 
 The v2-capable torrent engine is pinned to
-`v1.61.1-0.20260904084650-2287d597ee4d` and replaced by the local source in
+`v1.61.1-0.20260911233437-76452a2c8a2f` and replaced by the local source in
 `third_party/torrent`, with correctness fixes documented in
 `third_party/README.md`. Update that source and the root module pin together.
 There is no legacy engine or state-migration path. Retain v1 and hybrid protocol
 support: they are active torrent formats, not legacy application compatibility.
+The snapshot includes shared v1/v2 decoder, storage and tracker fixes. uTP uses
+`github.com/anacrolix/go-utp`, with pure-Go transport in non-cgo release builds.
+Keep the upstream request-stealing grace disabled by default unless measurements
+justify a separate scheduling change.
 
 `github.com/anacrolix/missinggo/v2 v2.11.0` now uses RoaringBitmap v2, matching the
 new engine. `github.com/anacrolix/stm v0.5.0` remains required by DHT: newer STM

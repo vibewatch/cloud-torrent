@@ -2,10 +2,18 @@
 
 `torrent/` is the source distribution of
 [`anacrolix/torrent`](https://github.com/anacrolix/torrent) at commit
-`2287d597ee4d2678ca0eecdd7485b83428032da7`
-(`v1.61.1-0.20260904084650-2287d597ee4d`).
+`76452a2c8a2fd9c59d4d4f10fc3495723d538c7b`
+(`v1.61.1-0.20260911233437-76452a2c8a2f`).
 The root `go.mod` selects this local module for every build, including Docker
 and releases. There is no second engine or runtime fallback.
+
+This snapshot includes upstream fixes for excessive bencode nesting and raw
+string lengths, unnecessary `.part` file operations when part files are disabled,
+and duplicate tracker URLs within a tier. These fixes also apply to v1 torrents.
+The decoder's default nesting limit is 64 containers. uTP now comes through
+`anacrolix/go-utp`, retaining libutp for cgo builds and the pure-Go implementation
+for `CGO_ENABLED=0`. The new request-stealing grace remains disabled by default;
+this update does not introduce a download-scheduling tuning change.
 
 The upstream MPL-2.0 license and source notices are retained. Local changes:
 
@@ -32,7 +40,10 @@ metadata, metadata exchange from v2-only magnets, file selections, verified
 loopback transfers, padded file boundaries, encrypted/plain handshakes,
 persistence/restart, and direct upstream initialization. `review_test.go` covers
 incorrect metadata, full-hash collisions, alias consolidation, late checkpoints,
-and real transfers through separately added v1/v2 magnets. Run both
+and real transfers through separately added v1/v2 magnets. The upstream decoder,
+storage, tracker and uTP regression tests are retained in this source copy.
+`internal/server/torrent_decode_test.go` also exercises decoding limits and
+recovery through the application's torrent-upload API. Run both
 `go test -race ./internal/engine -run 'TestV2|TestReview' -count=3` and
 `CGO_ENABLED=0 go test ./internal/engine -run 'TestV2|TestReview' -count=15`
 after changing this copy. Compare against the pinned upstream source when

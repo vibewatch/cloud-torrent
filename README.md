@@ -33,6 +33,7 @@ SHA-256 ID across metadata discovery and restarts; v1 IDs use 40 characters.
 The pinned v2-capable engine includes local correctness fixes; see
 [`third_party/README.md`](third_party/README.md). No external engine service,
 old-engine fallback, or development-state migration is required.
+Malformed or excessively nested torrent metadata is rejected.
 
 If separate v1 and v2 magnets resolve to the same hybrid torrent, they are
 consolidated without deleting files. Active file selections and upload totals
