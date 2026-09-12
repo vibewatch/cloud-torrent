@@ -1701,7 +1701,9 @@ test('native audio player is compact and stable across polling without FFmpeg', 
   expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(54);
   await expect(mediaTech(page)).toHaveAttribute('disablepictureinpicture', '');
   await expect(page.locator('#player-pip, #player-loop, #player-fullscreen')).toHaveCount(0);
-  await expect(page.locator('#player-more')).toBeHidden();
+  await expect(page.locator('#player-more')).toBeVisible();
+  await expect(page.locator('#player-more')).not.toHaveAttribute('open');
+  await expect(page.locator('#player-tracks')).toBeHidden();
   const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   expect(playerBox.x).toBeLessThan(libraryBox.x);
@@ -1953,6 +1955,188 @@ test('native audio actually plays, restores position, and keyboard controls work
   await page.getByLabel('Close player').click();
   await expect.poll(async () => Number(await page.evaluate(() => localStorage.getItem('cloud-torrent:resume:song.mp3')))).toBeGreaterThan(2);
   expect(f.calls.filter(call => call.path.startsWith('/api/media/'))).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+async function keyboardPlayer(page, options = {}) {
+  const f = await fixture(page, {
+    ...options,
+    state: { Torrents: {}, Downloads: { Children: [{ Name: 'keyboard.mp4', Size: 960044 }] } },
+  });
+  const wav = wavFixture(60);
+  await page.route('**/download/keyboard.mp4', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.getByRole('button', { name: 'My library', exact: true }).click();
+  await page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' }).click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(60);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.pause(); player.currentTime(20); player.volume(0.5); player.muted(false);
+  });
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBe(20);
+  await page.locator('#video').focus();
+  return f;
+}
+test('player keyboard shortcuts seek, adjust volume and toggle playback without scrolling', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  const position = () => mediaTech(page).evaluate(video => video.currentTime);
+  const volume = () => mediaTech(page).evaluate(video => video.volume);
+  const scroll = await page.evaluate(() => scrollY);
+  for (const [key, seconds] of [['ArrowLeft', 15], ['ArrowRight', 20], ['j', 10], ['l', 20], ['Home', 0], ['5', 30]]) {
+    await page.keyboard.press(key);
+    await expect.poll(position).toBe(seconds);
+  }
+  await page.keyboard.press('ArrowUp');
+  expect(await volume()).toBeCloseTo(0.55);
+  await page.keyboard.press('ArrowDown');
+  expect(await volume()).toBeCloseTo(0.5);
+  await page.keyboard.press('m');
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
+  await page.keyboard.press('ArrowUp');
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  expect(await volume()).toBeCloseTo(0.55);
+  await page.keyboard.press('Space');
+  await expect.poll(position).toBeGreaterThan(30.1);
+  await page.keyboard.press('k');
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  const paused = await position();
+  await page.locator('#video').dispatchEvent('keydown', { key: 'k', repeat: true });
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await expect.poll(position).toBe(paused);
+  await page.keyboard.press('End');
+  await expect.poll(position).toBe(60);
+  expect(await page.evaluate(() => scrollY)).toBe(scroll);
+  await page.locator('.player-more summary').click();
+  await expect(page.locator('#player-shortcuts')).toContainText('Arrow keys');
+  await expect(page.locator('#video')).toHaveAttribute('aria-describedby', 'player-keyboard-help');
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('player-keyboard-help-mobile.png'), fullPage: true });
+  expect(f.errors).toEqual([]);
+});
+test('player shortcuts preserve focused controls, typing, browser shortcuts and menu navigation', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  const mute = page.locator('#video .vjs-mute-control');
+  await mute.focus();
+  await page.keyboard.press('Space');
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.keyboard.press('l');
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBe(30);
+  await page.keyboard.press('Control+m');
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
+  await page.keyboard.press('m');
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  await page.locator('#video').focus();
+  await page.locator('#video').dispatchEvent('keydown', { key: 'm', isComposing: true });
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  await page.locator('#video').dispatchEvent('keydown', { key: 'm', repeat: true });
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  await page.locator('#video .vjs-volume-bar').focus();
+  await page.keyboard.press('ArrowUp');
+  expect(await mediaTech(page).evaluate(video => video.volume)).toBeCloseTo(0.6);
+  await page.getByTitle('Playback Rate').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeHidden();
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await page.getByLabel('Search library', { exact: true }).fill('klmf 5');
+  await page.keyboard.press('Home');
+  expect(await mediaTech(page).evaluate(video => video.currentTime)).toBe(30);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.locator('#player-dialog').evaluate(panel => {
+    const editor = document.createElement('div');
+    editor.contentEditable = 'true'; editor.id = 'keyboard-editor'; panel.append(editor);
+  });
+  await page.locator('#keyboard-editor').fill('typing');
+  await page.keyboard.press('m');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#keyboard-editor')).toHaveText('typingm');
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  await page.locator('#keyboard-editor').evaluate(editor => editor.remove());
+  expect(f.errors).toEqual([]);
+});
+test('player keyboard seeking respects partial ranges, volume bounds and unavailable actions', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.seekable = () => ({ length: 2, start: index => [5, 20][index], end: index => [15, 25][index] });
+    player.currentTime(14);
+  });
+  const position = () => mediaTech(page).evaluate(video => video.currentTime);
+  for (const [key, seconds] of [['ArrowRight', 20], ['l', 25], ['9', 25], ['Home', 5], ['End', 25]]) {
+    await page.keyboard.press(key);
+    await expect.poll(position).toBe(seconds);
+  }
+  await page.locator('#video').dispatchEvent('keydown', { key: 'ArrowLeft', repeat: true });
+  await expect.poll(position).toBe(20);
+  await page.evaluate(() => videojs.getPlayer('video').volume(0.98));
+  await page.keyboard.press('ArrowUp');
+  expect(await mediaTech(page).evaluate(video => video.volume)).toBe(1);
+  await page.evaluate(() => videojs.getPlayer('video').volume(0.02));
+  await page.keyboard.press('ArrowDown');
+  expect(await mediaTech(page).evaluate(video => video.volume)).toBe(0);
+  await page.evaluate(() => { videojs.getPlayer('video').seekable = () => ({ length: 0 }); });
+  await page.keyboard.press('j');
+  await expect(page.locator('#player-status')).toContainText('seeking is not available yet');
+  expect(await position()).toBe(20);
+  await page.evaluate(() => { videojs.getPlayer('video').duration = () => Infinity; });
+  await page.keyboard.press('5');
+  await expect(page.locator('#player-status')).toContainText('duration is not available yet');
+  expect(await position()).toBe(20);
+  await page.evaluate(() => {
+    videojs.getPlayer('video').requestFullscreen = () => Promise.reject(new Error('Fullscreen denied'));
+  });
+  await page.keyboard.press('f');
+  await expect(page.locator('#player-status')).toContainText('Fullscreen denied');
+  await page.keyboard.press('m');
+  await expect(page.locator('#player-status')).toBeEmpty();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' })).toBeFocused();
+  await page.getByLabel('Search library', { exact: true }).focus();
+  await page.keyboard.press('k');
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+test('player keyboard shortcuts leave track selection and caption input unchanged', async ({ page }) => {
+  const f = await keyboardPlayer(page, { media: true });
+  await page.locator('.player-more summary').click();
+  await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
+  await page.getByLabel('Audio track', { exact: true }).focus();
+  await page.keyboard.press('m');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
+  await page.locator('#player-caption-upload').focus();
+  await page.keyboard.press('k');
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.locator('.player-more summary').focus();
+  await page.keyboard.press('Space');
+  await expect(page.locator('#player-more')).not.toHaveAttribute('open');
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+test('late keyboard action failures cannot overwrite a reopened player', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    const play = player.play;
+    player.play = () => {
+      player.play = play;
+      return new Promise((resolve, reject) => { window.rejectKeyboardPlay = reject; });
+    };
+  });
+  await page.keyboard.press('k');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' }).click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(60);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(false);
+  const status = await page.locator('#player-status').textContent();
+  await page.evaluate(() => window.rejectKeyboardPlay(new Error('Late playback rejection')));
+  await expect(page.locator('#player-status')).toHaveText(status);
   expect(f.errors).toEqual([]);
 });
 test('unavailable local storage warns once without breaking the player', async ({ page }) => {

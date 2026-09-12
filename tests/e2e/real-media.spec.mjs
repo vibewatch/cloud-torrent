@@ -96,6 +96,43 @@ test.describe('real integrated media server', () => {
     expect(prepares).toEqual([]);
     await page.screenshot({ path: test.info().outputPath('real-native-player.png'), fullPage: true });
   });
+  test('video keyboard controls work in normal and fullscreen playback', async ({ page }) => {
+    await open(page, 'native movie #1.mp4');
+    await playAndAdvance(page);
+    await page.locator('#video').focus();
+    await page.keyboard.press('k');
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+    const position = () => mediaTech(page).evaluate(video => video.currentTime);
+    for (const [key, seconds] of [['Home', 0], ['ArrowRight', 5], ['j', 0], ['l', 10]]) {
+      await page.keyboard.press(key);
+      await expect.poll(position).toBeCloseTo(seconds, 1);
+    }
+    await page.keyboard.press('5');
+    const duration = await mediaTech(page).evaluate(video => video.duration);
+    await expect.poll(position).toBeCloseTo(duration / 2, 1);
+    await page.evaluate(() => videojs.getPlayer('video').volume(0.5));
+    await page.keyboard.press('ArrowUp');
+    expect(await mediaTech(page).evaluate(video => video.volume)).toBeCloseTo(0.55);
+    await page.keyboard.press('m');
+    expect(await mediaTech(page).evaluate(video => video.muted)).toBe(true);
+    await page.keyboard.press('f');
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(position).toBeCloseTo(duration / 2 - 5, 1);
+    await page.keyboard.press('Space');
+    await expect.poll(position).toBeGreaterThan(duration / 2 - 4.8);
+    await page.keyboard.press('k');
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+    await expect(page.locator('#player-dialog')).toBeVisible();
+    await page.keyboard.press('f');
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
+    await page.keyboard.press('f');
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#player-dialog')).toBeHidden();
+    await expect(page.locator('#library .row').filter({ hasText: 'native movie #1.mp4' }).getByRole('button', { name: 'Play', exact: true })).toBeFocused();
+  });
   test('MKV fallback decodes HLS, switches absolute audio/subtitle tracks and releases jobs', async ({ page, request }) => {
     const prepared = [], deleted = [];
     page.on('response', async response => {
@@ -113,6 +150,20 @@ test.describe('real integrated media server', () => {
     await playAndAdvance(page);
     expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
     expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+    await page.locator('#video').focus();
+    await page.keyboard.press('k');
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+    await page.keyboard.press('Home');
+    const seekableStart = await page.evaluate(() => videojs.getPlayer('video').seekable().start(0));
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(seekableStart, 1);
+    await page.keyboard.press('ArrowRight');
+    const seekableEnd = await page.evaluate(() => {
+      const ranges = videojs.getPlayer('video').seekable();
+      return ranges.end(ranges.length - 1);
+    });
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(Math.min(seekableStart + 5, seekableEnd), 1);
+    await page.keyboard.press('Space');
+    await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(false);
     await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
     await expect(page.getByLabel('Embedded subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');

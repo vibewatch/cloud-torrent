@@ -328,6 +328,7 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .player-overlay-button svg { display: block; width: 18px; height: 18px; fill: currentColor; }
 .player-panel p { color: #9fb2ce; }
 #video { width: 100%; background: #05070c; font-family: inherit; }
+#video:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 #video.vjs-fluid { padding-top: 56.25%; }
 #video button {
   min-height: 0;
@@ -395,6 +396,11 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .player-more[open] summary { border-bottom: 1px solid #2b3950; }
 .tracks { padding: 10px 12px; }
 .player-help { padding: 0 12px 12px; font-size: 11px; }
+.player-shortcuts { padding: 10px 12px 12px; font-size: 11px; }
+.player-shortcuts h3 { margin: 0 0 6px; color: white; font-size: 12px; }
+.player-shortcuts dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; margin: 12px 0 0; }
+.player-shortcuts dt, .player-shortcuts dd { margin: 0; }
+.player-shortcuts kbd { border: 1px solid #4b607e; border-radius: 3px; padding: 1px 3px; color: white; font-family: inherit; }
 .player-panel.audio-only #video.vjs-fluid { height: 54px; padding-top: 0; }
 .player-panel.audio-only .player-heading {
   position: relative;

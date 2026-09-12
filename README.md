@@ -222,11 +222,20 @@ media cache directories.
 | --- | --- |
 | Space / K | Play or pause |
 | J / L | Back / forward 10 seconds |
-| M | Mute |
-| F | Fullscreen |
+| Left / Right arrow | Back / forward 5 seconds |
+| Up / Down arrow | Raise / lower volume by 5%; raising volume unmutes |
+| Home / End | Start / end of the currently seekable media |
+| 0–9 | Jump to 0%–90% of the duration |
+| M | Mute / unmute |
+| F | Toggle fullscreen |
+| Escape | Exit fullscreen; press again to close the player |
 
-Shortcuts do not override typing in inputs. Fullscreen availability depends on
-the browser and device.
+Click the video or Tab into the player to use shortcuts. **Playback options**
+includes a keyboard reference. Shortcuts apply only while focus is in the player;
+inputs, editable text, menus, and focused controls retain their normal keyboard
+behavior. Browser shortcuts using Ctrl, Alt, or Command are not intercepted.
+Seeking stays within available media, including partially converted streams.
+Fullscreen availability depends on the browser and device.
 
 ## Configuration and access
 

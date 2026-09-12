@@ -125,13 +125,28 @@
         <p id="player-status" role="status"></p>
         <details id="player-more" class="player-more">
           <summary>Playback options</summary>
-          <div class="player-toolbar tracks">
+          <div id="player-tracks" class="player-toolbar tracks">
             <label id="player-audio-option">Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
             <label id="player-subtitle-option">Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
             <label id="player-caption-upload-option" class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
             <button id="player-compatible">Convert for browser</button>
           </div>
           <p id="player-conversion-help" class="player-help">Convert only when the original has no picture or sound.</p>
+          <div id="player-shortcuts" class="player-shortcuts">
+            <h3>Keyboard shortcuts</h3>
+            <p id="player-keyboard-help">Click the video or Tab into the player to use shortcuts. Inputs, menus and focused controls keep their normal keys.</p>
+            <dl>
+              <dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play / pause</dd>
+              <dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Back / forward 10 seconds</dd>
+              <dt>Arrow keys <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
+              <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Volume up / down 5%</dd>
+              <dt><kbd>Home</kbd> / <kbd>End</kbd></dt><dd>Start / end of seekable media</dd>
+              <dt><kbd>0</kbd>–<kbd>9</kbd></dt><dd>Jump to 0%–90%</dd>
+              <dt><kbd>M</kbd></dt><dd>Mute / unmute</dd>
+              <dt><kbd>F</kbd></dt><dd>Toggle fullscreen</dd>
+              <dt><kbd>Esc</kbd></dt><dd>Exit fullscreen, then close player</dd>
+            </dl>
+          </div>
         </details>
       </section>
 

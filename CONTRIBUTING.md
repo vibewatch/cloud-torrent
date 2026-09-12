@@ -98,6 +98,9 @@ the search-options contract without contacting external providers.
 Request-race coverage preserves newer add/settings drafts, rebases saved settings
 without overwriting edits, clears recovered upload errors, restores search
 actions after transfer removal, and keeps pagination single-flight across rerenders.
+Player keyboard coverage checks seeking, volume, playback, focus ownership,
+native control/menu navigation, modifiers, key repeat, and seekable stream bounds.
+Real-player tests exercise shortcuts with native video, HLS and fullscreen.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery
