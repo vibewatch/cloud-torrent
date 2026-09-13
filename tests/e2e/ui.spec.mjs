@@ -92,6 +92,224 @@ async function fixture(page, options = {}) {
   await expect(page.locator('#connection')).toHaveText('Connected');
   return { state, calls, errors, polls: () => polls };
 }
+function longWorkspaceState() {
+  const state = initialState();
+  state.Torrents = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`transfer-${index}`, {
+    ...state.Torrents.abc, InfoHash: `transfer-${index}`, Name: `Transfer ${index + 1}`,
+  }]));
+  state.Downloads.Children = Array.from({ length: 60 }, (_, index) => ({
+    Name: `Document ${String(index + 1).padStart(2, '0')}.txt`, Size: 2000,
+  }));
+  return state;
+}
+const designSearchResults = (count, start = 0) => Array.from({ length: count }, (_, index) => ({
+  name: `Result ${start + index + 1}`,
+  magnet: `magnet:?xt=urn:btih:${String(start + index + 1).padStart(40, '0')}`,
+  provider: 'Archive',
+}));
+test.describe('UI design review', () => {
+  for (const width of [1440, 390]) test(`notifications stay visible without moving a long list at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await fixture(page, {
+      state: longWorkspaceState(),
+      mutation: (route, url) => route.fulfill(url.pathname === '/api/torrent' ?
+        { status: 503, body: 'Storage is temporarily unavailable. Retry this transfer later.' } : { body: 'OK' }),
+    });
+    const action = page.locator('[data-action="torrent-toggle"]').last();
+    await action.scrollIntoViewIfNeeded();
+    const before = await action.boundingBox();
+    await action.click();
+    const notice = page.locator('#notice');
+    await expect(notice).toContainText('Storage is temporarily unavailable');
+    await expect(notice).toHaveAttribute('role', 'alert');
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    expect(Math.abs((await action.boundingBox()).y - before.y)).toBeLessThan(2);
+    if (width < 680) {
+      const box = await notice.boundingBox(), nav = await page.locator('.main-nav').boundingBox();
+      expect(box.y + box.height).toBeLessThanOrEqual(nav.y);
+    }
+    await notice.getByRole('button', { name: 'Dismiss notification' }).click();
+    await expect(notice).toBeHidden();
+    await page.locator('#torrent-upload').setInputFiles({
+      name: 'sample.torrent', mimeType: 'application/x-bittorrent', buffer: Buffer.from('fixture'),
+    });
+    await expect(notice).toContainText('Added 1 torrent file');
+    await expect(notice).toHaveAttribute('role', 'status');
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: test.info().outputPath(`notification-${width}.png`) });
+    expect(f.errors).toEqual([]);
+  });
+  for (const close of ['close', 'cancel', 'save', 'toggle']) test(`settings ${close} returns to the same browsing position`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const f = await fixture(page, { state: longWorkspaceState() });
+    await page.locator('[data-view="library"]').click();
+    const row = page.locator('.library-row').nth(40);
+    await row.scrollIntoViewIfNeeded();
+    const before = await row.boundingBox();
+    await page.locator('#settings-button').click();
+    await expect(page.locator('#config-directory')).toBeFocused();
+    await expect(page.locator('#config-directory')).toBeInViewport();
+    if (close === 'close') await page.getByRole('button', { name: 'Close settings' }).click();
+    if (close === 'cancel') await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    if (close === 'save') await page.getByRole('button', { name: 'Save settings' }).click();
+    if (close === 'toggle') await page.locator('#settings-button').click();
+    await expect(page.locator('#settings-dialog')).toBeHidden();
+    await expect(page.locator('#settings-button')).toBeFocused();
+    await expect.poll(async () => Math.abs((await row.boundingBox()).y - before.y)).toBeLessThan(2);
+    expect(f.errors).toEqual([]);
+  });
+  test('transfer errors do not appear inside unrelated open settings', async ({ page }) => {
+    const f = await fixture(page, {
+      mutation: route => route.fulfill({ status: 503, body: 'Unable to pause this transfer' }),
+    });
+    await page.locator('#settings-button').click();
+    await page.locator('[data-action="torrent-toggle"]').click();
+    await expect(page.locator('#notice')).toContainText('Unable to pause');
+    await expect(page.locator('#settings-dialog .dialog-error')).toHaveCount(0);
+    expect(f.errors).toEqual([]);
+  });
+  test('a failed older settings save does not mark a reopened draft as invalid', async ({ page }) => {
+    let release;
+    const f = await fixture(page, {
+      mutation: async route => {
+        await new Promise(resolve => { release = resolve; });
+        return route.fulfill({ status: 503, body: 'Earlier settings could not be saved' });
+      },
+    });
+    await page.locator('#settings-button').click();
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect.poll(() => !!release).toBeTruthy();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('#settings-button').click();
+    await page.locator('#config-directory').fill('/new-draft');
+    release();
+    await expect(page.locator('#notice')).toContainText('Earlier settings');
+    await expect(page.locator('#settings-dialog .dialog-error')).toHaveCount(0);
+    await expect(page.locator('#config-directory')).toHaveValue('/new-draft');
+    await expect(page.locator('#config-directory')).toBeFocused();
+    expect(f.errors).toEqual([]);
+  });
+  for (const width of [320, 390]) test(`mobile navigation remains reachable below long lists at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await fixture(page, { state: longWorkspaceState() });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('.library-row').last().scrollIntoViewIfNeeded();
+    const nav = page.locator('.main-nav');
+    await expect(nav).toBeInViewport({ ratio: 1 });
+    const last = await page.locator('.library-row').last().boundingBox(), box = await nav.boundingBox();
+    expect(last.y + last.height).toBeLessThanOrEqual(box.y);
+    await page.screenshot({ path: test.info().outputPath(`mobile-navigation-${width}.png`) });
+    await page.locator('[data-view="overview"]').click();
+    await expect(page.locator('#torrent-source')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+  test('switching to cached search starts at its controls instead of another view offset', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const f = await fixture(page, { state: longWorkspaceState(), search: { results: designSearchResults(45), more: false } });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('.library-row').nth(40).scrollIntoViewIfNeeded();
+    await page.locator('[data-view="discover"]').click();
+    await expect(page.locator('#search-query')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    await expect(page.locator('#search-query')).toHaveValue('release');
+    expect(f.errors).toEqual([]);
+  });
+  for (const width of [1440, 390]) test(`revealing search results keeps keyboard focus on the new rows at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await fixture(page, { search: { results: designSearchResults(45), more: false } });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    await page.locator('#search-show-more').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#search-results .row')).toHaveCount(45);
+    const next = page.locator('#search-results .row').nth(40);
+    await expect(next.getByRole('button', { name: 'Add torrent', exact: true })).toBeFocused();
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(next.getByRole('button', { name: 'Choose files', exact: true })).toBeFocused();
+    expect(f.errors).toEqual([]);
+  });
+  for (const interruption of ['none', 'focus', 'view', 'scroll']) test(`loading search results reveals new rows without stealing ${interruption} context`, async ({ page }) => {
+    let release;
+    const f = await fixture(page, {
+      search: async (route, url) => {
+        const more = url.searchParams.get('page') === '2';
+        if (more) await new Promise(resolve => { release = resolve; });
+        return route.fulfill({ json: { results: designSearchResults(more ? 5 : 40, more ? 40 : 0), more: !more } });
+      },
+    });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    await page.locator('#search-more').click();
+    await expect.poll(() => !!release).toBeTruthy();
+    await expect(page.locator('#search-page-status')).toHaveText('Loading more results…');
+    await expect(page.locator('#search-page-status')).toBeInViewport();
+    if (interruption === 'focus') await page.locator('#search-query').fill('another query');
+    if (interruption === 'view') await page.locator('[data-view="library"]').click();
+    if (interruption === 'scroll') await page.evaluate(() => scrollBy(0, -500));
+    const scroll = await page.evaluate(() => scrollY);
+    release();
+    await expect(page.locator('#search-results .row')).toHaveCount(45);
+    if (interruption === 'none') await expect(page.locator('#search-results .row').nth(40).getByRole('button', { name: 'Add torrent', exact: true })).toBeFocused();
+    if (interruption === 'focus') await expect(page.locator('#search-query')).toBeFocused();
+    if (interruption === 'view') await expect(page.locator('[data-view="library"]')).toBeFocused();
+    if (interruption === 'scroll') expect(Math.abs(await page.evaluate(() => scrollY) - scroll)).toBeLessThan(2);
+    expect(f.errors).toEqual([]);
+  });
+  for (const more of [true, false]) test(`duplicate-only search pages preserve focus with more=${more}`, async ({ page }) => {
+    const f = await fixture(page, {
+      search: (route, url) => route.fulfill({ json: {
+        results: designSearchResults(40),
+        more: url.searchParams.get('page') === '1' || more,
+      } }),
+    });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await page.locator('#search-more').click();
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    const status = page.locator('#search-page-status');
+    await expect(status).toContainText('No new results');
+    await expect(status).toBeInViewport({ ratio: 1 });
+    if (more) await expect(page.locator('#search-more')).toBeFocused();
+    else await expect(status).toBeFocused();
+    expect(f.errors).toEqual([]);
+  });
+  test('search pagination errors and retry stay beside the loaded results', async ({ page }) => {
+    let pages = 0;
+    const f = await fixture(page, {
+      search: (route, url) => {
+        if (url.searchParams.get('page') === '2') {
+          if (++pages === 1) return route.fulfill({ status: 503, body: 'Provider temporarily unavailable' });
+          return route.fulfill({ json: { results: designSearchResults(5, 40), more: false } });
+        }
+        return route.fulfill({ json: { results: designSearchResults(40), more: true } });
+      },
+    });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await page.locator('#search-more').click();
+    const error = page.locator('#search-page-status');
+    await expect(error).toHaveAttribute('role', 'alert');
+    await expect(error).toContainText('Provider temporarily unavailable');
+    await expect(error).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#search-results .row')).toHaveCount(40);
+    await page.getByRole('button', { name: 'Retry loading more', exact: true }).click();
+    await expect(page.locator('#search-results .row')).toHaveCount(45);
+    await expect(error).toBeHidden();
+    expect(f.errors).toEqual([]);
+  });
+});
 test('Transfers stays compact and accepts multiple dropped torrent files', async ({ page }) => {
   const f = await fixture(page);
   await expect(page.getByText('Download. Open. Play.', { exact: true })).toHaveCount(0);
@@ -110,7 +328,8 @@ test('Transfers stays compact and accepts multiple dropped torrent files', async
   await page.locator('#main').dispatchEvent('drop', { dataTransfer });
   await expect(page.locator('#drop-overlay')).toBeHidden();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/torrentfile').length).toBe(2);
-  await expect(page.getByRole('alert')).toContainText('Added 2 torrent files');
+  await expect(page.locator('#notice')).toHaveAttribute('role', 'status');
+  await expect(page.locator('#notice')).toContainText('Added 2 torrent files');
   expect(await page.evaluate(() => {
     const transfer = new DataTransfer();
     transfer.setData('text/plain', 'magnet:?xt=example');
@@ -228,8 +447,8 @@ test('received but unverified files stay unplayable until verification completes
   const f = await fixture(page, { state });
   await page.locator('.torrent-files summary').click();
   await expect(page.getByText('Verifying files', { exact: true })).toBeVisible();
-  await page.locator('.torrent-file').getByRole('button', { name: 'Not ready', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('download and verification');
+  await expect(page.locator('.torrent-file').getByRole('button', { name: 'Not ready', exact: true })).toBeDisabled();
+  await expect(page.locator('.torrent-file').getByRole('button', { name: 'Not ready', exact: true })).toHaveAttribute('title', /downloading and verification/);
   f.state.Torrents.abc.Status = 'complete';
   f.state.Torrents.abc.Files[0].Ready = true;
   await expect(page.locator('.torrent-file').getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
@@ -728,7 +947,7 @@ for (const fails of [false, true]) test(`search pagination stays single-flight a
   expect(pages).toBe(1);
   release();
   if (fails) {
-    await expect(page.locator('#search-status')).toContainText('Temporary search failure');
+    await expect(page.locator('#search-page-status')).toContainText('Temporary search failure');
     await expect(page.locator('#search-more')).toBeEnabled();
     await page.locator('#search-more').click();
   }
@@ -1161,7 +1380,10 @@ test('server statuses, upload metrics and persistent health warnings survive ord
   await expect(page.locator('#torrents .row-meta')).toContainText('500 B / 500 B selected');
   await expect(page.locator('#torrents .row-meta')).not.toContainText('ETA');
   await page.locator('.torrent-files summary').click();
-  await page.getByRole('button', { name: 'Not ready', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Not ready', exact: true })).toBeDisabled();
+  await page.locator('#torrent-source').fill('https://example.test/notification.torrent');
+  await page.locator('#add-form button[type="submit"]').click();
+  await expect(page.locator('#notice')).toContainText('Torrent added');
   await page.getByRole('button', { name: 'Dismiss notification' }).click();
   await expect(page.locator('#health-warning')).toBeVisible();
   expect(await page.evaluate(() => window.warningMutations)).toBe(0);

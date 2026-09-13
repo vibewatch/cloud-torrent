@@ -54,6 +54,9 @@ export class SearchView {
     this.filters = null;
     this.categoryMaps = { categories: new Map(), providers: new Map() };
     this.more = false;
+    this.loadingMore = false;
+    this.pageError = '';
+    this.pageMessage = '';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.addedSources = new Map();
     this.form = document.getElementById('search-form');
@@ -66,10 +69,14 @@ export class SearchView {
     this.resultActions = document.getElementById('search-result-actions');
     this.showMoreButton = document.getElementById('search-show-more');
     this.moreButton = document.getElementById('search-more');
+    this.pageStatus = document.getElementById('search-page-status');
     this.form.addEventListener('submit', event => { event.preventDefault(); this.search(); });
     this.showMoreButton.addEventListener('click', () => {
+      const previous = new Set(this.list.children);
+      const focus = document.activeElement === this.showMoreButton;
       this.visibleResults += RESULT_BATCH_SIZE;
       this.renderResults();
+      if (focus) this.focusNewResults(previous);
     });
     this.moreButton.addEventListener('click', () => this.search(true));
     this.category.addEventListener('change', () => { this.updateCategoryAvailability(); this.filtersChanged(); });
@@ -190,6 +197,9 @@ export class SearchView {
     this.results = [];
     this.page = 0;
     this.more = false;
+    this.loadingMore = false;
+    this.pageError = '';
+    this.pageMessage = '';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.renderResults();
     this.status.textContent = this.query ? 'Filters changed. Search to apply them.' : '';
@@ -211,6 +221,8 @@ export class SearchView {
 
   async search(more = false) {
     if (!this.options || more && this.controller) return;
+    const previous = new Set(this.list.children);
+    const focusMore = more && document.activeElement === this.moreButton;
     let repeatedSearch = false;
     if (!more) {
       const query = document.getElementById('search-query').value.trim();
@@ -248,8 +260,12 @@ export class SearchView {
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
-    this.status.textContent = 'Searching\u2026';
-    this.resultActions.hidden = true;
+    this.loadingMore = more;
+    this.pageError = '';
+    this.pageMessage = '';
+    if (!more) this.status.textContent = 'Searching\u2026';
+    this.renderResults();
+    const scroll = window.scrollY;
     const page = more ? this.page + 1 : 1;
     const params = new URLSearchParams({ q: this.query, page });
     if (this.filters.providers.length !== this.options.providers.length) {
@@ -266,7 +282,11 @@ export class SearchView {
         data.warnings != null && (!Array.isArray(data.warnings) || !data.warnings.every(warning => typeof warning === 'string'))) {
         throw new Error('Invalid search response.');
       }
+      const previousCount = this.results.length;
       const added = this.mergeResults(data.results);
+      if (more) this.visibleResults = Math.max(this.visibleResults, previousCount + RESULT_BATCH_SIZE);
+      if (more && !added) this.pageMessage = data.more === true ?
+        'No new results on this page. You can load the next page.' : 'No new results. All pages have been loaded.';
       if (more || !repeatedSearch) {
         this.page = page;
         this.more = data.more === true;
@@ -289,13 +309,34 @@ export class SearchView {
       this.refreshResultCategories();
     } catch (error) {
       if (controller === this.controller) {
-        this.status.textContent = `Search unavailable: ${error.message}`;
+        if (more) this.pageError = `Could not load more results: ${error.message}`;
+        else this.status.textContent = `Search unavailable: ${error.message}`;
       }
     } finally {
       if (controller === this.controller) {
+        const focus = focusMore && this.list.getClientRects().length && Math.abs(window.scrollY - scroll) < 2 &&
+          (document.activeElement === this.moreButton || document.activeElement === document.body);
         this.controller = null;
+        this.loadingMore = false;
         this.renderResults();
+        if (focus) {
+          if (this.pageError) this.moreButton.focus({ preventScroll: true });
+          else this.focusNewResults(previous);
+        }
       }
+    }
+  }
+
+  focusNewResults(previous) {
+    if (!this.list.getClientRects().length) return;
+    const row = [...this.list.children].find(candidate => !previous.has(candidate));
+    if (row) {
+      row.scrollIntoView({ block: 'start', behavior: 'instant' });
+      (row.querySelector('button:not(:disabled), a[href]') || row).focus({ preventScroll: true });
+    } else {
+      const destination = [this.showMoreButton, this.moreButton, this.pageStatus].find(control => !control.hidden) || this.status;
+      if (destination === this.status || destination === this.pageStatus) destination.tabIndex = -1;
+      destination.focus({ preventScroll: true });
     }
   }
 
@@ -360,7 +401,7 @@ export class SearchView {
       if (Number.isInteger(result.leechers)) metadata.push(`${result.leechers} leechers`);
       const date = Date.parse(result.published);
       if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString());
-      fragment.append(element('div', { class: 'row', 'data-key': String(index) },
+      fragment.append(element('div', { class: 'row', 'data-key': String(index), tabindex: '-1' },
         element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'),
           element('div', { class: 'row-meta' }, ...metadata)), actions));
     }
@@ -371,6 +412,10 @@ export class SearchView {
       `Show ${Math.min(RESULT_BATCH_SIZE, remaining)} more` : 'Show more results';
     this.moreButton.hidden = !this.more || remaining > 0;
     this.moreButton.disabled = !!this.controller;
-    this.resultActions.hidden = this.showMoreButton.hidden && this.moreButton.hidden;
+    this.moreButton.textContent = this.loadingMore ? 'Loading\u2026' : this.pageError ? 'Retry loading more' : 'Load more results';
+    this.pageStatus.hidden = !this.loadingMore && !this.pageError && !this.pageMessage;
+    this.pageStatus.setAttribute('role', this.pageError ? 'alert' : 'status');
+    this.pageStatus.textContent = this.loadingMore ? 'Loading more results\u2026' : this.pageError || this.pageMessage;
+    this.resultActions.hidden = this.showMoreButton.hidden && this.moreButton.hidden && this.pageStatus.hidden;
   }
 }

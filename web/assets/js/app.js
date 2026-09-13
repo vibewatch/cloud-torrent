@@ -17,6 +17,7 @@ headerObserver.observe(document.querySelector('.library-heading'));
 let state = { Torrents: {}, Downloads: { Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder = [], pollTask, pollTimer, configDraft;
 let settingsRevision = 0;
+let settingsReturn;
 let activeView = 'overview', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let transferRequestSequence = 0;
@@ -41,18 +42,28 @@ const busy = data => pending.has(operationKey(data)) || ((data.hash || data.acti
 const player = new Player(() => state, open => $('library-workspace').classList.toggle('playing', open));
 const text = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
 const button = (label, action, data = {}, style = 'small') => element('button', { type: 'button', class: style, disabled: busy({ action, ...data }), 'data-action': action, ...Object.fromEntries(Object.entries(data).map(([key, value]) => [`data-${key}`, String(value)])) }, label);
+function playButton(path, ready, style = 'small') {
+  const play = button(ready ? 'Play' : 'Not ready', 'play', { path, ready }, ready ? style : 'small');
+  play.disabled ||= !ready;
+  if (!ready) play.title = 'Available after downloading and verification finish.';
+  return play;
+}
 const download = (path, label = 'Download') => element('a', { class: 'button small', href: `${fileURL(path)}?save=1` }, label);
 const moreActions = (name, ...actions) => element('details', { class: 'row-more', 'data-key': 'more-actions' },
   element('summary', { 'aria-label': `More actions for ${name}` }, 'More'), element('div', { class: 'row-more-actions' }, ...actions));
 const searchView = new SearchView(button);
-function notice(message) { $('notice').hidden = false; $('notice').firstElementChild.textContent = message; }
+function notice(message, error = false) {
+  const panel = $('notice');
+  panel.classList.toggle('error', error);
+  panel.setAttribute('role', error ? 'alert' : 'status');
+  panel.firstElementChild.textContent = message;
+  panel.hidden = false;
+}
 document.addEventListener('player-notice', event => notice(event.detail));
 function report(error, panel) {
   const message = error.message || String(error);
-  notice(message);
-  panel ??= document.activeElement?.closest('.inline-panel, .quick-add') ||
-    [...document.querySelectorAll('.inline-panel:not([hidden])')].at(-1);
-  if (panel) {
+  notice(message, true);
+  if (panel && !panel.hidden) {
     let local = panel.querySelector('.dialog-error');
     if (!local) { local = element('p', { class: 'dialog-error', role: 'alert' }); panel.append(local); }
     local.textContent = message;
@@ -125,7 +136,7 @@ function renderTorrents() {
       } else {
         controls.append(button(file.Started ? 'Stop' : 'Start', 'file-toggle', { hash, path: file.Path }));
       }
-      if (isMedia(file.Path)) controls.append(button(fileComplete(file) ? 'Play' : 'Not ready', 'play', { path: file.Path, ready: fileComplete(file) }));
+      if (isMedia(file.Path)) controls.append(playButton(file.Path, fileComplete(file)));
       files.append(element('div', { class: 'torrent-file', 'data-key': `file:${file.Path}` }, name, controls));
     }
     fragment.append(element('article', { 'data-key': hash }, row, files));
@@ -240,10 +251,7 @@ function renderLibrary() {
       const expanded = !!file.Directory && !filteredClosedFolders.has(itemPath) && (library.expanded.has(itemPath) || descendantMatch);
       const actions = element('div', { class: 'row-actions' });
       if (!file.Directory && isMedia(itemPath)) {
-        const play = button(ready ? 'Play' : 'Not ready', 'play', { path: itemPath, ready }, ready ? 'small primary' : 'small');
-        play.disabled ||= !ready;
-        if (!ready) play.title = 'Available after downloading and verification finish.';
-        actions.append(play);
+        actions.append(playButton(itemPath, ready, 'small primary'));
       }
       actions.append(!ready ?
         element('span', { class: 'not-ready small', title: 'Available after downloading and verification finish.' }, file.Directory ? 'ZIP not ready' : 'Download not ready') :
@@ -451,6 +459,7 @@ function navigate(view, path = folder.join('/'), push = true) {
     library.cancel();
     if (activeView === 'overview' && stateLoaded) renderTorrents();
   }
+  if (push) window.scrollTo({ top: 0, behavior: 'instant' });
 }
 function restoreNavigation() {
   const params = new URLSearchParams(location.search);
@@ -774,12 +783,12 @@ for (const target of document.querySelectorAll('[data-view]')) target.addEventLi
 window.addEventListener('popstate', restoreNavigation);
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => {
   const panel = button.closest('.inline-panel');
+  if (panel.id === 'settings-dialog') {
+    closeSettings();
+    return;
+  }
   panel.querySelector('.dialog-error')?.remove();
   panel.hidden = true;
-  if (panel.id === 'settings-dialog') {
-    $('settings-button').setAttribute('aria-expanded', 'false');
-    $('settings-button').focus();
-  }
 });
 $('empty-search').addEventListener('click', () => {
   navigate('discover');
@@ -869,12 +878,25 @@ function showSetting(field, value) {
   if (field.type === 'checkbox') field.checked = !!value;
   else field.value = field.name.endsWith('RateLimit') ? value / 1024 : value;
 }
+function closeSettings() {
+  const panel = $('settings-dialog');
+  const restore = panel.contains(document.activeElement) ||
+    document.activeElement === $('settings-button') || document.activeElement === document.body;
+  panel.querySelector('.dialog-error')?.remove();
+  panel.hidden = true;
+  $('settings-button').setAttribute('aria-expanded', 'false');
+  if (restore) {
+    $('settings-button').focus({ preventScroll: true });
+    if (settingsReturn?.view === activeView) window.scrollTo({ top: settingsReturn.scroll, behavior: 'instant' });
+  }
+  settingsReturn = undefined;
+}
 $('settings-button').addEventListener('click', () => {
   if (!$('settings-dialog').hidden) {
-    $('settings-dialog').hidden = true;
-    $('settings-button').setAttribute('aria-expanded', 'false');
+    closeSettings();
     return;
   }
+  settingsReturn = { view: activeView, scroll: scrollY };
   configDraft = structuredClone({ DownloadRateLimit: 0, UploadRateLimit: 0, MaxActiveDownloads: 0, CompletedRetentionHours: 0, ...state.Config });
   for (const field of $('settings-form').elements) if (field.name in configDraft) {
     showSetting(field, configDraft[field.name]);
@@ -882,7 +904,8 @@ $('settings-button').addEventListener('click', () => {
   $('settings-dialog').querySelector('.dialog-error')?.remove();
   $('settings-dialog').hidden = false;
   $('settings-button').setAttribute('aria-expanded', 'true');
-  $('settings-dialog').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('settings-dialog').scrollIntoView({ behavior: 'instant', block: 'start' });
+  $('config-directory').focus({ preventScroll: true });
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = event.submitter; submit.disabled = true;
@@ -905,14 +928,12 @@ $('settings-form').addEventListener('submit', async event => {
       $('settings-dialog').querySelector('.dialog-error')?.remove();
     }
     if (sameDraft && settingsRevision === revision && !$('settings-dialog').hidden) {
-      $('settings-dialog').hidden = true;
-      $('settings-button').setAttribute('aria-expanded', 'false');
-      $('settings-button').focus();
+      closeSettings();
     }
     notice(sameDraft && settingsRevision !== revision && !$('settings-dialog').hidden ?
       'Server settings saved. Your newer edits are still unsaved.' : 'Server settings saved.');
   }
-  catch (error) { report(error, $('settings-dialog')); }
+  catch (error) { report(error, configDraft === draft ? $('settings-dialog') : undefined); }
   finally { submit.disabled = false; }
 });
 $('settings-form').addEventListener('input', () => { settingsRevision++; });

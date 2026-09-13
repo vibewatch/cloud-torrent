@@ -104,6 +104,11 @@ Real-player tests exercise shortcuts with native video, HLS and fullscreen.
 Library usability coverage checks modal cancellation/retry and focus restoration,
 sticky desktop/mobile toolbars, readiness-gated actions, pagination focus, and
 atomic refresh of previously loaded pages without discarding rows on failure.
+Workspace coverage checks persistent mobile navigation, viewport-visible
+notifications without layout jumps, settings focus and scroll restoration,
+and errors scoped to the form that owns the request. Search pagination covers
+immediate disclosure of fetched results, keyboard focus, duplicate-only pages,
+nearby retry feedback, and preserving user focus, scrolling and view changes.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery

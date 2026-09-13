@@ -117,6 +117,14 @@ load, not every poll.
 You can prepare the next link while an add is pending; completing the earlier
 request does not clear newer input. A successful file upload clears previous
 inline upload errors.
+Unavailable playback actions remain disabled until downloading and verification
+finish, in both Transfers and My library.
+
+On phones, the main navigation stays at the bottom while you browse long lists.
+Switching views starts at the top without clearing filters or loaded results.
+Dismissible notifications remain visible without moving the list; errors are
+visually distinct from successful operations. Settings opens with keyboard focus
+in the form, and closing or saving it returns to your previous browsing position.
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
 **Active downloads** limits simultaneous piece downloads; `0` preserves the
@@ -334,6 +342,10 @@ status reports how many were added.
 Successful additions show **Added** and a shortcut to Transfers; removing a
 transfer makes its search actions available again. Sorting or adding a result
 does not allow another **Load more** request while one is already pending.
+**Show more** and **Load more** reveal the next results and move keyboard focus
+to them, unless you have moved focus, scrolled elsewhere, or switched views while
+the request was pending. Pagination progress, errors, retry controls, and
+duplicate-only page notices stay beside the loaded results.
 
 **All categories** applies no category exclusions: adult categories and results
 without recognized category metadata are included. Category filters use native
