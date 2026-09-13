@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, etaLabel } from '../../web/assets/js/utils.js';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/assets/js/utils.js';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 
@@ -92,4 +92,17 @@ test('statuses distinguish selected completion and unknown ETAs without claiming
   assert.equal(etaLabel(0), 'ETA 0s');
   assert.equal(etaLabel(90), 'ETA 2m');
   assert.equal(etaLabel(3720), 'ETA 1h 2m');
+});
+test('status codes keep errors and unfinished verification distinct from completion', () => {
+  assert.equal(torrentStatusCode({ Status: 'downloading', Error: 'Disk full' }), 'error');
+  assert.equal(torrentStatus({ Status: 'complete', Error: 'Disk full' }), 'Error');
+  for (const status of ['checking', 'queued', 'waiting', 'paused', 'review', 'review-metadata']) {
+    assert.equal(torrentStatusCode({ Status: status, Percent: 100 }), status);
+  }
+  assert.equal(torrentStatusCode({ Loaded: true, Started: true, Percent: 100, Ready: false }), 'checking');
+  assert.equal(torrentStatusCode({ Loaded: true, Started: true, Percent: 100, Ready: false, SelectedReady: true }), 'complete');
+  assert.equal(torrentStatusCode({ Status: 'selected-complete' }), 'selected-complete');
+  for (const percent of [undefined, NaN, 'unknown']) {
+    assert.equal(torrentStatusCode({ Loaded: true, Started: true, Percent: percent }), 'downloading');
+  }
 });

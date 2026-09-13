@@ -107,6 +107,223 @@ const designSearchResults = (count, start = 0) => Array.from({ length: count }, 
   magnet: `magnet:?xt=urn:btih:${String(start + index + 1).padStart(40, '0')}`,
   provider: 'Archive',
 }));
+function reviewFixture(count) {
+  const state = initialState();
+  state.Capabilities = { TransferFiles: true };
+  state.Torrents = { abc: {
+    InfoHash: 'abc', Name: 'Review sample', Loaded: true, Started: false, Review: true,
+    Status: 'review', Size: count * 1048576, Downloaded: 0, Percent: 0, FileCount: count,
+  } };
+  return { state, transferFiles: { abc: Array.from({ length: count }, (_, index) => ({
+    Path: `sample/file-${String(index + 1).padStart(3, '0')}.bin`,
+    Size: 1048576, Percent: 0, Selected: true, Ready: false,
+  })) } };
+}
+test.describe('UI task clarity', () => {
+  for (const width of [1440, 390, 320]) test(`file review controls and selected size remain reachable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await fixture(page, reviewFixture(120));
+    const boxes = page.locator('.review-file-checkbox'), toolbar = page.locator('.review-actions');
+    await expect(boxes).toHaveCount(120);
+    await boxes.last().focus();
+    await page.keyboard.press('Space');
+    await expect(toolbar).toContainText('119 of 120 selected');
+    await page.screenshot({ path: test.info().outputPath(`review-${width}.png`) });
+    await expect(toolbar).toBeInViewport({ ratio: 1 });
+    await expect(toolbar).toContainText('119 MB');
+    const box = await boxes.last().boundingBox(), tools = await toolbar.boundingBox();
+    expect(box.y).toBeGreaterThanOrEqual(tools.y + tools.height);
+    const polls = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(polls);
+    await expect(toolbar).toBeInViewport({ ratio: 1 });
+    for (let index = 0; index < 20; index++) await page.keyboard.press('Shift+Tab');
+    const focused = page.locator('.review-file-checkbox:focus');
+    await expect(focused).toHaveCount(1);
+    expect((await focused.boundingBox()).y).toBeGreaterThanOrEqual((await toolbar.boundingBox()).y + (await toolbar.boundingBox()).height);
+    const position = await page.evaluate(() => scrollY);
+    await toolbar.getByRole('button', { name: 'Cancel review', exact: true }).click();
+    await expect(page.locator('#confirm-dialog')).toBeVisible();
+    await page.getByRole('button', { name: 'Keep it', exact: true }).click();
+    await expect(toolbar.getByRole('button', { name: 'Cancel review', exact: true })).toBeFocused();
+    expect(Math.abs(await page.evaluate(() => scrollY) - position)).toBeLessThan(2);
+    await expect(toolbar).toContainText('119 of 120 selected');
+    await toolbar.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(toolbar).toContainText('0 B');
+    await expect(toolbar.getByRole('button', { name: 'Download selected' })).toBeDisabled();
+    await boxes.last().check();
+    await expect(toolbar).toContainText('1 of 120 selected');
+    await expect(toolbar).toContainText('1.0 MB');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+  test('file selection freezes while confirming and survives failure for retry', async ({ page }) => {
+    let release, attempts = 0;
+    const f = await fixture(page, {
+      ...reviewFixture(3),
+      mutation: async (route, url, state) => {
+        expect(url.pathname).toBe('/api/selection');
+        if (++attempts === 1) {
+          await new Promise(resolve => { release = resolve; });
+          return route.fulfill({ status: 503, body: 'Unable to save the selection' });
+        }
+        Object.assign(state.Torrents.abc, { Review: false, Started: true, Status: 'downloading' });
+        return route.fulfill({ body: 'OK' });
+      },
+    });
+    const boxes = page.locator('.review-file-checkbox');
+    await expect(boxes).toHaveCount(3);
+    await boxes.nth(1).uncheck();
+    await page.getByRole('button', { name: 'Download selected' }).click();
+    await expect.poll(() => !!release).toBeTruthy();
+    await expect(page.locator('.review-actions')).toHaveAttribute('aria-busy', 'true');
+    for (let index = 0; index < 3; index++) await expect(boxes.nth(index)).toBeDisabled();
+    release();
+    await expect(page.locator('#notice')).toContainText('Unable to save');
+    await expect(boxes.first()).toBeEnabled();
+    await expect(page.locator('.review-actions')).toHaveAttribute('aria-busy', 'false');
+    await expect(boxes.first()).toBeChecked();
+    await expect(boxes.nth(1)).not.toBeChecked();
+    await page.getByRole('button', { name: 'Download selected' }).click();
+    await expect(page.locator('.review-actions')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--review-actions-height'))).toBe('0px');
+    expect(f.calls.filter(call => call.path === '/api/selection').map(call => JSON.parse(call.body))).toEqual([
+      { infoHash: 'abc', all: true, excludeIndices: [1] },
+      { infoHash: 'abc', all: true, excludeIndices: [1] },
+    ]);
+    expect(f.errors).toEqual([]);
+  });
+  for (const auto of [true, false]) for (const review of [false, true]) test(`quick add describes auto=${auto} review=${review} accurately`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    const state = initialState();
+    state.Config.AutoStart = auto;
+    const f = await fixture(page, { state });
+    await page.locator('#add-review').setChecked(review);
+    const submit = page.locator('#add-form button[type="submit"]');
+    await expect(submit).toHaveText(review ? 'Review files' : auto ? 'Start download' : 'Add paused');
+    await page.locator('#torrent-source').fill('magnet:?xt=urn:btih:1111111111111111111111111111111111111111');
+    await submit.click();
+    await expect.poll(() => f.calls.some(call => call.path === '/api/magnet')).toBe(true);
+    expect(f.calls.find(call => call.path === '/api/magnet').query).toBe(review ? '?review=1' : '');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+  test('filtered transfers show the visible count and honest global bulk scope', async ({ page }) => {
+    const f = await fixture(page, {
+      state: longWorkspaceState(),
+      mutation: (route, url, state) => {
+        expect(url.pathname).toBe('/api/torrents');
+        for (const torrent of Object.values(state.Torrents)) Object.assign(torrent, { Started: false, Status: 'paused' });
+        return route.fulfill({ body: 'OK' });
+      },
+    });
+    await page.locator('#torrent-filter').fill('  Transfer 20  ');
+    await expect(page.locator('#torrents article')).toHaveCount(1);
+    await expect(page.locator('#torrent-count')).toHaveText('1 of 20');
+    await expect(page.locator('#torrent-filter-help')).toContainText('hidden');
+    await expect(page.locator('#pause-all')).toHaveAttribute('aria-describedby', 'torrent-filter-help');
+    await page.locator('#pause-all').click();
+    expect(f.calls.filter(call => call.path === '/api/torrents').map(call => call.body)).toEqual(['stop']);
+    await page.locator('#torrent-filter-clear').click();
+    await expect(page.locator('#torrent-count')).toHaveText('20');
+    await expect(page.locator('#torrent-filter-help')).toBeHidden();
+    await expect(page.locator('#torrents .status-pill').filter({ hasText: 'Paused' })).toHaveCount(20);
+    expect(f.errors).toEqual([]);
+  });
+  test('transfer state markers do not claim completion while checking or failing', async ({ page }) => {
+    const state = initialState(), base = state.Torrents.abc;
+    state.Torrents = Object.fromEntries(['downloading', 'checking', 'paused', 'complete', 'error'].map(status => [status, {
+      ...base, InfoHash: status, Name: status, Status: status, Started: status !== 'paused',
+      Percent: 100, Ready: status === 'complete', Error: status === 'error' ? 'Disk is full' : '',
+    }]));
+    const f = await fixture(page, { state });
+    for (const status of ['downloading', 'checking', 'paused', 'error']) {
+      await expect(page.locator(`#torrents article[data-key="${status}"] .row-icon`)).not.toHaveText('✓');
+    }
+    await expect(page.locator('#torrents article[data-key="complete"] .row-icon')).toHaveText('✓');
+    const colors = await page.locator('#torrents .status-pill').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color));
+    expect(new Set(colors).size).toBeGreaterThanOrEqual(4);
+    const polls = f.polls();
+    Object.assign(f.state.Torrents.error, { Status: 'downloading', Error: 'Disk remains full' });
+    await expect.poll(f.polls).toBeGreaterThan(polls);
+    await expect(page.locator('#torrents article[data-key="error"] .torrent-error')).toHaveText('Disk remains full');
+    await expect(page.locator('#torrents article[data-key="error"] .status-pill')).toHaveText('Error');
+    expect(f.errors).toEqual([]);
+  });
+  test('file disclosure uses a singular count and explains pending metadata', async ({ page }) => {
+    const f = await fixture(page);
+    await expect(page.locator('.torrent-files summary')).toHaveText('1 file');
+    Object.assign(f.state.Torrents.abc, { Loaded: false, Status: 'metadata', Files: [] });
+    await expect(page.locator('.torrent-files summary')).toHaveText('Getting file list…');
+    expect(f.errors).toEqual([]);
+  });
+  test('provider selection buttons affect matches without changing hidden choices', async ({ page }) => {
+    const f = await fixture(page, { searchOptions: nativeSearchOptions() });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-provider-summary').click();
+    await page.locator('#search-provider-filter').fill('nyaa');
+    await expect(page.locator('#search-provider-none')).toHaveText('Clear matches');
+    await page.locator('#search-provider-none').click();
+    await expect(page.getByRole('checkbox', { name: 'Nyaa', exact: true })).not.toBeChecked();
+    expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(input => input.value))).toEqual(['archive', 'yts', 'apibay']);
+    await expect(page.locator('#search-provider-match-status')).toContainText('1 of 4');
+    await page.locator('#search-provider-all').click();
+    expect(await page.locator('#search-provider-list input:checked').count()).toBe(4);
+    await expect(page.locator('#search-provider-all')).toBeDisabled();
+    await page.locator('#search-provider-clear').click();
+    await expect(page.locator('#search-provider-filter')).toBeFocused();
+    await expect(page.locator('#search-provider-filter')).toHaveValue('');
+    await expect(page.locator('#search-provider-none')).toHaveText('Clear all');
+    await page.locator('#search-category').selectOption('100401');
+    await page.locator('#search-provider-filter').fill('nyaa');
+    await page.locator('#search-provider-none').click();
+    await page.locator('#search-reset').click();
+    await expect(page.locator('#search-category')).toHaveValue('');
+    await expect(page.locator('#search-provider-filter')).toHaveValue('');
+    expect(await page.locator('#search-provider-list input:checked').count()).toBe(4);
+    expect(f.errors).toEqual([]);
+  });
+  test('empty provider matches explain recovery without offering ineffective buttons', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    const f = await fixture(page);
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-provider-summary').click();
+    await page.locator('#search-provider-filter').fill('no such provider');
+    await expect(page.locator('#search-provider-match-status')).toContainText('No providers match');
+    await expect(page.locator('#search-provider-all')).toBeDisabled();
+    await expect(page.locator('#search-provider-none')).toBeDisabled();
+    await page.locator('#search-provider-clear').click();
+    await expect(page.locator('.search-provider-choice:visible')).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+  test('invalid native category selection reveals and focuses the required provider', async ({ page }) => {
+    const f = await fixture(page, { searchOptions: nativeSearchOptions() });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-category').selectOption('100401');
+    await page.locator('#search-provider-summary').click();
+    await page.getByRole('checkbox', { name: 'Nyaa', exact: true }).uncheck();
+    await page.locator('#search-provider-filter').fill('archive');
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await expect(page.getByRole('checkbox', { name: 'Nyaa', exact: true })).toBeFocused();
+    await expect(page.locator('#search-category')).toHaveValue('100401');
+    expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+  for (const filtered of [false, true]) test(`missing provider selection focuses a recovery control with empty matches=${filtered}`, async ({ page }) => {
+    const f = await fixture(page);
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-provider-summary').click();
+    await page.locator('#search-provider-none').click();
+    if (filtered) await page.locator('#search-provider-filter').fill('no matching provider');
+    await page.locator('#search-query').fill('release');
+    await page.locator('#search-submit').click();
+    await expect(page.locator('#search-status')).toHaveText('Select at least one provider.');
+    await expect(filtered ? page.locator('#search-provider-clear') : page.getByRole('checkbox', { name: 'Internet Archive', exact: true })).toBeFocused();
+    expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+});
 test.describe('UI design review', () => {
   for (const width of [1440, 390]) test(`notifications stay visible without moving a long list at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
@@ -383,7 +600,7 @@ test('quick add and search can request file review without changing one-click ad
   const f = await fixture(page);
   await page.getByLabel('Choose files first').check();
   await page.locator('#torrent-source').fill('magnet:?xt=urn:btih:abc');
-  await page.getByRole('button', { name: 'Start download' }).click();
+  await page.getByRole('button', { name: 'Review files' }).click();
   await expect.poll(() => f.calls.some(call => call.path === '/api/magnet' && call.query === '?review=1')).toBeTruthy();
   await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
   await page.getByLabel('Search torrents', { exact: true }).fill('open movie');

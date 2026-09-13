@@ -82,9 +82,15 @@ export class SearchView {
     this.category.addEventListener('change', () => { this.updateCategoryAvailability(); this.filtersChanged(); });
     this.sort.addEventListener('change', () => this.renderResults());
     this.providerList.addEventListener('change', () => { this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
-    document.getElementById('search-provider-all').addEventListener('click', () => this.selectProviders(true));
-    document.getElementById('search-provider-none').addEventListener('click', () => this.selectProviders(false));
+    document.getElementById('search-provider-all').addEventListener('click', () => this.selectProviders(true, true));
+    document.getElementById('search-provider-none').addEventListener('click', () => this.selectProviders(false, true));
     document.getElementById('search-provider-filter').addEventListener('input', () => this.filterProviders());
+    document.getElementById('search-provider-clear').addEventListener('click', () => {
+      const input = document.getElementById('search-provider-filter');
+      input.value = '';
+      this.filterProviders();
+      input.focus();
+    });
     document.getElementById('search-options-retry').addEventListener('click', () => this.loadOptions({ refresh: true }));
     document.getElementById('search-reset').addEventListener('click', () => {
       this.category.value = '';
@@ -166,10 +172,13 @@ export class SearchView {
     const count = this.selectedProviders().length, total = this.options?.providers.length || 0;
     document.getElementById('search-provider-summary').textContent =
       count === total ? `Providers \u00b7 All ${total}` : `Providers \u00b7 ${count} of ${total}`;
+    this.filterProviders();
   }
 
-  selectProviders(checked) {
-    for (const input of this.providerList.querySelectorAll('input')) input.checked = checked;
+  selectProviders(checked, shownOnly = false) {
+    for (const choice of this.providerList.children) {
+      if (!shownOnly || !choice.hidden) choice.querySelector('input').checked = checked;
+    }
     this.updateProviderSummary();
     this.updateCategoryAvailability();
     this.filtersChanged();
@@ -189,6 +198,28 @@ export class SearchView {
   filterProviders() {
     const query = document.getElementById('search-provider-filter').value.trim().toLowerCase();
     for (const choice of this.providerList.children) choice.hidden = !choice.dataset.name.includes(query);
+    const shown = [...this.providerList.children].filter(choice => !choice.hidden).map(choice => choice.querySelector('input'));
+    const all = document.getElementById('search-provider-all'), none = document.getElementById('search-provider-none');
+    all.textContent = query ? 'Select matches' : 'Select all';
+    none.textContent = query ? 'Clear matches' : 'Clear all';
+    all.disabled = shown.every(input => input.checked);
+    none.disabled = shown.every(input => !input.checked);
+    document.getElementById('search-provider-clear').hidden = !query;
+    const status = document.getElementById('search-provider-match-status');
+    const message = !query ? '' : shown.length ? `${shown.length} of ${this.options?.providers.length || 0} providers shown.` : 'No providers match this filter.';
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !query;
+  }
+
+  focusProvider(id) {
+    document.getElementById('search-providers').open = true;
+    const choice = [...this.providerList.children].find(choice => id ? choice.querySelector('input').value === id : !choice.hidden);
+    if (choice?.hidden) {
+      document.getElementById('search-provider-filter').value = '';
+      this.filterProviders();
+    }
+    const clear = document.getElementById('search-provider-clear');
+    (choice?.querySelector('input') || (clear.hidden ? document.getElementById('search-provider-filter') : clear)).focus();
   }
 
   filtersChanged() {
@@ -233,13 +264,13 @@ export class SearchView {
       }
       if (!providers.length) {
         this.status.textContent = 'Select at least one provider.';
-        document.getElementById('search-providers').open = true;
+        this.focusProvider();
         return;
       }
       const category = this.categoryMaps.categories.get(Number(this.category.value));
       if (category?.provider && !providers.includes(category.provider)) {
         this.status.textContent = this.categoryHelp.textContent;
-        document.getElementById('search-providers').open = true;
+        this.focusProvider(category.provider);
         return;
       }
       repeatedSearch = this.query === query && this.filters?.category === this.category.value &&

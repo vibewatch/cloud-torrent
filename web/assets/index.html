@@ -78,7 +78,7 @@
       <form id="add-form" class="quick-add-form">
         <label class="sr-only" for="torrent-source">Magnet link or HTTP(S) torrent URL</label>
         <input id="torrent-source" placeholder="Magnet link or torrent URL" required>
-        <button class="primary" type="submit">Start download</button>
+        <button id="add-submit" class="primary" type="submit">Add torrent</button>
         <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
         <label class="add-review-option"><input id="add-review" type="checkbox"> Choose files first</label>
       </form>
@@ -100,6 +100,7 @@
           <button id="pause-all" class="small" data-action="bulk-stop" disabled>Pause all</button>
         </div>
       </div>
+      <p id="torrent-filter-help" class="transfer-filter-help" role="status" hidden>Resume all and Pause all also affect transfers hidden by this filter.</p>
       <div id="torrents" class="rows"></div>
       <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a link, choose a .torrent file, or search public indexes.</p><button id="empty-search" class="primary">Search for torrents</button></div>
     </section>
@@ -188,7 +189,8 @@
           <p id="search-category-help" class="search-filter-help" role="status" hidden></p>
           <details id="search-providers" class="search-providers">
             <summary id="search-provider-summary">Providers</summary>
-            <div class="search-provider-tools"><label class="sr-only" for="search-provider-filter">Filter providers</label><input id="search-provider-filter" type="search" placeholder="Filter providers…"><button id="search-provider-all" type="button" class="small">Select all</button><button id="search-provider-none" type="button" class="small secondary">Clear all</button></div>
+            <div class="search-provider-tools"><label class="sr-only" for="search-provider-filter">Filter providers</label><input id="search-provider-filter" type="search" placeholder="Filter providers…" aria-controls="search-provider-list"><button id="search-provider-clear" type="button" class="small secondary" aria-label="Clear provider filter" hidden>Clear filter</button><button id="search-provider-all" type="button" class="small">Select all</button><button id="search-provider-none" type="button" class="small secondary">Clear all</button></div>
+            <p id="search-provider-match-status" class="search-filter-help" role="status" hidden></p>
             <div id="search-provider-list" class="search-provider-list"></div>
             <p class="search-filter-help">All categories applies no category exclusions. The Category menu also includes provider-specific categories and subcategories.</p>
           </details>

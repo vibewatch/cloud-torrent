@@ -1,4 +1,4 @@
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, isMedia, request, torrentStatus, etaLabel } from './utils.js';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, isMedia, request, torrentStatus, torrentStatusCode, etaLabel } from './utils.js';
 import { Player } from './player.js';
 import { element, reconcile } from './dom.js';
 import { fileIcon } from './icons.js';
@@ -6,11 +6,22 @@ import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 
 const $ = id => document.getElementById(id);
+const reviewToolbars = new Map();
+function updateReviewOffset() {
+  const style = document.documentElement.style;
+  const height = `${Math.max(0, ...reviewToolbars.values())}px`;
+  if (style.getPropertyValue('--review-actions-height') !== height) style.setProperty('--review-actions-height', height);
+}
 const headerObserver = new ResizeObserver(entries => {
   for (const { target } of entries) {
+    if (target.classList.contains('review-actions')) {
+      if (reviewToolbars.has(target)) reviewToolbars.set(target, target.getBoundingClientRect().height);
+      continue;
+    }
     const property = target.classList.contains('app-header') ? '--app-header-height' : '--library-heading-height';
     document.documentElement.style.setProperty(property, `${target.getBoundingClientRect().height}px`);
   }
+  updateReviewOffset();
 });
 headerObserver.observe(document.querySelector('.app-header'));
 headerObserver.observe(document.querySelector('.library-heading'));
@@ -76,8 +87,7 @@ function renderTorrents() {
   const bulkBusy = pending.has('bulk') || [...pending].some(key => key.startsWith('torrent:'));
   $('resume-all').disabled = bulkBusy || !entries.some(([, torrent]) => !torrent.Review && (!torrent.Started || retryable(torrent)));
   $('pause-all').disabled = bulkBusy || !entries.some(([, torrent]) => torrent.Started);
-  text('torrent-count', entries.length);
-  const query = $('torrent-filter').value.toLowerCase();
+  const query = $('torrent-filter').value.trim().toLowerCase();
   const fragment = document.createDocumentFragment();
   let shown = 0;
   for (const [key, torrent] of entries) {
@@ -93,7 +103,10 @@ function renderTorrents() {
     const hasSelection = Number(torrent.SelectedSize) > 0 && Number(torrent.SelectedSize) < Number(torrent.Size);
     const progress = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : hasSelection ? clamp(torrent.SelectedDownloaded / torrent.SelectedSize * 100) : clamp(torrent.Percent);
     const status = torrentStatus(torrent, state.Config);
-    const metrics = element('div', { class: 'row-meta' }, element('span', { class: 'status-pill' }, status),
+    const statusCode = torrentStatusCode(torrent, state.Config);
+    const complete = ['complete', 'selected-complete', 'seeding'].includes(statusCode);
+    const marker = complete ? '✓' : statusCode === 'error' ? '!' : statusCode === 'paused' ? 'Ⅱ' : statusCode === 'downloading' ? '↓' : '…';
+    const metrics = element('div', { class: 'row-meta' }, element('span', { class: 'status-pill', 'data-status': statusCode }, status),
       !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) ? 'Size unknown' : `${bytes(hasSelection ? torrent.SelectedDownloaded : torrent.Downloaded)} / ${bytes(hasSelection ? torrent.SelectedSize : torrent.Size)}${hasSelection ? ' selected' : ''}`,
       !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) ? null : `${progress.toFixed(1)}%`,
       `↓ ${bytes(torrent.DownloadRate)}/s`);
@@ -105,7 +118,7 @@ function renderTorrents() {
       (fileState?.error ? button('Retry file list', 'review-open', { hash }, 'small primary') : null) :
       button(retryable(torrent) ? 'Retry' : torrent.Started ? 'Pause' : 'Resume', 'torrent-toggle', { hash });
     const row = element('div', { class: 'row' },
-      element('div', { class: 'row-icon', 'aria-hidden': 'true' }, progress >= 100 ? '✓' : '↓'),
+      element('div', { class: 'row-icon', 'data-status': statusCode, 'aria-hidden': 'true' }, marker),
       element('div', { class: 'row-main' },
         element('span', { class: 'row-title' }, torrent.Name || hash),
         metrics,
@@ -113,25 +126,30 @@ function renderTorrents() {
         torrent.Error ? element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'torrent-error' }, torrent.Error) : null),
       element('div', { class: 'row-actions' }, primaryAction,
         moreActions(torrent.Name || hash, button(torrent.Review ? 'Cancel review' : 'Remove', 'torrent-delete', { hash }, 'small danger'))));
-    const files = element('details', { class: 'torrent-files', open: expanded.has(hash) }, element('summary', {}, torrent.Review && !torrent.Loaded ? 'Getting file list…' : `${torrent.FileCount ?? torrent.Files?.length ?? filesForTorrent.length} files`));
+    const fileCount = torrent.FileCount ?? torrent.Files?.length ?? filesForTorrent.length;
+    const files = element('details', { class: 'torrent-files', open: expanded.has(hash) }, element('summary', {}, !torrent.Loaded ? 'Getting file list…' : `${fileCount} file${fileCount === 1 ? '' : 's'}`));
     if (expanded.has(hash) && fileState?.loading && !fileState.loaded && !fileState.error) files.append(element('p', { class: 'muted', role: 'status', 'data-key': 'files-loading' }, 'Loading files…'));
     if (expanded.has(hash) && fileState?.error) files.append(element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'files-error' }, fileState.error));
     if (torrent.Review && filesForTorrent.length) {
       if (!reviewSelections.has(hash)) reviewSelections.set(hash, new Set(filesForTorrent.filter(file => file.Selected !== false).map(file => file.Path)));
       const selected = reviewSelections.get(hash);
-      files.append(element('div', { class: 'review-actions', 'data-key': 'review-actions' },
-        element('span', { class: 'muted' }, `${selected.size} of ${filesForTorrent.length} selected`),
-        button('Select all', 'review-all', { hash }, 'small secondary'),
-        button('Clear', 'review-none', { hash }, 'small secondary'),
-        button('Download selected', 'review-confirm', { hash }, 'small primary')));
-      files.lastElementChild.lastElementChild.disabled ||= selected.size === 0;
+      const selectedSize = filesForTorrent.reduce((size, file) => size + (selected.has(file.Path) ? Number(file.Size) || 0 : 0), 0);
+      const confirm = button('Download selected', 'review-confirm', { hash }, 'small primary');
+      confirm.disabled ||= selected.size === 0;
+      files.append(element('div', { class: 'review-actions', 'data-key': 'review-actions', 'aria-busy': String(busy({ hash })) },
+        element('span', { class: 'muted' }, `${selected.size} of ${filesForTorrent.length} selected · ${bytes(selectedSize)}`),
+        element('div', { class: 'review-selection-actions' },
+          button('Select all', 'review-all', { hash }, 'small secondary'),
+          button('Clear', 'review-none', { hash }, 'small secondary')),
+        element('div', { class: 'review-submit-actions' },
+          button('Cancel review', 'torrent-delete', { hash }, 'small secondary'), confirm)));
     }
     for (const file of expanded.has(hash) ? filesForTorrent : []) {
       let name = element('span', {}, file.Path);
       const controls = element('div', {}, element('span', { class: 'muted' }, `${clamp(file.Percent).toFixed(0)}% · ${bytes(file.Size)}`));
       if (torrent.Review) {
         name = element('label', { class: 'torrent-file-select' },
-          element('input', { type: 'checkbox', class: 'review-file-checkbox', 'data-hash': hash, 'data-path': file.Path }),
+          element('input', { type: 'checkbox', class: 'review-file-checkbox', 'data-hash': hash, 'data-path': file.Path, disabled: busy({ hash }) }),
           element('span', {}, file.Path));
       } else {
         controls.append(button(file.Started ? 'Stop' : 'Start', 'file-toggle', { hash, path: file.Path }));
@@ -142,6 +160,17 @@ function renderTorrents() {
     fragment.append(element('article', { 'data-key': hash }, row, files));
   }
   reconcile($('torrents'), fragment);
+  for (const toolbar of reviewToolbars.keys()) {
+    if (toolbar.isConnected) continue;
+    headerObserver.unobserve(toolbar);
+    reviewToolbars.delete(toolbar);
+  }
+  for (const toolbar of $('torrents').querySelectorAll('.review-actions')) {
+    if (reviewToolbars.has(toolbar)) continue;
+    reviewToolbars.set(toolbar, 0);
+    headerObserver.observe(toolbar);
+  }
+  updateReviewOffset();
   for (const checkbox of $('torrents').querySelectorAll('.review-file-checkbox')) {
     checkbox.checked = reviewSelections.get(checkbox.dataset.hash)?.has(checkbox.dataset.path) === true;
   }
@@ -154,6 +183,13 @@ function renderTorrents() {
   text('torrent-empty-description', entries.length ? 'Try a different filter or clear it to see all transfers.' : 'Paste a link, choose a .torrent file, or search public indexes.');
   $('empty-search').hidden = entries.length > 0;
   $('torrent-filter-clear').hidden = !query;
+  text('torrent-count', query ? `${shown} of ${entries.length}` : entries.length);
+  const hiddenTransfers = !!query && shown < entries.length;
+  $('torrent-filter-help').hidden = !hiddenTransfers;
+  for (const control of [$('resume-all'), $('pause-all')]) {
+    if (hiddenTransfers) control.setAttribute('aria-describedby', 'torrent-filter-help');
+    else control.removeAttribute('aria-describedby');
+  }
 }
 async function loadTorrentFiles(hash, { refresh = false, newerThan } = {}) {
   if (!lazyTransferFiles() || !state.Torrents?.[hash]) return;
@@ -465,7 +501,12 @@ function restoreNavigation() {
   const params = new URLSearchParams(location.search);
   navigate(params.get('view') || 'overview', params.get('path') || '', false);
 }
+function renderAdd() {
+  text('add-submit', $('add-review').checked ? 'Review files' :
+    !stateLoaded ? 'Add torrent' : state.Config.AutoStart ? 'Start download' : 'Add paused');
+}
 function render() {
+  renderAdd();
   const torrents = Object.values(state.Torrents || {}), stats = state.Stats || {}, sys = stats.System || {};
   text('stat-speed', `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`);
   text('stat-active', torrents.filter(torrent => torrent.Active === true ||
@@ -860,6 +901,7 @@ $('add-form').addEventListener('submit', async event => {
   catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }
 });
+$('add-review').addEventListener('change', renderAdd);
 $('torrent-upload').addEventListener('change', event => upload([...event.target.files]));
 let dragDepth = 0;
 const draggingFiles = event => event.dataTransfer?.types.includes('Files');

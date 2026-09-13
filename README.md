@@ -107,10 +107,14 @@ package visibility in GitHub if you intend to distribute public images.
 ## Transfer controls
 
 Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
-files anywhere in the browser window. One-click adds still start immediately.
+files anywhere in the browser window. New torrents follow the automatic-start
+setting; Quick Add shows **Start download** or **Add paused** accordingly.
 Enable **Choose files first**, or use **Choose files** on a search result, to
 fetch metadata without downloading file data. The transfer expands automatically
 when its file list is ready; select the files inline and start them together.
+The review toolbar stays visible in long lists with confirmation and cancellation
+controls, the selected file count and total size. Confirmation temporarily locks
+the choices; a failed request keeps the selection for retry.
 Removing a review entry cancels it. Expanded transfer-file lists keep their rows
 visible during background refreshes; loading text is only shown for the initial
 load, not every poll.
@@ -132,6 +136,10 @@ unlimited behavior. Metadata retrieval does not occupy a slot, completed
 selections release their slot immediately, and queued transfers start in order
 as slots become available. Pausing and resuming a transfer moves it to the end
 of the queue. Resume all skips transfers still awaiting file review.
+Filtering shows the visible count and explicitly warns that **Resume all** and
+**Pause all** also affect hidden transfers. These remain global operations.
+Status labels and markers distinguish paused, waiting, verifying and failed
+transfers from completed ones; receiving 100% is not itself a completion marker.
 
 **Remove completed after** controls automatic transfer-record cleanup in hours;
 `0` keeps completed records indefinitely. Cleanup is based on verified completion
@@ -333,7 +341,12 @@ source is included.
 
 Use **Providers** to select sources, and **Category** to narrow the search. All
 providers and categories are selected by default. Provider-name filtering only
-hides checkbox choices; it does not change the selected sources. Changes apply
+hides checkbox choices; it does not change the selected sources. While a name
+filter is active, **Select matches** and **Clear matches** affect only the visible
+providers and preserve hidden selections. **Clear filter** restores the complete
+list; **Reset filters** restores all providers and categories. Empty matches
+explain recovery, and invalid provider/category combinations focus the required
+choice without silently changing the category. Changes apply
 when you press **Search**. **Load more** retains the submitted query and filters,
 even if you have edited the search text. Pressing **Search** again with the same
 query, providers, and category refreshes the first provider page without clearing

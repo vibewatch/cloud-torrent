@@ -42,11 +42,19 @@ export function fileReadiness(torrents) {
   }
   return ready;
 }
-export function torrentStatus(torrent, config = {}) {
-  const labels = { error: 'Error', paused: 'Paused', metadata: 'Fetching metadata', 'review-metadata': 'Getting file list', review: 'Choose files', queued: 'Queued', waiting: 'Waiting for peers', downloading: 'Downloading', checking: 'Verifying files', seeding: 'Seeding', complete: 'Complete', 'selected-complete': 'Selected files complete' };
-  if (labels[torrent.Status]) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'Complete' : labels[torrent.Status];
-  return torrent.Error ? 'Error' : !torrent.Loaded ? 'Fetching metadata' : !torrent.Started ? 'Paused' : Number(torrent.Percent) >= 100 ? (config.EnableSeeding ? 'Seeding' : 'Complete') : 'Downloading';
+const torrentStatusLabels = { error: 'Error', paused: 'Paused', metadata: 'Fetching metadata', 'review-metadata': 'Getting file list', review: 'Choose files', queued: 'Queued', waiting: 'Waiting for peers', downloading: 'Downloading', checking: 'Verifying files', seeding: 'Seeding', complete: 'Complete', 'selected-complete': 'Selected files complete' };
+export function torrentStatusCode(torrent, config = {}) {
+  if (torrent.Error) return 'error';
+  if (Object.hasOwn(torrentStatusLabels, torrent.Status)) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'complete' : torrent.Status;
+  if (!torrent.Loaded) return 'metadata';
+  if (!torrent.Started) return 'paused';
+  if (Number(torrent.Percent) >= 100) {
+    if (torrent.Ready === false && torrent.SelectedReady !== true) return 'checking';
+    return config.EnableSeeding ? 'seeding' : 'complete';
+  }
+  return 'downloading';
 }
+export const torrentStatus = (torrent, config = {}) => torrentStatusLabels[torrentStatusCode(torrent, config)];
 export function etaLabel(seconds) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'ETA unknown';
   if (seconds < 60) return `ETA ${Math.ceil(seconds)}s`;

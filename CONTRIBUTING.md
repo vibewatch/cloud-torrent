@@ -109,6 +109,11 @@ notifications without layout jumps, settings focus and scroll restoration,
 and errors scoped to the form that owns the request. Search pagination covers
 immediate disclosure of fetched results, keyboard focus, duplicate-only pages,
 nearby retry feedback, and preserving user focus, scrolling and view changes.
+Task-clarity coverage checks sticky file-review controls and measured keyboard
+clearance, selected byte totals, frozen pending choices with retry, accurate
+Quick Add modes, global bulk scope while filtering, and truthful status markers.
+Provider-selection tests cover visible-match scope, preserved hidden choices,
+empty-list recovery, reset behavior, and validation focus.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery

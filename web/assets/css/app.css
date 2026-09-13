@@ -157,6 +157,8 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .search-field { min-width: 200px; flex: 1; }
 .toolbar input { width: 100%; }
+#overview-view { overflow: visible; }
+.transfer-filter-help { padding: 0 16px 12px; font-size: 12px; }
 .rows { padding: 0 16px; }
 .row { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 11px 0; border-top: 1px solid var(--line); }
 .row-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 8px; color: var(--blue-dark); background: var(--surface-soft); font-size: 16px; font-weight: 750; }
@@ -177,8 +179,11 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .torrent-file button { min-height: 30px; padding: 4px 9px; font-size: 10px; }
 .torrent-file-select { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .torrent-file-select input { flex: 0 0 auto; }
-.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 0; border-top: 1px solid var(--line); }
+.torrent-file, .review-file-checkbox { scroll-margin-top: calc(var(--app-header-height, 55px) + var(--review-actions-height, 0px) + 12px); }
+.review-actions { position: sticky; top: var(--app-header-height, 55px); z-index: 12; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 0; border-block: 1px solid var(--line); background: var(--surface); box-shadow: 0 3px 5px rgba(23, 32, 51, .06); }
 .review-actions .muted { margin-right: auto; font-size: 11px; }
+.review-selection-actions, .review-submit-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.review-submit-actions { margin-left: auto; }
 .library-heading-copy { min-width: 0; }
 #library-view { overflow: visible; }
 .library-heading { position: sticky; top: var(--app-header-height, 55px); z-index: 10; border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--line); background: var(--surface); }
@@ -248,7 +253,14 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 8px 0 20p
 .muted { color: var(--muted); }
 .text-button { min-height: 0; border: 0; padding: 0; color: var(--blue-dark); background: transparent; box-shadow: none; white-space: normal; text-align: left; justify-content: flex-start; }
 .text-button:hover { border: 0; background: transparent; text-decoration: underline; }
-.status-pill { color: var(--green); font-size: 10px; font-weight: 700; }
+.status-pill { color: var(--muted); font-size: 10px; font-weight: 700; }
+.status-pill[data-status="downloading"], .status-pill[data-status="metadata"] { color: var(--blue-dark); }
+.status-pill:is([data-status="queued"], [data-status="waiting"], [data-status="checking"], [data-status="review"], [data-status="review-metadata"]) { color: #87520d; }
+.status-pill:is([data-status="complete"], [data-status="selected-complete"], [data-status="seeding"]) { color: #13734b; }
+.status-pill[data-status="error"], .row-icon[data-status="error"] { color: #b32b45; }
+.row-icon[data-status="error"] { background: var(--red-soft); }
+.row-icon[data-status="paused"] { color: var(--muted); background: #edf2f8; }
+.row-icon:is([data-status="complete"], [data-status="selected-complete"], [data-status="seeding"]) { color: #13734b; background: var(--green-soft); }
 .not-ready { color: #9a641e; }
 .torrent-error { margin-top: 8px; color: var(--red); font-size: 12px; overflow-wrap: anywhere; }
 .notice, .inline-alert {
@@ -498,6 +510,9 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px
   .torrent-files { padding-left: 0; }
   .torrent-file { align-items: flex-start; flex-wrap: wrap; }
   .torrent-file > div { width: 100%; justify-content: flex-end; }
+  .review-actions { top: 0; }
+  .review-actions button { min-height: 40px; }
+  .torrent-file, .review-file-checkbox { scroll-margin-top: calc(var(--review-actions-height, 0px) + 12px); }
   .library-search-field { flex: 1 1 100%; width: 100%; }
   .library-sort-field { flex: 1 1 110px; width: auto; }
   .library-row { padding-left: min(calc(var(--tree-depth) * 12px), 48px); }
