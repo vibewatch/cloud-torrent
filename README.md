@@ -91,6 +91,8 @@ non-root user. Named volumes are the simplest option. For host bind mounts,
 make `/downloads` and `/config` writable by the image's user. Keep both volumes
 across container updates (the image uses UID/GID `10001:10001`). The published
 container targets are Linux amd64 and arm64.
+Multi-platform builds inherit BuildKit's target OS and architecture, so each
+image contains a native executable rather than a binary for the build host.
 
 The **CI** workflow builds both image architectures after the application checks
 pass. Pull requests and non-default branches build without publishing. Pushes to
@@ -103,6 +105,9 @@ Publishing uses the built-in `GITHUB_TOKEN` with package-write permission; no
 Docker Hub credentials are needed. Images include build provenance and an SBOM.
 GHCR packages can initially be private: authenticate when pulling, or change the
 package visibility in GitHub if you intend to distribute public images.
+For manual publishing, the credential used by `docker login ghcr.io` must have
+`write:packages` access. The workflow's token permissions do not grant package
+access to a local GitHub login.
 
 ## Transfer controls
 

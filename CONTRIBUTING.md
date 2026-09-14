@@ -114,6 +114,11 @@ clearance, selected byte totals, frozen pending choices with retry, accurate
 Quick Add modes, global bulk scope while filtering, and truthful status markers.
 Provider-selection tests cover visible-match scope, preserved hidden choices,
 empty-list recovery, reset behavior, and validation focus.
+Container regression coverage rejects defaults for BuildKit's automatic
+`TARGETOS` and `TARGETARCH` arguments, which would override the requested image
+platform. When validating image releases, inspect the executable architecture
+inside each image, not just its manifest labels, and exercise FFmpeg, ffprobe,
+subtitle rendering, fonts, and the non-root runtime.
 Category coverage includes complete provider menus, native parent/child labels,
 adult and unknown-category results, stable selection when a provider is
 deselected, automatic discovery with preserved filters and pagination, recovery
