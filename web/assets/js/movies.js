@@ -339,7 +339,7 @@ export class MovieView {
     }
     document.getElementById('movies-description').textContent = this.kind === 'movie' ?
       `Discover ${new Date().getUTCFullYear()} films with verified torrent releases. All ratings included.` :
-      'Recently published TV episodes, grouped by series and episode. All ratings included.';
+      'TV releases from the last 12 months, grouped by series and episode. All ratings included.';
     const updated = this.updated.get(this.kind);
     this.status.textContent = (error || (loading ? 'Checking for new releases…' : updated ?
       `Catalog updated ${new Date(updated).toLocaleString()} · refreshed daily` : 'Loading new releases…')) +

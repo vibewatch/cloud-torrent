@@ -26,11 +26,12 @@ type storedRelease struct {
 }
 
 type releaseCatalogSnapshot struct {
-	Version       int             `json:"version"`
-	MoviesUpdated time.Time       `json:"moviesUpdated"`
-	SeriesUpdated time.Time       `json:"seriesUpdated"`
-	Movies        []storedRelease `json:"movies"`
-	Series        []storedRelease `json:"series"`
+	Version        int             `json:"version"`
+	MoviesUpdated  time.Time       `json:"moviesUpdated"`
+	SeriesUpdated  time.Time       `json:"seriesUpdated"`
+	SeriesNextPage int             `json:"seriesNextPage,omitempty"`
+	Movies         []storedRelease `json:"movies"`
+	Series         []storedRelease `json:"series"`
 }
 
 func (s *Server) releaseCatalogPath() string {
@@ -99,6 +100,7 @@ func (s *Server) loadReleaseCatalog() error {
 	s.moviesMu.Lock()
 	s.movies, s.series = movies, series
 	s.moviesUpdated, s.seriesUpdated = snapshot.MoviesUpdated, snapshot.SeriesUpdated
+	s.seriesNextPage = max(snapshot.SeriesNextPage, 1)
 	s.moviesMu.Unlock()
 	return nil
 }
@@ -129,7 +131,8 @@ func (s *Server) saveReleaseCatalog() error {
 	s.moviesMu.Lock()
 	snapshot := releaseCatalogSnapshot{
 		Version: releaseCatalogVersion, MoviesUpdated: s.moviesUpdated, SeriesUpdated: s.seriesUpdated,
-		Movies: storeReleases(s.movies), Series: storeReleases(s.series),
+		SeriesNextPage: s.seriesNextPage,
+		Movies:         storeReleases(s.movies), Series: storeReleases(s.series),
 	}
 	s.moviesMu.Unlock()
 	data, err := json.MarshalIndent(snapshot, "", "  ")
@@ -185,7 +188,9 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) {
 	defer cancel()
 	now := time.Now()
 	movies, movieErr := s.loadRecentMovies(ctx, now)
-	series, seriesErr := s.loadRecentSeries(ctx, now)
+	seriesCtx, seriesCancel := context.WithTimeout(parent, releaseRefreshTimeout)
+	defer seriesCancel()
+	series, seriesErr := s.loadRecentSeries(seriesCtx, now)
 	if movieErr != nil {
 		log.Printf("Refresh local movie catalog: %v", movieErr)
 	} else {
@@ -198,7 +203,7 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) {
 		log.Printf("Refresh local TV catalog: %v", seriesErr)
 	} else {
 		s.moviesMu.Lock()
-		s.series = append([]movieRelease(nil), series...)
+		s.series = mergeRecentSeries(s.series, series, now)
 		s.seriesUpdated = time.Now()
 		s.moviesMu.Unlock()
 	}

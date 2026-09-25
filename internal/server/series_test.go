@@ -5,10 +5,155 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestSeriesCollectsTwelveMonthsWithoutRatingOrEpisodeCap(t *testing.T) {
+	s := testServer(t)
+	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
+	cutoff := now.AddDate(0, -12, 0)
+	var feedRequests int
+	var active, peak atomic.Int32
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			current := active.Add(1)
+			defer active.Add(-1)
+			for prior := peak.Load(); current > prior && !peak.CompareAndSwap(prior, current); prior = peak.Load() {
+			}
+			rating := `"1.2"`
+			if strings.Contains(r.URL.Path, "tt0000002") {
+				rating = `null`
+			}
+			return searchHTTPResponse(fmt.Sprintf(`{"meta":{"name":"Long Running Show","year":"1999","imdbRating":%s}}`, rating)), nil
+		}
+		feedRequests++
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		var torrents []eztvTorrent
+		if page <= 5 {
+			for i := range 12 {
+				episode := (page-1)*12 + i + 1
+				published := now.AddDate(0, -page*2, 0)
+				if page == 5 {
+					published = cutoff
+					if i == 11 {
+						published = cutoff.Add(-time.Second)
+					}
+				}
+				torrents = append(torrents, eztvTorrent{
+					Hash: fmt.Sprintf("%040x", episode), IMDB: strconv.Itoa(i%2 + 1),
+					Title: "Long Running Show", Season: "1", Episode: strconv.Itoa(episode),
+					ReleasedUnix: flexibleInt64(published.Unix()),
+				})
+			}
+		} else if page == 6 {
+			torrents = []eztvTorrent{{ReleasedUnix: flexibleInt64(cutoff.Add(-time.Second).Unix())}}
+		} else {
+			t.Errorf("scanned past the twelve-month boundary: page %d", page)
+		}
+		data, _ := json.Marshal(map[string]any{"torrents": torrents})
+		return searchHTTPResponse(string(data)), nil
+	})}
+	items, err := s.loadRecentSeries(t.Context(), now)
+	if err != nil || len(items) != 59 || feedRequests != 6 {
+		t.Fatalf("expected all 59 episodes across five pages: count=%d requests=%d err=%v", len(items), feedRequests, err)
+	}
+	unrated, low := 0, 0
+	for _, item := range items {
+		if item.Rating == 0 {
+			unrated++
+		} else if item.Rating == 1.2 {
+			low++
+		}
+		if item.Year != 1999 || len(item.Torrents) != 1 {
+			t.Fatalf("old ongoing show or download excluded: %+v", item)
+		}
+	}
+	if unrated == 0 || low == 0 || peak.Load() > 8 {
+		t.Fatalf("rating inclusion or concurrency: unrated=%d low=%d concurrency=%d", unrated, low, peak.Load())
+	}
+}
+
+func TestSeriesBackfillResumesAndPersistsCursor(t *testing.T) {
+	s := testServer(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	var pages []int
+	failPage := 5
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			return searchHTTPResponse(`{"meta":{"name":"Show","imdbRating":"2"}}`), nil
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		pages = append(pages, page)
+		if page == failPage {
+			return nil, fmt.Errorf("provider temporarily unavailable")
+		}
+		if page == 7 {
+			return searchHTTPResponse(`{"torrents":[]}`), nil
+		}
+		return searchHTTPResponse(fmt.Sprintf(`{"torrents":[{"hash":"%040x","imdb_id":"903747",
+			"season":"1","episode":"%d","title":"Show","date_released_unix":%d}]}`,
+			page, page, now.AddDate(0, -page, 0).Unix())), nil
+	})}
+	first, err := s.loadRecentSeries(t.Context(), now)
+	if err != nil || len(first) != 4 || s.seriesNextPage != 5 {
+		t.Fatalf("partial scan lost results/progress: count=%d cursor=%d err=%v", len(first), s.seriesNextPage, err)
+	}
+	s.series, s.seriesUpdated = first, now
+	if err := s.saveReleaseCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	s.seriesNextPage = 0
+	if err := s.loadReleaseCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if s.seriesNextPage != 5 {
+		t.Fatal("backfill cursor did not survive restart")
+	}
+	pages, failPage = nil, 0
+	second, err := s.loadRecentSeries(t.Context(), now)
+	if err != nil || fmt.Sprint(pages) != "[1 2 3 5 6 7]" || s.seriesNextPage != 1 {
+		t.Fatalf("expected new-page refresh followed by backfill resume: %v cursor=%d err=%v", pages, s.seriesNextPage, err)
+	}
+	merged := mergeRecentSeries(first, second, now)
+	if len(merged) != 6 {
+		t.Fatalf("refresh lost historical episodes: %d", len(merged))
+	}
+}
+
+func TestSeriesRollingWindowExpiresCachedEpisodesAndMergesOptions(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	old := movieRelease{ID: "tt0903747", Kind: "series", Season: 1, Episode: 1, Rating: 0,
+		Published: now.AddDate(0, -11, 0).Format(time.RFC3339), Torrents: []movieTorrent{{Magnet: "magnet:first"}}}
+	expired := old
+	expired.Episode, expired.Published = 2, now.AddDate(0, -12, -1).Format(time.RFC3339)
+	invalid := old
+	invalid.Episode, invalid.Published = 3, "invalid"
+	future := old
+	future.Episode, future.Published = 4, now.Add(48*time.Hour).Format(time.RFC3339)
+	incoming := old
+	incoming.Published, incoming.Torrents = now.Format(time.RFC3339), []movieTorrent{{Magnet: "magnet:second"}}
+	items := mergeRecentSeries([]movieRelease{old, expired, invalid, future}, []movieRelease{incoming}, now)
+	if len(items) != 1 || items[0].ID != "tt0903747:1:1" || len(items[0].Torrents) != 2 || items[0].Published != incoming.Published {
+		t.Fatalf("invalid rolling merge: %+v", items)
+	}
+	s := testServer(t)
+	s.series, s.seriesUpdated = []movieRelease{old, expired, invalid, future}, now
+	s.remote = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("cached TV API should not contact providers")
+		return nil, fmt.Errorf("offline")
+	})}
+	w := request(s, "GET", "/api/series", "")
+	var response struct {
+		Series []movieRelease `json:"series"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || len(response.Series) != 1 {
+		t.Fatalf("cached TV window not enforced: %d %s %v", w.Code, w.Body, err)
+	}
+}
 
 func TestRecentSeriesCanonicalIMDbIDs(t *testing.T) {
 	s := testServer(t)
@@ -157,6 +302,11 @@ func TestSeriesMethodAndProviderFailure(t *testing.T) {
 	if w := request(s, http.MethodPost, "/api/series", ""); w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /api/series returned %d", w.Code)
 	}
+	s.catalogRefreshMu.Lock()
+	if _, _, err := s.recentSeries(t.Context()); err == nil {
+		t.Error("cold API must report ongoing collection without blocking on the backfill")
+	}
+	s.catalogRefreshMu.Unlock()
 	s.remote = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("offline")
 	})}

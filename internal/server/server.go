@@ -82,6 +82,7 @@ type Server struct {
 	moviesUpdated            time.Time
 	series                   []movieRelease
 	seriesUpdated            time.Time
+	seriesNextPage           int
 	version                  string
 	started                  time.Time
 }

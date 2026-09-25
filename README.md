@@ -378,8 +378,16 @@ cards already rendered.
 The **TV Series** view uses EZTV's newest-episode API, groups multiple quality
 variants into one season/episode card, and uses Cinemeta for the series name,
 episode title, introduction, creator, cast, rating, runtime, and poster. Episodes
-are limited to torrents published during the last 45 days, without a rating
-threshold. Episode-specific IDs keep each episode's download choices separate.
+include torrents published during the **last 12 calendar months (UTC)**, including
+low-rated and unrated shows. The window applies to episode torrent publication,
+not the series premiere year, so ongoing older shows are included too.
+There is no episode-count or rating cutoff. The collector paginates through the
+provider's history and accumulates releases across refreshes, expiring entries
+outside the rolling window even when serving a cached snapshot. Large backfills
+resume from a persisted page cursor on subsequent refreshes while checking new
+releases first; provider availability and metadata coverage can limit completeness.
+Metadata requests run in bounded batches rather than flooding the provider.
+Episode-specific IDs keep each episode's download choices separate.
 Results default to newest torrent publication; the open wall checks
 the local snapshot every five minutes. Newly seen items are marked in the
 browser.
