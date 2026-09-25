@@ -105,9 +105,15 @@ func (s *Server) loadRecentSeries(ctx context.Context, now time.Time) ([]movieRe
 		}
 		for _, torrent := range response.Torrents {
 			imdb := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(torrent.IMDB)), "tt")
-			imdb = strings.TrimLeft(imdb, "0")
-			if imdb == "" {
+			if strings.ContainsAny(imdb, "+-") {
 				continue
+			}
+			if value, err := strconv.ParseUint(imdb, 10, 64); err != nil || value == 0 {
+				continue
+			}
+			imdb = strings.TrimLeft(imdb, "0")
+			if len(imdb) < 7 {
+				imdb = strings.Repeat("0", 7-len(imdb)) + imdb
 			}
 			id := "tt" + imdb
 			season, seasonErr := strconv.Atoi(torrent.Season)

@@ -640,6 +640,15 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	s.opMu.Lock()
+	if options.ItemID != "" {
+		var ok bool
+		options.Path, ok = s.mediaLibrary.playbackPath(options.ItemID)
+		if !ok {
+			s.opMu.Unlock()
+			http.Error(w, "Media is unavailable or belongs to another download directory", http.StatusConflict)
+			return
+		}
+	}
 	if !s.downloadReady(options.Path) {
 		s.opMu.Unlock()
 		http.Error(w, "Wait for the download to complete before playing", http.StatusConflict)

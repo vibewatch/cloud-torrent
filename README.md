@@ -424,6 +424,13 @@ the download folder. Live download verification always takes precedence over
 persisted media state.
 Re-adding a deleted catalog title creates a fresh review item; failed additions
 restore the prior catalog acquisition state.
+Acquisitions and review items retain their original download directory privately.
+After switching directories, restore the original directory to play or delete
+those titles; same-named files in the new directory are never used instead.
+Legacy entries are associated automatically only when a retained torrent confirms
+ownership. Otherwise, acquire the catalog title again to establish its directory.
+Deleting a primary video or its folder through **Files** also retires its review
+entry and previews. Already-missing owned files can be cleaned up from Review.
 
 The review library currently tracks downloads started from the catalog or its
 search handoff, not earlier standalone torrent downloads. Each acquisition

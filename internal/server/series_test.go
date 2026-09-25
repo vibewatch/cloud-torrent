@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,55 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRecentSeriesCanonicalIMDbIDs(t *testing.T) {
+	s := testServer(t)
+	now := time.Now().UTC()
+	var torrents []eztvTorrent
+	for index, imdb := range []string{"0903747", "903747", " TT0903747 ", "12345678", "1", "0", "", "-1", "+1", "12a34", "1/2", "18446744073709551616"} {
+		torrents = append(torrents, eztvTorrent{
+			Hash: fmt.Sprintf("%040x", index+1), Title: "Show S01E01",
+			IMDB: imdb, Season: "1", Episode: "1", ReleasedUnix: flexibleInt64(now.Unix()),
+		})
+	}
+	data, err := json.Marshal(map[string]any{"torrents": torrents})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "eztvx.to":
+			if r.URL.Query().Get("page") == "1" {
+				return searchHTTPResponse(string(data)), nil
+			}
+			return searchHTTPResponse(`{"torrents":[]}`), nil
+		case "v3-cinemeta.strem.io":
+			switch r.URL.Path {
+			case "/meta/series/tt0903747.json", "/meta/series/tt12345678.json", "/meta/series/tt0000001.json":
+				return searchHTTPResponse(`{"meta":{"name":"Show","description":"Verified series"}}`), nil
+			default:
+				t.Errorf("invalid IMDb metadata request: %s", r.URL.Path)
+				return nil, fmt.Errorf("invalid ID")
+			}
+		default:
+			return nil, fmt.Errorf("unexpected host %s", r.URL.Host)
+		}
+	})}
+	items, err := s.loadRecentSeries(context.Background(), now)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("expected three canonical series, got %+v: %v", items, err)
+	}
+	expected := map[string]int{"tt0903747:1:1": 3, "tt12345678:1:1": 1, "tt0000001:1:1": 1}
+	for _, item := range items {
+		if variants, ok := expected[item.ID]; !ok || item.Variants != variants {
+			t.Fatalf("incorrect canonical episode/variants: %+v", item)
+		}
+		delete(expected, item.ID)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing canonical episodes: %v", expected)
+	}
+}
 
 func TestRecentSeriesGroupsEpisodeQualitiesAndEnrichesMetadata(t *testing.T) {
 	s := testServer(t)

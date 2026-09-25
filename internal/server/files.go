@@ -23,6 +23,8 @@ const deletingDirectory = ".cloud-torrent/deleting"
 const cleanupRetryAttempts = 6
 const cleanupRetryDelay = 500 * time.Millisecond
 
+var errInvalidDownload = errors.New("download is not a regular file or directory")
+
 type fsNode struct {
 	Name      string
 	Size      int64
@@ -58,9 +60,13 @@ func openDownloadRoot(directory, name string) (*os.Root, error) {
 	for _, part := range strings.Split(name, "/") {
 		prefix = path.Join(prefix, part)
 		info, err := root.Lstat(prefix)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+		if err != nil {
 			root.Close()
-			return nil, errors.New("download does not exist or is not a regular file or directory")
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+			root.Close()
+			return nil, errInvalidDownload
 		}
 	}
 	return root, nil
@@ -261,12 +267,12 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 	}
 	root, err := openDownloadRoot(s.engine.Config().DownloadDirectory, name)
 	if err != nil {
-		return false, os.ErrNotExist
+		return false, err
 	}
 	defer root.Close()
 	file, err := root.Open(name)
 	if err != nil {
-		return false, os.ErrNotExist
+		return false, err
 	}
 	info, statErr := file.Stat()
 	closeErr := file.Close()
@@ -317,9 +323,15 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	removeTorrents := r.Method == http.MethodDelete && r.URL.Query().Get("removeTorrents") == "1"
 	if r.Method == http.MethodDelete {
-		s.opMu.Lock()
-		defer s.opMu.Unlock()
-		pending, err := s.deleteDownload(name, removeTorrents)
+		var pending bool
+		var err error
+		if s.mediaLibrary != nil {
+			pending, err = s.mediaLibrary.deletePath(name, removeTorrents, "")
+		} else {
+			s.opMu.Lock()
+			pending, err = s.deleteDownload(name, removeTorrents)
+			s.opMu.Unlock()
+		}
 		switch {
 		case errors.Is(err, errDownloadBusy):
 			http.Error(w, "Remove the associated torrent and close its player before deleting these files", http.StatusConflict)
@@ -327,7 +339,7 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errTorrentPending):
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
-		case errors.Is(err, os.ErrNotExist):
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, errInvalidDownload):
 			http.NotFound(w, r)
 			return
 		case err != nil:
@@ -342,6 +354,33 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+	}
+	s.serveDownload(w, r, name, "")
+}
+
+func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, itemID string) {
+	s.opMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.opMu.Unlock()
+		}
+	}()
+	if itemID != "" {
+		item, exists := s.mediaLibrary.item(itemID)
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.mediaLibrary.checkDirectory(item); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if item.ContentState != "ready" || item.DeleteState != "active" {
+			http.Error(w, "Media is not available for playback", http.StatusConflict)
+			return
+		}
+		name = item.Path
 	}
 	root, err := openDownloadRoot(s.engine.Config().DownloadDirectory, name)
 	if err != nil {
@@ -365,6 +404,8 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This download is not complete yet", http.StatusConflict)
 		return
 	}
+	s.opMu.Unlock()
+	locked = false
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if info.IsDir() {
