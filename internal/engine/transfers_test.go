@@ -390,6 +390,14 @@ func TestLoopbackUploadsPersistAcrossReconfigurationAndRestart(t *testing.T) {
 		selected.SelectedDownloaded != 16384 || selected.ETASeconds != 0 {
 		t.Fatalf("selected completion is inaccurate: %+v", selected)
 	}
+	requireOK(t, download.SetUnfinishedStarted(false))
+	if !download.GetTorrents()[hash].Started {
+		t.Fatal("unfinished bulk pause stopped a completed selection")
+	}
+	requireOK(t, seed.SetUnfinishedStarted(false))
+	if !seed.GetTorrents()[hash].Started {
+		t.Fatal("unfinished bulk pause stopped completed seeding")
+	}
 	requireOK(t, download.StartFile(hash, "sample/first.bin"))
 	waitFor(t, "verified loopback download", func() bool { return download.GetTorrents()[hash].Status == "complete" })
 	seed.mut.Lock()

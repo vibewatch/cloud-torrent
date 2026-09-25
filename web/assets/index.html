@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f8fbff">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0b0d">
   <title>Cloud Torrent</title>
   <link rel="icon" href="/cloud-favicon.png">
   <link rel="stylesheet" href="/css/video-js.min.css">
@@ -21,21 +21,22 @@
         <span id="instance-title" class="instance-title">Cloud Torrent</span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
-        <button class="nav active" data-view="overview" aria-current="page">Transfers</button>
-        <button class="nav" data-view="library">My library</button>
-        <button class="nav" data-view="discover">Find torrents</button>
+        <button class="nav active" data-view="movies" aria-current="page"><span class="nav-icon" aria-hidden="true">▣</span><span>Browse</span></button>
+        <button class="nav" data-view="library" aria-label="Library"><span class="nav-icon" aria-hidden="true">▤</span><span>Library</span></button>
+        <button class="nav" data-view="discover"><span class="nav-icon" aria-hidden="true">⌕</span><span>Search</span></button>
+        <button class="nav" data-view="overview"><span class="nav-icon" aria-hidden="true">↓</span><span>Downloads</span></button>
       </nav>
       <div class="header-actions">
         <span id="rate-cap" class="badge" hidden>Speed limited</span>
         <span id="connection" class="connection" role="status">Connecting…</span>
         <button id="retry" class="small" hidden>Retry</button>
-        <button id="settings-button" class="icon-button" aria-expanded="false" aria-controls="settings-dialog" title="Settings"><span aria-hidden="true">⚙</span><span class="settings-label">Settings</span></button>
+        <button id="settings-button" class="icon-button" aria-controls="settings-dialog" title="Settings"><span aria-hidden="true">⚙</span><span class="settings-label">Settings</span></button>
       </div>
     </div>
   </header>
 
   <main id="main">
-    <h1 id="page-title" class="sr-only">Transfers</h1>
+    <h1 id="page-title" class="sr-only">Browse</h1>
     <div id="notice" role="status" aria-atomic="true" class="notice" hidden><span></span><button aria-label="Dismiss notification">×</button></div>
     <div id="health-warning" role="status" class="inline-alert warning" hidden></div>
 
@@ -48,20 +49,21 @@
 
     <section id="settings-dialog" class="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <form id="settings-form">
-        <div class="panel-heading"><h2 id="settings-title">Settings</h2><button type="button" class="icon-button" data-close aria-label="Close settings">×</button></div>
+        <div class="panel-heading"><div><p class="eyebrow">CONFIGURATION</p><h2 id="settings-title">Settings</h2><p>Storage, download behavior and network preferences.</p></div><button type="button" data-close aria-label="Back from settings">Back</button></div>
+        <h3>Storage and downloads</h3>
         <div class="settings-grid">
           <label for="config-directory">Download directory<input id="config-directory" name="DownloadDirectory" required></label>
           <label for="config-download-limit"><span>Download limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
           <label for="config-upload-limit"><span>Upload limit (KiB/s)</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required></label>
           <label for="config-active-limit"><span>Active downloads</span><small aria-hidden="true"> · 0 is unlimited</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required></label>
-          <label for="config-retention"><span>Remove completed after (hours)</span><small aria-hidden="true"> · 0 keeps them</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required></label>
+          <label for="config-retention"><span>Retain completed torrent records (hours)</span><small aria-hidden="true"> · 0 keeps records</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required></label>
         </div>
         <div class="settings-checks">
           <label><input name="AutoStart" type="checkbox"> Start new torrents automatically</label>
           <label><input name="EnableUpload" type="checkbox"> Upload to peers</label>
           <label><input name="EnableSeeding" type="checkbox"> Keep seeding completed torrents</label>
         </div>
-        <p id="rate-help" class="muted">Limits affect BitTorrent traffic only. Leave them at 0 for unlimited speed.</p>
+        <p id="rate-help" class="muted">Limits affect BitTorrent traffic only. Completed downloads leave the Downloads page automatically. Record retention never deletes downloaded files; keeping records allows continued seeding.</p>
         <details class="settings-advanced">
           <summary>Advanced connection settings</summary>
           <div class="settings-grid">
@@ -70,7 +72,7 @@
           <div class="settings-checks"><label><input name="DisableEncryption" type="checkbox"> Disable peer encryption</label></div>
           <p class="muted">Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.</p>
         </details>
-        <div class="panel-actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save settings</button></div>
+        <div class="panel-actions"><button type="button" data-close>Discard changes</button><button class="primary" type="submit">Save settings</button></div>
       </form>
     </section>
 
@@ -80,7 +82,7 @@
         <input id="torrent-source" placeholder="Magnet link or torrent URL" required>
         <button id="add-submit" class="primary" type="submit">Add torrent</button>
         <label class="button upload-button">Choose .torrent files<input id="torrent-upload" class="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple></label>
-        <label class="add-review-option"><input id="add-review" type="checkbox"> Choose files first</label>
+        <label class="add-review-option"><input id="add-review" type="checkbox" aria-label="Choose files first"> Select files before downloading</label>
       </form>
     </section>
 
@@ -93,7 +95,7 @@
 
     <section id="overview-view" class="panel">
       <div class="section-heading">
-        <div><h2>Transfers <span id="torrent-count" class="badge">0</span></h2></div>
+        <div><p class="eyebrow">ACTIVITY</p><h2>Downloads <span id="torrent-count" class="badge">0</span></h2></div>
         <div class="toolbar transfer-toolbar">
           <label class="search-field"><span class="sr-only">Filter torrents</span><input id="torrent-filter" type="search" placeholder="Filter transfers…"></label><button id="torrent-filter-clear" class="small secondary" hidden>Clear filter</button>
           <button id="resume-all" class="small" data-action="bulk-start" disabled>Resume all</button>
@@ -101,10 +103,17 @@
         </div>
       </div>
       <p id="torrent-filter-help" class="transfer-filter-help" role="status" hidden>Resume all and Pause all also affect transfers hidden by this filter.</p>
+      <p class="transfer-filter-help">Completed downloads move out of this list. Files and title reviews stay in your library. <button class="text-button" data-action="open-library">Open library</button></p>
       <div id="torrents" class="rows"></div>
       <div id="torrent-empty" class="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">Nothing downloading yet</h3><p id="torrent-empty-description">Paste a link, choose a .torrent file, or search public indexes.</p><button id="empty-search" class="primary">Search for torrents</button></div>
     </section>
 
+    <section id="collection-heading" class="collection-heading" hidden>
+      <div><p class="eyebrow">YOUR COLLECTION</p><h2>Library</h2></div>
+      <nav class="collection-tabs" aria-label="Library sections">
+        <button data-view="library">Files</button><button data-view="media">Review titles</button>
+      </nav>
+    </section>
     <div id="library-workspace" class="library-workspace" hidden>
       <section id="player-dialog" class="inline-panel player-panel" aria-labelledby="player-title" hidden>
         <div class="panel-heading player-heading">
@@ -126,18 +135,17 @@
         </div>
         <video id="video" class="video-js vjs-big-play-centered" playsinline preload="metadata" tabindex="0" disablepictureinpicture disableremoteplayback></video>
         <p id="player-status" role="status"></p>
-        <details id="player-more" class="player-more">
-          <summary>Playback options</summary>
+        <div id="player-more" class="player-more" popover="auto" aria-label="Playback settings">
+          <div class="player-settings-heading"><h3>Playback</h3><button id="player-settings-close" popovertarget="player-more" popovertargetaction="hide" aria-label="Close playback settings">×</button></div>
           <div id="player-tracks" class="player-toolbar tracks">
-            <label id="player-audio-option">Audio <select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></label>
-            <label id="player-subtitle-option">Embedded subtitles <select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></label>
-            <label id="player-caption-upload-option" class="button">Load .vtt / .srt<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt"></label>
-            <button id="player-compatible">Convert for browser</button>
+            <div id="player-audio-option" class="player-track-option"><label for="player-audio">Audio</label><select id="player-audio" aria-label="Audio track"><option value="">Original audio</option></select></div>
+            <div id="player-subtitle-option" class="player-track-option"><label for="player-subtitle">Subtitles</label><select id="player-subtitle" aria-label="Embedded subtitles"><option value="">Off</option></select></div>
+            <label id="player-caption-upload-option" class="button">Add subtitles<input id="player-caption-upload" class="sr-only" type="file" accept=".vtt,.srt" aria-label="Add SRT or VTT subtitles"></label>
+            <button id="player-compatible" aria-label="Convert for browser" title="Convert for browser if picture or sound is missing">Compatibility</button>
           </div>
-          <p id="player-conversion-help" class="player-help">Convert only when the original has no picture or sound.</p>
-          <div id="player-shortcuts" class="player-shortcuts">
-            <h3>Keyboard shortcuts</h3>
-            <p id="player-keyboard-help">Click the video or Tab into the player to use shortcuts. Inputs, menus and focused controls keep their normal keys.</p>
+          <details id="player-shortcuts" class="player-shortcuts">
+            <summary>Keyboard shortcuts</summary>
+            <p id="player-keyboard-help">Focus the video to use shortcuts. Menus and inputs keep their normal keys.</p>
             <dl>
               <dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play / pause</dd>
               <dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Back / forward 10 seconds</dd>
@@ -156,26 +164,31 @@
       <section id="library-view" class="panel">
         <div class="section-heading library-heading">
           <div class="library-heading-copy">
-            <h2>My library <span id="library-count" class="badge">0</span></h2>
+            <nav id="library-breadcrumbs" class="library-breadcrumbs" aria-label="Folder path"></nav>
+            <span id="library-count" class="badge">0</span>
             <p id="library-status" role="status" hidden></p>
           </div>
           <div class="toolbar library-toolbar">
-            <label class="library-search-field"><span class="sr-only">Search library</span><input id="library-filter" type="search" placeholder="Filter loaded files…" aria-describedby="library-filter-help"></label>
+            <label class="library-search-field"><span class="sr-only">Search this folder</span><input id="library-filter" type="search" maxlength="200" placeholder="Search this folder…" aria-describedby="library-filter-help"></label>
             <button id="library-filter-clear" class="small secondary" hidden>Clear filter</button>
-            <label class="library-sort-field"><span class="sr-only">Sort library</span><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></label>
-            <button id="library-collapse" class="small secondary" hidden disabled>Collapse all</button>
+            <div class="library-sort-field"><label class="sr-only" for="library-sort">Sort library</label><select id="library-sort"><option value="name">Name</option><option value="newest">Newest first</option><option value="size">Largest first</option></select></div>
+            <button id="library-up" class="small secondary">Up</button>
+            <button id="library-select" class="small secondary" aria-pressed="false">Select</button>
             <button id="library-refresh" class="small" hidden>Refresh</button>
           </div>
+          <div class="library-columns" aria-hidden="true"><span>Name</span><span class="library-column">Date modified</span><span class="library-column">Kind</span><span class="library-column library-size">Size</span></div>
         </div>
-        <p id="library-filter-help" class="library-filter-help" hidden>Filters files already loaded. Clear the filter to expand other folders or load more files.</p>
-        <p id="library-truncated" class="inline-alert warning" role="status" hidden>Library enumeration limit reached; some files may not appear. Expand a folder to browse it and download its ZIP.</p>
+        <div id="library-selection" class="library-selection" hidden><span id="library-selected-count"></span><button id="library-select-all" class="small">Select loaded items</button><button id="library-delete-selected" class="small danger">Delete selected</button></div>
+        <p id="library-filter-help" class="library-filter-help" hidden>Searches names in this folder, including items not yet loaded. Subfolders are not searched.</p>
+        <p id="library-truncated" class="inline-alert warning" role="status" hidden>Some files are unavailable in this legacy server listing. Update the server for complete folder browsing.</p>
+        <section id="library-details" class="file-details" aria-label="File details" hidden></section>
         <div id="library" class="rows library-tree" aria-label="Library files"></div>
-        <div id="library-empty" class="empty"><h3 id="library-empty-title">No files here yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
+        <div id="library-empty" class="empty"><h3 id="library-empty-title">No downloaded files yet</h3><p id="library-empty-description">Completed downloads appear here automatically.</p></div>
       </section>
     </div>
 
     <section id="discover-view" class="panel" hidden>
-      <div class="section-heading"><div><h2>Find torrents</h2></div></div>
+      <div class="section-heading"><div><p class="eyebrow">DISCOVER</p><h2>Search providers</h2><p>Use this when a title is not available directly from Browse.</p></div></div>
       <form id="search-form" class="discover-search">
         <div class="search-query-row"><label class="sr-only" for="search-query">Search torrents</label><input id="search-query" type="search" required minlength="2" maxlength="200" placeholder="Search torrents"><button id="search-submit" class="primary" type="submit" disabled>Search</button></div>
         <div id="search-options-state" class="search-options-state"><span id="search-options-status" role="status">Loading search filters…</span><button id="search-options-retry" type="button" class="small" hidden>Retry filters</button></div>
@@ -205,8 +218,69 @@
       </div>
     </section>
 
+    <section id="media-view" class="media-review" hidden>
+      <div class="media-review-heading">
+        <div><h2>Review titles</h2><p>Catalog downloads with film details and twelve preview moments. All downloaded files are available in the Files tab.</p></div>
+        <div class="media-review-filters" role="group" aria-label="Library filter">
+          <button class="small active" type="button" data-media-filter="pending">To review</button>
+          <button class="small" type="button" data-media-filter="kept">Kept</button>
+          <button class="small" type="button" data-media-filter="all">All</button>
+        </div>
+      </div>
+      <p id="media-status" class="movies-status" role="status">Loading your library…</p>
+      <div class="media-review-layout">
+        <div id="media-list" class="media-list" aria-label="Media library"></div>
+        <article id="media-detail" class="media-detail"></article>
+      </div>
+    </section>
+
+    <section id="movies-view" class="panel movies-view" hidden>
+      <div class="section-heading movies-heading">
+        <div>
+          <p class="eyebrow">DISCOVER SOMETHING NEW</p>
+          <h2>Browse Movies &amp; TV <span id="movie-count" class="badge">0</span></h2>
+          <p id="movies-description">This year's films with verified torrent releases. All ratings included.</p>
+        </div>
+        <div class="movie-heading-actions">
+          <div class="movie-kind-switch" aria-label="Release type">
+            <button id="movies-kind-movie" class="small active" type="button" aria-pressed="true">Movies</button>
+            <button id="movies-kind-series" class="small" type="button" aria-pressed="false">TV Series</button>
+          </div>
+          <button id="movies-refresh" class="small secondary" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="movie-filters" aria-label="Filter releases">
+        <label class="movie-filter-query">Find a title or person<input id="movies-filter-query" type="search" placeholder="Title, actor or director" maxlength="200"></label>
+        <label>Genre<select id="movies-filter-genre"><option value="">All genres</option></select></label>
+        <label>Sort by<select id="movies-filter-sort"><option value="newest">Newest torrent</option><option value="released">Release date</option><option value="title">Title A–Z</option></select></label>
+        <button id="movies-filter-reset" type="button" class="secondary" disabled>Reset filters</button>
+        <details class="movie-filter-details">
+          <summary id="movies-more-filters">More filters</summary>
+          <div class="movie-filter-extra">
+            <label>Discovery source<select id="movies-filter-source"><option value="">All sources</option></select></label>
+            <label>Torrent published<select id="movies-filter-period"><option value="">Any time</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label>
+            <label>Runtime<select id="movies-filter-runtime"><option value="">Any length</option><option value="short">Under 90 minutes</option><option value="standard">90–150 minutes</option><option value="long">Over 150 minutes</option></select></label>
+          </div>
+        </details>
+      </div>
+      <div id="movies-status" class="movies-status muted" role="status">Loading new releases…</div>
+      <p id="movies-results" class="movies-results" role="status"></p>
+      <div id="movie-wall" class="movie-wall"></div>
+      <div class="movie-more-action"><button id="movies-show-more" class="secondary" type="button" hidden>Show more</button></div>
+      <div id="movies-empty" class="empty" hidden>
+        <span aria-hidden="true">☆</span>
+        <h3 id="movies-empty-title">No releases available yet</h3>
+        <p id="movies-empty-description">New verified releases appear here as the catalog refreshes.</p>
+        <button id="movies-retry" class="primary" type="button">Try again</button>
+      </div>
+    </section>
+
     <footer><span id="version">Cloud Torrent</span><span id="system-details"></span></footer>
   </main>
+  <dialog id="movie-dialog" class="movie-dialog" aria-labelledby="movie-detail-title">
+    <div class="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" aria-label="Close movie details">Close</button></div>
+    <div id="movie-detail-body"></div>
+  </dialog>
   <div id="drop-overlay" hidden>Drop .torrent files to add them</div>
 </body>
 </html>

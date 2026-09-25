@@ -1,0 +1,366 @@
+const selectInstances = new WeakMap();
+let openSelect;
+
+export function positionPopover(panel, anchor, width = 240) {
+  const gap = 8, bounds = anchor.getBoundingClientRect();
+  panel.style.width = `${Math.min(width, innerWidth - gap * 2)}px`;
+  const above = Math.max(0, bounds.top - gap * 2);
+  const below = Math.max(0, innerHeight - bounds.bottom - gap * 2);
+  const up = above >= Math.min(320, panel.scrollHeight) || above > below;
+  panel.style.maxHeight = `${Math.min(420, up ? above : below)}px`;
+  panel.style.left = `${Math.max(gap, Math.min(bounds.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap))}px`;
+  panel.style.top = `${up ? Math.max(gap, bounds.top - panel.offsetHeight - gap) : bounds.bottom + gap}px`;
+}
+
+function selectLabel(select) {
+  if (select.getAttribute('aria-label')) return select.getAttribute('aria-label');
+  const label = select.labels?.[0];
+  if (!label) return 'Select';
+  const copy = label.cloneNode(true);
+  for (const control of copy.querySelectorAll('select, input, button')) control.remove();
+  return copy.textContent.trim() || 'Select';
+}
+
+function enabledOptions(select) {
+  return [...select.options].filter(option => !option.disabled && !option.parentElement?.disabled && !option.hidden);
+}
+
+class CustomSelect {
+  constructor(select) {
+    this.select = select;
+    this.label = selectLabel(select);
+    this.id = `custom-${select.id || Math.random().toString(36).slice(2)}`;
+    this.wrapper = document.createElement('span');
+    this.wrapper.className = 'custom-select';
+    this.button = document.createElement('button');
+    this.button.type = 'button';
+    this.button.className = 'custom-select-button';
+    this.button.setAttribute('role', 'combobox');
+    this.button.setAttribute('aria-haspopup', 'listbox');
+    this.button.setAttribute('aria-expanded', 'false');
+    this.button.setAttribute('aria-controls', `${this.id}-list`);
+    this.button.innerHTML = '<span class="custom-select-value"></span><span class="custom-select-chevron" aria-hidden="true"></span>';
+    this.value = this.button.firstElementChild;
+    this.list = document.createElement('div');
+    this.list.id = `${this.id}-list`;
+    this.list.className = `custom-select-list${select.closest('.player-panel') ? ' dark' : ''}`;
+    this.list.setAttribute('role', 'listbox');
+    this.list.popover = 'manual';
+    this.list.hidden = true;
+    select.before(this.wrapper);
+    this.wrapper.append(select, this.button);
+    document.body.append(this.list);
+    select.classList.add('custom-select-native');
+    select.tabIndex = -1;
+    select.setAttribute('aria-hidden', 'true');
+    this.button.addEventListener('click', event => {
+      event.preventDefault();
+      this.toggle();
+    });
+    this.button.addEventListener('keydown', event => this.keydown(event));
+    this.list.addEventListener('pointerdown', event => event.preventDefault());
+    this.list.addEventListener('click', event => {
+      const option = event.target.closest('[role="option"]:not([aria-disabled="true"])');
+      if (option) this.choose(Number(option.dataset.index));
+    });
+    select.addEventListener('change', () => this.sync());
+    select.addEventListener('custom-select-sync', () => this.sync());
+    this.observer = new MutationObserver(() => this.sync());
+    this.observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'label', 'selected', 'hidden'] });
+    const fieldset = select.closest('fieldset');
+    if (fieldset) this.observer.observe(fieldset, { attributes: true, attributeFilter: ['disabled'] });
+    this.sync();
+  }
+
+  sync() {
+    const selected = this.select.selectedOptions[0] || this.select.options[0];
+    const disabled = this.select.matches(':disabled');
+    this.value.textContent = selected?.textContent || '';
+    this.button.disabled = disabled;
+    this.button.setAttribute('aria-label', `${this.label}: ${this.value.textContent}`);
+    const describedBy = this.select.getAttribute('aria-describedby');
+    if (describedBy) this.button.setAttribute('aria-describedby', describedBy);
+    else this.button.removeAttribute('aria-describedby');
+    this.renderOptions();
+    if (disabled && openSelect === this) this.close();
+  }
+
+  renderOptions() {
+    const fragment = document.createDocumentFragment();
+    let group;
+    [...this.select.options].forEach((option, index) => {
+      const groupLabel = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '';
+      if (groupLabel !== group) {
+        group = groupLabel;
+        if (group) {
+          const heading = document.createElement('div');
+          heading.className = 'custom-select-group';
+          heading.textContent = group;
+          fragment.append(heading);
+        }
+      }
+      const choice = document.createElement('div');
+      choice.id = `${this.id}-option-${index}`;
+      choice.className = 'custom-select-option';
+      choice.setAttribute('role', 'option');
+      choice.setAttribute('aria-selected', String(option.selected));
+      choice.setAttribute('aria-disabled', String(option.disabled || option.parentElement?.disabled));
+      choice.dataset.index = String(index);
+      choice.textContent = option.textContent;
+      if (option.hidden) choice.hidden = true;
+      fragment.append(choice);
+    });
+    this.list.replaceChildren(fragment);
+    const selected = this.list.querySelector(`[data-index="${this.select.selectedIndex}"]:not([aria-disabled="true"]):not([hidden])`);
+    const firstEnabled = this.list.querySelector('[role="option"]:not([aria-disabled="true"]):not([hidden])');
+    this.active = Number((selected || firstEnabled)?.dataset.index ?? 0);
+    this.highlight();
+  }
+
+  position() {
+    if (!this.button.isConnected || !this.button.getClientRects().length) {
+      this.close();
+      return;
+    }
+    const bounds = this.button.getBoundingClientRect();
+    const below = innerHeight - bounds.bottom;
+    const maxHeight = Math.min(320, Math.max(140, Math.max(bounds.top, below) - 12));
+    this.list.style.minWidth = `${bounds.width}px`;
+    this.list.style.maxWidth = `${Math.max(bounds.width, Math.min(360, innerWidth - 16))}px`;
+    this.list.style.maxHeight = `${maxHeight}px`;
+    this.list.style.left = `${Math.max(8, Math.min(bounds.left, innerWidth - this.list.offsetWidth - 8))}px`;
+    this.list.style.top = below >= Math.min(240, this.list.scrollHeight) || below >= bounds.top ?
+      `${bounds.bottom + 5}px` : `${Math.max(8, bounds.top - this.list.offsetHeight - 5)}px`;
+  }
+
+  open() {
+    if (this.button.disabled) return;
+    openSelect?.close();
+    openSelect = this;
+    this.renderOptions();
+    const host = this.select.closest('[popover]') || document.fullscreenElement || document.body;
+    if (this.list.parentElement !== host) host.append(this.list);
+    this.list.hidden = false;
+    this.list.showPopover();
+    this.button.setAttribute('aria-expanded', 'true');
+    this.position();
+    this.highlight(true);
+  }
+
+  close() {
+    this.list.hidePopover();
+    this.list.hidden = true;
+    this.button.setAttribute('aria-expanded', 'false');
+    this.button.removeAttribute('aria-activedescendant');
+    if (openSelect === this) openSelect = null;
+  }
+
+  toggle() {
+    if (openSelect === this) this.close();
+    else this.open();
+  }
+
+  highlight(scroll = false) {
+    const choices = [...this.list.querySelectorAll('[role="option"]')];
+    choices.forEach((choice, index) => choice.classList.toggle('active', index === this.active));
+    if (openSelect !== this) {
+      this.button.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const active = choices[this.active];
+    if (!active || active.getAttribute('aria-disabled') === 'true' || active.hidden) return;
+    this.button.setAttribute('aria-activedescendant', active.id);
+    if (scroll) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  move(direction) {
+    const choices = [...this.list.querySelectorAll('[role="option"]')];
+    let index = this.active;
+    for (let count = 0; count < choices.length; count++) {
+      index = (index + direction + choices.length) % choices.length;
+      const choice = choices[index];
+      if (!choice.hidden && choice.getAttribute('aria-disabled') !== 'true') {
+        this.active = index;
+        this.highlight(true);
+        return;
+      }
+    }
+  }
+
+  choose(index) {
+    const option = this.select.options[index];
+    if (!option || option.disabled || option.parentElement?.disabled || option.hidden) return;
+    const changed = this.select.selectedIndex !== index;
+    this.select.selectedIndex = index;
+    this.sync();
+    this.close();
+    this.button.focus({ preventScroll: true });
+    if (changed) {
+      this.select.dispatchEvent(new Event('input', { bubbles: true }));
+      this.select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  keydown(event) {
+    if (event.key === 'Escape') {
+      if (openSelect === this) {
+        event.preventDefault();
+        this.close();
+      }
+      return;
+    }
+    if (event.key === 'Tab') {
+      this.close();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (openSelect !== this) this.open();
+      else this.move(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (openSelect === this && (event.key === 'Home' || event.key === 'End')) {
+      event.preventDefault();
+      const available = enabledOptions(this.select);
+      const option = event.key === 'Home' ? available[0] : available.at(-1);
+      this.active = [...this.select.options].indexOf(option);
+      this.highlight(true);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (openSelect === this) this.choose(this.active);
+      else this.open();
+      return;
+    }
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      this.query = `${this.query || ''}${event.key}`.toLowerCase();
+      clearTimeout(this.queryTimer);
+      this.queryTimer = setTimeout(() => { this.query = ''; }, 600);
+      const options = [...this.select.options];
+      const match = options.findIndex(option => !option.disabled && !option.parentElement?.disabled &&
+        option.textContent.trim().toLowerCase().startsWith(this.query));
+      if (match >= 0) {
+        if (openSelect !== this) this.open();
+        this.active = match;
+        this.highlight(true);
+      }
+    }
+  }
+}
+
+let tooltip;
+let tooltipTarget;
+let tooltipTimer;
+
+function prepareTooltip(target) {
+  const title = target.getAttribute?.('title');
+  if (title == null) return;
+  target.removeAttribute('title');
+  if (!title.trim()) {
+    target.removeAttribute('data-tooltip');
+    if (target === tooltipTarget) hideTooltip();
+    return;
+  }
+  target.dataset.tooltip = title;
+  if (target === tooltipTarget) tooltip.textContent = title;
+  if (!target.getAttribute('aria-label') && !target.textContent.trim() &&
+      (target.matches('button, a, input') || target.getAttribute('role') === 'button')) {
+    target.setAttribute('aria-label', title);
+  }
+}
+
+function prepareTree(root) {
+  if (root.nodeType !== 1) return;
+  if (root.matches('select') && !selectInstances.has(root)) selectInstances.set(root, new CustomSelect(root));
+  if (root.hasAttribute('title')) prepareTooltip(root);
+  for (const select of root.querySelectorAll('select')) {
+    if (!selectInstances.has(select)) selectInstances.set(select, new CustomSelect(select));
+  }
+  for (const target of root.querySelectorAll('[title]')) prepareTooltip(target);
+}
+
+function positionTooltip() {
+  if (!tooltipTarget || tooltip.hidden) return;
+  const bounds = tooltipTarget.getBoundingClientRect();
+  const tip = tooltip.getBoundingClientRect();
+  const top = bounds.top >= tip.height + 12 ? bounds.top - tip.height - 8 : bounds.bottom + 8;
+  tooltip.style.top = `${Math.max(6, Math.min(top, innerHeight - tip.height - 6))}px`;
+  tooltip.style.left = `${Math.max(6, Math.min(bounds.left + bounds.width / 2 - tip.width / 2, innerWidth - tip.width - 6))}px`;
+}
+
+function showTooltip(target, delay) {
+  clearTimeout(tooltipTimer);
+  tooltipTimer = setTimeout(() => {
+    if (!target.isConnected || !target.dataset.tooltip) return;
+    if (tooltipTarget && tooltipTarget !== target) hideTooltip();
+    tooltipTarget = target;
+    const host = document.fullscreenElement?.contains(target) ? document.fullscreenElement : document.body;
+    if (tooltip.parentElement !== host) host.append(tooltip);
+    tooltip.textContent = target.dataset.tooltip;
+    tooltip.hidden = false;
+    const describedBy = new Set((target.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+    describedBy.add(tooltip.id);
+    target.setAttribute('aria-describedby', [...describedBy].join(' '));
+    positionTooltip();
+  }, delay);
+}
+
+function hideTooltip(target = tooltipTarget) {
+  clearTimeout(tooltipTimer);
+  if (target) {
+    const ids = (target.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tooltip.id);
+    if (ids.length) target.setAttribute('aria-describedby', ids.join(' '));
+    else target.removeAttribute('aria-describedby');
+  }
+  tooltip.hidden = true;
+  tooltipTarget = null;
+}
+
+export function enhanceUIControls() {
+  tooltip = document.createElement('div');
+  tooltip.id = 'custom-tooltip';
+  tooltip.className = 'custom-tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  document.body.append(tooltip);
+  prepareTree(document.documentElement);
+  new MutationObserver(mutations => {
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') prepareTooltip(mutation.target);
+      for (const node of mutation.addedNodes) prepareTree(node);
+      for (const node of mutation.removedNodes) {
+        if (tooltipTarget && (node === tooltipTarget || node.contains?.(tooltipTarget))) hideTooltip();
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
+  document.addEventListener('pointerover', event => {
+    const target = event.target.closest?.('[data-tooltip]');
+    if (target) showTooltip(target, 350);
+  });
+  document.addEventListener('pointerout', event => {
+    if (tooltipTarget && !tooltipTarget.contains(event.relatedTarget)) hideTooltip();
+    else if (!tooltipTarget) clearTimeout(tooltipTimer);
+  });
+  document.addEventListener('focusin', event => {
+    const target = event.target.closest?.('[data-tooltip]');
+    if (target) showTooltip(target, 120);
+  });
+  document.addEventListener('focusout', event => {
+    if (tooltipTarget && !tooltipTarget.contains(event.relatedTarget)) hideTooltip();
+    else clearTimeout(tooltipTimer);
+  });
+  document.addEventListener('pointerdown', () => hideTooltip());
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') hideTooltip();
+  });
+  document.addEventListener('pointerdown', event => {
+    if (openSelect && !openSelect.wrapper.contains(event.target) && !openSelect.list.contains(event.target)) openSelect.close();
+  });
+  addEventListener('resize', () => { openSelect?.position(); positionTooltip(); });
+  addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); }, true);
+  document.addEventListener('fullscreenchange', () => hideTooltip());
+  document.addEventListener('toggle', event => {
+    if (event.newState === 'closed' && openSelect && event.target.contains(openSelect.select)) openSelect.close();
+  }, true);
+}

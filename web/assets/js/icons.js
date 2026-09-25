@@ -14,10 +14,29 @@ const paths = {
   document: ['M6 2.5h7l5 5v14H6z', 'M13 2.5v5h5', 'M9 12h6M9 16h6'],
 };
 
+const actionPaths = {
+  settings: ['M4 7h16M4 17h16', 'M9 4v6M15 14v6'],
+  play: ['m9 7 8 5-8 5z'],
+  download: ['M12 4v11', 'm7.5 10.5 4.5 4.5 4.5-4.5', 'M5 20h14'],
+  delete: ['M4 7h16', 'M9 7V4h6v3', 'm-8 0 1 13h10l1-13', 'M10 11v5M14 11v5'],
+  pause: ['M8 6v12M16 6v12'],
+  resume: ['m9 7 8 5-8 5z'],
+  retry: ['M19 8a8 8 0 1 0 1 6', 'M19 3v5h-5'],
+};
+
+function icon(paths, className) {
+  return element('svg', {
+    class: className, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    'aria-hidden': 'true', focusable: 'false',
+  }, ...paths.map(d => element('path', { d })));
+}
+
 export function fileIcon(path, directory, expanded = false) {
   const kind = directory ? expanded ? 'folder-open' : 'folder' : fileKind(path);
-  return element('svg', {
-    class: `library-icon library-icon-${kind}`, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
-  }, ...paths[kind].map(d => element('path', { d })));
+  return icon(paths[kind], `library-icon library-icon-${kind}`);
+}
+
+export function actionIcon(action) {
+  return icon(actionPaths[action], 'action-icon');
 }

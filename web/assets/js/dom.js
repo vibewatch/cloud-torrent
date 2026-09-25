@@ -13,6 +13,11 @@ export function element(tag, attributes = {}, ...children) {
 
 // Preserve focused controls and open disclosures when refreshing keyed rows.
 export function reconcile(parent, fresh) {
+  const incomingKeys = new Set([...fresh.children].map(child => child.getAttribute('data-key')).filter(Boolean));
+  for (const child of [...parent.children]) {
+    const key = child.getAttribute('data-key');
+    if (key && !incomingKeys.has(key)) child.remove();
+  }
   let cursor = parent.firstChild;
   let keyed;
   for (const incoming of [...fresh.childNodes]) {

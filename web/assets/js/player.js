@@ -1,4 +1,6 @@
 import { fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
+import { actionIcon } from './icons.js';
+import { positionPopover } from './ui-controls.js';
 
 const $ = id => document.getElementById(`player-${id}`);
 const missingTools = 'Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.';
@@ -13,6 +15,8 @@ export class Player {
       fluid: true,
       responsive: true,
       liveui: true,
+      // Errors are reported by player-status; keep settings available for recovery.
+      errorDisplay: false,
       enableSmoothSeeking: true,
       preload: 'metadata',
       playbackRates: this.playbackRates,
@@ -29,6 +33,34 @@ export class Player {
     this.media.el().setAttribute('aria-keyshortcuts', 'Space k j l ArrowLeft ArrowRight ArrowUp ArrowDown Home End 0 1 2 3 4 5 6 7 8 9 m f Escape');
     this.panel = $('dialog');
     this.heading = this.panel.querySelector('.player-heading');
+    const controls = this.media.getChild('ControlBar');
+    this.settings = controls.addChild('Button', { controlText: 'Playback settings' }, controls.children().indexOf(controls.getChild('FullscreenToggle')));
+    this.settings.el().id = 'player-settings';
+    this.settings.el().append(actionIcon('settings'));
+    this.settings.el().setAttribute('popovertarget', 'player-more');
+    this.settings.el().setAttribute('aria-expanded', 'false');
+    this.media.el().append($('more'));
+    $('more').addEventListener('toggle', event => {
+      this.settings.el().setAttribute('aria-expanded', String(event.newState === 'open'));
+      if (event.newState === 'open') {
+        this.media.userActive(true);
+        positionPopover($('more'), this.settings.el(), 320);
+      }
+    });
+    $('more').addEventListener('click', event => event.stopPropagation());
+    $('more').addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.target.closest('[role="combobox"]')) {
+        event.preventDefault();
+        $('more').hidePopover();
+        this.settings.el().focus();
+      }
+      event.stopPropagation();
+    });
+    document.addEventListener('pointerdown', event => {
+      for (const control of controls.children()) {
+        if (control instanceof globalThis.videojs.getComponent('MenuButton') && !control.el().contains(event.target)) control.unpressButton();
+      }
+    }, true);
     this.generation = 0;
     this.captionURLs = [];
     this.captionTracks = [];
@@ -40,6 +72,7 @@ export class Player {
     };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
+      if (this.media.el().querySelector('.vjs-lock-showing, :popover-open')) { this.media.userActive(true); return; }
       if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !this.heading.contains(document.activeElement)) this.panel.classList.add('controls-idle');
     });
     this.media.on('pause', () => this.panel.classList.remove('controls-idle'));
@@ -75,14 +108,45 @@ export class Player {
       else this.status(`Your browser cannot play this file. ${missingTools}`);
     });
     this.panel.addEventListener('keydown', event => this.handleKeyDown(event), true);
+    const positionMenus = () => {
+      cancelAnimationFrame(this.menuFrame);
+      this.menuFrame = requestAnimationFrame(() => this.positionMenus());
+    };
+    // Video.js rebuilds its menus after source resets and caption changes.
+    this.menuObserver = new MutationObserver(records => {
+      if (records.some(record => record.type === 'childList' ||
+        record.target.matches('.vjs-menu, .vjs-menu-button-popup'))) positionMenus();
+    });
+    this.menuObserver.observe(this.media.el(), { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('resize', positionMenus);
+    document.addEventListener('scroll', positionMenus, { capture: true, passive: true });
+    this.media.on('playerresize', positionMenus);
     window.addEventListener('pagehide', () => this.cleanup());
+  }
+  positionMenus() {
+    if (this.panel.hidden) return;
+    if ($('more').matches(':popover-open')) positionPopover($('more'), this.settings.el(), 320);
+    for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
+      const menu = control.querySelector('.vjs-menu-content');
+      if (!menu || (!control.classList.contains('vjs-hover') && !menu.parentElement.classList.contains('vjs-lock-showing'))) continue;
+      const bounds = control.getBoundingClientRect();
+      const gap = 8, width = Math.min(176, innerWidth - gap * 2);
+      const above = Math.max(0, bounds.top - gap * 2);
+      const below = Math.max(0, innerHeight - bounds.bottom - gap * 2);
+      const useAbove = above >= Math.min(280, menu.scrollHeight) || above >= below;
+      const height = Math.min(280, useAbove ? above : below);
+      menu.style.width = `${width}px`;
+      menu.style.maxHeight = `${height}px`;
+      menu.style.left = `${Math.max(gap, Math.min(bounds.left + bounds.width / 2 - width / 2, innerWidth - width - gap))}px`;
+      menu.style.top = `${useAbove ? Math.max(gap, bounds.top - Math.min(menu.scrollHeight + 2, height) - gap) : bounds.bottom + gap}px`;
+    }
   }
   status(message) { $('status').textContent = message; }
   handleKeyDown(event) {
     if (!this.path || this.panel.hidden || event.defaultPrevented || event.isComposing ||
       event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
-    if (target.isContentEditable || target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, .vjs-menu-button.vjs-hover')) return;
+    if (target.isContentEditable || target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, #player-more, .vjs-menu-button.vjs-hover')) return;
     const key = event.key.toLowerCase();
     if (event.shiftKey && !['k', 'j', 'l', 'm', 'f'].includes(key)) return;
     const arrows = { arrowleft: -5, arrowright: 5, j: -10, l: 10 };
@@ -142,6 +206,12 @@ export class Player {
     const destination = opener?.isConnected && !opener.disabled && opener.getClientRects().length ? opener :
       document.querySelector('[data-view][aria-current="page"]');
     destination?.focus();
+  }
+  async closeForDelete(path) {
+    if (this.path !== path && !this.path?.startsWith(path + '/')) return;
+    const jobID = this.job?.id;
+    this.close(false);
+    await this.release(jobID);
   }
   storage(callback) {
     try { return callback(); }
@@ -241,12 +311,14 @@ export class Player {
     this.media.playbackRate(preferences.rate);
   }
   cleanup() {
+    if ($('more').matches(':popover-open')) $('more').hidePopover();
     this.lastSaved = 0; this.savePosition();
     ++this.generation;
     this.probeController?.abort();
     this.clearMedia();
     this.release(this.job?.id); this.job = null;
     this.path = null; this.preparing = false; this.compatible = false;
+    this.itemId = null;
     this.autoplayRequested = false;
     this.panel.classList.remove('controls-idle');
   }
@@ -256,52 +328,65 @@ export class Player {
     for (const stream of streams) select.add(new Option(mediaStreamLabel(stream), String(stream.index)));
     select.disabled = streams.length === 0;
   }
-  async open(path, playlist, autoplay = false, opener = this.opener) {
+  async open(path, playlist, autoplay = false, opener = this.opener, item = null) {
     this.cleanup();
-    this.panel.querySelector('.player-more').open = false;
+    $('shortcuts').open = false;
     this.opener = opener;
-    this.path = path; this.playlist = playlist;
-    const kind = fileKind(path), conversionAvailable = this.getState().Media?.Available === true;
+    this.path = path; this.playlist = playlist; this.itemId = item?.itemId || null;
+    const displayName = item?.title || path.split('/').pop();
+    const sourceURL = item?.contentURL || fileURL(path);
+    const kind = fileKind(item ? `${displayName}.mp4` : path), conversionAvailable = this.getState().Media?.Available === true;
     this.media.audioOnlyMode(kind === 'audio');
     this.panel.classList.toggle('audio-only', kind === 'audio');
-    $('audio-option').hidden = !conversionAvailable;
-    $('subtitle-option').hidden = !conversionAvailable || kind !== 'video';
+    $('audio-option').hidden = true;
+    $('subtitle-option').hidden = true;
     $('caption-upload-option').hidden = kind !== 'video';
     $('compatible').hidden = !conversionAvailable;
-    $('conversion-help').hidden = !conversionAvailable;
     $('tracks').hidden = kind === 'audio' && !conversionAvailable;
     this.pendingResume = 0;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.autoplayRequested = autoplay;
     this.setOptions('audio', [], 'Original audio');
     this.setOptions('subtitle', [], 'Off');
-    $('title').textContent = path.split('/').pop();
+    $('title').textContent = displayName;
     $('title').title = $('title').textContent;
-    $('download').href = `${fileURL(path)}?save=1`;
+    $('download').href = `${sourceURL}?save=1`;
     $('prev').disabled = playlist.indexOf(path) <= 0;
     $('next').disabled = playlist.indexOf(path) >= playlist.length - 1;
+    $('prev').hidden = $('next').hidden = playlist.length < 2;
     $('compatible').disabled = false;
     this.panel.hidden = false;
     this.onVisibilityChange(true);
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     this.media.el().focus({ preventScroll: true });
     this.status(this.pendingResume ? `Resuming at ${timeLabel(this.pendingResume)}.` : '');
-    this.media.src(fileURL(path));
+    this.media.src(sourceURL);
     this.media.load();
     // Keep native playback usable even without FFmpeg or a successful metadata probe.
     if (this.getState().Media?.Available) {
       const controller = new AbortController(); this.probeController = controller;
       try {
-        const info = await (await request(`/api/media/info?path=${encodeURIComponent(path)}`, {
+        const infoQuery = item ? `itemId=${encodeURIComponent(item.itemId)}` : `path=${encodeURIComponent(path)}`;
+        const info = await (await request(`/api/media/info?${infoQuery}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
         this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), 'Original audio');
         this.setOptions('subtitle', (info.streams || []).filter(stream => stream.type === 'subtitle'), 'Off');
+        $('audio-option').hidden = $('audio').options.length < 3;
+        $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
       } catch (error) {
         if (!controller.signal.aborted && path === this.path && error.name !== 'AbortError' && !this.compatible && !this.preparing) this.status(`Original playback is available. Track information unavailable: ${error.message}`);
       }
     }
+  }
+  async openItem(itemId, title, autoplay = false, opener = this.opener) {
+    const key = `item:${itemId}`;
+    await this.open(key, [key], autoplay, opener, {
+      itemId,
+      title,
+      contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content`,
+    });
   }
   navigate(direction, autoplay = !this.media.paused()) {
     const path = this.playlist?.[this.playlist.indexOf(this.path) + direction];
@@ -321,7 +406,7 @@ export class Player {
     const previous = this.job; this.job = null;
     $('compatible').disabled = true;
     this.status('Preparing compatible playback… Seeking becomes available as conversion proceeds.');
-    const payload = { path, mode };
+    const payload = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
     if ($('subtitle').value !== '') payload.subtitle = Number($('subtitle').value);
     try {

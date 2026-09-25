@@ -55,6 +55,13 @@ export function torrentStatusCode(torrent, config = {}) {
   return 'downloading';
 }
 export const torrentStatus = (torrent, config = {}) => torrentStatusLabels[torrentStatusCode(torrent, config)];
+export function downloadFinished(torrent) {
+  if (torrent.Review || torrent.Error || torrent.Status === 'checking') return false;
+  if (typeof torrent.Ready === 'boolean' || typeof torrent.SelectedReady === 'boolean') {
+    return torrent.Ready === true || torrent.SelectedReady === true;
+  }
+  return ['complete', 'selected-complete', 'seeding'].includes(torrent.Status);
+}
 export function etaLabel(seconds) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'ETA unknown';
   if (seconds < 60) return `ETA ${Math.ceil(seconds)}s`;

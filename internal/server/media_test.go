@@ -50,6 +50,38 @@ func TestMediaArguments(t *testing.T) {
 	}
 }
 
+func TestMediaReleaseReferencesRemovesInflightSources(t *testing.T) {
+	manager := &mediaManager{jobs: make(map[string]*mediaJob), sources: make(map[string]*mediaSource)}
+	name := filepath.Join(t.TempDir(), "movie.mp4")
+	if err := os.WriteFile(name, []byte("media"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := manager.addSource(file, "folder/movie.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !manager.hasSource(source) {
+		t.Fatal("media source was not registered")
+	}
+	if !manager.references("folder") {
+		t.Fatal("in-flight media source did not protect its download")
+	}
+	manager.releaseReferences("folder")
+	if manager.hasSource(source) {
+		t.Fatal("in-flight media source survived path release")
+	}
+	if manager.references("folder") {
+		t.Fatal("released media source still protects its download")
+	}
+	if _, err := file.Stat(); err == nil {
+		t.Fatal("released media source file remains open")
+	}
+}
+
 func TestMediaCacheBudget(t *testing.T) {
 	directory := t.TempDir()
 	file, err := os.Create(filepath.Join(directory, "000000.ts"))

@@ -15,6 +15,30 @@ import (
 	"time"
 )
 
+func TestLibraryNaturalNamePagination(t *testing.T) {
+	s := testServer(t)
+	for _, name := range []string{"Episode 10.mp4", "Episode 2.mp4", "Episode 1.mp4", "Episode 100000000000000000000.mp4"} {
+		if err := os.WriteFile(filepath.Join(s.engine.Config().DownloadDirectory, name), []byte("video"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	query := url.Values{"limit": {"1"}}
+	for range 4 {
+		response := request(s, "GET", "/api/library?"+query.Encode(), "")
+		var page libraryPage
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || len(page.Items) != 1 {
+			t.Fatalf("invalid page: %d %s", response.Code, response.Body)
+		}
+		names = append(names, page.Items[0].Name)
+		query.Set("cursor", page.NextCursor)
+	}
+	want := []string{"Episode 1.mp4", "Episode 2.mp4", "Episode 10.mp4", "Episode 100000000000000000000.mp4"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("natural pagination: %v", names)
+	}
+}
+
 func TestLibraryPagesSortFilterAndConfinement(t *testing.T) {
 	s := testServer(t)
 	dir := s.engine.Config().DownloadDirectory

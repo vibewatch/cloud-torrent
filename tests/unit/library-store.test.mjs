@@ -2,6 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LibraryStore } from '../../web/assets/js/library-store.js';
 
+test('directory search and pagination always carry the same server query', async () => {
+  const calls = [];
+  const store = new LibraryStore(() => {}, async params => {
+    calls.push(new URLSearchParams(params));
+    return { items: [{ Name: 'match.txt', Path: 'Shelf/match.txt' }], total: 2, nextCursor: calls.length === 1 ? 'next' : '' };
+  });
+  await store.load('Shelf', false, 'name', 'match');
+  await store.load('Shelf', true, 'name', 'match');
+  assert.deepEqual(calls.map(params => params.get('q')), ['match', 'match']);
+  assert.equal(calls[1].get('cursor'), 'next');
+  assert.equal(calls[1].get('path'), 'Shelf');
+});
+
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -9,6 +22,28 @@ const deferred = () => {
 };
 const response = (path, name = 'file.txt', nextCursor = '') => ({
   items: [{ Name: name, Path: `${path}/${name}`, Ready: true }], nextCursor, total: 2,
+});
+
+test('collapsing a branch cancels descendants without canceling sibling loads', async () => {
+  const delayed = deferred(), started = [];
+  let aborted;
+  const store = new LibraryStore(() => {}, async (params, signal) => {
+    const path = params.get('path');
+    started.push(path);
+    if (path === 'A') { aborted = signal; return delayed.promise; }
+    return response(path);
+  });
+  store.expanded = new Set(['A', 'A/nested', 'B']);
+  const a = store.load('A'), nested = store.load('A/nested'), b = store.load('B');
+  await Promise.resolve();
+  store.collapse('A');
+  assert.equal(aborted.aborted, true);
+  delayed.resolve(response('A', 'stale.txt'));
+  await Promise.all([a, nested, b]);
+  assert.deepEqual(started, ['A', 'B']);
+  assert.deepEqual([...store.expanded], ['B']);
+  assert.equal(store.page('A').loaded, false);
+  assert.equal(store.page('B').loaded, true);
 });
 
 test('folder scans are serialized and callers share a pending load', async () => {

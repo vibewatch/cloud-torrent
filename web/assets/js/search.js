@@ -59,6 +59,7 @@ export class SearchView {
     this.pageMessage = '';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.addedSources = new Map();
+    this.catalogContext = null;
     this.form = document.getElementById('search-form');
     this.status = document.getElementById('search-status');
     this.list = document.getElementById('search-results');
@@ -94,6 +95,7 @@ export class SearchView {
     document.getElementById('search-options-retry').addEventListener('click', () => this.loadOptions({ refresh: true }));
     document.getElementById('search-reset').addEventListener('click', () => {
       this.category.value = '';
+      this.category.dispatchEvent(new Event('custom-select-sync'));
       document.getElementById('search-provider-filter').value = '';
       this.filterProviders();
       this.selectProviders(true);
@@ -162,6 +164,17 @@ export class SearchView {
     if (this.results.some(result => (result.categories || []).some(id => !this.categoryMaps.categories.has(id)))) {
       await this.loadOptions({ refresh: true });
     }
+  }
+
+  async searchFor(query, category, catalogContext = null) {
+    this.catalogContext = catalogContext;
+    this.catalogQuery = query.trim();
+    await this.loadOptions();
+    document.getElementById('search-query').value = query;
+    this.category.value = this.categoryMaps.categories.has(Number(category)) ? String(category) : '';
+    this.category.dispatchEvent(new Event('custom-select-sync'));
+    this.selectProviders(true);
+    await this.search();
   }
 
   selectedProviders() {
@@ -276,6 +289,7 @@ export class SearchView {
       repeatedSearch = this.query === query && this.filters?.category === this.category.value &&
         this.filters.providers.length === providers.length &&
         providers.every(provider => this.filters.providers.includes(provider));
+      if (query !== this.catalogQuery) this.catalogContext = null;
       this.query = query;
       this.filters = { providers, category: this.category.value };
       if (!repeatedSearch) {
@@ -418,8 +432,8 @@ export class SearchView {
           );
         } else {
           actions.append(
-            this.button('Add torrent', 'search-add', { source }, 'small primary'),
-            this.button('Choose files', 'search-review', { source }, 'small secondary'),
+            this.button('Add torrent', 'search-add', { source, ...(this.catalogContext || {}) }, 'small primary'),
+            this.button('Choose files', 'search-review', { source, ...(this.catalogContext || {}) }, 'small secondary'),
           );
         }
       }

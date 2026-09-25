@@ -30,21 +30,25 @@ import (
 )
 
 type Server struct {
-	Title      string `help:"Title of this instance" opts:"env=TITLE"`
-	Port       int    `help:"Listening port" opts:"env=PORT"`
-	Host       string `help:"Listening interface (default all)"`
-	Auth       string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
-	ConfigPath string `help:"Configuration file path"`
-	KeyPath    string `help:"TLS key file path"`
-	CertPath   string `help:"TLS certificate file path" opts:"short=r"`
-	Log        bool   `help:"Enable request logging"`
-	Open       bool   `help:"Open now with your default browser"`
+	Title       string `help:"Title of this instance" opts:"env=TITLE"`
+	Port        int    `help:"Listening port" opts:"env=PORT"`
+	Host        string `help:"Listening interface (default all)"`
+	Auth        string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
+	ConfigPath  string `help:"Configuration file path"`
+	CatalogPath string `help:"Local media catalog path (default config directory or user cache)"`
+	KeyPath     string `help:"TLS key file path"`
+	CertPath    string `help:"TLS certificate file path" opts:"short=r"`
+	Log         bool   `help:"Enable request logging"`
+	Open        bool   `help:"Open now with your default browser"`
 
 	engine                   *engine.Engine
 	static                   http.Handler
 	media                    *mediaManager
+	mediaLibrary             *mediaLibraryManager
 	remote                   *http.Client
 	opMu                     sync.Mutex
+	cleanupMu                sync.Mutex
+	cleanupRetries           map[string]struct{}
 	statsMu                  sync.RWMutex
 	system                   stats
 	healthMu                 sync.Mutex
@@ -72,6 +76,12 @@ type Server struct {
 	searchSlots              chan struct{}
 	providerSlotsOnce        sync.Once
 	providerSlots            chan struct{}
+	moviesMu                 sync.Mutex
+	catalogRefreshMu         sync.Mutex
+	movies                   []movieRelease
+	moviesUpdated            time.Time
+	series                   []movieRelease
+	seriesUpdated            time.Time
 	version                  string
 	started                  time.Time
 }
@@ -118,6 +128,25 @@ func (s *Server) Run(version string) error {
 	defer s.media.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	s.CatalogPath = s.releaseCatalogPath()
+	log.Printf("Local media catalog: %s", s.CatalogPath)
+	if err := s.loadReleaseCatalog(); err != nil {
+		log.Printf("Load local media catalog: %v", err)
+	}
+	s.mediaLibrary, err = newMediaLibraryManager(s)
+	if err != nil {
+		return fmt.Errorf("initialize media library: %w", err)
+	}
+	libraryDone := make(chan struct{})
+	go func() {
+		defer close(libraryDone)
+		s.mediaLibrary.run(ctx)
+	}()
+	defer func() {
+		stop()
+		<-libraryDone
+	}()
+	go s.runReleaseCatalog(ctx)
 	go s.collectStats(ctx)
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 	h := s.handler()
@@ -247,6 +276,10 @@ func (s *Server) reconfigure(c engine.Config) error {
 	}
 	if s.media != nil && old.DownloadDirectory != c.DownloadDirectory {
 		s.media.cancelAll()
+	}
+	if err := cleanupQuarantinedDownloads(c.DownloadDirectory); err != nil {
+		log.Printf("Clean quarantined downloads: %v", err)
+		s.scheduleQuarantineCleanup(c.DownloadDirectory)
 	}
 	s.invalidateHealth()
 	return nil

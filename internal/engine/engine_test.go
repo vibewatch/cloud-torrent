@@ -210,9 +210,21 @@ func TestSnapshotsAndFileBusy(t *testing.T) {
 	if e.FileBusy("sample-other") || e.FileBusy("sample/unrelated.bin") {
 		t.Fatal("unrelated files incorrectly protected")
 	}
-	requireOK(t, e.DeleteTorrent(hash))
+	e.mut.Lock()
+	underlying := e.ts[hash].t
+	e.mut.Unlock()
+	blocked, err := e.DeleteTorrentsUsing("sample/first.bin")
+	requireOK(t, err)
+	if blocked {
+		t.Fatal("loaded torrent unexpectedly blocked automatic removal")
+	}
+	select {
+	case <-underlying.Closed():
+	default:
+		t.Fatal("automatic removal returned before torrent storage was released")
+	}
 	if e.FileBusy("sample") {
-		t.Fatal("deleted torrent still owns files")
+		t.Fatal("automatically removed torrent still owns files")
 	}
 }
 
@@ -227,6 +239,11 @@ func TestRestartRestoresMetadataSelectionAndMagnets(t *testing.T) {
 	requireOK(t, e.NewMagnet("magnet:?xt=urn:btih:"+pending+"&dn=waiting"))
 	if !e.FileBusy("unknown-magnet-file.bin") {
 		t.Fatal("pending metadata did not protect unknown download paths")
+	}
+	blocked, err := e.DeleteTorrentsUsing("sample")
+	requireOK(t, err)
+	if !blocked || len(e.GetTorrents()) != 2 {
+		t.Fatal("pending metadata did not block deletion without changing transfers")
 	}
 	requireOK(t, e.Close())
 	restored := testEngine(t, config)
@@ -522,6 +539,12 @@ func TestStateFailureDoesNotChangeSelection(t *testing.T) {
 	}
 	if e.GetTorrents()[hash].Started {
 		t.Fatal("selection changed despite failed persistence")
+	}
+	if blocked, err := e.DeleteTorrentsUsing("sample"); blocked || err == nil {
+		t.Fatal("automatic torrent removal accepted failed persistence")
+	}
+	if e.GetTorrents()[hash] == nil {
+		t.Fatal("automatic torrent removal was not rolled back")
 	}
 	e.mut.Lock()
 	e.cacheDir = filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")

@@ -16,7 +16,7 @@ test.describe('real integrated media server', () => {
     });
     await page.goto(server);
     await expect(page.locator('#connection')).toHaveText('Connected');
-    await page.getByRole('button', { name: 'My library', exact: true }).click();
+    await page.getByRole('button', { name: 'Library', exact: true }).click();
   });
   test.afterEach(async ({ page }) => {
     if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
@@ -25,7 +25,8 @@ test.describe('real integrated media server', () => {
     expect(externalRequests).toEqual([]);
   });
   async function open(page, name) {
-    await page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) }).getByRole('button', { name: 'Play' }).click();
+    await page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) })
+      .getByRole('button', { name: 'Play' }).locator('.row-title').click();
     await expect(page.locator('#player-title')).toHaveText(name);
   }
   async function playAndAdvance(page) {
@@ -44,8 +45,8 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video .vjs-current-time')).toBeVisible();
     await expect(page.locator('#video .vjs-duration')).toBeVisible();
     await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
-    await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
-    await expect(page.getByTitle('Skip forward 10 seconds')).toBeVisible();
+    await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeVisible();
+    await expect(page.locator('[data-tooltip="Skip forward 10 seconds"]')).toBeVisible();
     const [panelBox, videoBox, headingBox] = await Promise.all([
       page.locator('#player-dialog').boundingBox(),
       page.locator('#video').boundingBox(),
@@ -58,11 +59,11 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(page.locator('#video .vjs-volume-control')).toBeVisible();
     await expect.poll(async () => (await page.locator('#video .vjs-volume-bar').boundingBox()).width).toBeGreaterThanOrEqual(64);
-    await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '11px');
+    await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '12px');
     await page.screenshot({ path: test.info().outputPath('real-volume-control.png'), fullPage: true });
-    await page.getByTitle('Playback Rate').click();
+    await page.locator('[data-tooltip="Playback Rate"]').click();
     await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeVisible();
-    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-item').first()).toHaveCSS('font-size', '11px');
+    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-item').first()).toHaveCSS('font-size', '13px');
     await page.screenshot({ path: test.info().outputPath('real-speed-menu.png'), fullPage: true });
     await page.keyboard.press('Escape');
     await expect(page.locator('#player-dialog')).toBeVisible();
@@ -81,11 +82,11 @@ test.describe('real integrated media server', () => {
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await mediaTech(page).evaluate(video => { video.currentTime = 12; });
-    await page.getByTitle('Skip backward 10 seconds').click();
+    await page.locator('[data-tooltip="Skip backward 10 seconds"]').click();
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(3);
-    await page.getByTitle('Skip forward 10 seconds').click();
+    await page.locator('[data-tooltip="Skip forward 10 seconds"]').click();
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(11);
-    await expect(page.getByTitle('Playback Rate')).toBeVisible();
+    await expect(page.locator('[data-tooltip="Playback Rate"]')).toBeVisible();
     await page.evaluate(() => videojs.getPlayer('video').playbackRate(1.5));
     expect(await mediaTech(page).evaluate(video => video.playbackRate)).toBe(1.5);
     await page.getByLabel('Close player').click();
@@ -131,7 +132,7 @@ test.describe('real integrated media server', () => {
     await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
     await page.keyboard.press('Escape');
     await expect(page.locator('#player-dialog')).toBeHidden();
-    await expect(page.locator('#library .row').filter({ hasText: 'native movie #1.mp4' }).getByRole('button', { name: 'Play', exact: true })).toBeFocused();
+    await expect(page.locator('#library .row').filter({ hasText: 'native movie #1.mp4' }).getByRole('button', { name: 'Play native movie #1.mp4', exact: true })).toBeFocused();
   });
   test('MKV fallback decodes HLS, switches absolute audio/subtitle tracks and releases jobs', async ({ page, request }) => {
     const prepared = [], deleted = [];
@@ -142,7 +143,7 @@ test.describe('real integrated media server', () => {
     await open(page, 'compatible movie.mkv');
     await mediaTech(page).evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
-    await page.locator('.player-more summary').click();
+    await page.locator('#player-settings').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
     const convert = page.getByRole('button', { name: 'Convert for browser', exact: true });
     if (prepared.length === 0 && await convert.isEnabled()) await convert.click();
@@ -173,7 +174,7 @@ test.describe('real integrated media server', () => {
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(3);
     await playAndAdvance(page);
     await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
-    await expect(page.getByTitle('Captions')).toBeVisible();
+    await expect(page.locator('[data-tooltip="Captions"]')).toBeVisible();
     await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
     await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
     await page.getByLabel('Close player').click();
@@ -195,28 +196,28 @@ test.describe('real integrated media server', () => {
     expect(firstRow.y - panel.y).toBeLessThan(190);
     await open(page, 'native movie #1.mp4');
     await expect(page.locator('#video')).toHaveClass(/vjs-layout-small/);
-    await expect(page.getByTitle('Skip backward 10 seconds')).toBeVisible();
-    const [mobilePlayerBox, mobileVideoBox, mobileHeadingBox, mobileLibraryBox] = await Promise.all([
-      page.locator('#player-dialog').boundingBox(),
+    await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeVisible();
+    const [mobileVideoBox, mobileHeadingBox] = await Promise.all([
       page.locator('#video').boundingBox(),
       page.locator('.player-heading').boundingBox(),
-      page.locator('#library-view').boundingBox(),
     ]);
     expect(mobileHeadingBox.y).toBeGreaterThanOrEqual(mobileVideoBox.y);
     expect(mobileHeadingBox.y + mobileHeadingBox.height).toBeLessThan(mobileVideoBox.y + mobileVideoBox.height);
-    expect(mobileLibraryBox.y).toBeGreaterThanOrEqual(mobilePlayerBox.y + mobilePlayerBox.height);
+    await expect(page.locator('#library-view')).toBeHidden();
     await page.screenshot({ path: test.info().outputPath('real-mobile-player.png'), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.setViewportSize({ width: 320, height: 700 });
     await expect(page.locator('#video')).toHaveClass(/vjs-layout-x-small/);
-    await expect(page.getByTitle('Skip backward 10 seconds')).toBeHidden();
-    await expect(page.getByTitle('Skip forward 10 seconds')).toBeHidden();
+    await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeHidden();
+    await expect(page.locator('[data-tooltip="Skip forward 10 seconds"]')).toBeHidden();
     await expect(page.locator('#video .vjs-fullscreen-control')).toBeVisible();
     const [videoBox, fullscreenBox] = await Promise.all([
       page.locator('#video').boundingBox(),
       page.locator('#video .vjs-fullscreen-control').boundingBox(),
     ]);
     expect(fullscreenBox.x + fullscreenBox.width).toBeLessThanOrEqual(videoBox.x + videoBox.width);
+    await page.getByLabel('Close player').click();
+    await expect(page.locator('#library-view')).toBeVisible();
   });
   test('production search options populate inline filters without contacting providers', async ({ page, request }) => {
     const response = await request.get(`${server}/api/search/options`);
@@ -228,7 +229,7 @@ test.describe('real integrated media server', () => {
     ]));
     const nativeCategory = options.categories.find(category => category.provider && category.provider !== 'yts');
     expect(nativeCategory).toBeTruthy();
-    await page.getByRole('button', { name: 'Find torrents', exact: true }).click();
+    await page.locator('.main-nav').getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
     await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 22');
     await page.locator('#search-provider-summary').click();
@@ -272,52 +273,57 @@ test.describe('real integrated media server', () => {
     expect(filteredPage.items[0]).toMatchObject({ Name: 'native movie #1.mp4', Path: 'native movie #1.mp4', Directory: false, Ready: true });
     await page.locator('#library-filter').fill('native movie #1');
     await expect(page.locator('#library .row')).toHaveCount(1);
-    await expect(page.locator('#library-count')).toHaveText('1');
+    await expect(page.locator('#library-count')).toHaveText('1 / 1');
     await expect(page.locator('#library .row-title')).toHaveText('native movie #1.mp4');
     await expect(page.locator('#library .library-icon-video')).toBeVisible();
     await page.reload();
     await expect(page.locator('#library-view')).toBeVisible();
     await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
-    const shelf = page.locator('[data-key="shelf # &"]');
-    await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(100);
+    await page.getByRole('button', { name: 'Actions for shelf # &', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Open folder', exact: true }).click();
+    const shelf = page.locator('#library');
+    await expect(shelf.locator('.library-entry')).toHaveCount(100);
     await shelf.getByRole('button', { name: 'Load more' }).click();
-    await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(125);
+    await expect(shelf.locator('.library-entry')).toHaveCount(125);
     await expect(shelf.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     expect(new URL(page.url()).searchParams.get('path')).toBe('shelf # &');
     await page.locator('#library-filter').fill('note 124');
     await expect(page.locator('[data-key="shelf # &/note 124.txt"]')).toBeVisible();
     await expect(page.locator('[data-key="shelf # &/note 124.txt"] .row-title')).toHaveText('note 124.txt');
     await page.reload();
-    await expect(page.locator('[data-key="shelf # &"] .library-children > .library-entry')).toHaveCount(100);
+    await expect(page.locator('#library > .library-entry')).toHaveCount(100);
   });
   test('production library deletion keeps your position and loaded pages on desktop and mobile', async ({ page, request }) => {
     await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
-    const shelf = page.locator('[data-key="shelf # &"]');
+    const shelf = page.locator('[data-key="shelf # &"] > .library-children');
+    await expect(page.getByRole('button', { name: 'shelf # &', exact: true })).toHaveAttribute('aria-expanded', 'true');
     await shelf.getByRole('button', { name: 'Load more', exact: true }).click();
     for (const [index, mobile] of [[120, false], [121, true]]) {
       if (mobile) await page.setViewportSize({ width: 375, height: 812 });
       const row = page.locator(`[data-key="shelf # &/note ${index}.txt"]`);
-      await row.locator('summary').click();
+      await row.locator('.file-actions-toggle').click();
+      await row.getByRole('menuitem', { name: 'Delete', exact: true }).scrollIntoViewIfNeeded();
       const before = await page.evaluate(() => scrollY);
-      await row.getByRole('button', { name: 'Delete', exact: true }).click();
+      await row.getByRole('menuitem', { name: 'Delete', exact: true }).click();
       await expect(page.locator('#confirm-dialog')).toBeVisible();
       expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThan(2);
       await page.screenshot({ path: test.info().outputPath(`real-delete-${mobile ? 'mobile' : 'desktop'}.png`) });
       await page.keyboard.press('Escape');
-      await expect(row.getByRole('button', { name: 'Delete', exact: true })).toBeFocused();
-      await row.getByRole('button', { name: 'Delete', exact: true }).click();
+      await expect(row.locator('.file-actions-toggle')).toBeFocused();
+      await row.locator('.file-actions-toggle').click();
+      await row.getByRole('menuitem', { name: 'Delete', exact: true }).click();
       await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
       await expect(page.locator('#confirm-dialog')).toBeHidden();
       await expect(row).toHaveCount(0);
-      await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(mobile ? 123 : 124);
+      await expect(shelf.locator('.library-entry')).toHaveCount(mobile ? 123 : 124);
       const neighbor = page.locator(`[data-key="shelf # &/note ${index + 1}.txt"]`);
-      await expect(neighbor.locator('summary')).toBeFocused();
+      await expect(neighbor.locator('.library-file-target')).toBeFocused();
       await expect(neighbor).toBeInViewport();
       const deleted = await request.get(`${server}/download/${encodeURIComponent('shelf # &')}/note%20${index}.txt`);
       expect(deleted.status()).toBe(404);
     }
     await page.locator('#library-refresh').click();
-    await expect(shelf.locator('.library-children > .library-entry')).toHaveCount(123);
+    await expect(shelf.locator('.library-entry')).toHaveCount(123);
     await expect(page.locator('#library-refresh')).toBeEnabled();
   });
 });

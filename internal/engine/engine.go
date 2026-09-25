@@ -615,6 +615,15 @@ func (t *Torrent) setStarted(start bool) {
 
 // SetAllStarted commits one selection checkpoint before changing any transfers.
 func (e *Engine) SetAllStarted(start bool) error {
+	return e.setAllStarted(start, false)
+}
+
+// SetUnfinishedStarted leaves completed torrents and their seeding state alone.
+func (e *Engine) SetUnfinishedStarted(start bool) error {
+	return e.setAllStarted(start, true)
+}
+
+func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 	e.mut.Lock()
 	defer e.mut.Unlock()
 	if e.client == nil || e.closed {
@@ -632,6 +641,13 @@ func (e *Engine) SetAllStarted(start bool) error {
 	previous := make([]previousSelection, 0, len(e.ts))
 	entries := make([]*Torrent, 0, len(e.ts))
 	for _, t := range e.ts {
+		if unfinishedOnly {
+			t.Update(t.t)
+			t.updateDiagnostics(e.config)
+			if !t.Review && t.Error == "" && (t.Ready || t.SelectedReady) {
+				continue
+			}
+		}
 		entries = append(entries, t)
 	}
 	sort.Slice(entries, func(i, j int) bool {
@@ -711,6 +727,54 @@ func (e *Engine) DeleteTorrent(hash string) error {
 	t.t.Drop()
 	e.scheduleLocked(false)
 	return nil
+}
+
+// DeleteTorrentsUsing removes loaded torrents whose files overlap path. A
+// pending torrent blocks deletion because its eventual file paths are unknown.
+func (e *Engine) DeleteTorrentsUsing(path string) (bool, error) {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.client == nil {
+		return false, nil
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(e.config.DownloadDirectory, path)
+	}
+	path = filepath.Clean(path)
+	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) {
+		return true, nil
+	}
+	for _, t := range e.ts {
+		if t.t.Info() == nil {
+			if containsPath(e.config.DownloadDirectory, path) || containsPath(path, e.config.DownloadDirectory) {
+				return true, nil
+			}
+		}
+	}
+	var removed []*Torrent
+	for _, t := range e.ts {
+		for _, file := range t.t.Files() {
+			if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
+				removed = append(removed, t)
+				delete(e.ts, t.InfoHash)
+				break
+			}
+		}
+	}
+	if len(removed) == 0 {
+		return false, nil
+	}
+	if err := e.saveLocked(); err != nil {
+		for _, t := range removed {
+			e.ts[t.InfoHash] = t
+		}
+		return false, err
+	}
+	for _, t := range removed {
+		t.t.Drop()
+	}
+	e.scheduleLocked(false)
+	return false, nil
 }
 
 func (e *Engine) StartFile(hash, path string) error {

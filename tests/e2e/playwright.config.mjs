@@ -16,7 +16,11 @@ export default defineConfig({
   use: {
     baseURL: process.env.E2E_BASE_URL || process.env.E2E_REAL_URL || 'http://127.0.0.1:4178',
     headless: true,
-    launchOptions: { executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] },
+    launchOptions: {
+      executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
+      // Avoid hardware codec probing deadlocks on headless hosts without a GPU.
+      args: ['--no-sandbox', '--disable-gpu', '--disable-accelerated-video-decode'],
+    },
     screenshot: 'only-on-failure',
   },
   webServer: process.env.E2E_BASE_URL || process.env.E2E_REAL_URL ? undefined : {

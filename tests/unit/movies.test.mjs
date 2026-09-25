@@ -1,0 +1,35 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { filterReleases } from '../../web/assets/js/movies.js';
+
+const now = Date.parse('2026-09-24T12:00:00Z');
+const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
+const movies = [
+  { id: 'a', kind: 'movie', name: 'Alpha', rating: 0, genres: ['Drama'], sources: ['YTS', 'Knaben'], director: ['Director One'], stars: ['Actor One'], runtime: 85, published: '2026-09-23', released: '2026-01-01' },
+  { id: 'b', kind: 'movie', name: 'Beta', rating: 2, genres: ['Comedy'], sources: ['Knaben'], runtime: 150, published: '2026-09-01', released: '2026-08-01' },
+  { id: 'c', kind: 'movie', name: 'Charlie', rating: 9, genres: ['Drama'], sources: ['YTS'], runtime: 151, published: '2026-05-01', released: '2026-02-01' },
+  { id: 'd', kind: 'movie', name: 'Delta', genres: [], sources: [], published: '2026-03-01' },
+];
+const filter = patch => filterReleases(movies, { ...defaults, ...patch }, now).map(movie => movie.id);
+
+test('catalog filters include unrated and low-rated films and combine metadata dimensions', () => {
+  assert.deepEqual(filter({}), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(filter({ genre: 'Drama', source: 'Knaben', runtime: 'short', period: '7' }), ['a']);
+  assert.deepEqual(filter({ query: ' DIRECTOR ONE ' }), ['a']);
+  assert.deepEqual(filter({ query: 'Actor One' }), ['a']);
+  assert.deepEqual(filter({ genre: 'Comedy', source: 'YTS' }), []);
+  assert.deepEqual(filter({ period: '30' }), ['a', 'b']);
+});
+
+test('runtime filters have inclusive boundaries and exclude unknown durations', () => {
+  assert.deepEqual(filter({ runtime: 'short' }), ['a']);
+  assert.deepEqual(filter({ runtime: 'standard' }), ['b']);
+  assert.deepEqual(filter({ runtime: 'long' }), ['c']);
+  assert.deepEqual(filterReleases([{ ...movies[0], runtime: 90 }], { ...defaults, runtime: 'standard' }, now).map(movie => movie.id), ['a']);
+});
+
+test('sorting uses full catalog without mutating provider ordering', () => {
+  assert.deepEqual(filter({ sort: 'released' }), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(filter({ sort: 'title' }), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(movies.map(movie => movie.id), ['a', 'b', 'c', 'd']);
+});

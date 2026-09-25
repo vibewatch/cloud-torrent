@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -53,6 +54,23 @@ func freeIncomingPort(t *testing.T) int {
 	}
 	t.Fatal("could not find a free TCP and UDP port")
 	return 0
+}
+
+func TestUnfinishedBulkRequestValidation(t *testing.T) {
+	s := testServer(t)
+	for _, query := range []string{"unfinished=2", "unfinished=", "unfinished=1&unfinished=0"} {
+		if w := request(s, "POST", "/api/torrents?"+query, "stop"); w.Code != 400 {
+			t.Fatalf("invalid scope accepted: %s (%d)", query, w.Code)
+		}
+	}
+	for _, query := range []string{"", "?unfinished=0", "?unfinished=1"} {
+		if w := request(s, "POST", "/api/torrents"+query, "stop"); w.Code != 200 {
+			t.Fatalf("valid scope rejected: %s (%d %s)", query, w.Code, w.Body)
+		}
+	}
+	if w := request(s, "POST", "/api/torrents?unfinished=1", "delete"); w.Code != 400 {
+		t.Fatal("invalid scoped bulk command accepted")
+	}
 }
 
 func torrentFileFixture(t *testing.T) ([]byte, string) {
@@ -187,6 +205,87 @@ func TestDirectoryListingAndZIP(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "collection")); !os.IsNotExist(err) {
 		t.Fatal("directory not deleted")
+	}
+}
+
+func TestDeleteDownloadRemovesOwningTorrentWhenRequested(t *testing.T) {
+	s := testServer(t)
+	data, hash := torrentFileFixture(t)
+	if w := request(s, http.MethodPost, "/api/torrentfile", string(data)); w.Code != http.StatusOK {
+		t.Fatalf("add torrent: %d %s", w.Code, w.Body)
+	}
+	file := filepath.Join(s.engine.Config().DownloadDirectory, "sample", "data.bin")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("download"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(s, http.MethodDelete, "/download/sample", ""); w.Code != http.StatusConflict {
+		t.Fatalf("unguarded delete: %d %s", w.Code, w.Body)
+	}
+	if w := request(s, http.MethodDelete, "/download/sample?removeTorrents=1", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete with owning torrent: %d %s", w.Code, w.Body)
+	}
+	if _, exists := s.engine.GetTorrents()[hash]; exists {
+		t.Fatal("owning torrent was not removed")
+	}
+	if _, err := os.Stat(filepath.Dir(file)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("download was not deleted: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(s.engine.Config().DownloadDirectory, deletingDirectory))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("quarantined download was not cleaned: %v %v", entries, err)
+	}
+}
+
+func TestPendingTorrentBlocksBeforeQuarantiningDownload(t *testing.T) {
+	s := testServer(t)
+	file := filepath.Join(s.engine.Config().DownloadDirectory, "keep.txt")
+	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("1", 40)
+	if err := s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash); err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, http.MethodDelete, "/download/keep.txt?removeTorrents=1", "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("pending torrent deletion: %d %s", w.Code, w.Body)
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != "keep" {
+		t.Fatalf("blocked deletion changed the download: %q %v", content, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(s.engine.Config().DownloadDirectory, deletingDirectory))
+	if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(entries) != 0 {
+		t.Fatalf("blocked deletion created a quarantine: %v %v", entries, err)
+	}
+}
+
+func TestDeferredQuarantineCleanupRunsAtRuntime(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	target := filepath.Join(dir, deletingDirectory, "pending")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "data"), []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.scheduleQuarantineCleanup(dir)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, err := os.Stat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("scheduled quarantine cleanup did not run")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

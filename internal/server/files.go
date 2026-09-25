@@ -2,6 +2,8 @@ package server
 
 import (
 	"archive/zip"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,11 +13,15 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
 const fileNumberLimit = 10000
+const deletingDirectory = ".cloud-torrent/deleting"
+const cleanupRetryAttempts = 6
+const cleanupRetryDelay = 500 * time.Millisecond
 
 type fsNode struct {
 	Name      string
@@ -132,6 +138,99 @@ func overlapsPath(file, name string) bool {
 	return file == name || strings.HasPrefix(file, name+"/")
 }
 
+func quarantineDownload(root *os.Root, name string) (string, error) {
+	if err := root.Mkdir(deletingDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := root.Lstat(deletingDirectory)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("download cleanup directory is not a real directory")
+	}
+	for range 3 {
+		var value [16]byte
+		if _, err := rand.Read(value[:]); err != nil {
+			return "", err
+		}
+		quarantine := path.Join(deletingDirectory, hex.EncodeToString(value[:]))
+		if err := root.Rename(name, quarantine); err == nil {
+			return quarantine, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("unable to allocate download cleanup path")
+}
+
+func cleanupQuarantinedDownloads(directory string) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(deletingDirectory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("download cleanup directory is not a real directory")
+	}
+	cleanup, err := root.Open(deletingDirectory)
+	if err != nil {
+		return err
+	}
+	entries, readErr := cleanup.ReadDir(-1)
+	closeErr := cleanup.Close()
+	if readErr != nil || closeErr != nil {
+		return errors.Join(readErr, closeErr)
+	}
+	for _, entry := range entries {
+		if err := root.RemoveAll(path.Join(deletingDirectory, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) scheduleQuarantineCleanup(directory string) {
+	directory = filepath.Clean(directory)
+	s.cleanupMu.Lock()
+	if s.cleanupRetries == nil {
+		s.cleanupRetries = make(map[string]struct{})
+	}
+	if _, pending := s.cleanupRetries[directory]; pending {
+		s.cleanupMu.Unlock()
+		return
+	}
+	s.cleanupRetries[directory] = struct{}{}
+	s.cleanupMu.Unlock()
+	go func() {
+		delay := cleanupRetryDelay
+		for attempt := 0; attempt < cleanupRetryAttempts; attempt++ {
+			timer := time.NewTimer(delay)
+			<-timer.C
+			s.opMu.Lock()
+			err := cleanupQuarantinedDownloads(directory)
+			finished := err == nil || attempt == cleanupRetryAttempts-1
+			if finished {
+				// Retire atomically with cleanup so a later failed deletion
+				// cannot have its retry coalesced into an exiting worker.
+				s.cleanupMu.Lock()
+				delete(s.cleanupRetries, directory)
+				s.cleanupMu.Unlock()
+			}
+			s.opMu.Unlock()
+			if err == nil {
+				return
+			}
+			if finished {
+				log.Printf("Retry quarantined download cleanup: %v", err)
+				return
+			}
+			delay *= 2
+		}
+	}()
+}
+
 func (s *Server) downloadReady(name string) bool {
 	return s.engine.FilesReady([]string{name})[name]
 }
@@ -151,6 +250,61 @@ var mediaTypes = map[string]string{
 	".ape": "audio/x-ape", ".vob": "video/mpeg", ".3g2": "video/3gpp2",
 }
 
+var (
+	errDownloadBusy   = errors.New("download is in use")
+	errTorrentPending = errors.New("a pending torrent may still use these files")
+)
+
+func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) {
+	if !removeTorrents && (s.engine.FileBusy(name) || (s.media != nil && s.media.references(name))) {
+		return false, errDownloadBusy
+	}
+	root, err := openDownloadRoot(s.engine.Config().DownloadDirectory, name)
+	if err != nil {
+		return false, os.ErrNotExist
+	}
+	defer root.Close()
+	file, err := root.Open(name)
+	if err != nil {
+		return false, os.ErrNotExist
+	}
+	info, statErr := file.Stat()
+	closeErr := file.Close()
+	if statErr != nil || closeErr != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
+		return false, errors.New("not a regular download")
+	}
+	deleteName := name
+	if removeTorrents {
+		blocked, err := s.engine.DeleteTorrentsUsing(name)
+		if err != nil {
+			return false, fmt.Errorf("remove associated torrents: %w", err)
+		}
+		if blocked {
+			return false, errTorrentPending
+		}
+		if s.media != nil {
+			s.media.releaseReferences(name)
+		}
+		quarantine, err := quarantineDownload(root, name)
+		if err != nil {
+			if removeErr := root.RemoveAll(name); removeErr == nil {
+				return false, nil
+			} else {
+				return false, fmt.Errorf("quarantine download: %v; direct delete: %w", err, removeErr)
+			}
+		}
+		deleteName = quarantine
+	}
+	if err := root.RemoveAll(deleteName); err != nil {
+		if removeTorrents {
+			s.scheduleQuarantineCleanup(s.engine.Config().DownloadDirectory)
+			return true, nil
+		}
+		return false, fmt.Errorf("delete download: %w", err)
+	}
+	return false, nil
+}
+
 func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodDelete {
 		methodError(w, "GET, HEAD, DELETE")
@@ -161,11 +315,31 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid download path", http.StatusBadRequest)
 		return
 	}
+	removeTorrents := r.Method == http.MethodDelete && r.URL.Query().Get("removeTorrents") == "1"
 	if r.Method == http.MethodDelete {
 		s.opMu.Lock()
 		defer s.opMu.Unlock()
-		if s.engine.FileBusy(name) || (s.media != nil && s.media.references(name)) {
+		pending, err := s.deleteDownload(name, removeTorrents)
+		switch {
+		case errors.Is(err, errDownloadBusy):
 			http.Error(w, "Remove the associated torrent and close its player before deleting these files", http.StatusConflict)
+			return
+		case errors.Is(err, errTorrentPending):
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		case errors.Is(err, os.ErrNotExist):
+			http.NotFound(w, r)
+			return
+		case err != nil:
+			http.Error(w, "Unable to delete download", http.StatusInternalServerError)
+			log.Printf("Delete download: %v", err)
+			return
+		case pending:
+			w.Header().Set("X-Cloud-Torrent-Cleanup", "pending")
+			w.WriteHeader(http.StatusAccepted)
+			return
+		default:
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 	}
@@ -184,16 +358,6 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
 		file.Close()
 		http.Error(w, "Not a regular download", http.StatusBadRequest)
-		return
-	}
-	if r.Method == http.MethodDelete {
-		file.Close()
-		if err := root.RemoveAll(name); err != nil {
-			http.Error(w, "Unable to delete download", http.StatusInternalServerError)
-			log.Printf("Delete download: %v", err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	defer file.Close()

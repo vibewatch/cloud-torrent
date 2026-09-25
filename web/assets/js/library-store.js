@@ -49,11 +49,22 @@ export class LibraryStore {
     }
     for (const key of this.expanded) if (key === path || key.startsWith(path + '/')) this.expanded.delete(key);
   }
+  collapse(path) {
+    for (const key of this.expanded) if (key === path || key.startsWith(path + '/')) this.expanded.delete(key);
+    for (const [key, page] of this.nodes) {
+      if (key !== path && !key.startsWith(path + '/')) continue;
+      page.controller?.abort();
+      page.controller = null;
+      page.promise = null;
+      page.loading = false;
+    }
+    this.trim();
+  }
   trim() {
     const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path).loading);
     for (const path of closed.slice(0, Math.max(0, closed.length - 16))) this.nodes.delete(path);
   }
-  load(path = '', more = false, sort = 'name') {
+  load(path = '', more = false, sort = 'name', query = '') {
     const page = this.page(path);
     if (page.promise) return page.promise;
     if (more && !page.nextCursor) return Promise.resolve();
@@ -69,6 +80,7 @@ export class LibraryStore {
     page.promise = this.queue.then(async () => {
       if (!current() || controller.signal.aborted) return;
       const params = new URLSearchParams({ path, sort, limit: '100' });
+      if (query) params.set('q', query);
       if (more) params.set('cursor', page.nextCursor);
       try {
         const requestedPages = more ? 1 : Math.max(1, page.refreshPages);

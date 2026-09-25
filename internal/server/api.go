@@ -97,6 +97,27 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "search":
 		s.serveSearch(w, r)
 		return
+	case action == "movies":
+		s.serveMovies(w, r)
+		return
+	case action == "series":
+		s.serveSeries(w, r)
+		return
+	case action == "acquisitions":
+		s.serveAcquisitions(w, r)
+		return
+	case action == "media-library":
+		s.serveMediaLibrary(w, r, "")
+		return
+	case strings.HasPrefix(action, "media-library/"):
+		s.serveMediaLibrary(w, r, strings.TrimPrefix(action, "media-library/"))
+		return
+	case action == "movies/poster":
+		s.serveMoviePoster(w, r)
+		return
+	case action == "catalog/downloads":
+		s.serveCatalogDownloads(w, r)
+		return
 	case strings.HasPrefix(action, "media/"):
 		s.mediaAPI(w, r, strings.TrimPrefix(action, "media/"))
 		return
@@ -148,6 +169,16 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		action = "torrentfile"
 	}
+	if action == "torrents" {
+		values := r.URL.Query()["unfinished"]
+		if len(values) > 1 || len(values) == 1 && values[0] != "0" && values[0] != "1" {
+			http.Error(w, "unfinished must be 0 or 1 and appear once", http.StatusBadRequest)
+			return
+		}
+		if len(values) == 1 && values[0] == "1" {
+			action = "unfinished-torrents"
+		}
+	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if err := s.mutate(action, data, review); err != nil {
@@ -160,10 +191,13 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mutate(action string, data []byte, review bool) error {
 	switch action {
-	case "torrents":
+	case "torrents", "unfinished-torrents":
 		command := strings.TrimSpace(string(data))
 		if command != "start" && command != "stop" {
 			return errors.New("bulk command must be start or stop")
+		}
+		if action == "unfinished-torrents" {
+			return s.engine.SetUnfinishedStarted(command == "start")
 		}
 		return s.engine.SetAllStarted(command == "start")
 	case "configure":

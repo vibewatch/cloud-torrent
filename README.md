@@ -15,7 +15,7 @@ every device.
 - Optional automatic cleanup of completed transfer records without deleting files.
 - Built-in search across twenty-two public sources, with provider/category
   filters and result sorting; no indexer service required.
-- Expandable, paginated library with file-type icons, filtering, sorting, and
+- Single-folder, paginated library with file-type icons, directory search, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
 - Embedded Video.js audio/video playback with HLS, speed control, keyboard
   shortcuts, playlists, resume position, captions, and fullscreen.
@@ -127,13 +127,14 @@ You can prepare the next link while an add is pending; completing the earlier
 request does not clear newer input. A successful file upload clears previous
 inline upload errors.
 Unavailable playback actions remain disabled until downloading and verification
-finish, in both Transfers and My library.
+finish, in both Downloads and Library.
 
 On phones, the main navigation stays at the bottom while you browse long lists.
 Switching views starts at the top without clearing filters or loaded results.
 Dismissible notifications remain visible without moving the list; errors are
 visually distinct from successful operations. Settings opens with keyboard focus
-in the form, and closing or saving it returns to your previous browsing position.
+in a standalone configuration page (`?view=settings`). Saving stays on that page;
+Back or Discard changes returns to your previous browsing position.
 
 Settings include download and upload caps in **KiB/s**; `0` means unlimited.
 **Active downloads** limits simultaneous piece downloads; `0` preserves the
@@ -142,11 +143,14 @@ selections release their slot immediately, and queued transfers start in order
 as slots become available. Pausing and resuming a transfer moves it to the end
 of the queue. Resume all skips transfers still awaiting file review.
 Filtering shows the visible count and explicitly warns that **Resume all** and
-**Pause all** also affect hidden transfers. These remain global operations.
+**Pause all** also affect unfinished downloads hidden by the text filter.
+Verified completed downloads automatically leave the Downloads page; their files
+and torrent records remain available and configured seeding continues. Bulk
+pause/resume leaves these completed torrents alone.
 Status labels and markers distinguish paused, waiting, verifying and failed
 transfers from completed ones; receiving 100% is not itself a completion marker.
 
-**Remove completed after** controls automatic transfer-record cleanup in hours;
+**Retain completed torrent records** controls automatic record cleanup in hours;
 `0` keeps completed records indefinitely. Cleanup is based on verified completion
 of the selected files, leaves downloaded files in the library, and stops seeding
 that transfer when its record is removed.
@@ -159,7 +163,7 @@ Bandwidth, queue, and retention changes keep existing peers connected. The token
 buckets allow a 1 MiB protocol burst; already-reserved requests can retain their
 previous delay briefly after a change. The corresponding JSON settings are
 `MaxActiveDownloads` and `CompletedRetentionHours`.
-If you edit settings while a save is pending, the panel stays open with those
+If you edit settings while a save is pending, the page stays open with those
 newer edits unsaved. Save again to apply them.
 
 Pause all and Resume all operate on the current transfer list and preserve
@@ -179,29 +183,49 @@ verification.
 
 ## Library browsing
 
-Expand folders directly in the library without navigating away. **Play** and
-**Download** stay on each file row; **More** reveals deletion inline, with an
-accessible confirmation dialog centered over your current position. It names the
-file or folder, warns that deletion is permanent, and keeps errors and retry
-controls in the dialog. Cancel returns focus to the original action; successful
-deletion returns it to a nearby item without jumping to the top.
-**Collapse all** closes open branches.
+**Library** is the shared home for **Files** and **Review titles**. Files shows all
+downloaded content, while Review titles adds catalog metadata, previews and
+keep/delete decisions for catalog acquisitions.
+
+Files defaults to an expandable directory tree. Click a folder to expand or
+collapse it in place; parents and siblings remain available for management.
+For a focused view, choose **Open folder** from its menu, then use the path
+breadcrumbs, **Up**, or browser back/forward to return.
+Click ready video/audio files to play, or other files for details
+and an explicit download action; supported images preview in the detail panel.
+Each row's **More** (`⋯`) button opens a floating menu containing details,
+download (ZIP for folders), and deletion without resizing the row. Click outside
+or press Escape to dismiss it. **Select** enables multi-item deletion of loaded
+items across expanded branches; selecting a parent includes its contents without
+issuing duplicate deletions for selected descendants. A failed
+batch retains failed/unprocessed selections so retry never repeats successful
+deletions. The confirmation names single items or the selected item count, warns
+that deletion is permanent, and keeps errors and retry controls beside the action.
+Cancel restores focus; successful single-item deletion focuses a nearby item.
 Folder and file-type icons distinguish folders, videos, audio, images, documents,
 archives, subtitles, and torrent files.
+The compact file-explorer list aligns name, modification date, kind, and size on
+wide screens, and collapses to filename and secondary metadata in narrow panes.
+Hover uses only a subtle row background, without borders, icon scaling, or color
+flashes; keyboard focus remains visible. Long names are truncated in the list
+and shown in full in file details.
 
 Folders load lazily in bounded pages instead of walking the whole download tree
 every two seconds. The library toolbar stays within reach as you scroll, on
-desktop and mobile. Filtering covers names already loaded, including files in
-expanded branches; clear the filter to browse other folders. Sort by name,
+desktop and mobile. Search is performed by the server across names in the
+current directory, including items not yet loaded, but not recursively inside
+subfolders. Sort naturally by name (Episode 2 before Episode 10),
 newest, or largest, and load more when needed. Direct links and browser
 back/forward navigation restore the view and folder. Completed download
 selections refresh the listing automatically; use **Refresh** for changes made
-outside the app. Refreshing or deleting retains expanded folders and the pages
+outside the app. Refreshing or deleting retains expanded branches and the pages
 you have already loaded; failed refreshes keep the previous rows available.
 **Load more** moves keyboard focus to the newly loaded items, with pagination
 errors and retries beside that action. Play and download actions become
 available only after verification finishes. Leaving the library cancels pending
-scans and preserves loaded rows; unused closed-folder caches are bounded.
+scans and preserves loaded rows; unused folder caches are bounded.
+On phones, playback temporarily replaces browsing; closing it restores the list.
+On desktop, playback and browsing remain visible side by side.
 
 `GET /api/library` accepts `path`, `q`, `sort`, `limit` (1-200), and an opaque
 `cursor`. Responses include `items`, `total`, and `nextCursor`. Cursors apply
@@ -209,6 +233,8 @@ only to the original folder, filter, and sort order. Enumeration uses bounded
 memory and does not recursively scan child folders; directory sizes are not
 recursive totals. Filesystem changes between pages can change the listing, so
 refresh starts a new traversal.
+`POST /api/torrents?unfinished=1` applies `start`/`stop` only to unfinished
+transfers. Omitting this option retains the existing all-torrent API behavior.
 
 ## Playback
 
@@ -216,6 +242,15 @@ Select **Play** on a completed media file to start it in the inline player.
 Playlists contain ready media loaded in the same folder, in the current sort
 order, so finishing a video does not jump into an unrelated folder. If browser
 autoplay policy blocks playback, use the player's play control.
+Speed and caption menus open on click, not hover, and remain open while moving
+the pointer to a choice. They adapt to the available viewport, including compact
+audio playback and fullscreen. The **Playback settings** control inside the
+player contains available track choices,
+**Add subtitles** (SRT/VTT), and **Compatibility** for missing picture or sound.
+Settings remain available after playback errors, without a separate options
+section below the player, and work in fullscreen.
+Keyboard help stays in a separate collapsed disclosure; single-item playback
+does not show unnecessary previous/next controls.
 Video.js tries the original file first, preserving quality and avoiding server
 CPU use. Common native formats
 include MP4/H.264/AAC, WebM/VP8/VP9/Opus, MP3, WAV, FLAC, and Ogg, depending on
@@ -294,8 +329,8 @@ write protection works correctly. Cloud Torrent is a single-user/trusted
 household application, not an isolated multi-tenant service.
 
 Only files inside the configured download directory are served. Hidden files,
-symlinks, and filesystem traversal are rejected. Remove a torrent from the
-transfer list and close compatible playback before deleting its files; removing
+symlinks, and filesystem traversal are rejected. Deleting library data also
+removes transfers that use those files and closes compatible playback; removing
 a torrent itself keeps the downloaded data. Incomplete files cannot be played or
 downloaded as if they were complete.
 
@@ -310,6 +345,95 @@ This keeps routine polling independent of large directory and torrent file
 counts. The legacy `/api/state` response remains available for existing clients,
 with its previous 10,000-entry library budget; the paginated library is not
 subject to that limit.
+
+## Movie and TV monitor
+
+**Movies & TV** is an automatically refreshed wall of recent film and television
+releases. The Movies view combines YTS's current-year listings with recent movie
+releases indexed by Knaben. Knaben release names are matched to exact
+title/year results in Cinemeta before they enter the catalog; Cinemeta then
+supplies the IMDb-linked introduction, director, principal cast, rating, and
+poster. A provider can fail without removing releases supplied by the other
+provider. No API key or companion service is required.
+
+The film monitor collects movies from the **current calendar year (UTC)**,
+including low-rated and unrated films. There is no minimum-rating filter.
+It checks the metadata year and, when available, release date, rejecting older
+films and future releases. YTS is scanned newest-year first (up to 40 pages per
+refresh); Knaben supplies additional verified releases. The local catalog
+accumulates current-year films across refreshes rather than discarding titles
+that disappear from recent provider pages. Previous years are excluded even
+when serving an older snapshot. Provider coverage and bounded scans mean this
+is not a guarantee that every movie released worldwide will be present.
+
+Browse supports combined title/actor/director search, genre, discovery source,
+torrent publication window, and runtime filters, plus publication/release-date
+or alphabetical sorting. Movies and TV retain separate filter selections.
+Compact poster-only cards overlay the title, year, available rating, runtime,
+and genre/episode. Scrolling near the end automatically appends another 24
+cards from the locally fetched catalog; a keyboard-accessible **Load more**
+button remains available. Filtering applies to the entire catalog, not only
+cards already rendered.
+
+The **TV Series** view uses EZTV's newest-episode API, groups multiple quality
+variants into one season/episode card, and uses Cinemeta for the series name,
+episode title, introduction, creator, cast, rating, runtime, and poster. Episodes
+are limited to torrents published during the last 45 days, without a rating
+threshold. Episode-specific IDs keep each episode's download choices separate.
+Results default to newest torrent publication; the open wall checks
+the local snapshot every five minutes. Newly seen items are marked in the
+browser.
+
+The verified catalog is stored locally as `media-catalog.json` beside the
+configured `cloud-torrent.json` when that directory is writable, otherwise
+under the current user's cache directory. `--catalog-path` selects an explicit
+location. The snapshot is loaded at startup, remains available when upstream
+services are offline, and is atomically refreshed by a background job at
+startup and every 24 hours. `/api/movies` and `/api/series` therefore serve the
+local snapshot directly; their `updatedAt` value reports the last successful
+refresh for each catalog.
+
+Catalog list responses and downloads are intentionally separated. YTS, Knaben,
+and EZTV establish that a title or episode has active releases; up to eight
+ranked, validated magnet or torrent options per item are retained in the local
+snapshot but omitted from `/api/movies` and `/api/series`. Clicking a poster
+opens an accessible **details dialog** with the full introduction, credits,
+and lazily loaded download choices. A release can be downloaded directly or
+opened in file-review mode. **Search all providers** remains available even if
+direct options fail and opens Search with the verified title, year, or
+exact `SxxExx` episode when broader or fresher choices are needed.
+Escape, the close button, or clicking the backdrop dismisses the dialog and
+returns to the same card and scroll position.
+
+Catalog downloads are recorded as durable acquisitions so their verified
+metadata remains associated with the downloaded media. After the selected
+video completes and is verified, **My Library** automatically generates exactly
+12 evenly spaced WebP preview frames with a bounded background worker. Preview
+images appear progressively alongside the title, introduction, cast, director,
+rating, runtime, and genres. The review workspace provides item-ID-based
+playback plus **Keep** and inline two-step **Delete** actions. Deletion resolves
+paths on the server, removes the complete torrent ownership group, cancels
+preview work, and uses the same rooted quarantine cleanup as the file library.
+The acquisition store (`media-library.json`) and `media-previews/` cache live
+beside `media-catalog.json` and survive service restarts.
+Unfinished previews resume after restart even if the torrent record has expired;
+failed generation waits for an explicit **Retry** instead of repeatedly running
+FFmpeg. Review polling preserves loaded frames and keyboard focus. Deletion
+can be cancelled before confirmation and is blocked if another kept title shares
+the download folder. Live download verification always takes precedence over
+persisted media state.
+Re-adding a deleted catalog title creates a fresh review item; failed additions
+restore the prior catalog acquisition state.
+
+The review library currently tracks downloads started from the catalog or its
+search handoff, not earlier standalone torrent downloads. Each acquisition
+reviews its largest selected primary video; season packs are not yet split into
+separate per-episode review items.
+
+YTS, Knaben, EZTV, and Cinemeta are public third-party services and can be
+unavailable or change independently. The existing provider search remains the
+broader fallback. Only download material you are legally allowed to access.
+
 ## Built-in search
 
 Discover searches twenty-two public sources directly from the Cloud Torrent server:

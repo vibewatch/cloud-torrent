@@ -46,7 +46,8 @@ type mediaInfo struct {
 }
 
 type mediaOptions struct {
-	Path     string `json:"path"`
+	Path     string `json:"path,omitempty"`
+	ItemID   string `json:"itemId,omitempty"`
 	Audio    *int   `json:"audio,omitempty"`
 	Subtitle *int   `json:"subtitle,omitempty"`
 	Mode     string `json:"mode"`
@@ -68,6 +69,7 @@ type mediaSource struct {
 	mu   sync.RWMutex
 	file *os.File
 	info os.FileInfo
+	name string
 }
 
 type mediaManager struct {
@@ -146,16 +148,22 @@ func (m *mediaManager) serveSource(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, source.info.Name(), source.info.ModTime(), io.NewSectionReader(source.file, 0, source.info.Size()))
 }
 
-func (m *mediaManager) addSource(file *os.File) (string, error) {
+func (m *mediaManager) addSource(file *os.File, name string) (string, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return "", err
 	}
 	id := randomID()
 	m.mu.Lock()
-	m.sources[id] = &mediaSource{file: file, info: info}
+	m.sources[id] = &mediaSource{file: file, info: info, name: name}
 	m.mu.Unlock()
 	return id, nil
+}
+
+func (m *mediaManager) hasSource(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sources[id] != nil
 }
 
 func (m *mediaManager) removeSource(id string) {
@@ -472,7 +480,35 @@ func (m *mediaManager) references(name string) bool {
 			return true
 		}
 	}
+	for _, source := range m.sources {
+		if overlapsPath(source.name, name) {
+			return true
+		}
+	}
 	return false
+}
+
+func (m *mediaManager) releaseReferences(name string) {
+	m.mu.Lock()
+	var ids []string
+	for id, job := range m.jobs {
+		if overlapsPath(job.name, name) {
+			ids = append(ids, id)
+		}
+	}
+	var sources []string
+	for id, source := range m.sources {
+		if overlapsPath(source.name, name) {
+			sources = append(sources, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.release(id)
+	}
+	for _, id := range sources {
+		m.removeSource(id)
+	}
 }
 
 func (m *mediaManager) cancelAll() {
@@ -554,6 +590,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			return
 		}
 		options.Path = r.URL.Query().Get("path")
+		options.ItemID = r.URL.Query().Get("itemId")
 	} else if action == "prepare" {
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
@@ -576,6 +613,18 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	} else {
 		http.NotFound(w, r)
 		return
+	}
+	if options.ItemID != "" {
+		if options.Path != "" || s.mediaLibrary == nil {
+			http.Error(w, "Specify either itemId or path", http.StatusBadRequest)
+			return
+		}
+		var ok bool
+		options.Path, ok = s.mediaLibrary.playbackPath(options.ItemID)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	if options.Mode != "auto" && options.Mode != "transcode" ||
 		!validDownloadPath(options.Path) || mediaTypes[strings.ToLower(path.Ext(options.Path))] == "" {
@@ -617,7 +666,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "Not a regular media file", http.StatusBadRequest)
 		return
 	}
-	source, err := s.media.addSource(file)
+	source, err := s.media.addSource(file, options.Path)
 	s.opMu.Unlock()
 	if err != nil {
 		file.Close()
@@ -640,9 +689,9 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	s.opMu.Lock()
-	if s.engine.Config().DownloadDirectory != directory || r.Context().Err() != nil {
+	if s.engine.Config().DownloadDirectory != directory || r.Context().Err() != nil || !s.media.hasSource(source) {
 		s.opMu.Unlock()
-		http.Error(w, "The media request was cancelled or its download directory changed", http.StatusConflict)
+		http.Error(w, "The media request was cancelled, deleted, or its download directory changed", http.StatusConflict)
 		return
 	}
 	job, err := s.media.start(source, info, options)
