@@ -38,7 +38,7 @@ func metadataTestServer(t *testing.T, transport roundTripFunc) *Server {
 	}
 }
 
-func TestChineseMetadataOptionalTMDBFallback(t *testing.T) {
+func TestChineseMetadataTMDBPrimary(t *testing.T) {
 	for _, kind := range []string{"movie", "series"} {
 		t.Run(kind, func(t *testing.T) {
 			var primaryCalls, fallbackCalls atomic.Int32
@@ -93,8 +93,8 @@ func TestChineseMetadataOptionalTMDBFallback(t *testing.T) {
 				t.Fatalf("unexpected fallback metadata: %s", w.Body)
 			}
 			metadataDecode(t, metadataRequest(s, id, kind))
-			if primaryCalls.Load() != 1 || fallbackCalls.Load() != 2 {
-				t.Fatal("fallback result not cached")
+			if primaryCalls.Load() != 0 || fallbackCalls.Load() != 2 {
+				t.Fatal("complete TMDB result should be cached without querying other providers")
 			}
 			data, err := os.ReadFile(filepath.Join(filepath.Dir(s.CatalogPath), chineseMetadataFile))
 			if err != nil || strings.Contains(string(data), "test-only-key") {
@@ -260,6 +260,10 @@ func TestChineseMetadataVerifiedIdentityAndAttribution(t *testing.T) {
 		Director: []string{"弗兰克·德拉邦特"}, Stars: []string{"蒂姆·罗宾斯"},
 		SourceURL:  "https://zh.wikipedia.org/wiki/" + url.PathEscape("肖申克的救赎"),
 		SourceName: "Wikidata / Chinese Wikipedia",
+		Sources: []metadataSource{
+			{Name: "Wikidata", URL: "https://www.wikidata.org/wiki/Q1"},
+			{Name: "Wikidata / Chinese Wikipedia", URL: "https://zh.wikipedia.org/wiki/" + url.PathEscape("肖申克的救赎")},
+		},
 	}
 	if !result.Available || !reflect.DeepEqual(result.Metadata, want) {
 		t.Fatalf("metadata mismatch: %+v", result)

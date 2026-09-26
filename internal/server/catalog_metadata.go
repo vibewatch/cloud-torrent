@@ -29,23 +29,33 @@ var (
 )
 
 type localizedMetadata struct {
-	Name       string   `json:"name,omitempty"`
-	Summary    string   `json:"summary,omitempty"`
-	Director   []string `json:"director,omitempty"`
-	Stars      []string `json:"stars,omitempty"`
-	SourceURL  string   `json:"sourceUrl,omitempty"`
-	SourceName string   `json:"sourceName,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Summary        string           `json:"summary,omitempty"`
+	Director       []string         `json:"director,omitempty"`
+	Stars          []string         `json:"stars,omitempty"`
+	SourceURL      string           `json:"sourceUrl,omitempty"`
+	SourceName     string           `json:"sourceName,omitempty"`
+	Sources        []metadataSource `json:"sources,omitempty"`
+	EpisodeName    string           `json:"episodeName,omitempty"`
+	EpisodeSummary string           `json:"episodeSummary,omitempty"`
+}
+
+type metadataSource struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 func (m localizedMetadata) available() bool {
-	return m.Name != "" || m.Summary != "" || len(m.Director) > 0 || len(m.Stars) > 0
+	return m.Name != "" || m.Summary != "" || len(m.Director) > 0 || len(m.Stars) > 0 || m.EpisodeName != "" || m.EpisodeSummary != ""
 }
 
 type chineseMetadataResponse struct {
-	Metadata  localizedMetadata `json:"metadata"`
-	Available bool              `json:"available"`
-	Stale     bool              `json:"stale,omitempty"`
-	Error     string            `json:"error,omitempty"`
+	Metadata       localizedMetadata `json:"metadata"`
+	Available      bool              `json:"available"`
+	Stale          bool              `json:"stale,omitempty"`
+	Error          string            `json:"error,omitempty"`
+	Warning        string            `json:"warning,omitempty"`
+	EpisodeDetails bool              `json:"episodeDetails,omitempty"`
 }
 
 func writeChineseMetadataError(w http.ResponseWriter, message string, status int) {
@@ -55,8 +65,12 @@ func writeChineseMetadataError(w http.ResponseWriter, message string, status int
 }
 
 type chineseMetadataEntry struct {
-	Metadata  localizedMetadata `json:"metadata"`
-	FetchedAt time.Time         `json:"fetchedAt"`
+	Metadata    localizedMetadata `json:"metadata"`
+	FetchedAt   time.Time         `json:"fetchedAt"`
+	TMDBID      int64             `json:"tmdbId,omitempty"`
+	TMDBKind    string            `json:"tmdbKind,omitempty"`
+	TMDBChecked bool              `json:"tmdbChecked,omitempty"`
+	Warning     string            `json:"warning,omitempty"`
 }
 
 type chineseMetadataSnapshot struct {
@@ -95,6 +109,11 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 		writeChineseMetadataError(w, "kind must be movie or series and language must be zh-CN", http.StatusBadRequest)
 		return
 	}
+	episode := query.Get("scope") == "episode"
+	if len(query["scope"]) > 1 || query.Has("scope") && (query.Get("scope") != "episode" || kind != "series") {
+		writeChineseMetadataError(w, "scope must be episode for a series", http.StatusBadRequest)
+		return
+	}
 	release, ok := s.metadataCatalogRelease(id, kind)
 	if !ok {
 		writeChineseMetadataError(w, "catalog entry not found", http.StatusNotFound)
@@ -105,8 +124,31 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 		writeChineseMetadataError(w, "catalog entry has no supported IMDb identity", http.StatusUnprocessableEntity)
 		return
 	}
+	if episode && strings.TrimSpace(os.Getenv("TMDB_API_KEY")) == "" {
+		writeChineseMetadataError(w, "TMDB_API_KEY is not configured on the server", http.StatusServiceUnavailable)
+		return
+	}
+	if episode && (release.Season < 0 || release.Episode <= 0) {
+		writeChineseMetadataError(w, "catalog episode numbering is unavailable", http.StatusUnprocessableEntity)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), chineseMetadataTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	entry, err := s.loadChineseMetadata(r.Context(), imdb)
-	response := chineseMetadataResponse{Metadata: entry.Metadata, Available: entry.Metadata.available()}
+	if episode {
+		if err != nil && entry.TMDBID <= 0 {
+			writeChineseMetadataError(w, "Chinese episode metadata unavailable: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		base := entry
+		entry, err = s.loadChineseMetadataKey(r.Context(), fmt.Sprintf("episode:%s:%d:%d", imdb, release.Season, release.Episode),
+			func(ctx context.Context) (chineseMetadataEntry, error) {
+				return s.fetchTMDBChineseEpisode(ctx, base, release.Season, release.Episode)
+			})
+	}
+	response := chineseMetadataResponse{Metadata: entry.Metadata, Available: entry.Metadata.available(), Warning: entry.Warning,
+		EpisodeDetails: !episode && kind == "series" && entry.TMDBKind == "tv" && entry.TMDBID > 0 && strings.TrimSpace(os.Getenv("TMDB_API_KEY")) != ""}
 	if err != nil {
 		log.Printf("Chinese catalog metadata for %s: %v", imdb, err)
 		w.Header().Set("Retry-After", "5")
@@ -117,7 +159,7 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Stale, response.Error = true, "Chinese metadata refresh failed: "+err.Error()
 	}
-	// For series episode IDs, summary describes the show; episodeName is never overridden.
+	// Show metadata is shared; explicit episode scope uses a separate cache entry.
 	if !response.Available {
 		response.Metadata = localizedMetadata{}
 	}
@@ -173,13 +215,24 @@ func (s *Server) chineseMetadataCacheLocked() (*chineseMetadataCache, error) {
 }
 
 func (s *Server) loadChineseMetadata(ctx context.Context, imdb string) (chineseMetadataEntry, error) {
+	return s.loadChineseMetadataKey(ctx, imdb, func(ctx context.Context) (chineseMetadataEntry, error) {
+		return s.fetchChineseMetadataWithFallback(ctx, imdb)
+	})
+}
+
+func (s *Server) loadChineseMetadataKey(ctx context.Context, imdb string, fetch func(context.Context) (chineseMetadataEntry, error)) (chineseMetadataEntry, error) {
 	s.chineseMetadataMu.Lock()
 	cache, err := s.chineseMetadataCacheLocked()
 	if err != nil {
 		s.chineseMetadataMu.Unlock()
 		return chineseMetadataEntry{}, err
 	}
-	if entry, ok := cache.entries[imdb]; ok && time.Since(entry.FetchedAt) < chineseMetadataTTL {
+	entry, ok := cache.entries[imdb]
+	ttl := chineseMetadataTTL
+	if entry.Warning != "" {
+		ttl = 5 * time.Minute
+	}
+	if ok && time.Since(entry.FetchedAt) < ttl && (entry.TMDBChecked || strings.TrimSpace(os.Getenv("TMDB_API_KEY")) == "") {
 		s.chineseMetadataMu.Unlock()
 		return entry, nil
 	}
@@ -193,7 +246,7 @@ func (s *Server) loadChineseMetadata(ctx context.Context, imdb string) (chineseM
 		flight = &chineseMetadataFlight{done: make(chan struct{})}
 		cache.flights[imdb] = flight
 		// One canceled card request must not cancel other waiters for the same show.
-		go s.fetchAndCacheChineseMetadata(context.WithoutCancel(ctx), cache, imdb, flight)
+		go s.fetchAndCacheChineseMetadata(context.WithoutCancel(ctx), cache, imdb, flight, fetch)
 	}
 	s.chineseMetadataMu.Unlock()
 	select {
@@ -204,10 +257,11 @@ func (s *Server) loadChineseMetadata(ctx context.Context, imdb string) (chineseM
 	}
 }
 
-func (s *Server) fetchAndCacheChineseMetadata(parent context.Context, cache *chineseMetadataCache, imdb string, flight *chineseMetadataFlight) {
-	ctx, cancel := context.WithTimeout(parent, chineseMetadataTimeout)
+func (s *Server) fetchAndCacheChineseMetadata(parent context.Context, cache *chineseMetadataCache, imdb string, flight *chineseMetadataFlight, fetch func(context.Context) (chineseMetadataEntry, error)) {
+	// Leave time for returning partial or stale data before the HTTP deadline.
+	ctx, cancel := context.WithTimeout(parent, chineseMetadataTimeout-2*time.Second)
 	defer cancel()
-	entry, err := s.fetchChineseMetadataWithFallback(ctx, imdb)
+	entry, err := fetch(ctx)
 	s.chineseMetadataMu.Lock()
 	defer s.chineseMetadataMu.Unlock()
 	if err == nil {
@@ -361,28 +415,51 @@ func (s *Server) fetchChineseMetadata(ctx context.Context, imdb string) (chinese
 		Name: chineseWikidataText(entity.Labels), Summary: chineseWikidataText(entity.Descriptions),
 		SourceURL: "https://www.wikidata.org/wiki/" + entity.ID, SourceName: "Wikidata",
 	}
+	// Prefer a verified Bangumi synopsis to a short Wikidata description.
+	bangumiCtx, cancelBangumi := context.WithTimeout(ctx, 4*time.Second)
+	bangumi, bangumiErr := s.fetchBangumiChineseMetadata(bangumiCtx, entity)
+	cancelBangumi()
+	bangumiSynopsis := bangumi.Summary != ""
+	if bangumi.available() {
+		mergeChineseMetadata(&bangumi, metadata)
+		metadata = bangumi
+	}
+	var warning error = bangumiErr
 	directors, stars := wikidataPeople(entity.Claims["P57"], 10), wikidataPeople(entity.Claims["P161"], 20)
 	peopleIDs := append(append([]string{}, directors...), stars...)
 	if len(peopleIDs) > 0 {
 		people, err := s.wikidataEntities(ctx, peopleIDs)
 		if err != nil {
-			return chineseMetadataEntry{}, err
+			warning = errors.Join(warning, err)
+		} else {
+			metadata.Director = chinesePeopleLabels(people, directors)
+			metadata.Stars = chinesePeopleLabels(people, stars)
+			if len(metadata.Director) > 0 || len(metadata.Stars) > 0 {
+				addMetadataSource(&metadata, metadataSource{Name: "Wikidata", URL: "https://www.wikidata.org/wiki/" + entity.ID})
+			}
 		}
-		metadata.Director = chinesePeopleLabels(people, directors)
-		metadata.Stars = chinesePeopleLabels(people, stars)
 	}
-	if title := entity.Sitelinks["zhwiki"].Title; title != "" {
+	if title := entity.Sitelinks["zhwiki"].Title; title != "" && !bangumiSynopsis {
 		summary, err := s.chineseWikipediaIntro(ctx, title)
 		if err != nil {
-			return chineseMetadataEntry{}, err
+			warning = errors.Join(warning, err)
 		}
 		if summary != "" {
 			metadata.Summary = summary
 			metadata.SourceURL = "https://zh.wikipedia.org/wiki/" + url.PathEscape(title)
 			metadata.SourceName = "Wikidata / Chinese Wikipedia"
+			addMetadataSource(&metadata, metadataSource{Name: metadata.SourceName, URL: metadata.SourceURL})
 		}
 	}
-	return chineseMetadataEntry{Metadata: metadata}, nil
+	entry := chineseMetadataEntry{Metadata: metadata}
+	if warning != nil {
+		if !metadata.available() {
+			return entry, warning
+		}
+		log.Printf("Chinese metadata partial result for %s: %v", imdb, warning)
+		entry.Warning = "Some Chinese metadata sources are unavailable; available fields are shown."
+	}
+	return entry, nil
 }
 
 func chineseWikidataText(values map[string]wikidataText) string {

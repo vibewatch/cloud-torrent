@@ -1,7 +1,7 @@
 import { t } from './i18n.js';
 import { bytes, request } from './utils.js';
 import { element, reconcile } from './dom.js';
-import { localizedRelease, loadChineseMetadata, metadataNotice } from './catalog-language.js';
+import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 
 const POLL_INTERVAL = 3000;
 
@@ -123,7 +123,8 @@ export class MediaLibraryView {
 
   renderDetail() {
     const selected = this.selectedItem();
-    const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog) } : selected;
+    const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog, true) } : selected;
+    if (selected) loadChineseEpisode(selected.catalog, this.metadataUpdated);
     const signature = JSON.stringify([item?.id, item?.catalog, item?.contentState, item?.deleteState,
       item?.decision, item?.size, item?.fileName, this.filter, this.armedDelete]);
     if (signature === this.detailSignature) return;
@@ -176,8 +177,12 @@ export class MediaLibraryView {
           genres ? element('p', { class: 'media-detail-genres' }, genres) : null),
         actions),
       item.catalog?.kind === 'series' && item.catalog.localizedSummary ? element('h3', {}, t('Series introduction')) : null,
+      item.catalog?.localizedEpisodeSummary ? element('h3', {}, t('Episode introduction')) : null,
       element('p', { class: 'media-detail-summary' }, item.catalog?.summary || t('No introduction is available yet.')),
-      ...[metadataNotice(item.catalog, () => loadChineseMetadata([item.catalog], this.metadataUpdated, true))].filter(Boolean),
+      ...[metadataNotice(item.catalog, () => {
+        loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
+        loadChineseEpisode(item.catalog, this.metadataUpdated, true);
+      })].filter(Boolean),
       item.catalog?.stars?.length ? element('p', { class: 'media-detail-credits' },
         element('strong', {}, t('Starring ')), item.catalog.stars.join(', ')) : null,
       item.catalog?.director?.length ? element('p', { class: 'media-detail-credits' },

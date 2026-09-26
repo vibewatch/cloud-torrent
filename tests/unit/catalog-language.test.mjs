@@ -7,14 +7,15 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
   let active = 0, maximum = 0, updates = 0;
   globalThis.window = { localStorage: { getItem: () => 'zh-CN' }, navigator: { language: 'en' } };
   globalThis.fetch = async address => {
-    const id = new URL(address, 'http://localhost').searchParams.get('id');
+    const query = new URL(address, 'http://localhost').searchParams;
+    const id = query.get('id') + (query.has('scope') ? ':episode' : '');
     calls.push(id); maximum = Math.max(maximum, ++active);
     const data = await new Promise(resolve => pending.set(id, resolve));
     active--;
     return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    const { loadChineseMetadata, localizedRelease } = await import('../../web/assets/js/catalog-language.js');
+    const { loadChineseMetadata, loadChineseEpisode, localizedRelease } = await import('../../web/assets/js/catalog-language.js');
     const episodes = [1, 2].map(episode => ({ kind: 'series', id: `tt0000001:1:${episode}`, episode,
       name: 'Original title', director: ['Original director'], searchQuery: `Original S01E0${episode}`,
       episodeName: `Episode title ${episode}`, summary: 'Original introduction' }));
@@ -23,7 +24,7 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
     loadChineseMetadata([...episodes, ...movies], update);
     assert.deepEqual(calls, [episodes[0].id, movies[0].id, movies[1].id]);
     loadChineseMetadata([movies[3]], update, false, true);
-    pending.get(episodes[0].id)({ available: true, metadata: {
+    pending.get(episodes[0].id)({ available: true, episodeDetails: true, metadata: {
       name: '中文剧名', summary: '剧集介绍', director: ['导演'], episodeName: 'Must not override',
     } });
     await new Promise(resolve => setImmediate(resolve));
@@ -45,6 +46,21 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
     assert.equal(maximum, 3);
     assert.equal(updates, 5);
     assert.equal(localizedRelease(movies[0]).name, 'Original movie');
+    loadChineseEpisode(episodes[0], update);
+    loadChineseEpisode(episodes[1], update);
+    pending.get(episodes[1].id + ':episode')({ available: true, metadata: { episodeName: '第二集', episodeSummary: '第二集内容' } });
+    await new Promise(resolve => setImmediate(resolve));
+    pending.get(episodes[0].id + ':episode')({ available: true, metadata: { episodeName: '第一集', episodeSummary: '第一集内容' } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(localizedRelease(episodes[1], true).summary, '第二集内容');
+    assert.equal(localizedRelease(episodes[1], true).episodeName, '第二集');
+    assert.equal(localizedRelease(episodes[1], true).localizedSummary, false);
+    assert.equal(localizedRelease(episodes[0], true).summary, '第一集内容');
+    assert.equal(localizedRelease(episodes[1]).summary, '剧集介绍');
+    assert.equal(localizedRelease(episodes[1]).episodeName, 'Episode title 2');
+    assert.equal(episodes[1].summary, 'Original introduction');
+    loadChineseEpisode(episodes[1], update);
+    assert.equal(calls.length, 7);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousWindow === undefined) delete globalThis.window;

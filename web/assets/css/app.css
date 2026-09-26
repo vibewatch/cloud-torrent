@@ -487,6 +487,9 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 .movie-detail-heading button { flex-shrink: 0; min-height: 44px; }
 .movie-detail-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: start; gap: 24px; }
 .movie-detail-copy { min-width: 0; overflow-wrap: anywhere; }
+.metadata-credits { margin-top: 20px; color: var(--muted); font-size: 12px; }
+.metadata-credits img { margin-top: 12px; }
+.metadata-credits p { margin-top: 8px; }
 .movie-detail-facts { color: var(--muted); font-size: 13px; }
 .movie-detail-downloads { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 .movie-detail-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }

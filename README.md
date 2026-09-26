@@ -429,24 +429,51 @@ settings changes before switching. File names, torrent release names, identifier
 and original provider search queries are never translated.
 
 In Chinese mode, visible catalog cards and Library reviews load Chinese titles,
-introductions, and credits through `/api/catalog/metadata`. Exact IMDb identity
-is verified against Wikidata; Chinese Wikipedia introductions are used only
-through verified sitelinks. Source attribution appears with the details.
+introductions, and credits through `/api/catalog/metadata`. With a server-side
+`TMDB_API_KEY`, TMDB is the primary source (`zh-CN`), matched by exact IMDb ID
+and verified again against the returned external IDs. Missing fields are
+supplemented from Wikidata and Bangumi without replacing available TMDB fields.
+Bangumi is only queried through the IMDb-verified work's Wikidata **P5732**
+subject ID, and only video subjects are accepted; title-only guesses and
+unverified cross-season matches are never used. Chinese Wikipedia introductions
+are used only through verified sitelinks. All contributing sources are credited
+in the details, with provider credits also available in Settings.
 Requests are bounded and shared across episodes of the same show. Chinese
 display fields do not replace the canonical catalog or acquisition metadata;
 search matches available Chinese fields and their original titles and credits.
 Missing Chinese fields retain their original text, and missing coverage or
-provider failures are shown explicitly, with retry for failures. No API key is
-required, but coverage depends on these public sources and cannot guarantee
-Chinese information for every new release.
+provider failures are shown explicitly, with retry for failures. Without a TMDB
+key, the public Wikidata/Bangumi/Wikipedia path remains available, but it requires
+a verified identity link and cannot guarantee coverage for every new release.
 The private `chinese-metadata.json` cache lives beside `media-catalog.json`.
 Entries refresh after seven days; previously successful Chinese data remains
 available during an outage, with a visible cached-data notice. Negative lookups
-are cached, but provider failures are not. For TV episodes, translated summaries
-are labeled as the series introduction, not an episode synopsis.
-An optional server-side `TMDB_API_KEY` enables an exact-IMDb TMDB fallback when
-Wikidata is unavailable or has no Chinese fields. This product uses the TMDB API
-but is not endorsed or certified by TMDB. Keys are never sent to the browser.
+are cached, but complete provider failures are not. Partial successful results
+are retained with an explicit warning and refreshed after five minutes.
+Enabling TMDB rechecks existing public-source cache entries.
+
+Opening or selecting a TV episode requests `scope=episode` lazily. TMDB season
+and episode numbers must match the catalog exactly, including season-zero specials.
+Chinese episode titles and synopses have separate per-episode caches; the show
+identity lookup remains shared. The details label an episode synopsis **Episode
+introduction**; a show-level fallback remains clearly labeled **Series
+introduction**. Original episode titles, download IDs, and `SxxExx` searches
+remain intact when translations are missing or a provider fails.
+
+Apply for a TMDB developer API key in your TMDB account settings, then set
+`TMDB_API_KEY` in the **server process environment** and restart the service.
+For systemd, use a private environment file referenced by a service override
+(`EnvironmentFile=/absolute/path/to/private.env`), not a frontend setting or
+committed configuration. The file contains `TMDB_API_KEY=your-key` and should
+be readable only by its owner. Keys are never returned to the browser or saved
+in metadata caches. Outbound HTTPS to `api.themoviedb.org`, `www.wikidata.org`,
+`api.bgm.tv`, and `zh.wikipedia.org` must be available for their respective sources.
+No credentials or network bypasses are bundled.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+The unmodified logo in `web/assets/tmdb-logo.svg` is from TMDB's
+[official logos page](https://www.themoviedb.org/about/logos-attribution);
+TMDB data and branding remain subject to its attribution and usage terms.
 
 Catalog downloads are recorded as durable acquisitions so their verified
 metadata remains associated with the downloaded media. After the selected

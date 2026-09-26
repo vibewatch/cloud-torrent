@@ -1,7 +1,7 @@
 import { t, language } from './i18n.js';
 import { bytes, request } from './utils.js';
 import { element, reconcile } from './dom.js';
-import { localizedRelease, loadChineseMetadata, metadataNotice } from './catalog-language.js';
+import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 
 const REFRESH_INTERVAL = 5 * 60 * 1000;
 const SEEN_KEY = 'cloud-torrent.movies.seen';
@@ -92,7 +92,10 @@ export class MovieView {
     this.detailBody = document.getElementById('movie-detail-body');
     this.metadataUpdated = () => { this.render(); this.renderDetails(); };
     this.detailBody.addEventListener('click', event => {
-      if (event.target.closest('[data-metadata-retry]') && this.selected) loadChineseMetadata([this.selected], this.metadataUpdated, true);
+      if (event.target.closest('[data-metadata-retry]') && this.selected) {
+        loadChineseMetadata([this.selected], this.metadataUpdated, true, true);
+        loadChineseEpisode(this.selected, this.metadataUpdated, true);
+      }
     });
     document.getElementById('movies-refresh').addEventListener('click', () => this.load(true));
     document.getElementById('movies-retry').addEventListener('click', () => this.load(true));
@@ -342,8 +345,9 @@ export class MovieView {
   }
 
   renderDetails() {
-    const movie = localizedRelease(this.selected);
+    const movie = localizedRelease(this.selected, true);
     if (!movie) return;
+    loadChineseEpisode(this.selected, this.metadataUpdated);
     document.getElementById('movie-detail-title').textContent = movie.name;
     const facts = [String(movie.year)];
     if (movie.kind === 'series') facts.push(episodeLabel(movie), movie.episodeName || '');
@@ -369,6 +373,7 @@ export class MovieView {
       element('div', { class: 'movie-detail-copy' },
         element('p', { class: 'movie-detail-facts' }, facts.filter(Boolean).join(' · ')),
         movie.kind === 'series' && movie.localizedSummary ? element('h3', {}, t('Series introduction')) : null,
+        movie.localizedEpisodeSummary ? element('h3', {}, t('Episode introduction')) : null,
         element('p', { class: 'movie-summary' }, movie.summary || t('No introduction is available yet.')),
         element('div', { class: 'movie-credits' },
           movie.director?.length ? element('p', {}, element('strong', {}, movie.kind === 'series' ? t('Creator ') : t('Director ')), movie.director.join(', ')) : null,
@@ -388,7 +393,7 @@ export class MovieView {
   }
 
   render() {
-    const movies = this.feeds[this.kind].map(localizedRelease);
+    const movies = this.feeds[this.kind].map(movie => localizedRelease(movie));
     const matching = filterReleases(movies, this.filters[this.kind]);
     const seasons = this.kind === 'series' ? groupSeasons(movies) : [];
     const matchingSeasons = new Set(matching.map(seasonKey));

@@ -1,0 +1,274 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestChineseMetadataPrimaryKeepsFieldsAndSupplementsCredits(t *testing.T) {
+	var calls []string
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host+r.URL.Path)
+		switch r.URL.Host {
+		case "api.themoviedb.org":
+			if strings.HasPrefix(r.URL.Path, "/3/find/") {
+				return searchHTTPResponse(`{"movie_results":[],"tv_results":[{"id":42}]}`), nil
+			}
+			return searchHTTPResponse(`{"id":42,"name":"TMDB剧名","overview":"TMDB简介","external_ids":{"imdb_id":"tt0111161"}}`), nil
+		case "www.wikidata.org":
+			if r.URL.Query().Get("action") == "query" {
+				return searchHTTPResponse(metadataSearchFixture), nil
+			}
+			if r.URL.Query().Get("ids") == "Q1" {
+				return searchHTTPResponse(`{"entities":{"Q1":{"id":"Q1","labels":{"zh":{"language":"zh","value":"不同译名"}},
+					"claims":{"P345":[{"mainsnak":{"snaktype":"value","datavalue":{"value":"tt0111161"}}}],
+					"P161":[{"mainsnak":{"snaktype":"value","datavalue":{"value":{"id":"Q2"}}}}]}}}}`), nil
+			}
+			return searchHTTPResponse(`{"entities":{"Q2":{"id":"Q2","labels":{"zh":{"language":"zh","value":"中文演员"}}}}}`), nil
+		}
+		return nil, errors.New("unexpected host")
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	s.series = []movieRelease{{ID: "tt0111161:1:2", Kind: "series", Season: 1, Episode: 2}}
+	got := metadataDecode(t, metadataRequest(s, "tt0111161:1:2", "series"))
+	if got.Metadata.Name != "TMDB剧名" || got.Metadata.Summary != "TMDB简介" ||
+		len(got.Metadata.Stars) != 1 || got.Metadata.Stars[0] != "中文演员" ||
+		len(got.Metadata.Sources) != 2 || !got.EpisodeDetails || !strings.HasPrefix(calls[0], "api.themoviedb.org") {
+		t.Fatalf("primary fields or supplemental attribution lost: %+v %v", got, calls)
+	}
+}
+
+func TestChineseMetadataPartialPrimarySurvivesSupplementOutage(t *testing.T) {
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.themoviedb.org" {
+			return nil, errors.New("offline")
+		}
+		if strings.HasPrefix(r.URL.Path, "/3/find/") {
+			return searchHTTPResponse(`{"movie_results":[{"id":42}],"tv_results":[]}`), nil
+		}
+		return searchHTTPResponse(`{"id":42,"title":"中文标题","external_ids":{"imdb_id":"tt0111161"}}`), nil
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	got := metadataDecode(t, metadataRequest(s, "tt0111161", "movie"))
+	if got.Metadata.Name != "中文标题" || got.Warning == "" || got.Stale {
+		t.Fatalf("successful primary lost or outage hidden: %+v", got)
+	}
+}
+
+func TestChineseMetadataPrimaryOutageUsesPublicSources(t *testing.T) {
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.themoviedb.org" {
+			return nil, errors.New("offline")
+		}
+		if r.URL.Query().Get("action") == "query" {
+			return searchHTTPResponse(metadataSearchFixture), nil
+		}
+		return searchHTTPResponse(metadataEntityFixture("tt0111161", `{"zh":{"language":"zh","value":"公共来源中文标题"}}`, "")), nil
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	got := metadataDecode(t, metadataRequest(s, "tt0111161", "movie"))
+	if got.Metadata.Name != "公共来源中文标题" || got.Warning == "" || got.Metadata.SourceName != "Wikidata" {
+		t.Fatalf("public fallback unavailable: %+v", got)
+	}
+}
+
+func TestChineseMetadataVerifiedBangumi(t *testing.T) {
+	for _, test := range []struct {
+		name, property, response string
+		want                     bool
+	}{
+		{"verified", `"253"`, `{"id":253,"type":2,"name_cn":"星际牛仔","summary":"赏金猎人的冒险故事。"}`, true},
+		{"wrong-subject", `"253"`, `{"id":254,"type":2,"name_cn":"错误作品"}`, false},
+		{"non-video", `"253"`, `{"id":253,"type":1,"name_cn":"漫画"}`, false},
+		{"malformed-identity", `"../253"`, `{}`, false},
+		{"no-mapping", `""`, `{}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var bangumiCalls int
+			s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "api.bgm.tv" {
+					bangumiCalls++
+					if r.URL.Path != "/v0/subjects/253" || !strings.Contains(r.Header.Get("User-Agent"), "huangyingting/cloud-torrent") {
+						t.Errorf("invalid Bangumi request: %s", r.URL)
+					}
+					return searchHTTPResponse(test.response), nil
+				}
+				if r.URL.Query().Get("action") == "query" {
+					return searchHTTPResponse(metadataSearchFixture), nil
+				}
+				property := ""
+				if test.name != "no-mapping" {
+					property = `,"P5732":[{"mainsnak":{"snaktype":"value","datavalue":{"value":` + test.property + `}}}]`
+				}
+				return searchHTTPResponse(`{"entities":{"Q1":{"id":"Q1","labels":{"zh":{"language":"zh","value":"维基译名"}},
+					"claims":{"P345":[{"mainsnak":{"snaktype":"value","datavalue":{"value":"tt0111161"}}}]` + property + `}}}}`), nil
+			})
+			got := metadataDecode(t, metadataRequest(s, "tt0111161", "movie"))
+			if test.want {
+				if got.Metadata.Name != "星际牛仔" || got.Metadata.Summary != "赏金猎人的冒险故事。" ||
+					got.Metadata.SourceURL != "https://bgm.tv/subject/253" || bangumiCalls != 1 {
+					t.Fatalf("verified Bangumi missing: %+v", got)
+				}
+			} else {
+				if got.Metadata.Name != "维基译名" {
+					t.Fatalf("unverified metadata used: %+v", got)
+				}
+				if test.name == "no-mapping" || test.name == "malformed-identity" {
+					if bangumiCalls != 0 {
+						t.Fatal("requested unverified subject")
+					}
+				}
+				if test.name != "no-mapping" && got.Warning == "" {
+					t.Fatal("Bangumi failure hidden")
+				}
+			}
+		})
+	}
+}
+
+func episodeMetadataRequest(s *Server, id string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.serveAPI(w, httptest.NewRequest(http.MethodGet, "/api/catalog/metadata?"+
+		url.Values{"id": {id}, "kind": {"series"}, "language": {"zh-CN"}, "scope": {"episode"}}.Encode(), nil))
+	return w
+}
+
+func TestChineseMetadataEpisodesUseSeparateCacheAndExactNumbers(t *testing.T) {
+	var finds, episodes atomic.Int32
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.themoviedb.org" {
+			return nil, errors.New("unexpected supplement")
+		}
+		if strings.HasPrefix(r.URL.Path, "/3/find/") {
+			finds.Add(1)
+			return searchHTTPResponse(`{"movie_results":[],"tv_results":[{"id":42}]}`), nil
+		}
+		if r.URL.Path == "/3/tv/42" {
+			return searchHTTPResponse(`{"id":42,"name":"中文剧名","overview":"整剧简介","external_ids":{"imdb_id":"tt0111161"},
+				"credits":{"cast":[{"name":"演员"}],"crew":[{"name":"导演","job":"Director"}]}}`), nil
+		}
+		episodes.Add(1)
+		var season, episode int
+		if _, err := fmt.Sscanf(r.URL.Path, "/3/tv/42/season/%d/episode/%d", &season, &episode); err != nil {
+			t.Errorf("unexpected episode URL: %s", r.URL)
+		}
+		return searchHTTPResponse(fmt.Sprintf(`{"id":100,"season_number":%d,"episode_number":%d,"name":"第%d集中文标题","overview":"本集中文介绍%d"}`, season, episode, episode, episode)), nil
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	for _, number := range []int{2, 10} {
+		s.series = append(s.series, movieRelease{ID: fmt.Sprintf("tt0111161:1:%d", number), Kind: "series", Season: 1, Episode: number})
+	}
+	for _, number := range []int{10, 2, 10} {
+		got := metadataDecode(t, episodeMetadataRequest(s, fmt.Sprintf("tt0111161:1:%d", number)))
+		if got.Metadata.EpisodeName != fmt.Sprintf("第%d集中文标题", number) || got.Metadata.EpisodeSummary != fmt.Sprintf("本集中文介绍%d", number) ||
+			got.Metadata.Name != "" || got.Metadata.Summary != "" {
+			t.Fatalf("episode leaked to other scope: %+v", got)
+		}
+	}
+	base := metadataDecode(t, metadataRequest(s, "tt0111161:1:2", "series"))
+	if base.Metadata.Name != "中文剧名" || base.Metadata.Summary != "整剧简介" || base.Metadata.EpisodeName != "" ||
+		finds.Load() != 1 || episodes.Load() != 2 {
+		t.Fatalf("show identity not shared: %+v", base)
+	}
+	restarted := &Server{CatalogPath: s.CatalogPath, series: s.series, remote: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("fresh episode cache should work offline")
+		return nil, errors.New("offline")
+	})}}
+	metadataDecode(t, episodeMetadataRequest(restarted, "tt0111161:1:10"))
+}
+
+func TestChineseMetadataEpisodeRejectsMismatchedAndMissingNumbers(t *testing.T) {
+	for _, body := range []string{
+		`{"id":1,"season_number":1,"episode_number":3,"name":"错集"}`,
+		`{"id":1,"name":"缺少集数"}`,
+		`{"id":0,"season_number":1,"episode_number":2,"name":"错误身份"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			s := metadataTestServer(t, func(*http.Request) (*http.Response, error) { return searchHTTPResponse(body), nil })
+			t.Setenv("TMDB_API_KEY", "test-only-key")
+			s.series = []movieRelease{{ID: "tt0111161:1:2", Kind: "series", Season: 1, Episode: 2}}
+			s.chineseMetadata = &chineseMetadataCache{path: s.CatalogPath + ".chinese", entries: map[string]chineseMetadataEntry{
+				"tt0111161": {TMDBID: 42, TMDBKind: "tv", TMDBChecked: true, FetchedAt: time.Now()},
+			}, flights: make(map[string]*chineseMetadataFlight)}
+			for range 2 {
+				if got := episodeMetadataRequest(s, "tt0111161:1:2"); got.Code != http.StatusBadGateway {
+					t.Fatalf("invalid episode accepted: %s", got.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestChineseMetadataEnablingTMDBRefreshesPublicCache(t *testing.T) {
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Path, "/3/find/") {
+			return searchHTTPResponse(`{"movie_results":[{"id":42}],"tv_results":[]}`), nil
+		}
+
+		return searchHTTPResponse(`{"id":42,"title":"新主源","overview":"中文简介","external_ids":{"imdb_id":"tt0111161"},
+			"credits":{"cast":[{"name":"演员"}],"crew":[{"name":"导演","job":"Director"}]}}`), nil
+	})
+	s.chineseMetadata = &chineseMetadataCache{path: s.CatalogPath + ".chinese", entries: map[string]chineseMetadataEntry{
+		"tt0111161": {Metadata: localizedMetadata{Name: "旧缓存"}, FetchedAt: time.Now()},
+	}, flights: make(map[string]*chineseMetadataFlight)}
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	got := metadataDecode(t, metadataRequest(s, "tt0111161", "movie"))
+	if got.Metadata.Name != "新主源" {
+		t.Fatalf("new provider ignored: %+v", got)
+	}
+	data, _ := json.Marshal(got)
+	if strings.Contains(string(data), "test-only-key") {
+		t.Fatal("key leaked")
+	}
+}
+
+func TestChineseMetadataEpisodeValidationBeforeProviderIO(t *testing.T) {
+	s := metadataTestServer(t, func(*http.Request) (*http.Response, error) {
+		t.Error("invalid episode requests must not contact a provider")
+		return nil, errors.New("unexpected request")
+	})
+	s.series = []movieRelease{{ID: "tt0111161:1:2", Kind: "series", Season: 1, Episode: 2}}
+	if got := episodeMetadataRequest(s, "tt0111161:1:2"); got.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(got.Body.String(), "TMDB_API_KEY") {
+		t.Fatalf("missing key not explained: %d %s", got.Code, got.Body)
+	}
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	s.series[0].Episode = 0
+	if got := episodeMetadataRequest(s, "tt0111161:1:2"); got.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid catalog numbers accepted: %d %s", got.Code, got.Body)
+	}
+	for _, scope := range []string{"&scope=invalid", "&scope=episode&scope=episode", "&scope="} {
+		w := httptest.NewRecorder()
+		s.serveAPI(w, httptest.NewRequest(http.MethodGet, "/api/catalog/metadata?kind=series&id=tt0111161:1:2&language=zh-CN"+scope, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid scope accepted: %s", scope)
+		}
+	}
+}
+
+func TestChineseMetadataEpisodeStaleCacheSurvivesOutage(t *testing.T) {
+	s := metadataTestServer(t, func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	s.series = []movieRelease{{ID: "tt0111161:0:2", Kind: "series", Season: 0, Episode: 2}}
+	s.chineseMetadata = &chineseMetadataCache{path: s.CatalogPath + ".chinese",
+		entries: map[string]chineseMetadataEntry{
+			"tt0111161": {TMDBID: 42, TMDBKind: "tv", TMDBChecked: true, FetchedAt: time.Now()},
+			"episode:tt0111161:0:2": {TMDBChecked: true, FetchedAt: time.Now().Add(-8 * 24 * time.Hour),
+				Metadata: localizedMetadata{EpisodeName: "特别篇", EpisodeSummary: "缓存的特别篇介绍", SourceName: "TMDB", SourceURL: "https://www.themoviedb.org/tv/42/season/0/episode/2"}},
+		}, flights: make(map[string]*chineseMetadataFlight)}
+	got := metadataDecode(t, episodeMetadataRequest(s, "tt0111161:0:2"))
+	if !got.Stale || got.Error == "" || got.Metadata.EpisodeSummary != "缓存的特别篇介绍" {
+		t.Fatalf("episode outage lost cached content: %+v", got)
+	}
+	if time.Since(s.chineseMetadata.entries["episode:tt0111161:0:2"].FetchedAt) < 7*24*time.Hour {
+		t.Fatal("outage incorrectly refreshed cache timestamp")
+	}
+}

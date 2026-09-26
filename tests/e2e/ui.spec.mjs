@@ -193,6 +193,93 @@ for (const width of [1440, 390, 320]) test(`Chinese TV dialog localizes metadata
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [1440, 320]) test(`TMDB Chinese episode details are lazy and isolated across selection at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const episodes = [2, 10].map(episode => ({
+    ...browseReleases(1)[0], id: `tt1234567:1:${episode}`, kind: 'series', name: 'Original Show',
+    season: 1, episode, episodeName: `Original episode ${episode}`, searchQuery: `Original Show S01E${String(episode).padStart(2, '0')}`,
+  }));
+  let releaseLast;
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=movies',
+    series: { series: episodes, updatedAt: new Date().toISOString() },
+    catalogMetadata: async (route, url) => {
+      if (url.searchParams.get('scope') === 'episode') {
+        const last = url.searchParams.get('id').endsWith(':10');
+        if (last) await new Promise(resolve => { releaseLast = resolve; });
+        return route.fulfill({ json: { available: true, metadata: {
+          episodeName: last ? '第十集中文标题' : '第二集中文标题',
+          episodeSummary: last ? '第十集中文内容' : '第二集中文内容',
+          sourceName: 'TMDB', sourceUrl: 'https://www.themoviedb.org/tv/42/season/1/episode/2',
+        } } });
+      }
+      return route.fulfill({ json: { available: true, episodeDetails: true, metadata: {
+        name: '中文剧名', summary: '整剧中文简介', sources: [
+          { name: 'TMDB', url: 'https://www.themoviedb.org/tv/42' },
+          { name: 'Bangumi', url: 'https://bgm.tv/subject/253' },
+        ],
+      } } });
+    },
+  });
+  await page.locator('#movies-kind-series').click();
+  await expect(page.locator('.movie-card')).toContainText('中文剧名');
+  expect(f.calls.filter(call => call.query.includes('scope=episode'))).toHaveLength(0);
+  await page.locator('.movie-card button').click();
+  await expect.poll(() => typeof releaseLast).toBe('function');
+  const dialog = page.locator('#movie-dialog');
+  await expect(dialog).toContainText('Original episode 10');
+  await expect(dialog).toContainText('整剧中文简介');
+  await dialog.getByRole('button', { name: '第 2 集', exact: true }).click();
+  await expect(dialog).toContainText('第二集中文标题');
+  await expect(dialog).toContainText('本集简介');
+  await expect(dialog).toContainText('第二集中文内容');
+  await expect(dialog).not.toContainText('整剧中文简介');
+  releaseLast();
+  await expect.poll(() => f.calls.filter(call => call.query.includes('scope=episode')).length).toBe(2);
+  await expect(dialog).not.toContainText('第十集中文内容');
+  await expect(page.locator('#movie-detail-title')).toHaveText('中文剧名');
+  await expect(dialog.locator('[data-action="catalog-search"]')).toHaveAttribute('data-query', 'Original Show S01E02');
+  await expect(dialog.getByRole('link', { name: '番组计划' })).toBeVisible();
+  await dialog.getByRole('button', { name: '第 10 集', exact: true }).click();
+  await expect(dialog).toContainText('第十集中文内容');
+  expect(f.calls.filter(call => call.query.includes('scope=episode'))).toHaveLength(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.movie-card')).toContainText('中文剧名');
+  await expect(page.locator('.movie-card')).not.toContainText('第十集中文标题');
+  expect(f.errors).toEqual([]);
+});
+
+test('TMDB Chinese episode failures retry without discarding the series or original episode title', async ({ page }) => {
+  let attempts = 0;
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=movies',
+    series: { series: [{ ...browseReleases(1)[0], id: 'tt1234567:1:2', kind: 'series',
+      season: 1, episode: 2, episodeName: 'Original episode' }], updatedAt: new Date().toISOString() },
+    catalogMetadata: (route, url) => {
+      if (url.searchParams.get('scope') === 'episode') {
+        return ++attempts === 1 ? route.fulfill({ status: 502, body: 'TMDB temporarily unavailable' }) :
+          route.fulfill({ json: { available: false, metadata: {} } });
+      }
+      return route.fulfill({ json: { available: true, episodeDetails: true, warning: 'Some Chinese metadata sources are unavailable; available fields are shown.',
+        metadata: { name: '中文剧名', summary: '整剧简介', sourceName: 'TMDB', sourceUrl: 'https://www.themoviedb.org/tv/42' } } });
+    },
+  });
+  await page.locator('#movies-kind-series').click();
+  await page.locator('.movie-card button').click();
+  const dialog = page.locator('#movie-dialog');
+  await expect(dialog).toContainText('本集中文资料加载失败');
+  await expect(dialog).toContainText('部分中文资料源暂不可用');
+  await expect(dialog).toContainText('整剧简介');
+  await dialog.locator('[data-metadata-retry]').click();
+  await expect(dialog).toContainText('暂无本集中文资料');
+  await expect(dialog).toContainText('Original episode');
+  await expect(page.locator('#movie-detail-title')).toHaveText('中文剧名');
+  expect(attempts).toBe(2);
+  expect(f.calls.filter(call => call.path === '/api/catalog/metadata' && !call.query.includes('scope=episode'))).toHaveLength(1);
+  expect(f.errors).toEqual([]);
+});
+
 test('Chinese catalog metadata errors retry explicitly and missing translations keep originals', async ({ page }) => {
   let attempts = 0;
   const f = await fixture(page, {
@@ -238,6 +325,32 @@ test('Chinese metadata late responses preserve the selected movie and original a
   const download = page.locator('#movie-dialog [data-action="catalog-add"]');
   await expect(download).toHaveAttribute('data-id', movies[1].id);
   await expect(page.locator('#movie-dialog [data-action="catalog-search"]')).toHaveAttribute('data-query', movies[1].searchQuery);
+  expect(f.errors).toEqual([]);
+});
+
+test('Chinese library loads selected episode details without changing its ownership ID', async ({ page }) => {
+  const item = { id: 'review-episode', fileName: 'Original.S01E02.mp4', contentState: 'ready',
+    previewState: 'ready', decision: 'undecided', deleteState: 'active',
+    catalog: { id: 'tt1234567:1:2', kind: 'series', name: 'Original show', year: 2026, season: 1, episode: 2 } };
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=media',
+    catalogMetadata: (route, url) => route.fulfill({ json: url.searchParams.has('scope') ?
+      { available: true, metadata: { episodeName: '第二集', episodeSummary: '第二集中文内容', sourceName: 'TMDB', sourceUrl: 'https://www.themoviedb.org/tv/42/season/1/episode/2' } } :
+      { available: true, episodeDetails: true, metadata: { name: '中文剧集', summary: '整剧介绍', sourceName: 'TMDB', sourceUrl: 'https://www.themoviedb.org/tv/42' } } }),
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill({ json: { items: [item] } });
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: { status: 'ready', images: [] } });
+      if (url.pathname.endsWith('/decision')) { item.decision = 'kept'; return route.fulfill({ json: { decision: 'kept' } }); }
+      return route.fulfill({ status: 404 });
+    },
+  });
+  await expect(page.locator('#media-detail h2')).toHaveText('中文剧集');
+  await expect(page.locator('#media-detail')).toContainText('第二集中文内容');
+  await expect(page.locator('#media-detail')).toContainText('本集简介');
+  await expect(page.locator('.media-list-card')).toContainText('中文剧集');
+  await page.locator('[data-media-action="keep"]').click();
+  expect(f.calls.some(call => call.path === '/api/media-library/review-episode/decision')).toBe(true);
+  expect(f.calls.filter(call => call.query.includes('scope=episode'))).toHaveLength(1);
   expect(f.errors).toEqual([]);
 });
 
