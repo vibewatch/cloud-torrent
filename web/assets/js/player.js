@@ -46,7 +46,7 @@ export class Player {
       this.settings.el().setAttribute('aria-expanded', String(event.newState === 'open'));
       if (event.newState === 'open') {
         this.media.userActive(true);
-        positionPopover($('more'), this.settings.el(), 320);
+        positionPopover($('more'), this.settings.el());
       }
     });
     $('more').addEventListener('click', event => event.stopPropagation());
@@ -122,25 +122,23 @@ export class Player {
     this.menuObserver.observe(this.media.el(), { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', positionMenus);
     document.addEventListener('scroll', positionMenus, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', positionMenus);
+    window.visualViewport?.addEventListener('scroll', positionMenus);
+    document.addEventListener('fullscreenchange', positionMenus);
+    this.menuResizeObserver = new ResizeObserver(positionMenus);
+    this.menuResizeObserver.observe(this.media.el());
+    this.menuResizeObserver.observe($('more'));
+    $('shortcuts').addEventListener('toggle', positionMenus);
     this.media.on('playerresize', positionMenus);
     window.addEventListener('pagehide', () => this.cleanup());
   }
   positionMenus() {
     if (this.panel.hidden) return;
-    if ($('more').matches(':popover-open')) positionPopover($('more'), this.settings.el(), 320);
+    if ($('more').matches(':popover-open')) positionPopover($('more'), this.settings.el());
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
       const menu = control.querySelector('.vjs-menu-content');
       if (!menu || (!control.classList.contains('vjs-hover') && !menu.parentElement.classList.contains('vjs-lock-showing'))) continue;
-      const bounds = control.getBoundingClientRect();
-      const gap = 8, width = Math.min(176, innerWidth - gap * 2);
-      const above = Math.max(0, bounds.top - gap * 2);
-      const below = Math.max(0, innerHeight - bounds.bottom - gap * 2);
-      const useAbove = above >= Math.min(280, menu.scrollHeight) || above >= below;
-      const height = Math.min(280, useAbove ? above : below);
-      menu.style.width = `${width}px`;
-      menu.style.maxHeight = `${height}px`;
-      menu.style.left = `${Math.max(gap, Math.min(bounds.left + bounds.width / 2 - width / 2, innerWidth - width - gap))}px`;
-      menu.style.top = `${useAbove ? Math.max(gap, bounds.top - Math.min(menu.scrollHeight + 2, height) - gap) : bounds.bottom + gap}px`;
+      positionPopover(menu, control, { align: 'center', maxHeight: 280 });
     }
   }
   status(message) { $('status').textContent = message; }

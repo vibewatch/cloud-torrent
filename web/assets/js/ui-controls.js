@@ -2,15 +2,26 @@ import { t } from './i18n.js';
 const selectInstances = new WeakMap();
 let openSelect;
 
-export function positionPopover(panel, anchor, width = 240) {
-  const gap = 8, bounds = anchor.getBoundingClientRect();
-  panel.style.width = `${Math.min(width, innerWidth - gap * 2)}px`;
-  const above = Math.max(0, bounds.top - gap * 2);
-  const below = Math.max(0, innerHeight - bounds.bottom - gap * 2);
-  const up = above >= Math.min(320, panel.scrollHeight) || above > below;
-  panel.style.maxHeight = `${Math.min(420, up ? above : below)}px`;
-  panel.style.left = `${Math.max(gap, Math.min(bounds.right - panel.offsetWidth, innerWidth - panel.offsetWidth - gap))}px`;
-  panel.style.top = `${up ? Math.max(gap, bounds.top - panel.offsetHeight - gap) : bounds.bottom + gap}px`;
+export function positionPopover(panel, anchor, { align = 'end', prefer = 'above', maxHeight = 420 } = {}) {
+  const gap = 8, bounds = anchor.getBoundingClientRect(), viewport = window.visualViewport;
+  const left = (viewport?.offsetLeft || 0) + gap, top = (viewport?.offsetTop || 0) + gap;
+  const right = left + (viewport?.width || document.documentElement.clientWidth) - gap * 2;
+  const bottom = top + (viewport?.height || innerHeight) - gap * 2;
+  panel.style.width = 'max-content';
+  panel.style.minWidth = '0';
+  panel.style.maxWidth = `${Math.max(0, right - left)}px`;
+  const above = Math.max(0, Math.min(bottom, bounds.top - gap) - top);
+  const below = Math.max(0, bottom - Math.max(top, bounds.bottom + gap));
+  const desired = Math.min(maxHeight, panel.scrollHeight + panel.offsetHeight - panel.clientHeight);
+  const up = prefer === 'above' ?
+    above >= desired || below < desired && above >= below :
+    below < desired && (above >= desired || above > below);
+  panel.style.maxHeight = `${Math.min(maxHeight, up ? above : below)}px`;
+  const width = panel.offsetWidth, height = panel.offsetHeight;
+  const x = align === 'start' ? bounds.left : align === 'center' ? bounds.left + (bounds.width - width) / 2 : bounds.right - width;
+  const y = up ? bounds.top - height - gap : bounds.bottom + gap;
+  panel.style.left = `${Math.max(left, Math.min(x, right - width))}px`;
+  panel.style.top = `${Math.max(top, Math.min(y, bottom - height))}px`;
 }
 
 function selectLabel(select) {
@@ -66,6 +77,11 @@ class CustomSelect {
     });
     select.addEventListener('change', () => this.sync());
     select.addEventListener('custom-select-sync', () => this.sync());
+    this.resizeObserver = new ResizeObserver(() => {
+      if (openSelect === this) this.position();
+    });
+    this.resizeObserver.observe(this.button);
+    this.resizeObserver.observe(this.list);
     this.observer = new MutationObserver(() => this.sync());
     this.observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'label', 'selected', 'hidden'] });
     const fieldset = select.closest('fieldset');
@@ -84,6 +100,7 @@ class CustomSelect {
     else this.button.removeAttribute('aria-describedby');
     this.renderOptions();
     if (disabled && openSelect === this) this.close();
+    else if (openSelect === this) this.position();
   }
 
   renderOptions() {
@@ -123,15 +140,7 @@ class CustomSelect {
       this.close();
       return;
     }
-    const bounds = this.button.getBoundingClientRect();
-    const below = innerHeight - bounds.bottom;
-    const maxHeight = Math.min(320, Math.max(140, Math.max(bounds.top, below) - 12));
-    this.list.style.minWidth = `${bounds.width}px`;
-    this.list.style.maxWidth = `${Math.max(bounds.width, Math.min(360, innerWidth - 16))}px`;
-    this.list.style.maxHeight = `${maxHeight}px`;
-    this.list.style.left = `${Math.max(8, Math.min(bounds.left, innerWidth - this.list.offsetWidth - 8))}px`;
-    this.list.style.top = below >= Math.min(240, this.list.scrollHeight) || below >= bounds.top ?
-      `${bounds.bottom + 5}px` : `${Math.max(8, bounds.top - this.list.offsetHeight - 5)}px`;
+    positionPopover(this.list, this.button, { align: 'start', prefer: 'below', maxHeight: 320 });
   }
 
   open() {
@@ -360,6 +369,8 @@ export function enhanceUIControls() {
   });
   addEventListener('resize', () => { openSelect?.position(); positionTooltip(); });
   addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); }, true);
+  window.visualViewport?.addEventListener('resize', () => { openSelect?.position(); hideTooltip(); });
+  window.visualViewport?.addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); });
   document.addEventListener('fullscreenchange', () => hideTooltip());
   document.addEventListener('toggle', event => {
     if (event.newState === 'closed' && openSelect && event.target.contains(openSelect.select)) openSelect.close();

@@ -369,7 +369,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .file-actions-toggle:hover, .file-actions:has(:popover-open) > button { background: var(--surface-soft); }
 .file-action-list { position: fixed; inset: auto; margin: 0; border: 1px solid #45454d; border-radius: 10px; padding: 5px; color: var(--ink); background: var(--surface); box-shadow: 0 8px 30px #0008; overflow: auto; overscroll-behavior: contain; }
 .file-action-list:popover-open { display: grid; gap: 3px; }
-.file-action-list [role="menuitem"] { min-height: 40px; border: 0; border-radius: 6px; justify-content: flex-start; background: transparent; }
+.file-action-list [role="menuitem"] { min-height: 40px; min-width: 0; white-space: normal; overflow-wrap: anywhere; border: 0; border-radius: 6px; justify-content: flex-start; background: transparent; }
 .file-action-list [role="menuitem"]:hover, .file-action-list [role="menuitem"]:focus-visible { background: var(--surface-soft); }
 .file-action-list .danger { color: var(--blue-dark); }
 .file-details { margin: 0 18px 16px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; background: var(--surface-soft); }
@@ -688,7 +688,8 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 #video .vjs-menu-button-popup .vjs-menu .vjs-menu-content {
   position: fixed;
   bottom: auto;
-  width: 176px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   max-height: min(280px, calc(100vh - 16px));
   margin: 0;
   border: 1px solid #45454d;
@@ -698,7 +699,7 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
   box-shadow: 0 8px 30px #0008;
   overscroll-behavior: contain;
 }
-#video .vjs-menu li { padding: 0; text-transform: none; font-family: inherit; font-size: 13px; line-height: 1.4; }
+#video .vjs-menu li { padding: 0; white-space: normal; overflow-wrap: anywhere; text-transform: none; font-family: inherit; font-size: 13px; line-height: 1.4; }
 #video .vjs-menu li.vjs-menu-item { position: relative; justify-content: flex-start; min-height: 40px; border-radius: 7px; padding: 10px 32px 10px 12px; text-align: left; }
 #video .vjs-menu-item-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #video .vjs-menu .vjs-menu-item:hover, #video .vjs-menu .vjs-menu-item:focus-visible { background: #ffffff12; }
@@ -713,7 +714,7 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 .player-toolbar .button { color: white; }
 .player-toolbar .button:focus-within { outline: 2px solid white; outline-offset: 2px; }
 .player-track-option { display: grid; min-width: 0; gap: 6px; }
-.player-more { position: fixed; inset: auto; width: 320px; margin: 0; padding: 0; border: 1px solid #45454d; border-radius: 12px; color: var(--ink); background: var(--surface); box-shadow: 0 8px 30px #0008; font: 12px/1.45 "Mona Sans", sans-serif; overflow: auto; overscroll-behavior: contain; text-align: left; }
+.player-more { position: fixed; inset: auto; width: max-content; max-width: calc(100vw - 16px); margin: 0; padding: 0; border: 1px solid #45454d; border-radius: 12px; color: var(--ink); background: var(--surface); box-shadow: 0 8px 30px #0008; font: 12px/1.45 "Mona Sans", sans-serif; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; text-align: left; }
 .player-settings-heading { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 6px 14px; }
 .player-settings-heading h3 { font-size: 13px; }
 #video #player-settings-close { width: 32px; height: 32px; border-radius: 6px; font-size: 22px; }

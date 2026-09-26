@@ -2583,6 +2583,8 @@ for (const width of [1440, 390, 320]) test(`library tree keeps parents and sibli
   const bounds = await menu.boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  expect(bounds.width).toBeLessThan(190);
+  expect(await menu.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.waitForTimeout(2200);
   await expect(menu).toBeVisible();
   expect(await row.boundingBox()).toEqual(before);
@@ -3380,7 +3382,8 @@ for (const { width, height, audio = false } of [
   for (const item of await items.all()) {
     await item.scrollIntoViewIfNeeded();
     const box = await item.boundingBox();
-    expect(box.width).toBeGreaterThanOrEqual(140);
+    expect(box.width).toBeGreaterThanOrEqual(60);
+    expect(box.width).toBeLessThan(130);
     expect(box.height).toBeGreaterThanOrEqual(36);
     expect(await item.evaluate(node => {
       const box = node.getBoundingClientRect();
@@ -3399,6 +3402,123 @@ for (const { width, height, audio = false } of [
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
+test('popup sizing follows changing text rather than trigger width and flips at viewport edges', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const f = await fixture(page, { url: '/?view=library' });
+  const trigger = page.locator('.library-sort-field [role="combobox"]');
+  await trigger.evaluate(button => {
+    button.style.width = '280px';
+    button.style.position = 'fixed';
+    button.style.left = '8px';
+    button.style.top = '8px';
+    button.style.zIndex = '300';
+  });
+  await trigger.click();
+  const menu = page.locator('#custom-library-sort-list');
+  await expect(menu).toBeVisible();
+  const initial = await menu.boundingBox(), button = await trigger.boundingBox();
+  expect(initial.width).toBeLessThan(180);
+  expect(initial.width).toBeLessThan(button.width - 60);
+  expect(initial.y).toBeGreaterThanOrEqual(button.y + button.height);
+  await page.locator('#library-sort').evaluate(select => {
+    select.options[0].textContent = 'A longer sorting option with descriptive words';
+  });
+  await expect.poll(async () => (await menu.boundingBox()).width).toBeGreaterThan(initial.width + 60);
+  expect(await menu.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.locator('#library-sort').evaluate(select => {
+    select.replaceChildren(...['一', '二'].map(text => new Option(text, text)));
+  });
+  await expect.poll(async () => (await menu.boundingBox()).width).toBeLessThan(80);
+  await trigger.evaluate(button => { button.style.top = '630px'; button.style.left = '100px'; });
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await expect.poll(async () => {
+    const box = await menu.boundingBox(), button = await trigger.boundingBox();
+    return box.y + box.height <= button.y && box.x >= 8 && box.x + box.width <= 382;
+  }).toBe(true);
+  await page.locator('#library-sort').evaluate(select => {
+    select.options[0].textContent = '超长分类名称'.repeat(70);
+  });
+  await expect.poll(() => menu.evaluate(node => node.offsetWidth)).toBeGreaterThan(300);
+  expect(await menu.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  const long = await menu.boundingBox();
+  expect(long.width).toBeLessThanOrEqual(374);
+  expect(long.y).toBeGreaterThanOrEqual(8);
+  await page.keyboard.press('Escape');
+  expect(f.errors).toEqual([]);
+});
+
+test('player popup widths grow and shrink with labels without losing menu selection', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  const rate = page.locator('#video .vjs-playback-rate > button');
+  const menu = page.locator('#video .vjs-playback-rate .vjs-menu-content');
+  await rate.click();
+  const initial = await menu.boundingBox();
+  await menu.locator('.vjs-menu-item').first().evaluate(item => {
+    item.querySelector('.vjs-menu-item-text').textContent = 'A longer playback rate label';
+  });
+  await expect.poll(async () => (await menu.boundingBox()).width).toBeGreaterThan(initial.width + 70);
+  await menu.locator('.vjs-menu-item').first().evaluate(item => {
+    item.querySelector('.vjs-menu-item-text').textContent = '2x';
+  });
+  await expect.poll(async () => Math.abs((await menu.boundingBox()).width - initial.width)).toBeLessThan(2);
+  await menu.getByRole('menuitemradio', { name: '1.5x', exact: true }).click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.playbackRate)).toBe(1.5);
+  expect(f.errors).toEqual([]);
+});
+
+test('Chinese popup labels stay compact and preserve keyboard navigation', async ({ page }) => {
+  const f = await fixture(page, { language: 'zh-CN', url: '/?view=library' });
+  const sort = page.locator('.library-sort-field [role="combobox"]');
+  await sort.click();
+  const list = page.locator('#custom-library-sort-list');
+  await expect(list).toBeVisible();
+  expect((await list.boundingBox()).width).toBeLessThan(120);
+  await sort.press('End');
+  await sort.press('Enter');
+  await expect(page.locator('#library-sort')).toHaveValue('size');
+  await page.locator('[data-key="song.mp3"] > .library-row .file-actions-toggle').click();
+  const menu = page.locator('.file-action-list:popover-open');
+  await expect(menu).toBeVisible();
+  expect((await menu.boundingBox()).width).toBeLessThan(130);
+  await page.keyboard.press('End');
+  await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  expect(f.errors).toEqual([]);
+});
+
+test('popup placement respects a reduced visual viewport and retains scrolling', async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(async () => {
+    const { positionPopover } = await import('/js/ui-controls.js');
+    const anchor = document.createElement('button'), panel = document.createElement('div');
+    anchor.style.cssText = 'position:fixed;left:260px;top:220px;width:40px;height:40px';
+    panel.style.cssText = 'position:fixed;overflow:auto;padding:5px;border:1px solid;box-sizing:border-box';
+    panel.replaceChildren(...Array.from({ length: 30 }, (_, index) => {
+      const row = document.createElement('div'); row.textContent = `Choice ${index}`; row.style.height = '40px'; return row;
+    }));
+    document.body.append(anchor, panel);
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    try {
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetLeft: 120, offsetTop: 100, width: 240, height: 220 } });
+      positionPopover(panel, anchor);
+      panel.scrollTop = 160;
+      positionPopover(panel, anchor);
+      const bounds = panel.getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y, right: bounds.right, bottom: bounds.bottom, width: bounds.width, scroll: panel.scrollTop };
+    } finally {
+      if (descriptor) Object.defineProperty(window, 'visualViewport', descriptor);
+      else delete window.visualViewport;
+      panel.remove(); anchor.remove();
+    }
+  });
+  expect(result.x).toBeGreaterThanOrEqual(128);
+  expect(result.y).toBeGreaterThanOrEqual(108);
+  expect(result.right).toBeLessThanOrEqual(352);
+  expect(result.bottom).toBeLessThanOrEqual(312);
+  expect(result.width).toBeLessThan(160);
+  expect(result.scroll).toBe(160);
+});
+
 test('player menus reposition on resize and keep caption and speed choices usable in fullscreen', async ({ page }) => {
   const f = await keyboardPlayer(page);
   const rate = page.locator('#video .vjs-playback-rate > button');
@@ -3456,6 +3576,11 @@ test('player options disclose only useful tracks and keep keyboard help collapse
   await page.screenshot({ path: test.info().outputPath('player-options-mobile.png'), fullPage: true });
   await page.locator('#player-shortcuts > summary').click();
   await expect(page.locator('#player-shortcuts dl')).toBeVisible();
+  await expect.poll(async () => {
+    const box = await page.locator('#player-more').boundingBox();
+    return box.x >= 8 && box.x + box.width <= 312 && box.y >= 8 && box.y + box.height <= 692;
+  }).toBe(true);
+  expect(await page.locator('#player-more').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await page.locator('#player-settings-close').click();
   await expect(page.locator('#player-more')).toBeHidden();
   await page.getByLabel('Close player').click();

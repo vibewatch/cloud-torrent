@@ -242,6 +242,11 @@ Select **Play** on a completed media file to start it in the inline player.
 Playlists contain ready media loaded in the same folder, in the current sort
 order, so finishing a video does not jump into an unrelated folder. If browser
 autoplay policy blocks playback, use the player's play control.
+Dropdowns, file action menus, and player menus size to their text rather than
+the trigger width or a fixed wide panel. Long labels wrap within the visible
+viewport. Menus automatically choose the available side of their control,
+stay inside screen edges, and reposition on scrolling, resizing, fullscreen,
+and visual-viewport changes such as zoom or an on-screen keyboard.
 Speed and caption menus open on click, not hover, and remain open while moving
 the pointer to a choice. They adapt to the available viewport, including compact
 audio playback and fullscreen. The **Playback settings** control inside the

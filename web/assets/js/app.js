@@ -313,6 +313,8 @@ $('library').addEventListener('click', event => {
 });
 window.addEventListener('resize', positionFileMenus);
 document.addEventListener('scroll', positionFileMenus, { capture: true, passive: true });
+window.visualViewport?.addEventListener('resize', positionFileMenus);
+window.visualViewport?.addEventListener('scroll', positionFileMenus);
 function renderLibrary() {
   const path = folder.join('/'), paginated = paginatedLibrary(), query = $('library-filter').value.trim().toLowerCase();
   const page = libraryPage(path), loading = paginated && page.loading;
