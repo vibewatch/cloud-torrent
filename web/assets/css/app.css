@@ -447,14 +447,12 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
   padding: 0 18px 20px;
 }
 .movie-card { min-width: 0; }
-.movie-season { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 18px 20px; }
-.movie-season p { margin-top: 6px; font-size: 13px; }
-.movie-wall.movie-episode-list { display: flex; flex-direction: column; gap: 0; padding: 0 18px 18px; }
-.movie-episode { border-bottom: 1px solid var(--line); }
-button.movie-episode-open { display: flex; align-items: center; gap: 16px; width: 100%; padding: 16px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; white-space: normal; }
-.movie-episode-number { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.movie-episode-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
-.movie-episode-copy .muted { font-size: 12px; }
+.movie-season-selector { padding-bottom: 20px; }
+.header-actions > .custom-select:has(#language-select) { width: 94px; flex-shrink: 0; }
+.movie-season-selector h3 { margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+.movie-episode-picker { display: flex; flex-wrap: wrap; gap: 8px; max-height: 144px; overflow-y: auto; padding: 4px; }
+button.movie-episode-choice { min-width: 40px; min-height: 40px; font-variant-numeric: tabular-nums; background: var(--surface-soft); }
+button.movie-episode-choice[aria-pressed="true"] { background: var(--ink); color: var(--page); border-color: var(--ink); font-weight: 700; }
 button.movie-card-open { display: block; width: 100%; min-height: 0; border: 0; border-radius: 9px; padding: 0; background: transparent; text-align: left; white-space: normal; }
 button.movie-card-open:hover, button.movie-card-open:active { border: 0; background: transparent; transform: none; }
 button.movie-card-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }

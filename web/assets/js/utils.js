@@ -1,7 +1,8 @@
+import { t, language as uiLanguage } from './i18n.js';
 export const clamp = (value, min = 0, max = 100) => Math.min(max, Math.max(min, Number(value) || 0));
 const mediaCodecNames = {
   aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', flac: 'FLAC',
-  h264: 'H.264', hevc: 'H.265 / HEVC', mp3: 'MP3', mov_text: 'Timed text',
+  h264: 'H.264', hevc: 'H.265 / HEVC', mp3: 'MP3', mov_text: t('Timed text'),
   opus: 'Opus', pcm_s16le: 'PCM', subrip: 'SRT', vorbis: 'Vorbis',
 };
 export function bytes(value) {
@@ -42,7 +43,7 @@ export function fileReadiness(torrents) {
   }
   return ready;
 }
-const torrentStatusLabels = { error: 'Error', paused: 'Paused', metadata: 'Fetching metadata', 'review-metadata': 'Getting file list', review: 'Choose files', queued: 'Queued', waiting: 'Waiting for peers', downloading: 'Downloading', checking: 'Verifying files', seeding: 'Seeding', complete: 'Complete', 'selected-complete': 'Selected files complete' };
+const torrentStatusLabels = { error: t('Error'), paused: t('Paused'), metadata: t('Fetching metadata'), 'review-metadata': t('Getting file list'), review: t('Choose files'), queued: t('Queued'), waiting: t('Waiting for peers'), downloading: t('Downloading'), checking: t('Verifying files'), seeding: t('Seeding'), complete: t('Complete'), 'selected-complete': t('Selected files complete') };
 export function torrentStatusCode(torrent, config = {}) {
   if (torrent.Error) return 'error';
   if (Object.hasOwn(torrentStatusLabels, torrent.Status)) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'complete' : torrent.Status;
@@ -63,10 +64,10 @@ export function downloadFinished(torrent) {
   return ['complete', 'selected-complete', 'seeding'].includes(torrent.Status);
 }
 export function etaLabel(seconds) {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'ETA unknown';
-  if (seconds < 60) return `ETA ${Math.ceil(seconds)}s`;
-  if (seconds < 3600) return `ETA ${Math.ceil(seconds / 60)}m`;
-  return `ETA ${Math.floor(seconds / 3600)}h ${Math.ceil(seconds % 3600 / 60)}m`;
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return t('ETA unknown');
+  if (seconds < 60) return t`ETA ${Math.ceil(seconds)}s`;
+  if (seconds < 3600) return t`ETA ${Math.ceil(seconds / 60)}m`;
+  return t`ETA ${Math.floor(seconds / 3600)}h ${Math.ceil(seconds % 3600 / 60)}m`;
 }
 export function srtToVtt(text) {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -84,18 +85,21 @@ export function mediaStreamLabel(stream) {
   if (!name && language && language !== 'und') {
     name = language.toUpperCase();
     try {
-      const displayName = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'language' }).of(language) : '';
+      const displayName = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([uiLanguage()], { type: 'language' }).of(language) : '';
       if (displayName && displayName.toLowerCase() !== language) name = displayName;
     } catch {}
   }
-  if (!name) name = `Track ${Number(stream.index) + 1}`;
+  if (!name) name = t`Track ${Number(stream.index) + 1}`;
   const codec = String(stream.codec || stream.type || '').trim().toLowerCase();
   return codec ? `${name} · ${mediaCodecNames[codec] || codec.toUpperCase()}` : name;
 }
 export async function request(url, { body, method = 'GET', ...options } = {}) {
   const response = await fetch(url, { method, body, credentials: 'same-origin', ...options });
   if (!response.ok) {
-    const error = new Error((await response.text()).slice(0, 500) || `Request failed (${response.status})`);
+    const original = (await response.text()).trim().slice(0, 500);
+    const translated = t(original);
+    const error = new Error(original ? uiLanguage() === 'zh-CN' && translated === original ?
+      t`Request failed (${response.status}): ${original}` : translated : t`Request failed (${response.status})`);
     error.status = response.status;
     throw error;
   }

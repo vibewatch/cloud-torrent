@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 const selectInstances = new WeakMap();
 let openSelect;
 
@@ -15,10 +16,10 @@ export function positionPopover(panel, anchor, width = 240) {
 function selectLabel(select) {
   if (select.getAttribute('aria-label')) return select.getAttribute('aria-label');
   const label = select.labels?.[0];
-  if (!label) return 'Select';
+  if (!label) return t('Select');
   const copy = label.cloneNode(true);
   for (const control of copy.querySelectorAll('select, input, button')) control.remove();
-  return copy.textContent.trim() || 'Select';
+  return copy.textContent.trim() || t('Select');
 }
 
 function enabledOptions(select) {

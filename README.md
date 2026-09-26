@@ -389,11 +389,12 @@ releases first; provider availability and metadata coverage can limit completene
 Metadata requests run in bounded batches rather than flooding the provider.
 Episode-specific IDs keep each episode's download choices separate.
 The TV wall shows one card per series season, with an available-episode count.
-Open a season to see all its available episodes in numerical order, then select
-an episode for its download options or provider search. Season filters match any
-episode, but the opened season always shows every available episode. **Back to
-seasons** restores the wall's filters and scroll position; season zero is labeled
-**Specials**.
+Open a season in the same detail dialog used for movies. Numbered episode buttons
+at the top select the episode whose information, download options, and provider
+search appear below; the highest available episode number is selected by default.
+Season filters match any episode, but the dialog includes every available episode.
+Closing the dialog preserves the wall's filters, scroll position, and focus.
+Season zero is labeled **Specials**.
 Results default to newest torrent publication; the open wall checks
 the local snapshot every five minutes. Newly seen items are marked in the
 browser.
@@ -418,6 +419,34 @@ direct options fail and opens Search with the verified title, year, or
 exact `SxxExx` episode when broader or fresher choices are needed.
 Escape, the close button, or clicking the backdrop dismisses the dialog and
 returns to the same card and scroll position.
+
+The header's **English / 中文** selector switches the interface, including
+navigation, settings, file actions, discovery filters, accessibility labels,
+and player controls. The preference is saved in this browser; without a saved
+choice, Chinese browser locales use Simplified Chinese. Switching reloads the
+current page, preserving its route but stopping playback. Save or discard pending
+settings changes before switching. File names, torrent release names, identifiers,
+and original provider search queries are never translated.
+
+In Chinese mode, visible catalog cards and Library reviews load Chinese titles,
+introductions, and credits through `/api/catalog/metadata`. Exact IMDb identity
+is verified against Wikidata; Chinese Wikipedia introductions are used only
+through verified sitelinks. Source attribution appears with the details.
+Requests are bounded and shared across episodes of the same show. Chinese
+display fields do not replace the canonical catalog or acquisition metadata;
+search matches available Chinese fields and their original titles and credits.
+Missing Chinese fields retain their original text, and missing coverage or
+provider failures are shown explicitly, with retry for failures. No API key is
+required, but coverage depends on these public sources and cannot guarantee
+Chinese information for every new release.
+The private `chinese-metadata.json` cache lives beside `media-catalog.json`.
+Entries refresh after seven days; previously successful Chinese data remains
+available during an outage, with a visible cached-data notice. Negative lookups
+are cached, but provider failures are not. For TV episodes, translated summaries
+are labeled as the series introduction, not an episode synopsis.
+An optional server-side `TMDB_API_KEY` enables an exact-IMDb TMDB fallback when
+Wikidata is unavailable or has no Chinese fields. This product uses the TMDB API
+but is not endorsed or certified by TMDB. Keys are never sent to the browser.
 
 Catalog downloads are recorded as durable acquisitions so their verified
 metadata remains associated with the downloaded media. After the selected

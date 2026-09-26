@@ -59,6 +59,9 @@ function fulfillRange(route, body, contentType) {
 }
 async function fixture(page, options = {}) {
   const state = initialState(), calls = [], errors = [];
+  if (options.language) await page.addInitScript(language => {
+    if (!localStorage.getItem('cloud-torrent.language')) localStorage.setItem('cloud-torrent.language', language);
+  }, options.language);
   Object.assign(state, options.state);
   if (options.media) state.Media.Available = true;
   let polls = 0;
@@ -96,6 +99,10 @@ async function fixture(page, options = {}) {
       if (typeof options.catalogDownloads === 'function') return options.catalogDownloads(route, url);
       return route.fulfill({ json: options.catalogDownloads || { downloads: [], searchQuery: '' } });
     }
+    if (url.pathname === '/api/catalog/metadata') {
+      if (typeof options.catalogMetadata === 'function') return options.catalogMetadata(route, url);
+      return route.fulfill({ json: options.catalogMetadata || { available: false, metadata: {} } });
+    }
     if (url.pathname.startsWith('/api/media-library') && options.mediaLibrary) {
       return options.mediaLibrary(route, url);
     }
@@ -104,7 +111,7 @@ async function fixture(page, options = {}) {
   });
   await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
   await page.goto(options.url || '/?view=overview');
-  await expect(page.locator('#connection')).toHaveText('Connected');
+  await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
   return { state, calls, errors, polls: () => polls };
 }
 function longWorkspaceState() {
@@ -117,6 +124,165 @@ function longWorkspaceState() {
   }));
   return state;
 }
+
+test('Chinese interface switch persists, preserves filenames and protects unsaved settings', async ({ page }) => {
+  const f = await fixture(page);
+  const languageMenu = () => page.locator('[aria-controls="custom-language-select-list"]');
+  await languageMenu().click();
+  await page.getByRole('option', { name: '中文', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('#connection')).toHaveText('已连接');
+  await expect(page.locator('[data-view="movies"]')).toContainText('浏览');
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('#library')).toContainText('notes.txt');
+  await expect(page.locator('#library')).toContainText('文档');
+  expect(await page.evaluate(() => videojs('video').language())).toBe('zh-cn');
+  await page.locator('#settings-button').click();
+  await expect(page.locator('#settings-form')).toContainText('下载目录');
+  await page.locator('#config-directory').fill('./other-downloads');
+  await languageMenu().click();
+  await page.getByRole('option', { name: 'English', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('#config-directory')).toHaveValue('./other-downloads');
+  await expect(page.locator('#notice')).toContainText('请先保存或放弃');
+  await page.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await languageMenu().click();
+  await page.getByRole('option', { name: 'English', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.locator('#connection')).toHaveText('Connected');
+  expect(await page.evaluate(() => localStorage.getItem('cloud-torrent.language'))).toBe('en');
+  expect(f.errors).toEqual([]);
+});
+
+for (const width of [1440, 390, 320]) test(`Chinese TV dialog localizes metadata without changing episode identity at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const episodes = [2, 10].map(episode => ({
+    id: `tt1234567:1:${episode}`, kind: 'series', name: 'Original Show', season: 1, episode,
+    year: 2026, genres: ['Drama'], summary: 'Original introduction', published: new Date().toISOString(),
+    searchQuery: `Original Show S01E${String(episode).padStart(2, '0')}`,
+  }));
+  const f = await fixture(page, {
+    language: 'zh-CN', series: { series: episodes, updatedAt: new Date().toISOString() }, url: '/?view=movies',
+    catalogMetadata: { available: true, metadata: { name: '中文剧集', summary: '中文剧情简介 <b>不是 HTML</b>',
+      director: ['中文导演'], stars: ['中文演员'], sourceName: 'Wikidata', sourceUrl: 'https://www.wikidata.org/wiki/Q1' } },
+    catalogDownloads: { downloads: [{ name: 'Original.Show.S01E10.1080p', magnet: `magnet:?xt=urn:btih:${'a'.repeat(40)}` }] },
+  });
+  await page.locator('#movies-kind-series').click();
+  await expect(page.locator('.movie-card')).toContainText('中文剧集');
+  await page.locator('#movies-filter-query').fill('中文');
+  await expect(page.locator('.movie-card')).toHaveCount(1);
+  await page.locator('.movie-card button').click();
+  const dialog = page.locator('#movie-dialog');
+  await expect(page.locator('#movie-detail-title')).toHaveText('中文剧集');
+  await expect(dialog).toContainText('中文剧情简介 <b>不是 HTML</b>');
+  await expect(dialog.locator('.movie-summary b')).toHaveCount(0);
+  await expect(dialog).toContainText('中文导演');
+  await expect(dialog).toContainText('中文演员');
+  await expect(dialog.getByRole('link', { name: '维基数据' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '第 10 集', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.locator('[data-action="catalog-search"]')).toHaveAttribute('data-query', 'Original Show S01E10');
+  await dialog.getByRole('button', { name: '第 2 集', exact: true }).click();
+  await expect(dialog.locator('[data-action="catalog-search"]')).toHaveAttribute('data-query', 'Original Show S01E02');
+  expect(f.calls.filter(call => call.path === '/api/catalog/metadata')).toHaveLength(1);
+  expect(f.calls.find(call => call.path === '/api/catalog/metadata').query).toContain('id=tt1234567%3A1%3A10');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath(`chinese-season-${width}.png`) });
+  await page.keyboard.press('Escape');
+  await page.locator('#movies-filter-query').fill('Original');
+  await expect(page.locator('.movie-card')).toHaveCount(1);
+  expect(f.errors).toEqual([]);
+});
+
+test('Chinese catalog metadata errors retry explicitly and missing translations keep originals', async ({ page }) => {
+  let attempts = 0;
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=movies',
+    movies: { movies: [{ ...browseReleases(1)[0], id: 'tt1234567', kind: 'movie', name: 'Original Movie' }], updatedAt: new Date().toISOString() },
+    catalogMetadata: route => ++attempts === 1 ? route.fulfill({ status: 503, body: 'Provider unavailable' }) :
+      route.fulfill({ json: { available: false, metadata: {} } }),
+  });
+  await page.locator('.movie-card button').click();
+  const dialog = page.locator('#movie-dialog');
+  await expect(dialog.locator('[data-metadata-retry]')).toBeVisible();
+  await expect(page.locator('#movie-detail-title')).toHaveText('Original Movie');
+  await dialog.locator('[data-metadata-retry]').click();
+  await expect(dialog).toContainText('暂无中文资料，当前显示原文。');
+  await expect(dialog.locator('[data-metadata-retry]')).toHaveCount(0);
+  expect(attempts).toBe(2);
+  expect(f.errors).toEqual([]);
+});
+
+test('Chinese metadata late responses preserve the selected movie and original acquisition', async ({ page }) => {
+  const movies = browseReleases(2);
+  let releaseFirst;
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=movies',
+    movies: { movies, updatedAt: new Date().toISOString() },
+    catalogMetadata: async (route, url) => {
+      if (url.searchParams.get('id') === movies[0].id) await new Promise(resolve => { releaseFirst = resolve; });
+      return route.fulfill({ json: { available: true, metadata: {
+        name: url.searchParams.get('id') === movies[0].id ? '第一部电影' : '第二部电影',
+        sourceName: 'Wikidata', sourceUrl: 'https://www.wikidata.org/wiki/Q1',
+      } } });
+    },
+    catalogDownloads: { downloads: [{ name: 'Original.Release.Name', magnet: `magnet:?xt=urn:btih:${'b'.repeat(40)}` }] },
+  });
+  await page.locator('.movie-card button').first().click();
+  await page.keyboard.press('Escape');
+  await page.locator('.movie-card button').nth(1).click();
+  await expect(page.locator('#movie-detail-title')).toHaveText('第二部电影');
+  await expect.poll(() => typeof releaseFirst).toBe('function');
+  releaseFirst();
+  await expect(page.locator('.movie-card').first()).toContainText('第一部电影');
+  await expect(page.locator('#movie-detail-title')).toHaveText('第二部电影');
+  const download = page.locator('#movie-dialog [data-action="catalog-add"]');
+  await expect(download).toHaveAttribute('data-id', movies[1].id);
+  await expect(page.locator('#movie-dialog [data-action="catalog-search"]')).toHaveAttribute('data-query', movies[1].searchQuery);
+  expect(f.errors).toEqual([]);
+});
+
+test('Chinese library metadata preserves previews and shows offline cache attribution', async ({ page }) => {
+  let releaseMetadata;
+  const item = { id: 'media-zh', fileName: 'original.mp4', contentState: 'ready', previewState: 'ready',
+    decision: 'undecided', deleteState: 'active',
+    catalog: { id: 'tt1234567', kind: 'movie', name: 'Original Film', year: 2026 } };
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=media',
+    catalogMetadata: async route => {
+      await new Promise(resolve => { releaseMetadata = resolve; });
+      return route.fulfill({ json: { available: true, stale: true, metadata: {
+        name: '中文电影', summary: '中文简介', stars: ['演员'], director: ['导演'],
+        sourceName: 'Wikidata / Chinese Wikipedia', sourceUrl: 'https://zh.wikipedia.org/wiki/电影',
+      } } });
+    },
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill({ json: { items: [item] } });
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: {
+        status: 'ready', images: Array.from({ length: 12 }, (_, i) => ({ index: i + 1, url: `/preview-${i}.webp` })),
+      } });
+      if (url.pathname.endsWith('/decision')) {
+        item.decision = 'kept';
+        return route.fulfill({ json: { decision: 'kept' } });
+      }
+      return route.fulfill({ status: 404 });
+    },
+  });
+  await expect(page.locator('.preview-frame img')).toHaveCount(12);
+  await expect(page.locator('[data-preview-status]')).toContainText('12');
+  await page.evaluate(() => { window.originalPreview = document.querySelector('.preview-frame img'); });
+  await expect.poll(() => typeof releaseMetadata).toBe('function');
+  releaseMetadata();
+  await expect(page.locator('#media-detail h2')).toHaveText('中文电影');
+  await expect(page.locator('#media-detail')).toContainText('当前显示缓存的中文资料');
+  await expect(page.locator('#media-detail')).toContainText('维基数据／中文维基百科');
+  await expect(page.locator('[data-preview-status]')).not.toContainText('加载');
+  expect(await page.evaluate(() => window.originalPreview === document.querySelector('.preview-frame img'))).toBe(true);
+  await page.locator('[data-media-action="keep"]').click();
+  await expect(page.locator('[data-media-action="keep"]')).toContainText('已保留');
+  expect(f.calls.some(call => call.path === '/api/media-library/media-zh/decision')).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
 const designSearchResults = (count, start = 0) => Array.from({ length: count }, (_, index) => ({
   name: `Result ${start + index + 1}`,
   magnet: `magnet:?xt=urn:btih:${String(start + index + 1).padStart(40, '0')}`,
@@ -1055,7 +1221,7 @@ test('movie catalog shows metadata and searches torrent providers on demand', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
-test('release wall opens a TV season then episode detail dialog', async ({ page }) => {
+test('release wall opens a TV season dialog with the latest episode selected', async ({ page }) => {
   const f = await fixture(page, {
     series: {
       series: [{
@@ -1075,9 +1241,8 @@ test('release wall opens a TV season then episode detail dialog', async ({ page 
   await expect(card).toContainText('Example Show');
   await expect(card).toContainText('Season 2 · 1 episode');
   await card.getByRole('button').click();
-  await expect(page.locator('#movie-season-title')).toHaveText('Example Show · Season 2');
-  await page.getByRole('button', { name: 'Details for Example Show S02E03' }).click();
   const dialog = page.getByRole('dialog', { name: 'Example Show' });
+  await expect(dialog.getByRole('button', { name: 'Episode 3', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog).toContainText('S02E03 · Third Episode');
   await expect(dialog).toContainText('Seen in 2 releases');
   await expect(dialog).toContainText('Discovery sources · EZTV');
@@ -1272,11 +1437,10 @@ test('Browse isolates TV episode choices and download-response races between dia
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   await expect(page.locator('.movie-card')).toHaveCount(1);
   await page.getByRole('button', { name: 'Episodes for Same Show Season 1' }).click();
-  await expect(page.locator('.movie-episode')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Details for Same Show S01E01' }).click();
+  await expect(page.locator('#movie-dialog')).toContainText('Second episode download');
+  await page.getByRole('button', { name: 'Episode 1', exact: true }).click();
   await expect.poll(() => !!release).toBe(true);
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Details for Same Show S01E02' }).click();
+  await page.getByRole('button', { name: 'Episode 2', exact: true }).click();
   await expect(page.locator('#movie-dialog')).toContainText('Second episode download');
   release();
   await expect(page.locator('#movie-dialog')).not.toContainText('First episode download');
@@ -1288,7 +1452,7 @@ test('Browse isolates TV episode choices and download-response races between dia
   expect(acquisition.review).toBe(true);
   expect(f.errors).toEqual([]);
 });
-for (const width of [1440, 390, 320]) test(`TV seasons show all episodes and preserve wall filters at ${width}px`, async ({ page }) => {
+for (const width of [1440, 390, 320]) test(`TV season dialog selects episodes and preserves wall filters at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
   const episode = (season, number, name = 'Same Show', imdb = 'tt1234567') => ({
     ...browseReleases(1)[0], id: `${imdb}:${season}:${number}`, kind: 'series', name,
@@ -1308,28 +1472,57 @@ for (const width of [1440, 390, 320]) test(`TV seasons show all episodes and pre
   const season = page.getByRole('button', { name: 'Episodes for Same Show Season 1' });
   await expect(season).toContainText('2 episodes');
   await season.click();
-  await expect(page.locator('#movie-dialog')).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Back to seasons' })).toBeFocused();
-  await expect(page.locator('.movie-filters')).toBeHidden();
-  await expect(page.locator('.movie-episode-number')).toHaveText(['S01E02', 'S01E10']);
-  expect(f.calls.filter(call => call.path === '/api/catalog/downloads')).toHaveLength(0);
-  episodes = [...episodes, episode(1, 3)];
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.locator('.movie-episode-number')).toHaveText(['S01E02', 'S01E03', 'S01E10']);
-  await page.getByRole('button', { name: 'Details for Same Show S01E10' }).click();
-  await expect(page.locator('#movie-dialog')).toContainText('S01E10');
+  const dialog = page.locator('#movie-dialog'), picker = dialog.getByRole('group', { name: 'Episodes', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Close movie details' })).toBeFocused();
+  await expect(picker.getByRole('button')).toHaveText(['2', '10']);
+  await expect(picker.getByRole('button', { name: 'Episode 10', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/catalog/downloads').length).toBe(1);
+  expect(f.calls.find(call => call.path === '/api/catalog/downloads').query).toContain('1%3A10');
+  await picker.getByRole('button', { name: 'Episode 2', exact: true }).click();
+  await expect(picker.getByRole('button', { name: 'Episode 2', exact: true })).toBeFocused();
+  await expect(picker.getByRole('button', { name: 'Episode 2', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog).toContainText('S01E02 · Finding the answer');
+  await expect(dialog.getByRole('button', { name: 'Search all providers', exact: true })).toHaveAttribute('data-query', 'Same Show S01E02');
+  await page.screenshot({ path: test.info().outputPath(`season-dialog-${width}.png`) });
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Details for Same Show S01E10' })).toBeFocused();
-  await page.getByRole('button', { name: 'Back to seasons' }).click();
   await expect(season).toBeFocused();
   await expect(page.locator('#movies-filter-query')).toHaveValue('Finding the answer');
   await expect(page.locator('.movie-card')).toHaveCount(1);
+  episodes = [...episodes, episode(1, 3)];
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(season).toContainText('3 episodes');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await season.click();
+  await expect(picker.getByRole('button')).toHaveText(['2', '3', '10']);
+  await expect(picker.getByRole('button', { name: 'Episode 10', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Movies', exact: true }).click();
-  await expect(page.locator('#movie-season')).toBeHidden();
   await expect(page.locator('.movie-filters')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+test('TV season dialog keeps a large episode selector bounded and keyboard accessible', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const episodes = Array.from({ length: 100 }, (_, i) => ({
+    ...browseReleases(1)[0], id: `tt1234567:1:${i + 1}`, kind: 'series', name: 'Daily Show',
+    season: 1, episode: i + 1, searchQuery: `Daily Show S01E${i + 1}`,
+  }));
+  const f = await fixture(page, { series: { series: episodes, updatedAt: new Date().toISOString() } });
+  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'TV Series', exact: true }).click();
+  await page.getByRole('button', { name: 'Episodes for Daily Show Season 1' }).click();
+  const dialog = page.locator('#movie-dialog'), picker = dialog.locator('.movie-episode-picker');
+  await expect(picker.getByRole('button')).toHaveCount(100);
+  await expect(picker.getByRole('button', { name: 'Episode 100', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect((await picker.boundingBox()).height).toBeLessThanOrEqual(144);
+  await expect(picker.getByRole('button', { name: 'Episode 100', exact: true })).toBeInViewport();
+  await page.keyboard.press('Tab');
+  await expect(picker.getByRole('button', { name: 'Episode 1', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(picker.getByRole('button', { name: 'Episode 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog).toContainText('S01E01');
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.keyboard.press('Escape');
   expect(f.errors).toEqual([]);
 });
 for (const mobile of [false, true]) test(`media library progressively reviews, plays, keeps and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {

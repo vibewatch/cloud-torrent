@@ -1,9 +1,10 @@
+import { t, language } from './i18n.js';
 import { fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
 import { actionIcon } from './icons.js';
 import { positionPopover } from './ui-controls.js';
 
 const $ = id => document.getElementById(`player-${id}`);
-const missingTools = 'Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.';
+const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 export class Player {
   constructor(getState, onVisibilityChange = () => {}) {
     this.getState = getState;
@@ -11,6 +12,7 @@ export class Player {
     this.video = document.getElementById('video');
     this.playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2];
     this.media = globalThis.videojs(this.video, {
+      language: language(),
       controls: true,
       fluid: true,
       responsive: true,
@@ -34,7 +36,7 @@ export class Player {
     this.panel = $('dialog');
     this.heading = this.panel.querySelector('.player-heading');
     const controls = this.media.getChild('ControlBar');
-    this.settings = controls.addChild('Button', { controlText: 'Playback settings' }, controls.children().indexOf(controls.getChild('FullscreenToggle')));
+    this.settings = controls.addChild('Button', { controlText: t('Playback settings') }, controls.children().indexOf(controls.getChild('FullscreenToggle')));
     this.settings.el().id = 'player-settings';
     this.settings.el().append(actionIcon('settings'));
     this.settings.el().setAttribute('popovertarget', 'player-more');
@@ -100,12 +102,12 @@ export class Player {
     this.media.on('error', () => {
       if (!this.path || this.preparing) return;
       if (this.compatible) {
-        const detail = this.media.error()?.message || 'unknown playback error';
-        this.status(`Compatible playback could not continue (${detail}). Retry conversion or download the original.`);
+        const detail = this.media.error()?.message || t('unknown playback error');
+        this.status(t`Compatible playback could not continue (${detail}). Retry conversion or download the original.`);
         return;
       }
       if (this.getState().Media?.Available) this.prepare('transcode');
-      else this.status(`Your browser cannot play this file. ${missingTools}`);
+      else this.status(t`Your browser cannot play this file. ${missingTools}`);
     });
     this.panel.addEventListener('keydown', event => this.handleKeyDown(event), true);
     const positionMenus = () => {
@@ -176,13 +178,13 @@ export class Player {
       if (key in arrows) return this.seek(this.media.currentTime() + arrows[key]);
       if (key === 'home' || key === 'end') return this.seek(key === 'home' ? -Infinity : Infinity);
       const duration = this.media.duration();
-      if (!Number.isFinite(duration) || duration <= 0) throw new Error('the duration is not available yet');
+      if (!Number.isFinite(duration) || duration <= 0) throw new Error(t('the duration is not available yet'));
       this.seek(duration * Number(key) / 10);
     });
   }
   seek(position) {
     const ranges = this.media.seekable();
-    if (this.preparing || !ranges.length || Number.isNaN(position)) throw new Error('seeking is not available yet');
+    if (this.preparing || !ranges.length || Number.isNaN(position)) throw new Error(t('seeking is not available yet'));
     const bounded = Math.max(ranges.start(0), Math.min(ranges.end(ranges.length - 1), position));
     let closest = bounded, distance = Infinity;
     // A converting stream can expose only part of the file, with gaps.
@@ -216,7 +218,7 @@ export class Player {
   storage(callback) {
     try { return callback(); }
     catch (error) {
-      if (!this.storageWarned) { console.warn('Playback position cannot be saved or restored: browser storage is unavailable.', error); this.storageWarned = true; }
+      if (!this.storageWarned) { console.warn(t('Playback position cannot be saved or restored: browser storage is unavailable.'), error); this.storageWarned = true; }
     }
   }
   autoPlay() {
@@ -224,16 +226,16 @@ export class Player {
     this.autoplayRequested = false;
     const generation = this.generation;
     Promise.resolve(this.media.play()).catch(error => {
-      if (generation === this.generation && !this.preparing) this.status(`Automatic playback was blocked: ${error.message}. Press play in the player to continue.`);
+      if (generation === this.generation && !this.preparing) this.status(t`Automatic playback was blocked: ${error.message}. Press play in the player to continue.`);
     });
   }
   async safely(callback) {
     const previous = $('status').textContent, generation = this.generation;
     try {
       await callback();
-      if (generation === this.generation && previous.startsWith('Playback action unavailable:') && $('status').textContent === previous) this.status('');
+      if (generation === this.generation && previous.startsWith(t('Playback action unavailable:')) && $('status').textContent === previous) this.status('');
     } catch (error) {
-      if (generation === this.generation) this.status(`Playback action unavailable: ${error.message}. Try the player controls or download the original.`);
+      if (generation === this.generation) this.status(t`Playback action unavailable: ${error.message}. Try the player controls or download the original.`);
     }
   }
   savePosition() {
@@ -252,10 +254,10 @@ export class Player {
     try {
       this.media.currentTime(this.pendingResume);
       this.pendingResume = 0;
-      if ($('status').textContent.startsWith('Resuming at ')) this.status('');
+      if ($('status').textContent.startsWith(t('Resuming at '))) this.status('');
     }
     catch (error) {
-      if (!this.seekWarned) { console.warn('Resume seeking is not yet available; playback will retry when more media is ready.', error); this.seekWarned = true; }
+      if (!this.seekWarned) { console.warn(t('Resume seeking is not yet available; playback will retry when more media is ready.'), error); this.seekWarned = true; }
     }
   }
   async release(id) {
@@ -268,7 +270,7 @@ export class Player {
         this.pendingReleases.delete(id); return true;
       } catch (error) {
         if (error.status === 404) { this.pendingReleases.delete(id); return true; }
-        const message = `Could not release the playback conversion: ${error.message}. Server capacity may remain occupied. Check the connection, then retry browser conversion to release it.`;
+        const message = t`Could not release the playback conversion: ${error.message}. Server capacity may remain occupied. Check the connection, then retry browser conversion to release it.`;
         console.warn(message);
         this.status(message);
         document.dispatchEvent(new CustomEvent('player-notice', { detail: message }));
@@ -295,7 +297,7 @@ export class Player {
       caption.element = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true);
       caption.element.track.mode = 'showing';
       caption.element.addEventListener('error', () => {
-        if (this.captionURLs.includes(caption.url)) this.status('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.');
+        if (this.captionURLs.includes(caption.url)) this.status(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
       });
     }
   }
@@ -346,8 +348,8 @@ export class Player {
     this.pendingResume = 0;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.autoplayRequested = autoplay;
-    this.setOptions('audio', [], 'Original audio');
-    this.setOptions('subtitle', [], 'Off');
+    this.setOptions('audio', [], t('Original audio'));
+    this.setOptions('subtitle', [], t('Off'));
     $('title').textContent = displayName;
     $('title').title = $('title').textContent;
     $('download').href = `${sourceURL}?save=1`;
@@ -359,7 +361,7 @@ export class Player {
     this.onVisibilityChange(true);
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     this.media.el().focus({ preventScroll: true });
-    this.status(this.pendingResume ? `Resuming at ${timeLabel(this.pendingResume)}.` : '');
+    this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : '');
     this.media.src(sourceURL);
     this.media.load();
     // Keep native playback usable even without FFmpeg or a successful metadata probe.
@@ -371,12 +373,12 @@ export class Player {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
-        this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), 'Original audio');
-        this.setOptions('subtitle', (info.streams || []).filter(stream => stream.type === 'subtitle'), 'Off');
+        this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), t('Original audio'));
+        this.setOptions('subtitle', (info.streams || []).filter(stream => stream.type === 'subtitle'), t('Off'));
         $('audio-option').hidden = $('audio').options.length < 3;
         $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
       } catch (error) {
-        if (!controller.signal.aborted && path === this.path && error.name !== 'AbortError' && !this.compatible && !this.preparing) this.status(`Original playback is available. Track information unavailable: ${error.message}`);
+        if (!controller.signal.aborted && path === this.path && error.name !== 'AbortError' && !this.compatible && !this.preparing) this.status(t`Original playback is available. Track information unavailable: ${error.message}`);
       }
     }
   }
@@ -405,7 +407,7 @@ export class Player {
     this.clearMedia(true); this.pendingResume = position;
     const previous = this.job; this.job = null;
     $('compatible').disabled = true;
-    this.status('Preparing compatible playback… Seeking becomes available as conversion proceeds.');
+    this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
     if ($('subtitle').value !== '') payload.subtitle = Number($('subtitle').value);
@@ -413,9 +415,9 @@ export class Player {
       // A superseded request may still own a server job until its response arrives.
       await previousPreparation;
       // Wait for ownership release before asking the bounded worker pool for another job.
-      if (!await this.release(previous?.id)) throw new Error('The previous conversion could not be released. Check your connection and retry');
+      if (!await this.release(previous?.id)) throw new Error(t('The previous conversion could not be released. Check your connection and retry'));
       for (const id of [...this.pendingReleases]) {
-        if (!await this.release(id)) throw new Error('An earlier conversion still needs to be released. Check your connection and retry');
+        if (!await this.release(id)) throw new Error(t('An earlier conversion still needs to be released. Check your connection and retry'));
       }
       if (generation !== this.generation) return;
       const job = await (await request('/api/media/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
@@ -424,7 +426,7 @@ export class Player {
       this.job = job;
       this.checkJob(generation);
     } catch (error) {
-      if (generation === this.generation) { this.preparing = false; $('compatible').disabled = false; this.status(`Compatible playback failed: ${error.message}. Download the original to open in VLC.`); }
+      if (generation === this.generation) { this.preparing = false; $('compatible').disabled = false; this.status(t`Compatible playback failed: ${error.message}. Download the original to open in VLC.`); }
     } finally { finishPreparation(); }
   }
   async checkJob(generation) {
@@ -432,7 +434,7 @@ export class Player {
     const job = this.job;
     if (job.status === 'failed') {
       this.preparing = false; $('compatible').disabled = false;
-      this.status(`Conversion failed: ${job.error || 'Unknown server error'}. Download the original to open in VLC.`);
+      this.status(t`Conversion failed: ${job.error || t('Unknown server error')}. Download the original to open in VLC.`);
       this.release(job.id); this.job = null; return;
     }
     if ((job.status === 'ready' || job.status === 'complete') && this.preparing) {
@@ -447,15 +449,15 @@ export class Player {
         this.job = { ...job, ...update };
         this.checkJob(generation);
       } catch (error) {
-        if (generation === this.generation) { this.preparing = false; $('compatible').disabled = false; this.status(`Conversion status unavailable: ${error.message}. Retry compatible playback or download the original.`); }
+        if (generation === this.generation) { this.preparing = false; $('compatible').disabled = false; this.status(t`Conversion status unavailable: ${error.message}. Retry compatible playback or download the original.`); }
       }
     }, 1000);
   }
   loadHLS(url) {
     let resolved;
     try { resolved = new URL(url, location.origin); if (resolved.origin !== location.origin || !resolved.pathname.startsWith('/media/')) throw new Error(); }
-    catch { this.status('The server returned an invalid playback URL. Download the original instead.'); return; }
-    this.status('Compatible playback · seeking becomes available as conversion proceeds. Press play to begin.');
+    catch { this.status(t('The server returned an invalid playback URL. Download the original instead.')); return; }
+    this.status(t('Compatible playback · seeking becomes available as conversion proceeds. Press play to begin.'));
     this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
     this.attachCaptions();
     this.media.load();
@@ -464,8 +466,8 @@ export class Player {
     if (!file || !this.path) return;
     const generation = this.generation;
     try {
-      if (!/\.(srt|vtt)$/i.test(file.name)) throw new Error('Choose a .vtt or .srt subtitle file');
-      if (file.size > 5 * 1024 * 1024) throw new Error('Subtitle files must be smaller than 5 MB');
+      if (!/\.(srt|vtt)$/i.test(file.name)) throw new Error(t('Choose a .vtt or .srt subtitle file'));
+      if (file.size > 5 * 1024 * 1024) throw new Error(t('Subtitle files must be smaller than 5 MB'));
       const content = await file.text();
       if (generation !== this.generation) return;
       const url = URL.createObjectURL(new Blob([srtToVtt(content)], { type: 'text/vtt' }));
@@ -474,7 +476,7 @@ export class Player {
       this.captionTracks.push(caption);
       this.attachCaptions();
       for (const textTrack of Array.from(this.media.textTracks())) textTrack.mode = textTrack === caption.element.track ? 'showing' : 'disabled';
-      this.status(`Local captions loaded: ${file.name}`);
+      this.status(t`Local captions loaded: ${file.name}`);
     } catch (error) { if (generation === this.generation) this.status(error.message); }
     $('caption-upload').value = '';
   }

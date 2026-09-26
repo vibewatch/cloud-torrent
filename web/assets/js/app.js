@@ -1,3 +1,4 @@
+import { t, language, initializeLanguage } from './i18n.js';
 import { bytes, clamp, fileURL, fileReadiness, fileComplete, fileKind, isMedia, request, torrentStatus, torrentStatusCode, downloadFinished, etaLabel } from './utils.js';
 import { Player } from './player.js';
 import { element, reconcile } from './dom.js';
@@ -8,6 +9,7 @@ import { MovieView } from './movies.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, positionPopover } from './ui-controls.js';
 
+initializeLanguage();
 const $ = id => document.getElementById(id);
 const reviewToolbars = new Map();
 function updateReviewOffset() {
@@ -74,12 +76,12 @@ function iconButton(label, icon, action, data = {}, style = '') {
   }, actionIcon(icon));
 }
 function playButton(path, ready, style = '') {
-  const play = iconButton(ready ? 'Play' : 'Not ready', 'play', 'play', { path, ready }, ready ? style : '');
+  const play = iconButton(ready ? t('Play') : t('Not ready'), 'play', 'play', { path, ready }, ready ? style : '');
   play.disabled ||= !ready;
-  if (!ready) play.title = 'Available after downloading and verification finish.';
+  if (!ready) play.title = t('Available after downloading and verification finish.');
   return play;
 }
-const download = (path, label = 'Download') => element('a', {
+const download = (path, label = t('Download')) => element('a', {
   class: 'row-action-icon', href: `${fileURL(path)}?save=1`, title: label, 'aria-label': label, 'data-key': 'action:download',
 }, actionIcon('download'));
 const searchView = new SearchView(button);
@@ -130,43 +132,43 @@ function renderTorrents() {
     const complete = ['complete', 'selected-complete', 'seeding'].includes(statusCode);
     const marker = complete ? '✓' : statusCode === 'error' ? '!' : statusCode === 'paused' ? 'Ⅱ' : statusCode === 'downloading' ? '↓' : '…';
     const metrics = element('div', { class: 'row-meta' }, element('span', { class: 'status-pill', 'data-status': statusCode }, status),
-      !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) ? 'Size unknown' : `${bytes(hasSelection ? torrent.SelectedDownloaded : torrent.Downloaded)} / ${bytes(hasSelection ? torrent.SelectedSize : torrent.Size)}${hasSelection ? ' selected' : ''}`,
+      !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) ? t('Size unknown') : `${bytes(hasSelection ? torrent.SelectedDownloaded : torrent.Downloaded)} / ${bytes(hasSelection ? torrent.SelectedSize : torrent.Size)}${hasSelection ? t(' selected') : ''}`,
       !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status) ? null : `${progress.toFixed(1)}%`,
       `↓ ${bytes(torrent.DownloadRate)}/s`);
     if (torrent.UploadRate != null) metrics.append(element('span', {}, `↑ ${bytes(torrent.UploadRate)}/s`));
-    if (torrent.Uploaded != null) metrics.append(element('span', {}, `${bytes(torrent.Uploaded)} uploaded`));
-    if (torrent.ActivePeers != null || torrent.TotalPeers != null) metrics.append(element('span', {}, `${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`));
+    if (torrent.Uploaded != null) metrics.append(element('span', {}, t`${bytes(torrent.Uploaded)} uploaded`));
+    if (torrent.ActivePeers != null || torrent.TotalPeers != null) metrics.append(element('span', {}, t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`));
     if (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status) || (!torrent.Status && torrent.Started && progress < 100)) metrics.append(element('span', {}, etaLabel(torrent.ETASeconds)));
-    const toggleLabel = retryable(torrent) ? 'Retry' : torrent.Started ? 'Pause' : 'Resume';
+    const toggleLabel = retryable(torrent) ? t('Retry') : torrent.Started ? t('Pause') : t('Resume');
     const primaryAction = torrent.Review ?
-      (fileState?.error ? iconButton('Retry file list', 'retry', 'review-open', { hash }, 'primary') : null) :
+      (fileState?.error ? iconButton(t('Retry file list'), 'retry', 'review-open', { hash }, 'primary') : null) :
       iconButton(toggleLabel, retryable(torrent) ? 'retry' : torrent.Started ? 'pause' : 'resume', 'torrent-toggle', { hash }, 'primary');
     const row = element('div', { class: 'row' },
       element('div', { class: 'row-icon', 'data-status': statusCode, 'aria-hidden': 'true' }, marker),
       element('div', { class: 'row-main' },
         element('span', { class: 'row-title' }, torrent.Name || hash),
         metrics,
-        element('progress', { max: 100, value: progress, 'aria-label': `${torrent.Name || 'Torrent'} progress` }),
+        element('progress', { max: 100, value: progress, 'aria-label': t`${torrent.Name || t('Torrent')} progress` }),
         torrent.Error ? element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'torrent-error' }, torrent.Error) : null),
       element('div', { class: 'row-actions' }, primaryAction,
-        iconButton(torrent.Review ? 'Cancel review' : 'Remove', 'delete', 'torrent-delete', { hash }, 'danger')));
+        iconButton(torrent.Review ? t('Cancel review') : t('Remove'), 'delete', 'torrent-delete', { hash }, 'danger')));
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? filesForTorrent.length;
-    const files = element('details', { class: 'torrent-files', open: expanded.has(hash) }, element('summary', {}, !torrent.Loaded ? 'Getting file list…' : `${fileCount} file${fileCount === 1 ? '' : 's'}`));
-    if (expanded.has(hash) && fileState?.loading && !fileState.loaded && !fileState.error) files.append(element('p', { class: 'muted', role: 'status', 'data-key': 'files-loading' }, 'Loading files…'));
+    const files = element('details', { class: 'torrent-files', open: expanded.has(hash) }, element('summary', {}, !torrent.Loaded ? t('Getting file list…') : t`${fileCount} file${fileCount === 1 ? '' : 's'}`));
+    if (expanded.has(hash) && fileState?.loading && !fileState.loaded && !fileState.error) files.append(element('p', { class: 'muted', role: 'status', 'data-key': 'files-loading' }, t('Loading files…')));
     if (expanded.has(hash) && fileState?.error) files.append(element('p', { class: 'torrent-error', role: 'alert', 'data-key': 'files-error' }, fileState.error));
     if (torrent.Review && filesForTorrent.length) {
       if (!reviewSelections.has(hash)) reviewSelections.set(hash, new Set(filesForTorrent.filter(file => file.Selected !== false).map(file => file.Path)));
       const selected = reviewSelections.get(hash);
       const selectedSize = filesForTorrent.reduce((size, file) => size + (selected.has(file.Path) ? Number(file.Size) || 0 : 0), 0);
-      const confirm = button('Download selected', 'review-confirm', { hash }, 'small primary');
+      const confirm = button(t('Download selected'), 'review-confirm', { hash }, 'small primary');
       confirm.disabled ||= selected.size === 0;
       files.append(element('div', { class: 'review-actions', 'data-key': 'review-actions', 'aria-busy': String(busy({ hash })) },
-        element('span', { class: 'muted' }, `${selected.size} of ${filesForTorrent.length} selected · ${bytes(selectedSize)}`),
+        element('span', { class: 'muted' }, t`${selected.size} of ${filesForTorrent.length} selected · ${bytes(selectedSize)}`),
         element('div', { class: 'review-selection-actions' },
-          button('Select all', 'review-all', { hash }, 'small secondary'),
-          button('Clear', 'review-none', { hash }, 'small secondary')),
+          button(t('Select all'), 'review-all', { hash }, 'small secondary'),
+          button(t('Clear'), 'review-none', { hash }, 'small secondary')),
         element('div', { class: 'review-submit-actions' },
-          button('Cancel review', 'torrent-delete', { hash }, 'small secondary'), confirm)));
+          button(t('Cancel review'), 'torrent-delete', { hash }, 'small secondary'), confirm)));
     }
     for (const file of expanded.has(hash) ? filesForTorrent : []) {
       let name = element('span', {}, file.Path);
@@ -176,7 +178,7 @@ function renderTorrents() {
           element('input', { type: 'checkbox', class: 'review-file-checkbox', 'data-hash': hash, 'data-path': file.Path, disabled: busy({ hash }) }),
           element('span', {}, file.Path));
       } else {
-        controls.append(button(file.Started ? 'Stop' : 'Start', 'file-toggle', { hash, path: file.Path }));
+        controls.append(button(file.Started ? t('Stop') : t('Start'), 'file-toggle', { hash, path: file.Path }));
       }
       if (isMedia(file.Path)) controls.append(playButton(file.Path, fileComplete(file)));
       files.append(element('div', { class: 'torrent-file', 'data-key': `file:${file.Path}` }, name, controls));
@@ -203,11 +205,11 @@ function renderTorrents() {
     if (lazyTransferFiles() && torrent.Review && torrent.Loaded && !transferFiles.has(hash)) loadTorrentFiles(hash);
   }
   $('torrent-empty').hidden = shown > 0;
-  text('torrent-empty-title', entries.length ? 'No matching transfers' : 'Nothing downloading yet');
-  text('torrent-empty-description', entries.length ? 'Try a different filter or clear it to see all transfers.' : 'Paste a link, choose a .torrent file, or search public indexes.');
+  text('torrent-empty-title', entries.length ? t('No matching transfers') : t('Nothing downloading yet'));
+  text('torrent-empty-description', entries.length ? t('Try a different filter or clear it to see all transfers.') : t('Paste a link, choose a .torrent file, or search public indexes.'));
   $('empty-search').hidden = entries.length > 0;
   $('torrent-filter-clear').hidden = !query;
-  text('torrent-count', query ? `${shown} of ${entries.length}` : entries.length);
+  text('torrent-count', query ? t`${shown} of ${entries.length}` : entries.length);
   const hiddenTransfers = !!query && shown < entries.length;
   $('torrent-filter-help').hidden = !hiddenTransfers;
   for (const control of [$('resume-all'), $('pause-all')]) {
@@ -236,7 +238,7 @@ async function loadTorrentFiles(hash, { refresh = false, newerThan } = {}) {
       const files = await (await request(`/api/torrent/files?hash=${encodeURIComponent(hash)}`, {
         signal: AbortSignal.timeout(12000), cache: 'no-store',
       })).json();
-      if (!Array.isArray(files)) throw new Error('Invalid torrent file response.');
+      if (!Array.isArray(files)) throw new Error(t('Invalid torrent file response.'));
       const signature = JSON.stringify(files);
       changed = changed || signature !== entry.signature || !!entry.error;
       entry.files = files;
@@ -322,12 +324,12 @@ function renderLibrary() {
   $('library-filter-clear').hidden = !query;
   $('library-filter-help').hidden = !query;
   $('library-filter-help').textContent = paginated ?
-    'Searches names in this folder, including items not yet loaded. Subfolders are not searched.' :
-    'Filters names in this folder. This legacy server may provide only a partial listing.';
+    t('Searches names in this folder, including items not yet loaded. Subfolders are not searched.') :
+    t('Filters names in this folder. This legacy server may provide only a partial listing.');
   $('library').setAttribute('aria-busy', String(paginated && loading));
   const crumbs = document.createDocumentFragment();
-  crumbs.append(button('Downloads', 'folder-toggle', { path: '' }, 'text-button'));
-  if (folder.length > 2) crumbs.append(element('span', { 'aria-label': 'Earlier folders' }, '/ …'));
+  crumbs.append(button(t('Downloads'), 'folder-toggle', { path: '' }, 'text-button'));
+  if (folder.length > 2) crumbs.append(element('span', { 'aria-label': t('Earlier folders') }, '/ …'));
   folder.slice(-2).forEach((segment, offset) => {
     const index = Math.max(0, folder.length - 2) + offset;
     crumbs.append(element('span', { 'aria-hidden': 'true' }, '/'),
@@ -348,20 +350,20 @@ function renderLibrary() {
       const ready = fileReady(itemPath, file.Ready !== false);
       const menuID = `file-menu-${encodeURIComponent(itemPath)}`;
       const actions = element('div', { class: 'file-actions', 'data-key': 'actions' },
-        element('button', { type: 'button', class: 'file-actions-toggle', 'aria-label': `Actions for ${file.Name}`, 'aria-haspopup': 'menu', popovertarget: menuID }, '⋯'));
-      const menu = element('div', { id: menuID, class: 'file-action-list', popover: 'auto', role: 'menu', 'aria-label': `Actions for ${file.Name}` });
-      if (file.Directory) menu.append(button('Open folder', 'folder-toggle', { path: itemPath }, 'small secondary'));
-      menu.append(button('Details', 'file-details', { path: itemPath }, 'small secondary'), !ready ?
-        element('span', { class: 'not-ready row-action-status', title: 'Available after downloading and verification finish.', 'data-key': 'status:download' }, file.Directory ? 'ZIP not ready' : 'Download not ready') :
-        element('a', { class: 'button small', href: `${fileURL(itemPath)}?save=1` }, file.Directory ? 'Download ZIP' : 'Download'),
-      button('Delete', 'download-delete', { path: itemPath, directory: !!file.Directory }, 'small danger'));
+        element('button', { type: 'button', class: 'file-actions-toggle', 'aria-label': t`Actions for ${file.Name}`, 'aria-haspopup': 'menu', popovertarget: menuID }, '⋯'));
+      const menu = element('div', { id: menuID, class: 'file-action-list', popover: 'auto', role: 'menu', 'aria-label': t`Actions for ${file.Name}` });
+      if (file.Directory) menu.append(button(t('Open folder'), 'folder-toggle', { path: itemPath }, 'small secondary'));
+      menu.append(button(t('Details'), 'file-details', { path: itemPath }, 'small secondary'), !ready ?
+        element('span', { class: 'not-ready row-action-status', title: t('Available after downloading and verification finish.'), 'data-key': 'status:download' }, file.Directory ? t('ZIP not ready') : t('Download not ready')) :
+        element('a', { class: 'button small', href: `${fileURL(itemPath)}?save=1` }, file.Directory ? t('Download ZIP') : t('Download')),
+      button(t('Delete'), 'download-delete', { path: itemPath, directory: !!file.Directory }, 'small danger'));
       for (const control of menu.querySelectorAll('button, a')) control.setAttribute('role', 'menuitem');
       actions.append(menu);
       const date = Date.parse(file.Modified);
       const title = element('span', { class: 'row-title', title: file.Name }, file.Name);
-      const kind = file.Directory ? 'Folder' : fileKind(itemPath);
+      const kind = file.Directory ? t('Folder') : language() === 'en' ? fileKind(itemPath) : t(fileKind(itemPath).replace(/^./, character => character.toUpperCase()));
       const size = file.Directory ? '—' : bytes(file.Size);
-      const modified = Number.isFinite(date) ? new Date(date).toLocaleDateString() : '—';
+      const modified = Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '—';
       const metadata = file.Directory ? kind : `${kind} · ${size}`;
       const playable = !file.Directory && isMedia(itemPath);
       const icon = element('div', { class: 'row-icon library-file-icon', 'aria-hidden': 'true' },
@@ -369,7 +371,7 @@ function renderLibrary() {
         playable ? element('span', { class: 'library-play-indicator' }, actionIcon('play')) : null);
       const details = element('div', { class: 'row-main' }, title,
         element('span', { class: 'row-meta library-compact-meta' }, metadata),
-        !ready ? element('span', { class: 'not-ready library-readiness' }, 'Downloading or verifying') : null);
+        !ready ? element('span', { class: 'not-ready library-readiness' }, t('Downloading or verifying')) : null);
       const name = element('span', { class: 'library-name' },
         element('span', { class: 'tree-chevron', 'aria-hidden': 'true' }, file.Directory ? library.expanded.has(itemPath) ? '▾' : '▸' : ''),
         selectingFiles ? element('span', { class: 'file-selection-mark', 'aria-hidden': 'true' }, selectedFiles.has(itemPath) ? '✓' : '○') : null,
@@ -378,7 +380,7 @@ function renderLibrary() {
       const target =
         element('button', {
           type: 'button', class: `library-file-target${file.Directory ? ' library-folder-toggle' : ''}`,
-          'aria-label': file.Directory && !selectingFiles ? file.Name : `${selectingFiles ? 'Select' : playable && ready ? 'Play' : 'Details for'} ${file.Name}`,
+          'aria-label': file.Directory && !selectingFiles ? file.Name : `${selectingFiles ? t('Select') : playable && ready ? t('Play') : t('Details for')} ${file.Name}`,
           'aria-pressed': selectingFiles ? String(selectedFiles.has(itemPath)) : null,
           'aria-expanded': file.Directory && !selectingFiles ? String(library.expanded.has(itemPath)) : null,
           'data-action': action, 'data-key': 'target', 'data-path': itemPath, 'data-ready': String(ready),
@@ -396,28 +398,28 @@ function renderLibrary() {
       }
       container.append(entry);
     }
-    if (paginated && page.loading) container.append(element('p', { class: 'library-node-status', role: 'status' }, 'Loading files…'));
+    if (paginated && page.loading) container.append(element('p', { class: 'library-node-status', role: 'status' }, t('Loading files…')));
     if (paginated && page.error) container.append(element('p', { class: 'library-node-status torrent-error', role: 'alert' }, page.error),
-      button('Retry', 'folder-retry', { path }, 'small secondary library-node-more'));
-    else if (paginated && page.nextCursor) container.append(button('Load more', 'library-more', { path }, 'small secondary library-node-more'));
+      button(t('Retry'), 'folder-retry', { path }, 'small secondary library-node-more'));
+    else if (paginated && page.nextCursor) container.append(button(t('Load more'), 'library-more', { path }, 'small secondary library-node-more'));
     if (depth > 0 && !(paginated ? page.loading || page.error || !page.loaded : false) && !libraryItems(path).length)
-      container.append(element('p', { class: 'library-node-status' }, 'Empty folder'));
+      container.append(element('p', { class: 'library-node-status' }, t('Empty folder')));
   }
   appendFolder(fragment, path);
   reconcile($('library'), fragment);
   positionFileMenus();
   for (const selected of selectedFiles) if (!visible.has(selected)) selectedFiles.delete(selected);
   text('library-count', paginated ? `${shown} / ${page.total}` : shown);
-  const libraryStatus = loading ? 'Loading files…' : firstError ? `Could not load folder: ${firstError}` : '';
+  const libraryStatus = loading ? t('Loading files…') : firstError ? t`Could not load folder: ${firstError}` : '';
   text('library-status', libraryStatus);
   $('library-status').hidden = !paginated || !libraryStatus;
   $('library-empty').hidden = shown > 0 || loading || !!firstError;
-  text('library-empty-title', query ? 'No matching files in this folder' : path ? 'This folder is empty' : 'No downloaded files yet');
-  text('library-empty-description', query ? 'Try another name or clear the search. Subfolders are not included.' : 'Your downloaded files appear here automatically.');
+  text('library-empty-title', query ? t('No matching files in this folder') : path ? t('This folder is empty') : t('No downloaded files yet'));
+  text('library-empty-description', query ? t('Try another name or clear the search. Subfolders are not included.') : t('Your downloaded files appear here automatically.'));
   $('library-selection').hidden = !selectingFiles;
   $('library-select').setAttribute('aria-pressed', String(selectingFiles));
-  text('library-select', selectingFiles ? 'Done' : 'Select');
-  text('library-selected-count', `${selectedFiles.size} selected`);
+  text('library-select', selectingFiles ? t('Done') : t('Select'));
+  text('library-selected-count', t`${selectedFiles.size} selected`);
   $('library-delete-selected').disabled = !selectedFiles.size;
 }
 function invalidateLibrary() {
@@ -547,7 +549,7 @@ function navigate(view, path = folder.join('/'), push = true) {
   $('collection-heading').hidden = activeView !== 'library' && activeView !== 'media';
   $('library-workspace').hidden = activeView !== 'library' && activeView !== 'media';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { overview: 'Downloads', library: 'Library files', media: 'Library review', movies: 'Browse Movies and TV', discover: 'Search torrents', settings: 'Settings' }[activeView]);
+  text('page-title', { overview: t('Downloads'), library: t('Library files'), media: t('Library review'), movies: t('Browse Movies and TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
   if (activeView === 'discover') searchView.loadOptions();
   if (activeView === 'movies') movieView.load();
@@ -576,8 +578,8 @@ function restoreNavigation() {
   navigate(params.get('view') || 'movies', params.get('path') || '', false);
 }
 function renderAdd() {
-  text('add-submit', $('add-review').checked ? 'Review files' :
-    !stateLoaded ? 'Add torrent' : state.Config.AutoStart ? 'Start download' : 'Add paused');
+  text('add-submit', $('add-review').checked ? t('Review files') :
+    !stateLoaded ? t('Add torrent') : state.Config.AutoStart ? t('Start download') : t('Add paused'));
 }
 function render() {
   renderAdd();
@@ -586,20 +588,20 @@ function render() {
   text('stat-speed', `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`);
   text('stat-active', torrents.filter(torrent => torrent.Active === true ||
     (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100))).length);
-  text('stat-total', `${torrents.filter(torrent => !downloadFinished(torrent)).length} unfinished downloads`);
+  text('stat-total', t`${torrents.filter(torrent => !downloadFinished(torrent)).length} unfinished downloads`);
   text('stat-storage', '—');
-  text('stat-disk', 'Statistics unavailable');
+  text('stat-disk', t('Statistics unavailable'));
   text('stat-cpu', sys.set ? `${clamp(sys.cpu).toFixed(1)}% CPU` : '—');
-  text('stat-memory', sys.set ? `${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)} memory` : 'Statistics unavailable');
+  text('stat-memory', sys.set ? t`${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)} memory` : t('Statistics unavailable'));
   const diskFree = sys.diskFree ?? state.Health?.DiskFree ?? (sys.set ? Math.max(0, sys.diskTotal - sys.diskUsed) : null);
   if (diskFree != null) {
     text('stat-storage', bytes(diskFree));
-    text('stat-disk', sys.set ? `of ${bytes(sys.diskTotal)}` : 'available');
+    text('stat-disk', sys.set ? t`of ${bytes(sys.diskTotal)}` : 'available');
   }
   const warnings = state.Health?.Warnings || [];
-  text('health-warning', warnings.join(' · ') || (state.Health?.Status === 'degraded' ? 'Server health is degraded.' : ''));
+  text('health-warning', warnings.join(' · ') || (state.Health?.Status === 'degraded' ? t('Server health is degraded.') : ''));
   $('health-warning').hidden = !$('health-warning').textContent;
-  const caps = [['Download', state.Config?.DownloadRateLimit], ['Upload', state.Config?.UploadRateLimit]].filter(([, value]) => Number(value) > 0);
+  const caps = [[t('Download'), state.Config?.DownloadRateLimit], [t('Upload'), state.Config?.UploadRateLimit]].filter(([, value]) => Number(value) > 0);
   const rateCap = $('rate-cap'), capDescription = caps.map(([name, value]) => `${name}: ${value / 1024} KiB/s`).join(' · ');
   rateCap.hidden = !caps.length;
   if (capDescription) rateCap.title = capDescription;
@@ -609,7 +611,7 @@ function render() {
   }
   text('version', `Cloud Torrent ${stats.Version || ''}`);
   const uptime = typeof stats.Uptime === 'string' ? Math.max(0, Math.floor((Date.now() - Date.parse(stats.Uptime)) / 3600000)) : null;
-  text('system-details', `${stats.Runtime || ''}${sys.set ? ` · ${sys.goRoutines || 0} goroutines · ${bytes(sys.goMemory)} Go memory` : ''}${Number.isFinite(uptime) ? ` · Up ${uptime}h` : ''}`);
+  text('system-details', `${stats.Runtime || ''}${sys.set ? t` · ${sys.goRoutines || 0} goroutines · ${bytes(sys.goMemory)} Go memory` : ''}${Number.isFinite(uptime) ? t` · Up ${uptime}h` : ''}`);
   document.title = stats.Title || 'Cloud Torrent';
   text('instance-title', stats.Title || 'Cloud Torrent');
   $('instance-title').title = stats.Title || 'Cloud Torrent';
@@ -676,10 +678,10 @@ function poll(fresh = false) {
           loadTorrentFiles(details.closest('article').dataset.key, { refresh: true });
         }
       }
-      text('connection', 'Connected'); $('connection').classList.add('online'); $('retry').hidden = true;
+      text('connection', t('Connected')); $('connection').classList.add('online'); $('retry').hidden = true;
     } catch (error) {
-      text('connection', 'Offline'); $('connection').classList.remove('online'); $('retry').hidden = false;
-      $('connection').title = `Retrying automatically. ${error.message}`;
+      text('connection', t('Offline')); $('connection').classList.remove('online'); $('retry').hidden = false;
+      $('connection').title = t`Retrying automatically. ${error.message}`;
     } finally {
       pollTask = null;
       if (!document.hidden) pollTimer = setTimeout(poll, 2000);
@@ -759,7 +761,7 @@ async function performConfirmation() {
   $('confirm-cancel').disabled = true;
   $('confirm-dialog').setAttribute('aria-busy', 'true');
   $('confirm-error').hidden = true;
-  text('confirm-delete', 'Working…');
+  text('confirm-delete', t('Working…'));
   try {
     await current.perform();
     current.working = false;
@@ -781,7 +783,7 @@ async function addSource(source, review = false) {
   const suffix = review ? '?review=1' : '';
   if (/^magnet:\?/i.test(source)) return mutate(`/api/magnet${suffix}`, source);
   const url = new URL(source);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Use a magnet link or an HTTP(S) torrent URL without embedded credentials.');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(t('Use a magnet link or an HTTP(S) torrent URL without embedded credentials.'));
   return mutate(`/api/url${suffix}`, url.href);
 }
 async function upload(files) {
@@ -789,7 +791,7 @@ async function upload(files) {
   const review = $('add-review').checked;
   const suffix = review ? '?review=1' : '';
   for (const file of files) {
-    if (!file.name.toLowerCase().endsWith('.torrent')) { errors.push(`${file.name}: choose a .torrent file.`); continue; }
+    if (!file.name.toLowerCase().endsWith('.torrent')) { errors.push(t`${file.name}: choose a .torrent file.`); continue; }
     try { await mutate(`/api/torrentfile${suffix}`, file); } catch (error) { errors.push(`${file.name}: ${error.message}`); }
   }
   $('torrent-upload').value = '';
@@ -797,8 +799,8 @@ async function upload(files) {
   else {
     $('add-dialog').querySelector('.dialog-error')?.remove();
     notice(review ?
-      `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}. Choose files when ready.` :
-      `Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
+      t`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}. Choose files when ready.` :
+      t`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
   }
 }
 document.addEventListener('click', async event => {
@@ -819,11 +821,11 @@ document.addEventListener('click', async event => {
     const ready = fileReady(path, file.Ready !== false);
     $('library-details').dataset.path = path;
     $('library-details').replaceChildren(
-      element('div', { class: 'panel-heading' }, element('h3', {}, file.Name), button('Close details', 'file-details-close')),
+      element('div', { class: 'panel-heading' }, element('h3', {}, file.Name), button(t('Close details'), 'file-details-close')),
       element('p', {}, path),
-      element('p', { class: 'muted' }, file.Directory ? 'Folder' : `${fileKind(path)} · ${bytes(file.Size)}`),
-      !ready ? element('p', { class: 'not-ready' }, 'Downloading or verifying. Available when verification finishes.') :
-        element('a', { class: 'button', href: `${fileURL(path)}?save=1` }, file.Directory ? 'Download ZIP' : 'Download'),
+      element('p', { class: 'muted' }, file.Directory ? t('Folder') : `${language() === 'en' ? fileKind(path) : t(fileKind(path).replace(/^./, character => character.toUpperCase()))} · ${bytes(file.Size)}`),
+      !ready ? element('p', { class: 'not-ready' }, t('Downloading or verifying. Available when verification finishes.')) :
+        element('a', { class: 'button', href: `${fileURL(path)}?save=1` }, file.Directory ? t('Download ZIP') : t('Download')),
       ready && !file.Directory && /\.(png|jpe?g|webp|gif|avif)$/i.test(path) ?
         element('img', { src: fileURL(path), alt: file.Name, class: 'file-image-preview' }) : null);
     $('library-details').hidden = false;
@@ -859,6 +861,10 @@ document.addEventListener('click', async event => {
     movieView.openSeason(target.dataset.id, target);
     return;
   }
+  if (action === 'catalog-episode') {
+    movieView.selectEpisode(target.dataset.id);
+    return;
+  }
   if (action === 'folder-toggle') {
     await toggleLibraryFolder(path);
     return;
@@ -885,7 +891,7 @@ document.addEventListener('click', async event => {
       }
     }
     else if (action === 'play') {
-      if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error('This file is not ready. Wait for the download and verification to finish.');
+      if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error(t('This file is not ready. Wait for the download and verification to finish.'));
       const playlist = libraryFiles(path).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
       if (!playlist.includes(path)) playlist.push(path);
       if (activeView !== 'library') navigate('library', path.split('/').slice(0, -1).join('/'));
@@ -909,7 +915,7 @@ document.addEventListener('click', async event => {
         { infoHash: hash, all: false, fileIndices: selected };
       await mutate('/api/selection', JSON.stringify(selection));
       reviewSelections.delete(hash);
-      notice('Download started with the selected files.');
+      notice(t('Download started with the selected files.'));
     }
     else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
     else if (action === 'file-toggle') {
@@ -918,9 +924,9 @@ document.addEventListener('click', async event => {
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
-      await confirmAction('Remove torrent?', 'This stops the torrent and removes it from transfers. Downloaded files stay in your library.', 'Remove torrent', target, () => mutate('/api/torrent', `delete:${hash}`));
+      await confirmAction(t('Remove torrent?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in your library.'), t('Remove torrent'), target, () => mutate('/api/torrent', `delete:${hash}`));
     } else if (action === 'download-delete') {
-      await confirmAction('Delete from your library?', `Permanently delete “${path}”${target.dataset.directory === 'true' ? ' and all its contents' : ''}? Any transfer using these files will also be removed. This cannot be undone.`, 'Delete permanently', target, async () => {
+      await confirmAction(t('Delete from your library?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
         await player.closeForDelete(path);
         try {
           const response = await mutate(`${fileURL(path)}?removeTorrents=1`, undefined, 'DELETE', () => {
@@ -929,10 +935,10 @@ document.addEventListener('click', async event => {
             removeLibraryEntry(path);
             pruneLibraryPath(path);
           });
-          if (response.status === 202) notice('Removed from the library. The server will retry reclaiming its disk space.');
+          if (response.status === 202) notice(t('Removed from the library. The server will retry reclaiming its disk space.'));
         }
         catch (error) {
-          if (error.status === 409) throw new Error(`${error.message}. Wait for pending torrent metadata or close other players before retrying.`);
+          if (error.status === 409) throw new Error(t`${error.message}. Wait for pending torrent metadata or close other players before retrying.`);
           throw error;
         }
       });
@@ -944,7 +950,7 @@ document.addEventListener('click', async event => {
       } else await addSource(source, false);
       if (action === 'search-add') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, target.dataset.id, target.dataset.kind);
-      notice('Torrent added to transfers.');
+      notice(t('Torrent added to transfers.'));
     } else if (action === 'search-review' || action === 'catalog-review') {
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
@@ -954,7 +960,7 @@ document.addEventListener('click', async event => {
       if (action === 'search-review') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, target.dataset.id, target.dataset.kind);
       navigate('overview');
-      notice('Torrent added. Choose files when the file list is ready.');
+      notice(t('Torrent added. Choose files when the file list is ready.'));
     }
   } catch (error) {
     if (action === 'catalog-add' || action === 'catalog-review') movieView.showError(error, target.dataset.id, target.dataset.kind);
@@ -1056,7 +1062,7 @@ $('library-select-all').addEventListener('click', () => {
 $('library-delete-selected').addEventListener('click', async event => {
   const paths = [...selectedFiles].filter(path => ![...selectedFiles].some(parent => parent !== path && path.startsWith(parent + '/')));
   if (!paths.length) return;
-  await confirmAction('Delete selected items?', `Permanently delete ${paths.length} items and any folder contents? Associated torrents will be removed. This cannot be undone.`, 'Delete permanently', event.currentTarget, async () => {
+  await confirmAction(t('Delete selected items?'), t`Permanently delete ${paths.length} items and any folder contents? Associated torrents will be removed. This cannot be undone.`, t('Delete permanently'), event.currentTarget, async () => {
     for (const path of paths) {
       if (!selectedFiles.has(path)) continue;
       await player.closeForDelete(path);
@@ -1080,7 +1086,7 @@ $('add-form').addEventListener('submit', async event => {
     await addSource(source, review);
     if ($('torrent-source').value === source) $('torrent-source').value = '';
     $('add-dialog').querySelector('.dialog-error')?.remove();
-    notice(review ? 'Torrent added. Choose files when the file list is ready.' : 'Torrent added to transfers.');
+    notice(review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.'));
   }
   catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }
@@ -1144,12 +1150,25 @@ $('settings-form').addEventListener('submit', async event => {
       $('settings-dialog').querySelector('.dialog-error')?.remove();
     }
     notice(sameDraft && settingsRevision !== revision && !$('settings-dialog').hidden ?
-      'Server settings saved. Your newer edits are still unsaved.' : 'Server settings saved.');
+      t('Server settings saved. Your newer edits are still unsaved.') : t('Server settings saved.'));
   }
   catch (error) { report(error, configDraft === draft ? $('settings-dialog') : undefined); }
   finally { submit.disabled = false; }
 });
 $('settings-form').addEventListener('input', () => { settingsRevision++; });
+document.addEventListener('before-language-change', event => {
+  if (!configDraft || $('settings-dialog').hidden) return;
+  const dirty = [...$('settings-form').elements].some(field => {
+    if (!(field.name in configDraft)) return false;
+    const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ?
+      Number(field.value) * (field.name.endsWith('RateLimit') ? 1024 : 1) : field.value;
+    return value !== configDraft[field.name];
+  });
+  if (dirty) {
+    event.preventDefault();
+    notice(t('Save or discard your settings before changing language.'));
+  }
+});
 $('settings-form').addEventListener('invalid', event => {
   const details = event.target.closest('details');
   if (details) details.open = true;

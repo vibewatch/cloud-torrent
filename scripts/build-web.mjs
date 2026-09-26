@@ -10,6 +10,7 @@ await Promise.all([
 ]);
 for (const [source, target] of [
   ['dist/video.min.js', 'video.min.js'],
+  ['dist/lang/zh-CN.js', 'video-zh-CN.js'],
   ['LICENSE', 'video.LICENSE'],
 ]) {
   await copyFile(new URL(`../node_modules/video.js/${source}`, import.meta.url), new URL(target, vendor));

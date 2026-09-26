@@ -118,6 +118,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "catalog/downloads":
 		s.serveCatalogDownloads(w, r)
 		return
+	case action == "catalog/metadata":
+		s.serveCatalogMetadata(w, r)
+		return
 	case strings.HasPrefix(action, "media/"):
 		s.mediaAPI(w, r, strings.TrimPrefix(action, "media/"))
 		return

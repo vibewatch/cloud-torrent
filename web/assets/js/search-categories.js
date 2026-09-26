@@ -1,5 +1,6 @@
+import { t } from './i18n.js';
 export function searchCategoryMaps(options) {
-  const invalid = () => { throw new Error('Invalid search filter response.'); };
+  const invalid = () => { throw new Error(t('Invalid search filter response.')); };
   if (!options || !Array.isArray(options.providers) || !options.providers.length || !Array.isArray(options.categories) ||
     !options.providers.every(provider => provider && typeof provider.id === 'string' && provider.id &&
       typeof provider.name === 'string' && provider.name &&
@@ -42,12 +43,12 @@ export function searchCategoryLabel(categories, id) {
   const lineage = categoryLineage(categories, id);
   if (!lineage.length) return '';
   let label = lineage[0].name;
-  if (!lineage[0].provider) return label;
+  if (!lineage[0].provider) return t(label);
   for (const parent of lineage.slice(1)) {
     if (parent.provider !== lineage[0].provider) break;
     if (label !== parent.name && !label.startsWith(`${parent.name} / `)) label = `${parent.name} / ${label}`;
   }
-  return label;
+  return label.split(' / ').map(part => t(part)).join(' / ');
 }
 
 export function searchResultCategoryLabels(categories, ids = []) {

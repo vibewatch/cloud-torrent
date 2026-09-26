@@ -83,6 +83,8 @@ type Server struct {
 	series                   []movieRelease
 	seriesUpdated            time.Time
 	seriesNextPage           int
+	chineseMetadataMu        sync.Mutex
+	chineseMetadata          *chineseMetadataCache
 	version                  string
 	started                  time.Time
 }

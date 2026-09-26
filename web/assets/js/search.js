@@ -1,3 +1,4 @@
+import { t, language } from './i18n.js';
 import { bytes, request } from './utils.js';
 import { element, reconcile } from './dom.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
@@ -109,19 +110,19 @@ export class SearchView {
     const retry = document.getElementById('search-options-retry');
     state.hidden = false;
     retry.hidden = true;
-    status.textContent = this.options ? 'Updating category choices\u2026' : 'Loading search filters\u2026';
+    status.textContent = this.options ? t('Updating category choices\u2026') : t('Loading search filters\u2026');
     this.optionsTask = (async () => {
       try {
         const data = await (await request('/api/search/options', { signal: AbortSignal.timeout(10000) })).json();
         const maps = searchCategoryMaps(data);
         const categoryValue = this.category.value, selected = this.options ? new Set(this.selectedProviders()) : null;
         if (categoryValue && !maps.categories.has(Number(categoryValue))) {
-          throw new Error('The selected category is no longer available. Choose All categories and retry filters.');
+          throw new Error(t('The selected category is no longer available. Choose All categories and retry filters.'));
         }
         this.categoryMaps = maps;
         const option = category => element('option', { value: category.id }, searchCategoryLabel(this.categoryMaps.categories, category.id));
-        this.category.replaceChildren(element('option', { value: '' }, 'All categories'),
-          element('optgroup', { label: 'Common categories' }, ...data.categories.filter(category => !category.provider).map(option)));
+        this.category.replaceChildren(element('option', { value: '' }, t('All categories')),
+          element('optgroup', { label: t('Common categories') }, ...data.categories.filter(category => !category.provider).map(option)));
         for (const provider of data.providers) {
           const categories = data.categories.filter(category => category.provider === provider.id);
           if (categories.length) this.category.append(element('optgroup', { label: provider.name, 'data-provider': provider.id }, ...categories.map(option)));
@@ -133,12 +134,12 @@ export class SearchView {
           const common = categories.filter(category => !category.provider && !category.parent);
           const native = categories.filter(category => category.provider).length;
           const summary = [];
-          if (common.length) summary.push(common.length > 4 ? `${common.length} common categories` : common.map(category => category.name).join(', '));
-          if (native) summary.push(`${native} provider ${native === 1 ? 'category' : 'categories'}`);
+          if (common.length) summary.push(common.length > 4 ? t`${common.length} common categories` : common.map(category => t(category.name)).join(', '));
+          if (native) summary.push(t`${native} provider ${native === 1 ? 'category' : 'categories'}`);
           return element('label', { class: 'search-provider-choice', 'data-key': provider.id, 'data-name': provider.name.toLowerCase() },
             element('input', { type: 'checkbox', value: provider.id, checked: selected ? selected.has(provider.id) : true, 'aria-label': provider.name }),
             element('span', {}, provider.name, element('small', {}, summary.join(' \u00b7 ') ||
-              (provider.categoryFiltering === 'metadata' ? 'Categories appear after searching' : 'Unfiltered search'))));
+              (provider.categoryFiltering === 'metadata' ? t('Categories appear after searching') : t('Unfiltered search')))));
         }));
         reconcile(this.providerList, choices);
         this.options = data;
@@ -150,7 +151,7 @@ export class SearchView {
         document.getElementById('search-submit').disabled = false;
         state.hidden = true;
       } catch (error) {
-        status.textContent = `${this.options ? 'Category list refresh failed' : 'Search filters unavailable'}: ${error.message}`;
+        status.textContent = `${this.options ? t('Category list refresh failed') : t('Search filters unavailable')}: ${error.message}`;
         retry.hidden = false;
       } finally {
         this.optionsTask = null;
@@ -184,7 +185,7 @@ export class SearchView {
   updateProviderSummary() {
     const count = this.selectedProviders().length, total = this.options?.providers.length || 0;
     document.getElementById('search-provider-summary').textContent =
-      count === total ? `Providers \u00b7 All ${total}` : `Providers \u00b7 ${count} of ${total}`;
+      count === total ? t`Providers \u00b7 All ${total}` : t`Providers \u00b7 ${count} of ${total}`;
     this.filterProviders();
   }
 
@@ -204,8 +205,8 @@ export class SearchView {
     const provider = this.categoryMaps.providers.get(category?.provider);
     this.categoryHelp.hidden = !provider;
     this.categoryHelp.textContent = provider ? selected.has(provider.id) ?
-      `${provider.name}: ${searchCategoryLabel(this.categoryMaps.categories, category.id)}. Only this provider uses this category.` :
-      `Select ${provider.name} in Providers to use this category, or choose another category.` : '';
+      t`${provider.name}: ${searchCategoryLabel(this.categoryMaps.categories, category.id)}. Only this provider uses this category.` :
+      t`Select ${provider.name} in Providers to use this category, or choose another category.` : '';
   }
 
   filterProviders() {
@@ -213,13 +214,13 @@ export class SearchView {
     for (const choice of this.providerList.children) choice.hidden = !choice.dataset.name.includes(query);
     const shown = [...this.providerList.children].filter(choice => !choice.hidden).map(choice => choice.querySelector('input'));
     const all = document.getElementById('search-provider-all'), none = document.getElementById('search-provider-none');
-    all.textContent = query ? 'Select matches' : 'Select all';
-    none.textContent = query ? 'Clear matches' : 'Clear all';
+    all.textContent = query ? t('Select matches') : t('Select all');
+    none.textContent = query ? t('Clear matches') : t('Clear all');
     all.disabled = shown.every(input => input.checked);
     none.disabled = shown.every(input => !input.checked);
     document.getElementById('search-provider-clear').hidden = !query;
     const status = document.getElementById('search-provider-match-status');
-    const message = !query ? '' : shown.length ? `${shown.length} of ${this.options?.providers.length || 0} providers shown.` : 'No providers match this filter.';
+    const message = !query ? '' : shown.length ? t`${shown.length} of ${this.options?.providers.length || 0} providers shown.` : t('No providers match this filter.');
     if (status.textContent !== message) status.textContent = message;
     status.hidden = !query;
   }
@@ -246,7 +247,7 @@ export class SearchView {
     this.pageMessage = '';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.renderResults();
-    this.status.textContent = this.query ? 'Filters changed. Search to apply them.' : '';
+    this.status.textContent = this.query ? t('Filters changed. Search to apply them.') : '';
   }
 
   mergeResults(results) {
@@ -272,11 +273,11 @@ export class SearchView {
       const query = document.getElementById('search-query').value.trim();
       const providers = this.selectedProviders();
       if (query.length < 2 || query.length > 200) {
-        this.status.textContent = 'Enter a search of 2-200 characters.';
+        this.status.textContent = t('Enter a search of 2-200 characters.');
         return;
       }
       if (!providers.length) {
-        this.status.textContent = 'Select at least one provider.';
+        this.status.textContent = t('Select at least one provider.');
         this.focusProvider();
         return;
       }
@@ -308,7 +309,7 @@ export class SearchView {
     this.loadingMore = more;
     this.pageError = '';
     this.pageMessage = '';
-    if (!more) this.status.textContent = 'Searching\u2026';
+    if (!more) this.status.textContent = t('Searching\u2026');
     this.renderResults();
     const scroll = window.scrollY;
     const page = more ? this.page + 1 : 1;
@@ -325,13 +326,13 @@ export class SearchView {
       if (!Array.isArray(data.results) || !data.results.every(result => result &&
         (result.categories == null || Array.isArray(result.categories) && result.categories.every(Number.isSafeInteger))) ||
         data.warnings != null && (!Array.isArray(data.warnings) || !data.warnings.every(warning => typeof warning === 'string'))) {
-        throw new Error('Invalid search response.');
+        throw new Error(t('Invalid search response.'));
       }
       const previousCount = this.results.length;
       const added = this.mergeResults(data.results);
       if (more) this.visibleResults = Math.max(this.visibleResults, previousCount + RESULT_BATCH_SIZE);
       if (more && !added) this.pageMessage = data.more === true ?
-        'No new results on this page. You can load the next page.' : 'No new results. All pages have been loaded.';
+        t('No new results on this page. You can load the next page.') : t('No new results. All pages have been loaded.');
       if (more || !repeatedSearch) {
         this.page = page;
         this.more = data.more === true;
@@ -343,19 +344,19 @@ export class SearchView {
       const categoryName = searchCategoryLabel(this.categoryMaps.categories, category?.id);
       const providerName = this.categoryMaps.providers.get(category?.provider)?.name;
       const count = this.filters.providers.length;
-      const scope = `${count} provider${count === 1 ? '' : 's'} selected${categoryName ? ` \u00b7 ${providerName ? `${providerName}: ` : ''}${categoryName}` : ''}`;
-      const update = repeatedSearch ? ` \u00b7 ${added ? `${added} new` : 'No new results'}` : '';
-      this.status.textContent = `${this.results.length} results${update} \u00b7 ${scope}.`;
+      const scope = t`${count} provider${count === 1 ? '' : 's'} selected${categoryName ? ` \u00b7 ${providerName ? `${providerName}: ` : ''}${categoryName}` : ''}`;
+      const update = repeatedSearch ? ` \u00b7 ${added ? t`${added} new` : t('No new results')}` : '';
+      this.status.textContent = t`${this.results.length} results${update} \u00b7 ${scope}.`;
       if (data.warnings?.length) {
         this.status.append(element('details', { class: 'search-notices', open: this.results.length === 0 },
-          element('summary', {}, `Provider notices \u00b7 ${data.warnings.length}`),
+          element('summary', {}, t`Provider notices \u00b7 ${data.warnings.length}`),
           ...data.warnings.map(warning => element('p', {}, warning))));
       }
       this.refreshResultCategories();
     } catch (error) {
       if (controller === this.controller) {
-        if (more) this.pageError = `Could not load more results: ${error.message}`;
-        else this.status.textContent = `Search unavailable: ${error.message}`;
+        if (more) this.pageError = t`Could not load more results: ${error.message}`;
+        else this.status.textContent = t`Search unavailable: ${error.message}`;
       }
     } finally {
       if (controller === this.controller) {
@@ -427,40 +428,40 @@ export class SearchView {
       if (source && /^(magnet:\?|https?:\/\/)/i.test(source)) {
         if (this.addedSources.has(source)) {
           actions.append(
-            element('button', { type: 'button', class: 'small', disabled: true }, 'Added'),
-            this.button('View transfers', 'view-transfers', {}, 'small primary'),
+            element('button', { type: 'button', class: 'small', disabled: true }, t('Added')),
+            this.button(t('View transfers'), 'view-transfers', {}, 'small primary'),
           );
         } else {
           actions.append(
-            this.button('Add torrent', 'search-add', { source, ...(this.catalogContext || {}) }, 'small primary'),
-            this.button('Choose files', 'search-review', { source, ...(this.catalogContext || {}) }, 'small secondary'),
+            this.button(t('Add torrent'), 'search-add', { source, ...(this.catalogContext || {}) }, 'small primary'),
+            this.button(t('Choose files'), 'search-review', { source, ...(this.catalogContext || {}) }, 'small secondary'),
           );
         }
       }
-      if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'View source'));
-      const metadata = [result.provider || 'Search provider'];
+      if (result.url && /^https?:\/\//i.test(result.url)) actions.append(element('a', { class: 'button small secondary', href: result.url, target: '_blank', rel: 'noopener noreferrer' }, t('View source')));
+      const metadata = [result.provider || t('Search provider')];
       if (result.indexer) metadata.push(result.indexer);
       metadata.push(...searchResultCategoryLabels(this.categoryMaps.categories, result.categories));
       if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
-      if (Number.isInteger(result.seeders)) metadata.push(`${result.seeders} seeders`);
-      if (Number.isInteger(result.leechers)) metadata.push(`${result.leechers} leechers`);
+      if (Number.isInteger(result.seeders)) metadata.push(t`${result.seeders} seeders`);
+      if (Number.isInteger(result.leechers)) metadata.push(t`${result.leechers} leechers`);
       const date = Date.parse(result.published);
-      if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString());
+      if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString(language()));
       fragment.append(element('div', { class: 'row', 'data-key': String(index), tabindex: '-1' },
-        element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || 'Untitled'),
+        element('div', { class: 'row-main' }, element('span', { class: 'row-title' }, result.name || t('Untitled')),
           element('div', { class: 'row-meta' }, ...metadata)), actions));
     }
     reconcile(this.list, fragment);
     const remaining = rows.length - visibleRows.length;
     this.showMoreButton.hidden = remaining === 0;
     this.showMoreButton.textContent = remaining ?
-      `Show ${Math.min(RESULT_BATCH_SIZE, remaining)} more` : 'Show more results';
+      t`Show ${Math.min(RESULT_BATCH_SIZE, remaining)} more` : t('Show more results');
     this.moreButton.hidden = !this.more || remaining > 0;
     this.moreButton.disabled = !!this.controller;
-    this.moreButton.textContent = this.loadingMore ? 'Loading\u2026' : this.pageError ? 'Retry loading more' : 'Load more results';
+    this.moreButton.textContent = this.loadingMore ? t('Loading\u2026') : this.pageError ? t('Retry loading more') : t('Load more results');
     this.pageStatus.hidden = !this.loadingMore && !this.pageError && !this.pageMessage;
     this.pageStatus.setAttribute('role', this.pageError ? 'alert' : 'status');
-    this.pageStatus.textContent = this.loadingMore ? 'Loading more results\u2026' : this.pageError || this.pageMessage;
+    this.pageStatus.textContent = this.loadingMore ? t('Loading more results\u2026') : this.pageError || this.pageMessage;
     this.resultActions.hidden = this.showMoreButton.hidden && this.moreButton.hidden && this.pageStatus.hidden;
   }
 }
