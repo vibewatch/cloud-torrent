@@ -1055,7 +1055,7 @@ test('movie catalog shows metadata and searches torrent providers on demand', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
-test('release wall switches to grouped TV episodes with detail dialog', async ({ page }) => {
+test('release wall opens a TV season then episode detail dialog', async ({ page }) => {
   const f = await fixture(page, {
     series: {
       series: [{
@@ -1073,8 +1073,10 @@ test('release wall switches to grouped TV episodes with detail dialog', async ({
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   const card = page.locator('.movie-card');
   await expect(card).toContainText('Example Show');
-  await expect(card).toContainText('S02E03');
+  await expect(card).toContainText('Season 2 · 1 episode');
   await card.getByRole('button').click();
+  await expect(page.locator('#movie-season-title')).toHaveText('Example Show · Season 2');
+  await page.getByRole('button', { name: 'Details for Example Show S02E03' }).click();
   const dialog = page.getByRole('dialog', { name: 'Example Show' });
   await expect(dialog).toContainText('S02E03 · Third Episode');
   await expect(dialog).toContainText('Seen in 2 releases');
@@ -1268,7 +1270,9 @@ test('Browse isolates TV episode choices and download-response races between dia
   });
   await page.getByRole('button', { name: 'Browse', exact: true }).click();
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
-  await expect(page.locator('.movie-card')).toHaveCount(2);
+  await expect(page.locator('.movie-card')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Episodes for Same Show Season 1' }).click();
+  await expect(page.locator('.movie-episode')).toHaveCount(2);
   await page.getByRole('button', { name: 'Details for Same Show S01E01' }).click();
   await expect.poll(() => !!release).toBe(true);
   await page.keyboard.press('Escape');
@@ -1282,6 +1286,50 @@ test('Browse isolates TV episode choices and download-response races between dia
   const acquisition = JSON.parse(f.calls.find(call => call.path === '/api/acquisitions').body);
   expect(acquisition.catalogId).toBe('tt1234567:1:2');
   expect(acquisition.review).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+for (const width of [1440, 390, 320]) test(`TV seasons show all episodes and preserve wall filters at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const episode = (season, number, name = 'Same Show', imdb = 'tt1234567') => ({
+    ...browseReleases(1)[0], id: `${imdb}:${season}:${number}`, kind: 'series', name,
+    season, episode: number, episodeName: number === 2 ? 'Finding the answer' : `Chapter ${number}`,
+    searchQuery: `${name} S${String(season).padStart(2, '0')}E${String(number).padStart(2, '0')}`,
+  });
+  let episodes = [episode(1, 10), episode(1, 2), episode(2, 1), episode(0, 1), episode(1, 1, 'Other Show', 'tt7654321')];
+  const f = await fixture(page, {
+    series: route => route.fulfill({ json: { series: episodes, updatedAt: new Date().toISOString() } }),
+  });
+  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'TV Series', exact: true }).click();
+  await expect(page.locator('.movie-card')).toHaveCount(4);
+  await expect(page.getByRole('button', { name: 'Episodes for Same Show Specials' })).toBeVisible();
+  await page.locator('#movies-filter-query').fill('Finding the answer');
+  await expect(page.locator('.movie-card')).toHaveCount(1);
+  const season = page.getByRole('button', { name: 'Episodes for Same Show Season 1' });
+  await expect(season).toContainText('2 episodes');
+  await season.click();
+  await expect(page.locator('#movie-dialog')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Back to seasons' })).toBeFocused();
+  await expect(page.locator('.movie-filters')).toBeHidden();
+  await expect(page.locator('.movie-episode-number')).toHaveText(['S01E02', 'S01E10']);
+  expect(f.calls.filter(call => call.path === '/api/catalog/downloads')).toHaveLength(0);
+  episodes = [...episodes, episode(1, 3)];
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(page.locator('.movie-episode-number')).toHaveText(['S01E02', 'S01E03', 'S01E10']);
+  await page.getByRole('button', { name: 'Details for Same Show S01E10' }).click();
+  await expect(page.locator('#movie-dialog')).toContainText('S01E10');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Details for Same Show S01E10' })).toBeFocused();
+  await page.getByRole('button', { name: 'Back to seasons' }).click();
+  await expect(season).toBeFocused();
+  await expect(page.locator('#movies-filter-query')).toHaveValue('Finding the answer');
+  await expect(page.locator('.movie-card')).toHaveCount(1);
+  await expect(season).toContainText('3 episodes');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await season.click();
+  await page.getByRole('button', { name: 'Movies', exact: true }).click();
+  await expect(page.locator('#movie-season')).toBeHidden();
+  await expect(page.locator('.movie-filters')).toBeVisible();
   expect(f.errors).toEqual([]);
 });
 for (const mobile of [false, true]) test(`media library progressively reviews, plays, keeps and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {

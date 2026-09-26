@@ -388,6 +388,12 @@ resume from a persisted page cursor on subsequent refreshes while checking new
 releases first; provider availability and metadata coverage can limit completeness.
 Metadata requests run in bounded batches rather than flooding the provider.
 Episode-specific IDs keep each episode's download choices separate.
+The TV wall shows one card per series season, with an available-episode count.
+Open a season to see all its available episodes in numerical order, then select
+an episode for its download options or provider search. Season filters match any
+episode, but the opened season always shows every available episode. **Back to
+seasons** restores the wall's filters and scroll position; season zero is labeled
+**Specials**.
 Results default to newest torrent publication; the open wall checks
 the local snapshot every five minutes. Newly seen items are marked in the
 browser.

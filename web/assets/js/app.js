@@ -855,6 +855,10 @@ document.addEventListener('click', async event => {
     movieView.openDetails(target.dataset.id, target.dataset.kind, target);
     return;
   }
+  if (action === 'catalog-season') {
+    movieView.openSeason(target.dataset.id, target);
+    return;
+  }
   if (action === 'folder-toggle') {
     await toggleLibraryFolder(path);
     return;

@@ -447,6 +447,14 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
   padding: 0 18px 20px;
 }
 .movie-card { min-width: 0; }
+.movie-season { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 18px 20px; }
+.movie-season p { margin-top: 6px; font-size: 13px; }
+.movie-wall.movie-episode-list { display: flex; flex-direction: column; gap: 0; padding: 0 18px 18px; }
+.movie-episode { border-bottom: 1px solid var(--line); }
+button.movie-episode-open { display: flex; align-items: center; gap: 16px; width: 100%; padding: 16px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; white-space: normal; }
+.movie-episode-number { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.movie-episode-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
+.movie-episode-copy .muted { font-size: 12px; }
 button.movie-card-open { display: block; width: 100%; min-height: 0; border: 0; border-radius: 9px; padding: 0; background: transparent; text-align: left; white-space: normal; }
 button.movie-card-open:hover, button.movie-card-open:active { border: 0; background: transparent; transform: none; }
 button.movie-card-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }

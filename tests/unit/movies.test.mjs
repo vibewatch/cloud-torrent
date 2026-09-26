@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterReleases } from '../../web/assets/js/movies.js';
+import { filterReleases, groupSeasons } from '../../web/assets/js/movies.js';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
@@ -11,6 +11,20 @@ const movies = [
   { id: 'd', kind: 'movie', name: 'Delta', genres: [], sources: [], published: '2026-03-01' },
 ];
 const filter = patch => filterReleases(movies, { ...defaults, ...patch }, now).map(movie => movie.id);
+
+test('TV seasons group by series identity and season with ordered, unique episodes', () => {
+  const episode = (id, season, number, published = '2026-09-01') => ({
+    id: `${id}:${season}:${number}`, kind: 'series', name: 'Same title', season, episode: number, published,
+  });
+  const episodes = [episode('tt1', 1, 10), episode('tt1', 1, 2, '2026-09-20'),
+    episode('tt1', 2, 1), episode('tt2', 1, 1), episode('tt1', 0, 1)];
+  const seasons = groupSeasons([...episodes, episodes[0]]);
+  assert.equal(seasons.length, 4);
+  assert.deepEqual(seasons[0].episodes.map(item => item.episode), [2, 10]);
+  assert.equal(seasons[0].published, '2026-09-20');
+  assert.equal(seasons[0].episodes[0], episodes[1]);
+  assert.deepEqual(episodes.map(item => item.episode), [10, 2, 1, 1, 1]);
+});
 
 test('catalog filters include unrated and low-rated films and combine metadata dimensions', () => {
   assert.deepEqual(filter({}), ['a', 'b', 'c', 'd']);
