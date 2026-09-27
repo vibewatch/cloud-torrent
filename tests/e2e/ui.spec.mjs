@@ -1825,6 +1825,58 @@ test('TV season dialog keeps a large episode selector bounded and keyboard acces
   await page.keyboard.press('Escape');
   expect(f.errors).toEqual([]);
 });
+for (const language of ['en', 'zh-CN']) test(`existing library videos link to preparing reviews without catalog metadata in ${language}`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const item = {
+    id: 'existing-video', origin: 'library', fileName: 'existing.mp4', size: 2000,
+    contentState: 'ready', previewState: 'running', previewCount: 2,
+    decision: 'undecided', deleteState: 'active',
+  };
+  const f = await fixture(page, {
+    language, url: '/?view=library', state: { Capabilities: { Library: true } },
+    library: route => route.fulfill({ json: { path: '', total: 1, nextCursor: '', items: [
+      { Name: item.fileName, Path: item.fileName, Size: item.size, Ready: true,
+        Review: { ID: item.id, State: item.previewState === 'ready' ? 'ready' : 'preparing', Decision: item.decision } },
+    ] } }),
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill({ json: { items: [item] } });
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: {
+        status: item.previewState, images: Array.from({ length: item.previewCount }, (_, index) =>
+          ({ index: index + 1, url: `/api/media-library/${item.id}/previews/${index + 1}` })),
+      } });
+      if (url.pathname.endsWith('/decision')) {
+        item.decision = 'kept';
+        return route.fulfill({ json: { decision: 'kept' } });
+      }
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="gray"/></svg>' });
+    },
+  });
+  await expect(page.locator('#library')).toContainText(language === 'en' ? 'Review not ready' : '审核预览未就绪');
+  await expect(page.locator('.library-file-target')).toHaveAttribute('data-ready', 'true');
+  await page.locator('.file-actions-toggle').click();
+  await page.getByRole('menuitem', { name: language === 'en' ? 'Review video' : '审核视频' }).click();
+  await expect(page.locator('#media-detail h2')).toHaveText('existing.mp4');
+  await expect(page.locator('#media-detail .eyebrow')).toHaveText(language === 'en' ? 'VIDEO' : '视频');
+  await expect(page.locator('.media-state')).toContainText(language === 'en' ? 'Review not ready' : '审核预览未就绪');
+  await expect(page.locator('.preview-frame')).toHaveCount(12);
+  await expect(page.locator('.preview-frame img')).toHaveCount(2);
+  await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
+  expect(f.calls.some(call => call.path === '/api/media-library' && call.query.includes('decision=all'))).toBe(true);
+  item.previewState = 'ready'; item.previewCount = 12;
+  f.state.Media.ReviewRevision = 1;
+  await expect(page.locator('.preview-frame img')).toHaveCount(12, { timeout: 10000 });
+  await expect(page.locator('.media-state')).toHaveText(language === 'en' ? '12 previews ready' : '12 张预览图已就绪');
+  await page.locator('[data-media-action="keep"]').click();
+  expect(f.calls.some(call => call.path.endsWith('/decision') && call.body.includes('"kept"'))).toBe(true);
+  await page.locator('[data-media-action="delete"]').click();
+  await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'Other files in this folder will be kept' : '文件夹中的其他文件将保留');
+  await page.locator('[data-media-action="cancel-delete"]').click();
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('#library')).toContainText(language === 'en' ? 'Kept' : '已保留');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
 for (const mobile of [false, true]) test(`media library progressively reviews, plays, keeps and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
   if (mobile) await page.setViewportSize({ width: 390, height: 844 });
   const item = {

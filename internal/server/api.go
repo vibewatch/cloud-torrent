@@ -73,7 +73,10 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				Uptime                  time.Time
 				System                  stats
 			}{s.Title, s.version, strings.TrimPrefix(runtime.Version(), "go"), s.started, system},
-			struct{ Available bool }{s.media != nil && s.media.available},
+			struct {
+				Available      bool
+				ReviewRevision uint64
+			}{s.media != nil && s.media.available, s.mediaLibrary.reviewVersion()},
 			struct{ Library, TransferFiles bool }{true, true}, s.health()})
 		return
 	case action == "torrent/files":

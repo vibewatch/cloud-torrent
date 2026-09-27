@@ -28,6 +28,13 @@ type libraryItem struct {
 	Modified  time.Time
 	Directory bool
 	Ready     bool
+	Review    *libraryReview `json:",omitempty"`
+}
+
+type libraryReview struct {
+	ID       string
+	State    string
+	Decision string
 }
 
 type libraryPage struct {
@@ -270,7 +277,8 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	page, err := readLibrary(ctx, s.engine.Config().DownloadDirectory, query)
+	directory := s.engine.Config().DownloadDirectory
+	page, err := readLibrary(ctx, directory, query)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			http.Error(w, "Library scan timed out; use a more specific folder or filter", http.StatusGatewayTimeout)
@@ -289,5 +297,34 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Items {
 		page.Items[i].Ready = ready[page.Items[i].Path]
 	}
+	if s.mediaLibrary != nil {
+		s.mediaLibrary.annotateReviews(directory, page.Items)
+	}
 	writeJSON(w, page)
+}
+
+func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryItem) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	byPath := make(map[string]*libraryItem, len(files))
+	for index := range files {
+		if !files[index].Directory {
+			byPath[files[index].Path] = &files[index]
+		}
+	}
+	for _, item := range m.items {
+		file := byPath[item.Path]
+		if file == nil || item.DownloadDirectory != directory || item.DeleteState != "active" {
+			continue
+		}
+		state := "preparing"
+		if item.ContentState == "missing" {
+			state = "missing"
+		} else if item.PreviewState == "error" {
+			state = "error"
+		} else if file.Ready && item.ContentState == "ready" && item.PreviewState == "ready" {
+			state = "ready"
+		}
+		file.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+	}
 }

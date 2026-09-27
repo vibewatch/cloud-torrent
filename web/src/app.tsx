@@ -514,6 +514,7 @@ function render() {
 }
 function updateLibraryState(previous: AppState) {
   if (!stateLoaded) return;
+  if (previous.Media?.ReviewRevision !== state.Media?.ReviewRevision) libraryNeedsRefresh = true;
   if (previous.Config?.DownloadDirectory !== state.Config?.DownloadDirectory) {
     libraryOpenToken++; libraryRestoring = false; libraryNeedsRefresh = false;
     library.invalidate(); library.expanded.clear(); folderPositions.clear(); selectedFiles.clear();
@@ -702,6 +703,14 @@ document.addEventListener('click', async event => {
     return;
   }
   if (action === 'open-library') { navigate('library'); return; }
+  if (action === 'file-review') {
+    if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
+    mediaLibraryView.filter = 'all';
+    mediaLibraryView.selected = catalogId;
+    mediaLibraryView.armedDelete = '';
+    navigate('media');
+    return;
+  }
   if (action === 'file-select') {
     if (selectedFiles.has(path)) selectedFiles.delete(path); else selectedFiles.add(path);
     renderLibrary();

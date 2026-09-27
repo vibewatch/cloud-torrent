@@ -533,10 +533,22 @@ ownership. Otherwise, acquire the catalog title again to establish its directory
 Deleting a primary video or its folder through **Files** also retires its review
 entry and previews. Already-missing owned files can be cleaned up from Review.
 
-The review library currently tracks downloads started from the catalog or its
-search handoff, not earlier standalone torrent downloads. Each acquisition
-reviews its largest selected primary video; season packs are not yet split into
-separate per-episode review items.
+Existing videos and standalone torrent downloads are also enrolled automatically:
+a background scan runs at startup and once per minute, skips hidden paths,
+symlinks, non-video and special files, and processes directories in bounded batches.
+New files enter **To review** as not ready. Two unchanged size/mtime observations
+and live torrent verification are required before the preview worker starts.
+Review readiness is separate from download readiness: completed videos remain
+playable while their twelve previews are being prepared.
+
+Imported videos use their filenames without guessing film/episode metadata.
+**Files → Actions → Review video** opens the corresponding review; file rows show
+preparing, ready-to-review, preview-failed, or kept status. Kept decisions survive
+rescans and restarts. Changed/replaced files receive fresh review IDs and previews,
+while missing files are marked unavailable. Deleting an imported video targets
+that file alone, preserving sibling files. Catalog acquisitions still review
+their primary video with verified metadata; other videos in packs are discovered
+individually without duplicating the primary review.
 
 YTS, Knaben, EZTV, and Cinemeta are public third-party services and can be
 unavailable or change independently. The existing provider search remains the

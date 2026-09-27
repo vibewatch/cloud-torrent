@@ -224,7 +224,7 @@ export function AppShell() {
 
     <section id="media-view" className="media-review" hidden>
       <div className="media-review-heading">
-        <div><h2>{t("Review titles")}</h2><p>{t("Catalog downloads with film details and twelve preview moments. All downloaded files are available in the Files tab.")}</p></div>
+        <div><h2>{t("Review titles")}</h2><p>{t("Review downloaded videos with twelve preview moments.")}</p></div>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
           <button className="small active" type="button" data-media-filter="pending">{t("To review")}</button>
           <button className="small" type="button" data-media-filter="kept">{t("Kept")}</button>

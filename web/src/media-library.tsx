@@ -47,6 +47,7 @@ function validCatalog(value: unknown): value is Partial<Release> {
 
 function validItem(value: unknown): value is LibraryItem {
   return isRecord(value) &&
+    (value.origin == null || typeof value.origin === 'string') &&
     ['id', 'fileName', 'contentState', 'previewState', 'decision', 'deleteState'].every(key => typeof value[key] === 'string') &&
     ['size', 'previewCount'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.catalog == null || validCatalog(value.catalog));
@@ -110,13 +111,16 @@ export class MediaLibraryView {
       });
       const data: unknown = await response.json();
       if (controller.signal.aborted) return;
-      if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem)) throw new Error(t('Invalid media library response.'));
+      if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
+        data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
       this.items = data.items;
       if (!this.items.some(item => item.id === this.selected)) this.selected = this.items[0]?.id || '';
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       this.status.textContent = this.items.length ?
         t`${this.items.length} ${this.items.length === 1 ? 'title' : 'titles'} · previews appear as they are generated` :
         this.filter === 'pending' ? t('Nothing is waiting for review.') : t('No titles in this view.');
+      if (data.warning) this.status.textContent += ` ${t(data.warning)}`;
+      this.status.setAttribute('role', data.warning ? 'alert' : 'status');
       this.render();
       if (this.selected) void this.loadPreviews();
     } catch (error) {
@@ -138,6 +142,7 @@ export class MediaLibraryView {
     }
     renderInto(this.list, this.items.map(original => {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
+      const description = facts(item);
       return <button type="button" className={`media-list-card${item.id === this.selected ? ' active' : ''}`}
         data-media-id={item.id} data-key={item.id} key={item.id} disabled={this.working}>
         <span className="media-list-poster">{item.catalog?.poster ?
@@ -145,10 +150,11 @@ export class MediaLibraryView {
           <span className="media-list-placeholder" aria-hidden="true">▶</span>}</span>
         <span className="media-list-copy">
           <strong>{title(item)}</strong>
-          <small>{facts(item) || item.contentState}</small>
-          <span className={`media-state ${item.previewState}`}>{item.contentState !== 'ready' ? t('Downloading') :
+          {description && <small>{description}</small>}
+          <span className={`media-state ${item.previewState}`}>{item.contentState === 'missing' ? t('File unavailable') :
+            item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
             item.previewState === 'ready' ? t('12 previews ready') :
-              item.previewState === 'error' ? t('Preview failed') : t`${item.previewCount || 0}/12 previews`}</span>
+              item.previewState === 'error' ? t('Preview failed') : t`Review not ready · ${item.previewCount || 0}/12 previews`}</span>
         </span>
       </button>;
     }));
@@ -165,7 +171,7 @@ export class MediaLibraryView {
         <span aria-hidden="true">◫</span>
         <h3>{this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
         <p>{this.filter === 'pending' ?
-          t('Choose something from Browse. After it downloads, twelve preview moments appear here for review.') :
+          t('Videos in Library appear here automatically with twelve preview moments.') :
           t('Titles will appear here after you review them.')}</p>
         <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Browse titles')}</button>
       </div>);
@@ -177,7 +183,7 @@ export class MediaLibraryView {
     renderInto(this.detail, <Fragment key={item.id}>
       <header className="media-detail-header">
         <div>
-          <p className="eyebrow">{item.catalog?.kind === 'series' ? t('TV SERIES') : t('MOVIE')}</p>
+          <p className="eyebrow">{item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
           <h2>{title(item)}</h2>
           <p className="media-detail-facts">{facts(item)}</p>
           {genres && <p className="media-detail-genres">{genres}</p>}
@@ -194,7 +200,7 @@ export class MediaLibraryView {
       </header>
       {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
       {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
-      <p className="media-detail-summary">{item.catalog?.summary || t('No introduction is available yet.')}</p>
+      {item.catalog?.id && <p className="media-detail-summary">{item.catalog.summary || t('No introduction is available yet.')}</p>}
       {metadataNotice(item.catalog, () => {
         loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
@@ -204,7 +210,8 @@ export class MediaLibraryView {
         <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
       </p>}
       {this.armedDelete === item.id && <p className="inline-alert warning">
-        {t('Permanently delete this download and all files in its download folder? This cannot be undone. Other kept titles are protected.')}
+        {item.origin === 'library' ? t('Permanently delete this video file? Other files in this folder will be kept.') :
+          t('Permanently delete this download and all files in its download folder? This cannot be undone. Other kept titles are protected.')}
       </p>}
       <div className="preview-heading">
         <h3>{t('Preview moments')}</h3>

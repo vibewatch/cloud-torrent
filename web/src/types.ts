@@ -58,6 +58,7 @@ export interface Torrent {
   FileCount?: number;
 }
 export interface LibraryFile {
+  Review?: { ID: string; State: string; Decision: string };
   Name: string;
   Path?: string;
   path?: string;
@@ -88,11 +89,12 @@ export interface AppState {
     Title?: string; Version?: string; Runtime?: string; Uptime?: string;
     System?: { set?: boolean; cpu?: number; diskFree?: number; diskUsed?: number; diskTotal?: number; memoryUsed?: number; memoryTotal?: number; goMemory?: number; goRoutines?: number };
   };
-  Media: { Available?: boolean };
+  Media: { Available?: boolean; ReviewRevision?: number };
   Capabilities?: { Library?: boolean; TransferFiles?: boolean };
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
+  origin?: string;
   id: string;
   fileName: string;
   size?: number;

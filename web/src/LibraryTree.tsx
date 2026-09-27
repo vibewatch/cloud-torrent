@@ -29,6 +29,9 @@ export function LibraryTree(props: Props) {
         const size = file.Directory ? '—' : bytes(file.Size);
         const date = Date.parse(file.Modified || '');
         const playable = !file.Directory && isMedia(itemPath);
+        const review = file.Review;
+        const reviewLabel = review?.Decision === 'kept' ? t('Kept') : review?.State === 'ready' ? t('Ready to review') :
+          review?.State === 'error' ? t('Preview failed') : t('Review not ready');
         const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : playable && isReady ? 'play' : 'file-details';
         return <div key={itemPath} className="library-entry" data-key={itemPath}>
           <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}`} style={{ '--tree-depth': depth } as React.CSSProperties}>
@@ -47,6 +50,7 @@ export function LibraryTree(props: Props) {
                 <span className="row-main"><span className="row-title" title={file.Name}>{file.Name}</span>
                   <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${size}`}</span>
                   {!isReady && <span className="not-ready library-readiness">{t('Downloading or verifying')}</span>}
+                  {review && <span className="library-readiness muted">{reviewLabel}</span>}
                 </span>
               </span>
               <span className="library-column library-modified">{Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '—'}</span>
@@ -57,6 +61,7 @@ export function LibraryTree(props: Props) {
               <div id={menuID} className="file-action-list" popover="auto" role="menu" aria-label={t`Actions for ${file.Name}`}>
                 {file.Directory && <button type="button" className="small secondary" role="menuitem" data-action="folder-toggle" data-path={itemPath} disabled={busy({ action: 'folder-toggle', path: itemPath })}>{t('Open folder')}</button>}
                 <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
+                {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID}>{t('Review video')}</button>}
                 {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
                   <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Download ZIP') : t('Download')}</a>}
                 <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>

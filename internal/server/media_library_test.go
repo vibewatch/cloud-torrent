@@ -165,9 +165,20 @@ func TestMediaLibraryGeneratesExactlyTwelvePreviews(t *testing.T) {
 	name := "preview-source.mp4"
 	runFFmpeg(t, "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=8", "-t", "4",
 		"-c:v", "mpeg4", filepath.Join(s.engine.Config().DownloadDirectory, name))
-	item := mediaLibraryItem{ID: "preview-item", Path: name, DownloadDirectory: s.engine.Config().DownloadDirectory}
-	if err := manager.extractPreviews(context.Background(), item); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := manager.discoverExisting(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := manager.list("pending", "")
+	if len(items) != 1 || items[0].Origin != "library" || items[0].ContentState != "ready" {
+		t.Fatalf("existing video not enrolled: %+v", items)
+	}
+	item := items[0]
+	manager.generatePreviews(context.Background(), item.ID)
+	item, _ = manager.item(item.ID)
+	if item.PreviewState != "ready" || item.PreviewCount != mediaPreviewCount {
+		t.Fatalf("preview worker did not complete imported video: %+v", item)
 	}
 	entries, err := os.ReadDir(filepath.Join(manager.previewRoot, item.ID))
 	if err != nil {

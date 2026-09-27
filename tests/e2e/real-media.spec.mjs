@@ -293,6 +293,31 @@ test.describe('real integrated media server', () => {
     await page.reload();
     await expect(page.locator('#library > .library-entry')).toHaveCount(100);
   });
+  test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
+    test.setTimeout(120000);
+    await page.getByRole('button', { name: 'Review titles', exact: true }).click();
+    const card = page.locator('.media-list-card').filter({ hasText: 'native movie #1.mp4' });
+    await expect(card).toBeVisible();
+    await card.click();
+    await expect(page.locator('#media-detail h2')).toHaveText('native movie #1.mp4');
+    await expect(page.locator('#media-detail .eyebrow')).toHaveText('VIDEO');
+    await expect(card.locator('.media-state')).toHaveText('12 previews ready', { timeout: 95000 });
+    await expect(page.locator('.preview-frame img')).toHaveCount(12);
+    await expect.poll(() => page.locator('.preview-frame img').evaluateAll(images =>
+      images.filter(image => image.complete && image.naturalWidth > 0).length)).toBe(12);
+    const id = await card.getAttribute('data-media-id');
+    const response = await request.get(`${server}/api/media-library/${id}`);
+    const item = await response.json();
+    expect(item.origin).toBe('library');
+    expect(item.catalog).toBeUndefined();
+    expect(item.previewCount).toBe(12);
+    await page.locator('[data-media-action="keep"]').click();
+    const kept = await (await request.get(`${server}/api/media-library/${id}`)).json();
+    expect(kept.decision).toBe('kept');
+    await page.reload();
+    await page.locator('[data-media-filter="kept"]').click();
+    await expect(page.locator('.media-list-card')).toContainText('native movie #1.mp4');
+  });
   test('production library deletion keeps your position and loaded pages on desktop and mobile', async ({ page, request }) => {
     await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
     const shelf = page.locator('[data-key="shelf # &"] > .library-children');
