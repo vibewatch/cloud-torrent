@@ -8,7 +8,7 @@ import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
-  openItem(id: string, title: string, force: boolean, anchor?: HTMLElement): Promise<void>;
+  openItem(id: string, title: string, force: boolean, anchor?: HTMLElement, fileName?: string): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
@@ -291,7 +291,7 @@ export class MediaLibraryView {
     this.render();
     try {
       if (action === 'play') {
-        await this.player.openItem(item.id, title(item), true, control);
+        await this.player.openItem(item.id, title(item), true, control, item.fileName);
       } else if (action === 'keep') {
         const decision = item.decision === 'kept' ? 'undecided' : 'kept';
         await request(`/api/media-library/${encodeURIComponent(item.id)}/decision`, {

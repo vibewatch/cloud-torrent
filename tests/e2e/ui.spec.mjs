@@ -2004,6 +2004,24 @@ test('preview viewer reports image failures and retries without losing its selec
   expect(f.errors).toEqual([]);
 });
 
+test('review item IDs play and seek native video without FFmpeg or a URL extension', async ({ page }) => {
+  const f = await previewFixture(page);
+  const wav = wavFixture(60);
+  await page.route('**/api/media-library/preview-film/content', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.locator('[data-media-action="play"]').click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().type)).toBe('video/mp4');
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(.1);
+  await page.evaluate(() => videojs.getPlayer('video').pause());
+  const timeline = page.locator('#video .vjs-progress-holder');
+  await timeline.hover();
+  const box = await timeline.boundingBox();
+  await page.mouse.click(box.x + box.width * .6, box.y + box.height / 2);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(36, 0);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  await expect(page.locator('#player-compatible')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
 test('compact review status keeps failures and discovery warnings visible until recovery', async ({ page }) => {
   const f = await previewFixture(page);
   f.preview.warning = 'Discovery needs attention';

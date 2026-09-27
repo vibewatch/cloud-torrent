@@ -4,7 +4,7 @@ import type Component from 'video.js/dist/types/component';
 import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
 import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
-import { fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
+import { extension, fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -33,8 +33,12 @@ const missingTools = t('Install ffmpeg and ffprobe on the server for compatible 
 const convertingStatus = t('Converting… You can seek within the ready portion.');
 type CaptionElement = ReturnType<VideoJSPlayer['addRemoteTextTrack']> & { track: TextTrack };
 interface Caption { label: string; url: string; element: CaptionElement | null }
-interface PlaybackItem { itemId: string; title: string; contentURL: string }
+interface PlaybackItem { itemId: string; title: string; contentURL: string; fileName?: string }
 interface Preparation { path?: string; itemId?: string; mode: 'auto' | 'transcode'; audio?: number; subtitle?: number }
+const nativeVideoTypes: Record<string, string> = {
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg',
+  mov: 'video/quicktime', mkv: 'video/x-matroska',
+};
 
 function componentElement(component: Component): HTMLElement {
   const node = component.el();
@@ -464,7 +468,9 @@ export class Player {
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     componentElement(this.media).focus({ preventScroll: true });
     this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : '');
-    this.media.src(sourceURL); this.media.load();
+    // Item-ID URLs have no extension for Video.js's source-handler detection.
+    const sourceType = item?.fileName ? nativeVideoTypes[extension(item.fileName)] : undefined;
+    this.media.src(sourceType ? { src: sourceURL, type: sourceType } : sourceURL); this.media.load();
     // Native playback remains usable without FFmpeg or a successful probe.
     if (this.getState().Media?.Available) {
       const controller = new AbortController(); this.probeController = controller;
@@ -487,9 +493,9 @@ export class Player {
     }
   }
 
-  async openItem(itemId: string, title: string, autoplay = false, opener = this.opener): Promise<void> {
+  async openItem(itemId: string, title: string, autoplay = false, opener = this.opener, fileName?: string): Promise<void> {
     const key = `item:${itemId}`;
-    await this.open(key, [key], autoplay, opener, { itemId, title, contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content` });
+    await this.open(key, [key], autoplay, opener, { itemId, title, fileName, contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content` });
   }
 
   navigate(direction: number, autoplay = !this.media.paused()): void {

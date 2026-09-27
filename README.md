@@ -285,6 +285,9 @@ CPU use. Common native formats
 include MP4/H.264/AAC, WebM/VP8/VP9/Opus, MP3, WAV, FLAC, and Ogg, depending on
 your browser and operating system. A file extension alone does not guarantee
 that its codecs are supported.
+Review playback supplies the original container type even though its item-ID
+content URL has no extension, so browser-playable files do not unnecessarily
+fall back to conversion.
 
 If native decoding fails, **compatible playback** uses FFmpeg on the server and
 Video.js HTTP Streaming (VHS) for HLS in the browser. It can handle common MKV,
