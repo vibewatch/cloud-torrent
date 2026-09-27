@@ -4879,6 +4879,103 @@ test('fullscreen player keeps direct track menus usable without an intermediate 
   await page.keyboard.press('f');
   expect(f.errors).toEqual([]);
 });
+for (const language of ['en', 'zh-CN']) test(`adaptive seeking shares duration-based steps across keys, timeline and buttons in ${language}`, async ({ page }) => {
+  const f = await keyboardPlayer(page, { language });
+  const position = () => page.evaluate(() => window.seekPosition);
+  for (const [duration, step] of [[60, 5], [1800, 10], [7200, 35], [86400, 60]]) {
+    await page.evaluate(duration => {
+      const player = videojs.getPlayer('video');
+      window.seekPosition = 0;
+      player.duration = () => duration;
+      player.seekable = () => ({ length: 1, start: () => 0, end: () => duration });
+      player.currentTime = value => value === undefined ? window.seekPosition : (window.seekPosition = value);
+      player.trigger('durationchange');
+    }, duration);
+    const forward = page.locator('#video .vjs-adaptive-forward'), backward = page.locator('#video .vjs-adaptive-backward');
+    await expect(forward).toHaveAccessibleName(language === 'en' ? `Skip forward ${step * 2} seconds` : `前进 ${step * 2} 秒`);
+    await expect(forward.locator('.vjs-adaptive-skip-value')).toHaveText(String(step * 2));
+    await page.locator('#video').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(position).toBe(step);
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(position).toBe(0);
+    await page.keyboard.press('l');
+    await expect.poll(position).toBe(step * 2);
+    await page.keyboard.press('j');
+    await expect.poll(position).toBe(0);
+    await forward.click();
+    await expect.poll(position).toBe(step * 2);
+    await backward.focus();
+    await page.keyboard.press('Space');
+    await expect.poll(position).toBe(0);
+    await page.locator('#video .vjs-progress-holder').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(position).toBe(step);
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(position).toBe(0);
+    await page.locator('#video').focus();
+    await page.keyboard.press('?');
+    await expect(page.locator('#player-seek-help')).toHaveText(language === 'en' ? `Seek ${step} seconds` : `后退 / 前进 ${step} 秒`);
+    await expect(page.locator('#player-skip-help')).toHaveText(language === 'en' ? `Seek ${step * 2} seconds` : `后退 / 前进 ${step * 2} 秒`);
+    await page.keyboard.press('Escape');
+  }
+  await page.screenshot({ path: test.info().outputPath(`adaptive-seek-${language}.png`) });
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.seekable = () => ({ length: 0 });
+    player.trigger('progress');
+  });
+  await expect(page.locator('.vjs-adaptive-forward')).toBeDisabled();
+  await expect(page.locator('.vjs-adaptive-backward')).toBeDisabled();
+  expect(f.errors).toEqual([]);
+});
+
+test('adaptive seeking uses original duration during conversion and resets for another file', async ({ page }) => {
+  const f = await fixture(page, { media: true, state: { Torrents: {}, Downloads: { Children: [{ Name: 'long.mp4', Size: 960044 }, { Name: 'short.mp4', Size: 960044 }] } } });
+  const wav = wavFixture(60);
+  await page.route('**/download/*.mp4', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.route('**/api/media/info*', route => route.fulfill({ json: { duration: route.request().url().includes('long.mp4') ? 7200 : 60, streams: [] } }));
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('[data-key="long.mp4"] .library-file-target').click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => videojs.getPlayer('video').pause());
+  await page.locator('#player-compatible').click();
+  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    window.originalDuration = player.duration;
+    window.originalSeekable = player.seekable;
+    window.originalCurrentTime = player.currentTime;
+    window.convertedUntil = 120;
+    window.seekPosition = 100;
+    player.duration = () => Infinity;
+    player.seekable = () => ({ length: 1, start: () => 0, end: () => window.convertedUntil });
+    player.currentTime = value => value === undefined ? window.seekPosition : (window.seekPosition = value);
+    player.trigger('durationchange');
+  });
+  await expect(page.locator('.vjs-adaptive-forward .vjs-adaptive-skip-value')).toHaveText('70');
+  await page.locator('.vjs-adaptive-forward').click();
+  expect(await page.evaluate(() => window.seekPosition)).toBe(120);
+  await page.evaluate(() => {
+    window.convertedUntil = 300;
+    videojs.getPlayer('video').duration = () => 300;
+    videojs.getPlayer('video').trigger('durationchange');
+  });
+  await expect(page.locator('.vjs-adaptive-forward .vjs-adaptive-skip-value')).toHaveText('70');
+  await page.locator('.vjs-adaptive-forward').click();
+  expect(await page.evaluate(() => window.seekPosition)).toBe(190);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.duration = window.originalDuration;
+    player.seekable = window.originalSeekable;
+    player.currentTime = window.originalCurrentTime;
+  });
+  await page.locator('#player-close').click();
+  await page.locator('[data-key="short.mp4"] .library-file-target').click();
+  await expect(page.locator('.vjs-adaptive-forward .vjs-adaptive-skip-value')).toHaveText('10');
+  expect(f.errors).toEqual([]);
+});
+
 test('player keyboard shortcuts seek, adjust volume and toggle playback without scrolling', async ({ page }) => {
   const f = await keyboardPlayer(page);
   const position = () => mediaTech(page).evaluate(video => video.currentTime);

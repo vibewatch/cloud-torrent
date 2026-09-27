@@ -1,8 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, seekStep, srtToVtt, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
+
+test('seek steps scale with duration, round to five seconds and stay bounded', () => {
+  for (const [duration, expected] of [
+    [undefined, 5], [NaN, 5], [Infinity, 5], [-1, 5], [0, 5], [60, 5],
+    [1499, 5], [1500, 10], [1800, 10], [3600, 20], [5400, 25], [7200, 35],
+    [10800, 55], [11500, 60], [86400, 60],
+  ]) assert.equal(seekStep(duration), expected, `duration ${duration}`);
+});
 
 test('byte formatting and progress are bounded', () => {
   assert.equal(bytes(1024), '1.0 KB');

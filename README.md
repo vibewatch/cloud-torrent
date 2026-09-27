@@ -222,8 +222,15 @@ filters, or leaving Videos stops playback so it cannot refer to a different
 review item. Mobile uses the same flow in a single column.
 The player's **?** button or `?` key reveals keyboard help inside the player,
 including in fullscreen via the key. Shortcuts only apply while focus is inside
-the player: Space/K plays or pauses, arrows seek five seconds or adjust volume,
-J/L seek ten seconds, M toggles mute, 0–9 jumps by percentage, and F toggles
+the player: Space/K plays or pauses, left/right arrows seek by a duration-aware
+step and up/down adjust volume. The normal step is 0.5% of the full length,
+rounded to the nearest five seconds and bounded to 5–60 seconds. J/L and the
+skip buttons use twice that step (10–120 seconds); a two-hour movie uses 35/70
+seconds. Buttons and keyboard help display the actual step. Unknown lengths
+use 5/10 seconds until duration is available; compatible playback uses the
+original file length, not the growing converted portion. The timeline's
+keyboard arrows use the same normal step; clicking/dragging stays precise.
+M toggles mute, 0–9 jumps by percentage, and F toggles
 fullscreen. Escape dismisses help/menus before exiting fullscreen or closing the
 player; focused controls retain their own keyboard behavior.
 

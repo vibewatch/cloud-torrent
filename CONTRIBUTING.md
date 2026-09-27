@@ -137,6 +137,10 @@ while playing; close playback when its item/filter/view changes or disappears.
 Player keyboard events stay scoped to the panel, respect editable fields and
 focused controls, and dismiss help/menus before closing playback. Keep keyboard
 help inside the Video.js root so it remains available in fullscreen.
+Use the shared `seekStep` helper for duration-aware jumps: timeline/keyboard
+arrows use the normal step, while J/L and skip buttons use twice that value.
+Keep labels synchronized and preserve the original duration across conversion;
+the growing HLS seekable window limits destinations, not the jump size.
 
 Use `SegmentedControl` for mutually exclusive short choices (the language
 selector uses native radios with arrow-key support) and `SwitchField` for

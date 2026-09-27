@@ -1,6 +1,10 @@
 import { t, language as uiLanguage } from './i18n.js';
 import type { Torrent, TorrentFile, LibraryFile, Configuration, MediaStream } from './types';
 export const clamp = (value: unknown, min = 0, max = 100) => Math.min(max, Math.max(min, Number(value) || 0));
+export function seekStep(duration?: number): number {
+  return duration != null && Number.isFinite(duration) && duration > 0 ?
+    Math.min(60, Math.max(5, Math.round(duration / 1000) * 5)) : 5;
+}
 const mediaCodecNames: Record<string, string> = {
   aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', flac: 'FLAC',
   h264: 'H.264', hevc: 'H.265 / HEVC', mp3: 'MP3', mov_text: t('Timed text'),

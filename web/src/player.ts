@@ -1,10 +1,11 @@
 import videojs from 'video.js';
 import type VideoJSPlayer from 'video.js/dist/types/player';
 import type Component from 'video.js/dist/types/component';
+import type VideoJSButton from 'video.js/dist/types/button';
 import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
 import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
-import { extension, fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
+import { extension, fileKind, fileURL, mediaStreamLabel, request, seekStep, srtToVtt, timeLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -30,6 +31,8 @@ interface PlayerElements {
   shortcuts: HTMLElement;
   'shortcuts-toggle': HTMLButtonElement;
   'shortcuts-close': HTMLButtonElement;
+  'seek-help': HTMLElement;
+  'skip-help': HTMLElement;
 }
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
@@ -62,6 +65,27 @@ class OnDemandTracker extends (videojs.getComponent('LiveTracker') as typeof Vid
 }
 videojs.registerComponent('LiveTracker', OnDemandTracker);
 
+class AdaptiveSkip extends (videojs.getComponent('Button') as typeof VideoJSButton) {
+  readonly value: HTMLElement;
+  constructor(player: VideoJSPlayer, readonly direction: -1 | 1, readonly jump: () => void) {
+    super(player, {});
+    this.addClass('vjs-adaptive-skip');
+    this.addClass(direction === -1 ? 'vjs-adaptive-backward' : 'vjs-adaptive-forward');
+    this.setIcon('replay');
+    this.value = element('span', { class: 'vjs-adaptive-skip-value', 'aria-hidden': 'true' });
+    componentElement(this).append(this.value);
+  }
+  update(seconds: number, available: boolean): void {
+    if (this.value.textContent !== String(seconds)) {
+      this.value.textContent = String(seconds);
+      const label = this.direction === -1 ? t`Skip backward ${seconds} seconds` : t`Skip forward ${seconds} seconds`;
+      this.controlText(label);
+    }
+    if (available) this.enable(); else this.disable();
+  }
+  override handleClick(): void { this.jump(); }
+}
+
 export class Player {
   readonly getState: () => AppState;
   readonly onVisibilityChange: (visible: boolean) => void;
@@ -71,6 +95,7 @@ export class Player {
   readonly panel: HTMLElement;
   readonly heading: HTMLElement;
   readonly progress: ProgressControl;
+  readonly skipButtons: AdaptiveSkip[];
   readonly menuObserver: MutationObserver;
   readonly menuResizeObserver: ResizeObserver;
   generation = 0;
@@ -96,6 +121,7 @@ export class Player {
   jobTimer: ReturnType<typeof setTimeout> | undefined;
   probeController: AbortController | undefined;
   preparation: Promise<void> | undefined;
+  sourceDuration: number | undefined;
 
   constructor(getState: () => AppState, onVisibilityChange: (visible: boolean) => void = () => {}) {
     this.getState = getState;
@@ -114,7 +140,7 @@ export class Player {
       liveTracker: { trackingThreshold: 0 },
       playbackRates: this.playbackRates, disablePictureInPicture: true, experimentalSvgIcons: true,
       userActions: { hotkeys: false },
-      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, liveDisplay: false, seekToLive: false, skipButtons: { backward: 10, forward: 10 } },
+      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, liveDisplay: false, seekToLive: false },
     });
     const root = componentElement(this.media);
     root.tabIndex = 0;
@@ -132,6 +158,13 @@ export class Player {
     const progress = controls.getChild('ProgressControl');
     if (!(progress instanceof videojs.getComponent('ProgressControl'))) throw new Error('Video.js progress control not found.');
     this.progress = progress as ProgressControl;
+    this.skipButtons = ([-1, 1] as const).map((direction, index) => {
+      const button = new AdaptiveSkip(this.media, direction, () => {
+        void this.safely(() => this.seek((this.media.currentTime() ?? 0) + direction * this.seekSeconds() * 2));
+      });
+      controls.addChild(button, {}, index + 1);
+      return button;
+    });
     const fullscreen = controls.getChild('FullscreenToggle');
     componentElement(controls).insertBefore($('tools'), fullscreen ? componentElement(fullscreen) : null);
     const manualSeek = (): void => { if (this.progress.enabled()) this.cancelResume(); };
@@ -141,9 +174,6 @@ export class Player {
       if (!event.ctrlKey && !event.altKey && !event.metaKey &&
         (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key) ||
           /^[0-9]$/.test(event.key))) manualSeek();
-    }, true);
-    componentElement(controls).addEventListener('click', event => {
-      if (event.target instanceof Element && event.target.closest('.vjs-skip-backward-10, .vjs-skip-forward-10')) manualSeek();
     }, true);
     document.addEventListener('pointerdown', event => {
       const children: Component[] = controls.children();
@@ -232,12 +262,25 @@ export class Player {
   status(message: string): void { $('status').textContent = message; }
 
   updateSeeking(): void {
+    const duration = this.media.duration();
+    if (this.sourceDuration === undefined && !this.compatible && !this.preparing && duration != null && Number.isFinite(duration) && duration > 0) this.sourceDuration = duration;
+    const seconds = this.seekSeconds();
     const available = this.canSeek();
+    this.progress.getChild('SeekBar')?.options({ stepSeconds: seconds });
+    for (const button of this.skipButtons) button.update(seconds * 2, available);
+    const normalHelp = t`Seek ${seconds} seconds`, fastHelp = t`Seek ${seconds * 2} seconds`;
+    if ($('seek-help').textContent !== normalHelp) $('seek-help').textContent = normalHelp;
+    if ($('skip-help').textContent !== fastHelp) $('skip-help').textContent = fastHelp;
     if (available !== this.progress.enabled()) {
       if (available) this.progress.enable();
       else this.progress.disable();
     }
     componentElement(this.progress).setAttribute('aria-disabled', String(!available));
+  }
+
+  seekSeconds(): number {
+    const duration = this.media.duration();
+    return seekStep(this.compatible || duration == null || !Number.isFinite(duration) || duration <= 0 ? this.sourceDuration : duration);
   }
 
   private canSeek(): boolean {
@@ -271,7 +314,8 @@ export class Player {
       }
     }
     if (event.shiftKey && !['k', 'j', 'l', 'm', 'f'].includes(key)) return;
-    const arrows: Record<string, number> = { arrowleft: -5, arrowright: 5, j: -10, l: 10 };
+    const seconds = this.seekSeconds();
+    const arrows: Record<string, number> = { arrowleft: -seconds, arrowright: seconds, j: -seconds * 2, l: seconds * 2 };
     const digit = /^[0-9]$/.test(key);
     if (!(key in arrows) && !digit && ![' ', 'k', 'm', 'f', 'arrowup', 'arrowdown', 'home', 'end', 'escape'].includes(key)) return;
     // Focused controls retain their own activation and navigation keys.
@@ -469,6 +513,8 @@ export class Player {
     this.probeController?.abort(); this.clearMedia();
     void this.release(this.job?.id); this.job = null;
     this.path = null; this.preparing = false; this.compatible = false; this.itemId = null; this.autoplayRequested = false;
+    this.sourceDuration = undefined;
+    this.updateSeeking();
     this.panel.classList.remove('controls-idle');
   }
 
@@ -514,6 +560,8 @@ export class Player {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
+        if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) this.sourceDuration = info.duration;
+        this.updateSeeking();
         this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), t('Original audio'));
         this.subtitleStreams = (info.streams || []).filter(stream => stream.type === 'subtitle');
         this.syncSubtitles();

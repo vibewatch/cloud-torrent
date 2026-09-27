@@ -162,8 +162,8 @@ export function AppShell() {
           <p>{t("Shortcuts work while the player is focused. Tab moves between controls.")}</p>
           <dl>
             <div><dt>{t("Space / K")}</dt><dd>{t("Play / pause")}</dd></div>
-            <div><dt>← / →</dt><dd>{t("Seek 5 seconds")}</dd></div>
-            <div><dt>{t("J / L")}</dt><dd>{t("Seek 10 seconds")}</dd></div>
+            <div><dt>← / →</dt><dd id="player-seek-help">{t("Seek {0} seconds", 5)}</dd></div>
+            <div><dt>{t("J / L")}</dt><dd id="player-skip-help">{t("Seek {0} seconds", 10)}</dd></div>
             <div><dt>↑ / ↓</dt><dd>{t("Adjust volume")}</dd></div>
             <div><dt>M</dt><dd>{t("Mute / unmute")}</dd></div>
             <div><dt>0–9</dt><dd>{t("Jump to 0–90%")}</dd></div>

@@ -356,6 +356,11 @@ test.describe('real integrated media server', () => {
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(9.6, 0);
     await expect.poll(() => mediaTech(page).evaluate(video => !video.seeking && video.readyState >= 2)).toBe(true);
     expect(preparations).toEqual([]);
+    await page.locator('#video .vjs-adaptive-backward').click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(0, 0);
+    await page.locator('#video .vjs-adaptive-forward').click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(10, 0);
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('review-player-real-desktop.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#player-dialog').scrollIntoViewIfNeeded();
