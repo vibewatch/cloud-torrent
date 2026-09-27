@@ -28,25 +28,92 @@ module entry also allows browser tests to exercise viewport geometry directly.
 
 ### UI standards
 
-Use the semantic tokens in `web/src/tokens.css`, not one-off font sizes or weights.
-Sizes are rem-based and follow the browser's default text size (values below
-assume 16px). Use 400/500/600/700 for normal, control, emphasized, and strong text.
+`web/src/tokens.css` is the source of truth for every visual value;
+`web/src/app.css` applies those values to shared controls and page layouts.
+These rules apply equally to Browse, Transfers, Discover, Library, Settings,
+dialogs, preview viewers, notifications, and player text/menus. Do not introduce
+page-specific palettes, font weights, spacing scales, or inline appearance styles.
+Change the semantic token rather than patching each screen independently.
 
-| Role | Token | Default size |
-| --- | --- | --- |
-| Selected media / detail title | `--text-display` | 24px |
-| Page / section heading | `--text-heading` | 20px |
-| Subheading | `--text-title` | 16px |
-| Body / list title | `--text-body` | 14px |
-| Buttons / dropdown triggers and options / segmented choices | `--text-control` | 14px |
-| Field labels / supporting descriptions | `--text-meta` | 13px |
-| Badges / secondary data / mobile navigation | `--text-caption` | 12px |
+#### Typography
 
-Controls use a 1.4 line height, body text 1.5, and headings 1.25. Long synopses
-may use 1.6. Compact buttons reduce padding and height, **not** font size.
-Default controls are 40px high; compact controls are 32px. Mobile controls use
-44px; text inputs use 16px to avoid iOS focus zoom. Video.js retains its internal
-em-based icon geometry; player text and popup choices use the same rem tokens.
+Latin uses self-hosted Mona Sans; Chinese uses self-hosted Noto Sans SC Variable.
+Both provide real variable weights, so Chinese and English share the same roles
+instead of relying on OS-specific synthetic bold. `--font-sans` defines their
+order and system fallbacks; `--font-synthesis: none` prevents fabricated weights.
+The CJK font is split into Unicode-range WOFF2 subsets: browsers download only
+the glyph ranges they need. Vite bundles all subsets (about 4.6 MB on disk)
+for offline/self-contained deployment; there are no external font requests.
+Font licenses ship with the application. Failed font loads retain readable
+system fallbacks without blocking controls (`font-display: swap`).
+
+Sizes are rem-based and follow the browser's default text size (the table assumes
+16px). Use role tokens, not primitive `--weight-normal/medium/semibold/bold`, in
+component rules. Prefer the complete `--type-body/control/label/caption/heading`
+shorthands to avoid accidental inheritance.
+
+| Role | Size token | Weight token | Default |
+| --- | --- | --- | --- |
+| Selected media / detail title | `--text-display` | `--weight-display` | 24px / 700 |
+| Page / section heading | `--text-heading` | `--weight-heading` | 20px / 600 |
+| Subheading | `--text-title` | `--weight-title` | 16px / 600 |
+| List / card title | `--text-body` | `--weight-title` | 14px / 600 |
+| Body / editable field value | `--text-body` | `--weight-body` | 14px / 400 |
+| Every text button / dropdown trigger and option / tab / segmented choice / disclosure | `--text-control` | `--weight-control` | 14px / 600 |
+| Field label / switch label | `--text-meta` / `--text-body` | `--weight-label` | 13px / 500; switch 14px / 500 |
+| Supporting description / file column | `--text-meta` | `--weight-body` | 13px / 400 |
+| Timestamp / secondary metadata / tooltip / player time | `--text-caption` | `--weight-caption` | 12px / 400 |
+| Badge / status label | `--text-caption` | `--weight-badge` | 12px / 500 |
+| Mobile bottom-navigation label | `--text-caption` | `--weight-control` | 12px / 600 |
+
+`strong`/`b` use `--weight-emphasis` (600), not browser-default 700. Metadata
+inside clickable cards/rows explicitly resets to 400; input values never inherit
+the label's weight. Primary, secondary, danger, compact, selected and unselected
+controls all use the **same** control typography. Hover/selection must not change
+weight, size, or letter spacing. Icon-only controls are not text-size exceptions:
+their glyphs use the icon tokens while their accessible names remain available.
+
+Controls use `--leading-control` (1.4), body 1.5, headings 1.25, and long synopses
+1.6. Default tracking is zero for both languages; only overlines use .04em.
+Compact buttons reduce padding/height, **not** font size. Desktop controls are
+40px high, compact controls 32px, and touch/player controls 44px. At 680px and
+below, the global control tokens become 44px and editable text becomes 16px to
+avoid iOS focus zoom. Video.js retains its internal em-based icon/seek geometry;
+its textual controls and popup choices use our typography.
+
+#### Color, shape and spacing
+
+| Concern | Shared tokens / rule |
+| --- | --- |
+| Backgrounds | `--page`, `--surface`, `--surface-soft/raised/selected`; no local hex/RGB colors |
+| Text | `--ink`, `--ink-secondary`, `--muted`; `--ink-inverse` over imagery/accent |
+| Actions | `--accent`, `--accent-hover`; primary uses accent background, ordinary buttons use surface |
+| Feedback | `--green`, `--orange`, `--red` with their soft surfaces and status borders; also show text/icon |
+| Media overlays | `--player-*`, `--poster-*`, `--backdrop*`; never reuse light-theme colors |
+| Spacing | `--space-1` through `--space-12`: 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 64px |
+| Control spacing | `--control-padding`, `--control-padding-compact`, `--control-gap` |
+| Popup spacing | `--menu-padding`, `--menu-item-padding`, `--menu-item-gap` |
+| Corners | `--radius-small/item/control/panel/dialog`: 4/6/8/12/16px; pill/round for badges/switches |
+| Borders | `--border-width` (1px), `--line`, `--line-strong`; selected status uses semantic border colors |
+| Elevation | `--shadow-small/panel/menu/dialog/card/card-hover`; no new per-page shadows |
+| Icons | `--icon-size` 18px, `--icon-size-control` 20px, `--icon-size-navigation` 24px |
+| Layering | `--layer-*` for sticky surfaces, header, navigation, notice, drag layer, menus and tooltips |
+
+Page-specific geometry remains local: grid breakpoints/columns, maximum widths,
+aspect ratios, measured menu positions, tree indentation, visually-hidden
+elements, and Video.js seek/control positioning are not new visual standards.
+Use spacing tokens for normal padding/margins/gaps, not for unrelated coordinates.
+Do not change measured player geometry or add containment that breaks fixed menus.
+
+#### Interaction and state
+
+Use `--control-background/foreground/border` and their hover variants for shared
+controls. Selected controls change surface/color and may show a check or accent
+edge; they never become bolder. Menus share `--menu-background/selected` and
+`--shadow-menu`. A 2px `--focus-ring` with `--focus-offset` remains keyboard-visible;
+use inverse focus over video. Disabled controls use
+`--control-disabled-opacity` and a non-interactive cursor, not smaller text.
+Keep error text explicit and preserve inline validation/health warnings.
 
 Use `SegmentedControl` for mutually exclusive short choices (the language
 selector uses native radios with arrow-key support) and `SwitchField` for
@@ -61,6 +128,15 @@ uses 360ms with at most 120ms stagger. Popup masks reveal from their anchor side
 without transforming measured geometry. Never replay list-entry animations on
 polling or move focused content. Only disable motion when the user's system
 requests `prefers-reduced-motion`. Popups remain content-sized and viewport-positioned.
+
+#### Enforcement
+
+`tests/unit/design-system.test.mjs` rejects literal application typography,
+colors, radii and shadows outside the token file. Browser coverage checks actual
+computed roles in English/Chinese, selected states, editable values, nested
+metadata, enlarged text, responsive layouts, and real CJK font use via Chromium's
+rendered-font inspection (not merely the declared family). New visual tokens
+must have a semantic role and be applied consistently across relevant surfaces.
 
 ## Regression coverage
 

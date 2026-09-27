@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@fontsource-variable/mona-sans": "5.3.0",
+    "@fontsource-variable/noto-sans-sc": "5.3.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "video.js": "8.24.0"

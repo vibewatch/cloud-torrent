@@ -410,6 +410,12 @@ counts remain visible when collapsed; reset appears only when a search or filter
 is active. Background refreshes stay quiet, while loading failures and storage
 warnings remain visible without discarding the catalog.
 
+All pages follow one [UI specification](CONTRIBUTING.md#ui-standards), including
+shared typography, control states, spacing, colors and motion. English and Chinese
+use self-hosted variable fonts; buttons, dropdowns and segmented choices share
+14px semibold text, while descriptions remain regular-weight. Font subsets load
+only when needed and do not contact third-party font services.
+
 Browse supports combined title/actor/director search, genre, discovery source,
 torrent publication window, and runtime filters, plus publication/release-date
 or alphabetical sorting. Movies and TV retain separate filter selections.

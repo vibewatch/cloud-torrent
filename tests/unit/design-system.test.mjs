@@ -8,9 +8,58 @@ import { SegmentedControl, SwitchField } from '../../web/src/controls.tsx';
 test('application typography uses semantic tokens rather than per-component sizes', async () => {
   const css = await readFile(new URL('../../web/src/app.css', import.meta.url), 'utf8');
   for (const [, size] of css.matchAll(/font-size:\s*([^;}]+)/g)) {
-    assert.match(size, /^(?:var\(--(?:text|glyph)-[\w-]+\)|0)$/, `Nonstandard size: ${size}`);
+    assert.match(size, /^(?:var\(--(?:text|glyph)-[\w-]+\)|var\(--control-input-size\)|0)$/, `Nonstandard size: ${size}`);
   }
   assert.doesNotMatch(css, /font:\s*\d/);
+});
+
+test('visual roles come from the shared specification, not component literals', async () => {
+  const source = await readFile(new URL('../../web/src/app.css', import.meta.url), 'utf8');
+  const css = source.replace(/@font-face\s*\{[^}]+\}/g, '');
+  for (const [, property, value] of css.matchAll(/(?:^|[;{])\s*([\w-]+):\s*([^;}]+)/g)) {
+    assert.doesNotMatch(value, /#[\da-f]{3,8}\b|rgba?\(/i, `Local color in ${property}: ${value}`);
+    if (['font-weight', 'line-height', 'letter-spacing', 'font'].includes(property)) {
+      assert.match(value, /^var\(--[\w-]+\)$/, `Local typography in ${property}: ${value}`);
+    }
+    if (property === 'font-weight') {
+      assert.doesNotMatch(value, /--weight-(normal|medium|semibold|bold)\b/, 'Use semantic weight roles');
+    }
+    if (property === 'border-radius') {
+      assert.doesNotMatch(value.replace(/var\(--radius-[\w-]+\)/g, ''), /[1-9]|px|%/, `Local radius: ${value}`);
+    }
+    if (['box-shadow', 'text-shadow'].includes(property)) {
+      assert.match(value, /^(?:none|var\(--[\w-]+\))$/, `Local shadow: ${value}`);
+    }
+  }
+  assert.doesNotMatch(css, /(?:active|selected|aria-pressed)[^{]*\{[^}]*font-weight:/, 'Selection must not change typography');
+  const tokens = await readFile(new URL('../../web/src/tokens.css', import.meta.url), 'utf8');
+  const declarations = new Set([...`${css}\n${tokens}`.matchAll(/(--[\w-]+):/g)].map(match => match[1]));
+  for (const [, token] of `${css}\n${tokens}`.matchAll(/var\((--[\w-]+)\)/g)) {
+    assert.ok(declarations.has(token), `Undefined design token: ${token}`);
+  }
+});
+
+test('typography has explicit input, metadata and shared control weight roles', async () => {
+  const tokens = await readFile(new URL('../../web/src/tokens.css', import.meta.url), 'utf8');
+  assert.match(tokens, /--weight-control:\s*var\(--weight-semibold\)/);
+  assert.match(tokens, /--weight-body:\s*var\(--weight-normal\)/);
+  assert.match(tokens, /--weight-label:\s*var\(--weight-medium\)/);
+  assert.match(tokens, /--type-control:\s*var\(--weight-control\) var\(--text-control\)\/var\(--leading-control\) var\(--font-sans\)/);
+  assert.match(tokens, /--font-sans:\s*"Mona Sans", "Noto Sans SC Variable"/);
+  assert.match(tokens, /--font-synthesis:\s*none/);
+});
+
+test('Chinese font subsets and redistribution license are self-hosted', async () => {
+  const entry = await readFile(new URL('../../web/src/main.tsx', import.meta.url), 'utf8');
+  const build = await readFile(new URL('../../scripts/build-web.mjs', import.meta.url), 'utf8');
+  const fonts = await readFile(new URL('../../node_modules/@fontsource-variable/noto-sans-sc/index.css', import.meta.url), 'utf8');
+  assert.match(entry, /import '@fontsource-variable\/noto-sans-sc'/);
+  assert.match(build, /noto-sans-sc\/LICENSE/);
+  assert.match(build, /noto-sans-sc\.LICENSE/);
+  assert.match(fonts, /unicode-range:/);
+  assert.match(fonts, /font-weight: 100 900/);
+  assert.match(fonts, /font-display: swap/);
+  assert.doesNotMatch(fonts, /https?:\/\//);
 });
 
 test('segmented controls render native mutually exclusive choices and checked state', () => {

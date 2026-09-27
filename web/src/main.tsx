@@ -4,6 +4,7 @@ import { AppShell } from './AppShell';
 import { renderInto, requiredElement } from './render';
 import { t } from './i18n';
 import 'video.js/dist/video-js.css';
+import '@fontsource-variable/noto-sans-sc';
 import './app.css';
 
 const container = document.getElementById('root');

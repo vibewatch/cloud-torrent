@@ -203,7 +203,7 @@ for (const width of [1440, 390, 320]) test(`design system keeps typography and c
   await fixture(page, { url: '/?view=movies', movies: { movies: browseReleases(3), updatedAt: new Date().toISOString() } });
   for (const selector of ['#movies-kind-movie', '#movies-refresh', '#movies-filter-reset', '.language-switch .segmented-choice > span']) {
     await expect(page.locator(selector).first()).toHaveCSS('font-size', '14px');
-    await expect(page.locator(selector).first()).toHaveCSS('font-weight', '500');
+    await expect(page.locator(selector).first()).toHaveCSS('font-weight', '600');
   }
   await expect(page.locator('.movies-heading h2')).toHaveCSS('font-size', '20px');
   await expect(page.locator('.movie-filters label').first()).toHaveCSS('font-size', '13px');
@@ -235,6 +235,113 @@ for (const width of [1440, 390, 320]) test(`design system keeps typography and c
   await expect(upload).toBeChecked();
   await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
   await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '21px');
+});
+
+async function expectRenderedChineseFont(page, selectors) {
+  await page.evaluate(() => document.fonts.ready);
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('DOM.enable');
+    await client.send('CSS.enable');
+    const { root } = await client.send('DOM.getDocument', { depth: -1 });
+    for (const selector of selectors) {
+      const { nodeId } = await client.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      const { fonts } = await client.send('CSS.getPlatformFontsForNode', { nodeId });
+      expect(fonts.some(font => font.isCustomFont && /Noto Sans SC/.test(font.familyName) && font.glyphCount > 0), selector).toBe(true);
+    }
+  } finally {
+    await client.detach();
+  }
+}
+
+for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
+  test(`shared UI roles and real fonts stay consistent at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const fontRequests = [];
+    page.on('request', request => { if (request.resourceType() === 'font') fontRequests.push(request.url()); });
+    const movies = browseReleases(2);
+    if (language === 'zh-CN') {
+      movies[0].name = '中文电影标题';
+      movies[0].summary = '这是一段用于展示电影内容的中文介绍。';
+    }
+    const f = await fixture(page, { language, url: '/?view=movies', movies: { movies, updatedAt: new Date().toISOString() } });
+    for (const selector of ['#movies-kind-movie', '#movies-kind-series', '#movies-refresh', '#movies-more-filters', '.language-switch .segmented-choice > span']) {
+      const controls = page.locator(selector);
+      expect(await controls.count()).toBeGreaterThan(0);
+      for (const control of await controls.all()) {
+        await expect(control).toHaveCSS('font-size', '14px');
+        await expect(control).toHaveCSS('font-weight', '600');
+        await expect(control).toHaveCSS('line-height', '19.6px');
+      }
+    }
+    await expect(page.locator('.movie-card-facts').first()).toHaveCSS('font-weight', '400');
+    await expect(page.locator('.movie-overlay h3').first()).toHaveCSS('font-weight', '600');
+    await page.locator('#movies-more-filters').click();
+    await page.locator('[aria-controls="custom-movies-filter-sort-list"]').click();
+    for (const option of await page.locator('#custom-movies-filter-sort-list [role="option"]').all()) {
+      await expect(option).toHaveCSS('font-weight', '600');
+      await expect(option).toHaveCSS('font-size', '14px');
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('.movie-card button').first().click();
+    await expect(page.locator('#movie-detail-title')).toHaveCSS('font-weight', '700');
+    await expect(page.locator('.movie-dialog .movie-summary')).toHaveCSS('font-weight', '400');
+    if (language === 'zh-CN') await expectRenderedChineseFont(page, ['#movie-detail-title', '.movie-dialog .movie-summary']);
+    await page.keyboard.press('Escape');
+    await page.locator('#settings-button').click();
+    await expect(page.locator('.settings-grid label').first()).toHaveCSS('font-weight', '500');
+    await expect(page.locator('#config-directory')).toHaveCSS('font-weight', '400');
+    await expect(page.locator('.settings-grid small').first()).toHaveCSS('font-weight', '400');
+    const save = page.locator('#settings-form [type="submit"]');
+    await expect(save).toHaveCSS('font-weight', '600');
+    await expect(page.locator('#settings-form [data-close]').last()).toHaveCSS('font-weight', '600');
+    await expect(page.locator('#config-directory')).toHaveCSS('font-size', width <= 680 ? '16px' : '14px');
+    if (language === 'zh-CN') await expectRenderedChineseFont(page, [
+      '#settings-form [type="submit"]', '.settings-grid label', '#rate-help',
+    ]);
+    await page.evaluate(() => { document.documentElement.style.setProperty('--weight-control', '500'); });
+    await expect(save).toHaveCSS('font-weight', '500');
+    await expect(page.locator('.language-switch .segmented-choice > span').first()).toHaveCSS('font-weight', '500');
+    await page.evaluate(() => { document.documentElement.style.removeProperty('--weight-control'); });
+    await page.screenshot({ path: test.info().outputPath(`shared-roles-${language}-${width}.png`), animations: 'disabled' });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
+    await expect(save).toHaveCSS('font-size', '21px');
+    await expect(save).toHaveCSS('font-weight', '600');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.locator('#settings-form [data-close]').last().click();
+    await page.locator('.main-nav [data-view="library"]').click();
+    await expect(page.locator('.library-file-target .row-title').first()).toHaveCSS('font-weight', '600');
+    await expect(page.locator('.library-column').first()).toHaveCSS('font-weight', '400');
+    await expect(page.locator('.library-compact-meta').first()).toHaveCSS('font-weight', '400');
+    await page.locator('.file-actions-toggle').first().click();
+    for (const item of await page.getByRole('menuitem').all()) {
+      await expect(item).toHaveCSS('font-size', '14px');
+      await expect(item).toHaveCSS('font-weight', '600');
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(fontRequests.length).toBeGreaterThan(0);
+    expect(fontRequests.every(url => new URL(url).origin === new URL(page.url()).origin)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+test('Chinese font download failure retains usable system fallback controls', async ({ page }) => {
+  await page.route('**/*.woff2', route => route.abort());
+  const f = await fixture(page, { language: 'zh-CN' });
+  await page.locator('#settings-button').click();
+  const save = page.locator('#settings-form [type="submit"]');
+  await expect(save).toHaveText('保存设置');
+  await expect(save).toHaveCSS('font-weight', '600');
+  await expect(save).toBeEnabled();
+  expect((await save.boundingBox()).height).toBeGreaterThanOrEqual(40);
+  await page.locator('#config-directory').fill('./downloads');
+  await save.click();
+  await expect(page.locator('#notice')).toContainText('服务器设置已保存');
+  expect(f.calls.some(call => call.path === '/api/configure' && call.method === 'POST')).toBe(true);
+  await page.locator('#settings-form [data-close]').last().click();
+  await expect(page.locator('#settings-dialog')).toBeHidden();
+  expect(f.errors).toEqual([]);
 });
 
 for (const motion of ['reduce', 'no-preference']) test(`UI motion respects ${motion} without changing popup geometry`, async ({ page }) => {
@@ -1905,6 +2012,13 @@ for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
     await page.setViewportSize({ width, height: 844 });
     const f = await previewFixture(page, language);
     await expect(page.locator('#media-count')).toHaveText('1');
+    await expect(page.locator('.media-detail-header h2')).toHaveCSS('font-weight', '700');
+    await expect(page.locator('.media-list-copy small').first()).toHaveCSS('font-weight', '400');
+    await expect(page.locator('.media-list-copy strong').first()).toHaveCSS('font-weight', '600');
+    for (const button of await page.locator('.media-review-filters button, .media-detail-actions button').all()) {
+      await expect(button).toHaveCSS('font-weight', '600');
+      await expect(button).toHaveCSS('font-size', '14px');
+    }
     await expect(page.locator('#media-status')).toBeHidden();
     await expect(page.locator('.media-detail-summary')).toBeHidden();
     expect((await page.locator('.media-review-layout').boundingBox()).y).toBeLessThan(width > 900 ? 200 : 220);
@@ -3829,6 +3943,24 @@ async function keyboardPlayer(page, options = {}) {
   await page.locator('#video').focus();
   return f;
 }
+for (const language of ['en', 'zh-CN']) test(`player text and every speed option use shared control roles in ${language}`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const f = await keyboardPlayer(page, { language, media: true });
+  await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-weight', '600');
+  await expect(page.locator('#video .vjs-current-time')).toHaveCSS('font-weight', '400');
+  const options = page.locator('#video .vjs-playback-rate .vjs-menu-item');
+  expect(await options.count()).toBeGreaterThan(2);
+  for (const option of await options.all()) {
+    await expect(option).toHaveCSS('font-size', '14px');
+    await expect(option).toHaveCSS('font-weight', '600');
+    await expect(option).toHaveCSS('line-height', '19.6px');
+  }
+  await page.locator('#player-subtitle-option .custom-select-button').click();
+  await expect(page.locator('#custom-player-subtitle-list [role="option"]').first()).toHaveCSS('font-weight', '600');
+  await expect(page.locator('#custom-player-subtitle-list [role="option"]').first()).toHaveCSS('font-size', '14px');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
 test('player timeline handles short growing HLS windows and disables empty seek ranges', async ({ page }) => {
   const f = await keyboardPlayer(page);
   await page.evaluate(() => {

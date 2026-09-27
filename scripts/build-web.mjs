@@ -20,4 +20,8 @@ await copyFile(
   new URL('../node_modules/@fontsource-variable/mona-sans/LICENSE', import.meta.url),
   new URL('mona-sans.LICENSE', fonts),
 );
+await copyFile(
+  new URL('../node_modules/@fontsource-variable/noto-sans-sc/LICENSE', import.meta.url),
+  new URL('noto-sans-sc.LICENSE', fonts),
+);
 console.log('Prepared local fonts and dependency licenses for the embedded React build.');
