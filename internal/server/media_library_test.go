@@ -432,6 +432,24 @@ func seedOwnedMedia(t *testing.T, s *Server, manager *mediaLibraryManager, id, n
 	return item
 }
 
+func TestMediaLibraryDeleteOffersEmptyParentForImportedVideo(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	item := seedOwnedMedia(t, s, manager, "imported", "folder/movie.mp4")
+	item.DeletePath = item.Path
+	item.Origin = "imported"
+	manager.items[item.ID] = item
+	response := request(s, "DELETE", "/api/media-library/imported/delete", "")
+	if response.Code != 204 || response.Header().Get("X-Cloud-Torrent-Empty-Parent") != "folder" {
+		t.Fatalf("delete: %d %s %v", response.Code, response.Body, response.Header())
+	}
+	if _, err := os.Stat(filepath.Join(item.DownloadDirectory, "folder")); err != nil {
+		t.Fatalf("parent removed without confirmation: %v", err)
+	}
+	if response := request(s, "DELETE", "/download/folder?emptyOnly=1", ""); response.Code != 204 {
+		t.Fatalf("cleanup: %d %s", response.Code, response.Body)
+	}
+}
+
 func TestMediaLibraryDirectoryChangeCannotRetargetOldItems(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	item := seedOwnedMedia(t, s, manager, "old", "pack/movie.mp4")

@@ -11,10 +11,12 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -259,7 +261,63 @@ var mediaTypes = map[string]string{
 var (
 	errDownloadBusy   = errors.New("download is in use")
 	errTorrentPending = errors.New("a pending torrent may still use these files")
+	errFolderNotEmpty = errors.New("folder is no longer empty; its contents were not deleted")
+	errNotFolder      = errors.New("download is not a folder")
 )
+
+func (s *Server) emptyParentHeader(w http.ResponseWriter, name, directory string) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	parent := path.Dir(name)
+	if !validDownloadPath(parent) || directory != s.engine.Config().DownloadDirectory {
+		return
+	}
+	root, err := openDownloadRoot(directory, parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		log.Printf("Check empty download parent: %v", err)
+		return
+	}
+	defer root.Close()
+	folder, err := root.Open(parent)
+	if err != nil {
+		log.Printf("Open download parent: %v", err)
+		return
+	}
+	defer folder.Close()
+	entries, err := folder.ReadDir(1)
+	if len(entries) == 0 && errors.Is(err, io.EOF) {
+		w.Header().Set("X-Cloud-Torrent-Empty-Parent", url.PathEscape(parent))
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		log.Printf("Read download parent: %v", err)
+	}
+}
+
+// Unlike ordinary deletion, this operation must never recursively remove contents.
+func (s *Server) deleteEmptyFolder(name string) error {
+	if s.engine.FileBusy(name) || (s.media != nil && s.media.references(name)) {
+		return errDownloadBusy
+	}
+	root, err := openDownloadRoot(s.engine.Config().DownloadDirectory, name)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Stat(name)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errNotFolder
+	}
+	if err := root.Remove(name); errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return errFolderNotEmpty
+	} else {
+		return err
+	}
+}
 
 func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) {
 	if !removeTorrents && (s.engine.FileBusy(name) || (s.media != nil && s.media.references(name))) {
@@ -325,14 +383,26 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		var pending bool
 		var err error
-		if s.mediaLibrary != nil {
+		directory := s.engine.Config().DownloadDirectory
+		emptyOnly := r.URL.Query().Get("emptyOnly") == "1"
+		if emptyOnly {
+			s.opMu.Lock()
+			err = s.deleteEmptyFolder(name)
+			s.opMu.Unlock()
+		} else if s.mediaLibrary != nil {
 			pending, err = s.mediaLibrary.deletePath(name, removeTorrents, "")
 		} else {
 			s.opMu.Lock()
 			pending, err = s.deleteDownload(name, removeTorrents)
 			s.opMu.Unlock()
 		}
+		if err == nil && !emptyOnly {
+			s.emptyParentHeader(w, name, directory)
+		}
 		switch {
+		case errors.Is(err, errFolderNotEmpty), errors.Is(err, errNotFolder):
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
 		case errors.Is(err, errDownloadBusy):
 			http.Error(w, "Remove the associated torrent and close its player before deleting these files", http.StatusConflict)
 			return

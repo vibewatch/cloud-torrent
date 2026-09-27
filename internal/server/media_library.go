@@ -1186,6 +1186,9 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			return
 		}
 		pending, err := s.mediaLibrary.delete(id)
+		if err == nil {
+			s.emptyParentHeader(w, item.DeletePath, item.DownloadDirectory)
+		}
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			http.NotFound(w, r)

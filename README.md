@@ -202,9 +202,10 @@ verification.
 
 ## Library browsing
 
-**Library** is the shared home for **Files** and **Review titles**. Files shows all
-downloaded content, while Review titles adds catalog metadata, previews and
-keep/delete decisions for catalog acquisitions.
+**Library** is the shared home for **Files** and **Videos**, with the view switch
+aligned to the right. Files shows all downloaded content, while Videos adds
+metadata, previews and keep/delete decisions for catalog acquisitions and
+existing videos.
 
 Files defaults to an expandable directory tree. Click a folder to expand or
 collapse it in place; parents and siblings remain available for management.
@@ -221,6 +222,16 @@ batch retains failed/unprocessed selections so retry never repeats successful
 deletions. The confirmation names single items or the selected item count, warns
 that deletion is permanent, and keeps errors and retry controls beside the action.
 Cancel restores focus; successful single-item deletion focuses a nearby item.
+After single, batch, or video deletion, an actually empty parent folder gets a
+separate **Delete empty folder?** confirmation. Keeping it is the default.
+Hidden files and subfolders count as contents; the download root is never offered.
+The follow-up uses non-recursive deletion and refuses folders that gain contents
+or become busy before confirmation; it never removes another transfer or
+automatically walks up the ancestor folders.
+Successful delete responses retain their 204/202 status and may include
+`X-Cloud-Torrent-Empty-Parent` with a percent-encoded relative folder path.
+`DELETE /download/<path>?emptyOnly=1` performs the separately confirmed,
+non-recursive cleanup and returns 409 if the folder is nonempty or in use.
 Folder and file-type icons distinguish folders, videos, audio, images, documents,
 archives, subtitles, and torrent files.
 The compact file-explorer list aligns name, modification date, kind, and size on

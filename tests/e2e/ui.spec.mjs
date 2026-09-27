@@ -2271,7 +2271,7 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
     },
   });
   await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.getByRole('button', { name: 'Review titles', exact: true }).click();
+  await page.getByRole('button', { name: 'Videos', exact: true }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media-library').length).toBeGreaterThan(0);
   await expect(page.locator('.media-list-card')).toContainText('New Film');
   await expect(page.locator('.preview-frame')).toHaveCount(12);
@@ -3507,6 +3507,119 @@ async function longLibrary(page) {
   await expect(page.locator('#library > .library-entry')).toHaveCount(140);
   return { ...f, failRefresh: value => { failRefresh = value; } };
 }
+for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
+  test(`Library view switch is right aligned and uses Videos at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await fixture(page, { language, url: '/?view=library' });
+    const tabs = page.locator('.collection-tabs');
+    await expect(tabs.getByRole('button', { name: language === 'en' ? 'Videos' : '视频', exact: true })).toBeVisible();
+    const heading = await page.locator('#collection-heading').boundingBox(), box = await tabs.boundingBox();
+    expect(Math.abs(box.x + box.width - heading.x - heading.width)).toBeLessThan(2);
+    expect(box.width).toBeLessThan(heading.width - 30);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
+async function emptyFolderFixture(page, language = 'en', count = 1) {
+  const parent = '电影 + folder', deletes = [];
+  const folder = { Name: parent, Directory: true, Children: Array.from({ length: count }, (_, index) => ({ Name: `file${index}.txt`, Size: 100 })) };
+  const downloads = { Directory: true, Children: [folder] };
+  const f = await fixture(page, { language, url: '/?view=library', state: { Torrents: {}, Downloads: downloads } });
+  let conflict = false;
+  await page.route('**/download/**', async route => {
+    const url = new URL(route.request().url()), path = decodeURIComponent(url.pathname.slice('/download/'.length));
+    if (route.request().method() !== 'DELETE') return route.fulfill({ body: '' });
+    deletes.push({ path, emptyOnly: url.searchParams.get('emptyOnly'), removeTorrents: url.searchParams.get('removeTorrents') });
+    if (url.searchParams.get('emptyOnly') === '1') {
+      if (conflict) return route.fulfill({ status: 409, body: 'folder is no longer empty; its contents were not deleted' });
+      downloads.Children = [];
+      return route.fulfill({ status: 204 });
+    }
+    folder.Children = folder.Children.filter(file => `${parent}/${file.Name}` !== path);
+    return route.fulfill({ status: 204, headers: folder.Children.length ? {} : { 'X-Cloud-Torrent-Empty-Parent': encodeURIComponent(parent) } });
+  });
+  await page.locator('.library-folder-toggle').click();
+  return { ...f, parent, deletes, conflict: () => { conflict = true; } };
+}
+
+for (const language of ['en', 'zh-CN']) for (const cleanup of [false, true]) {
+  test(`deleting the last file asks separately before empty-folder cleanup ${cleanup} in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const f = await emptyFolderFixture(page, language);
+    const row = page.locator(`[data-key="${f.parent}/file0.txt"]`);
+    await row.locator('.file-actions-toggle').click();
+    await row.locator('[data-action="download-delete"]').click();
+    await page.locator('#confirm-delete').click();
+    await expect(page.locator('#confirm-title')).toHaveText(language === 'en' ? 'Delete empty folder?' : '删除空文件夹？');
+    await expect(page.locator('#confirm-message')).toContainText(f.parent);
+    await expect(page.locator('#confirm-cancel')).toBeFocused();
+    expect(f.deletes).toHaveLength(1);
+    await page.locator(cleanup ? '#confirm-delete' : '#confirm-cancel').click();
+    await expect(page.locator('#confirm-dialog')).not.toBeVisible();
+    expect(f.deletes).toHaveLength(cleanup ? 2 : 1);
+    if (cleanup) {
+      expect(f.deletes[1]).toEqual({ path: f.parent, emptyOnly: '1', removeTorrents: null });
+      await expect(page.locator(`[data-key="${f.parent}"]`)).toHaveCount(0);
+    } else {
+      await expect(page.locator(`[data-key="${f.parent}"]`)).toBeVisible();
+    }
+    expect(f.errors).toEqual([]);
+  });
+}
+
+test('empty-folder cleanup refuses newly added content and keeps the error beside confirmation', async ({ page }) => {
+  const f = await emptyFolderFixture(page, 'zh-CN');
+  const row = page.locator(`[data-key="${f.parent}/file0.txt"]`);
+  await row.locator('.file-actions-toggle').click();
+  await row.locator('[data-action="download-delete"]').click();
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator('#confirm-title')).toHaveText('删除空文件夹？');
+  f.conflict();
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator('#confirm-error')).toHaveText('文件夹已不再为空，未删除其中的内容。');
+  await expect(page.locator('#confirm-cancel')).toBeEnabled();
+  await page.locator('#confirm-cancel').click();
+  expect(f.deletes.filter(call => call.emptyOnly === '1')).toHaveLength(1);
+  expect(f.errors).toEqual([]);
+});
+
+test('batch deletion offers a single empty-parent confirmation after all selected files', async ({ page }) => {
+  const f = await emptyFolderFixture(page, 'en', 2);
+  await page.locator('#library-select').click();
+  for (const index of [0, 1]) await page.locator(`[data-key="${f.parent}/file${index}.txt"] [data-action="file-select"]`).click();
+  await page.locator('#library-delete-selected').click();
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator('#confirm-title')).toHaveText('Delete empty folder?');
+  expect(f.deletes).toHaveLength(2);
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator('#confirm-dialog')).not.toBeVisible();
+  expect(f.deletes).toHaveLength(3);
+  expect(f.deletes[2]).toEqual({ path: f.parent, emptyOnly: '1', removeTorrents: null });
+  expect(f.errors).toEqual([]);
+});
+
+test('Videos deletion also asks before deleting an empty parent', async ({ page }) => {
+  const f = await previewFixture(page);
+  const deletes = [];
+  await page.route('**/api/media-library/preview-film/delete', route => {
+    f.preview.items = [];
+    return route.fulfill({ status: 204, headers: { 'X-Cloud-Torrent-Empty-Parent': 'folder' } });
+  });
+  await page.route('**/download/folder?emptyOnly=1', route => {
+    deletes.push(route.request().method());
+    return route.fulfill({ status: 204 });
+  });
+  await page.locator('[data-media-action="delete"]').click();
+  await page.locator('[data-media-action="delete"]').click();
+  await expect(page.locator('#confirm-title')).toHaveText('Delete empty folder?');
+  expect(deletes).toEqual([]);
+  await page.locator('#confirm-delete').click();
+  await expect(page.locator('#confirm-dialog')).not.toBeVisible();
+  await expect(page.locator('.media-list-card')).toHaveCount(0);
+  expect(deletes).toEqual(['DELETE']);
+  expect(f.errors).toEqual([]);
+});
+
 for (const mobile of [false, true]) test(`library deletion confirmation keeps your place${mobile ? ' on mobile' : ''}`, async ({ page }) => {
   if (mobile) await page.setViewportSize({ width: 375, height: 812 });
   const f = await longLibrary(page);

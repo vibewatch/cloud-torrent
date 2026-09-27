@@ -115,7 +115,7 @@ export function AppShell() {
     <section id="collection-heading" className="collection-heading" hidden>
       <h2 className="sr-only">{t("Library")}</h2>
       <nav className="collection-tabs" aria-label={t("Library sections")}>
-        <button data-view="library">{t("Files")}</button><button data-view="media">{t("Review titles")}</button>
+        <button data-view="library">{t("Files")}</button><button data-view="media">{t("Videos")}</button>
       </nav>
     </section>
     <div id="library-workspace" className="library-workspace" hidden>
@@ -214,7 +214,7 @@ export function AppShell() {
 
     <section id="media-view" className="media-review" hidden>
       <div className="media-review-heading">
-        <h2 className="sr-only">{t("Review titles")}</h2>
+        <h2 className="sr-only">{t("Videos")}</h2>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
           <button className="small active" type="button" data-media-filter="pending">{t("To review")}</button>
           <button className="small" type="button" data-media-filter="kept">{t("Kept")}</button>

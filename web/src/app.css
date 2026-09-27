@@ -356,7 +356,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .library-filter-help { padding: 0 var(--space-6) var(--space-6); font-size: var(--text-meta); }
 .collection-heading { display: flex; align-items: center; gap: var(--space-5); margin: var(--space-4) 0; }
 .collection-heading h2 { margin: 0; }
-.collection-tabs { display: flex; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); background: var(--surface); }
+.collection-tabs { display: flex; margin-left: auto; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); background: var(--surface); }
 .collection-tabs .active { background: var(--surface-soft); border-color: var(--muted); }
 .library-breadcrumbs { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); min-width: 0; margin-bottom: var(--space-3); }
 .library-breadcrumbs > * { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; }
@@ -391,9 +391,6 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
   .library-file-target[aria-pressed] { margin-right: 0; }
 }
 @media (max-width: 700px) {
-  .collection-heading { align-items: flex-start; flex-direction: column; gap: var(--space-5); }
-  .collection-tabs { width: 100%; }
-  .collection-tabs button { flex: 1; }
   .file-actions { margin-left: auto; }
   .library-toolbar button.small { min-height: 44px; }
   .library-workspace.playing #library-view { display: none; }

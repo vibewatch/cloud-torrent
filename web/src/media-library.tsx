@@ -74,7 +74,8 @@ export class MediaLibraryView {
   previews = new Map<string, PreviewState>();
   metadataUpdated = (): void => { if (!this.working) this.render(); };
 
-  constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void) {
+  constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void,
+    public confirmEmptyParent: (response: Response) => Promise<void>) {
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         this.filter = button.dataset.mediaFilter || 'pending';
@@ -309,6 +310,7 @@ export class MediaLibraryView {
         this.armedDelete = '';
         this.notice(response.status === 202 ? t('Removed from your library. Disk cleanup will continue in the background.') :
           t('Media and its owned download files were deleted.'));
+        await this.confirmEmptyParent(response);
       }
     } catch (error) {
       this.report(error);

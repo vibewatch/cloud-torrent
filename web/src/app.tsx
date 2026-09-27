@@ -124,7 +124,8 @@ function report(error: unknown, panel?: HTMLElement) {
     local.textContent = message;
   }
 }
-mediaLibraryView = new MediaLibraryView(player, notice, report);
+mediaLibraryView = new MediaLibraryView(player, notice, report, response =>
+  confirmEmptyParents([response], document.querySelector<HTMLElement>('.collection-tabs [data-view="media"]')!));
 function renderTorrents() {
   if (activeView !== 'overview') return;
   const entries = Object.entries(state.Torrents || {}).filter(([, torrent]) => !downloadFinished(torrent));
@@ -690,6 +691,25 @@ async function performConfirmation() {
     if (confirmation === current) $('confirm-cancel').focus({ preventScroll: true });
   }
 }
+async function confirmEmptyParents(responses: Response[], anchor: HTMLElement) {
+  const parents = new Set(responses.map(response => response.headers.get('X-Cloud-Torrent-Empty-Parent')).filter((value): value is string => !!value));
+  for (const encoded of parents) {
+    const parent = decodeURIComponent(encoded);
+    await confirmAction(t('Delete empty folder?'), t`“${parent}” is now empty. Delete this folder too?`, t('Delete folder'), anchor, async () => {
+      try {
+        await request(`${fileURL(parent)}?emptyOnly=1`, { method: 'DELETE', signal: AbortSignal.timeout(60000) });
+      } catch (error) {
+        if (!(error instanceof RequestError && error.status === 404)) throw error;
+      }
+      libraryOpenToken++; libraryRestoring = false;
+      library.cancel();
+      removeLibraryEntry(parent);
+      pruneLibraryPath(parent);
+      await poll(true);
+      if (activeView === 'library') await reloadLibrary();
+    });
+  }
+}
 async function addSource(source: string, review = false) {
   source = source.trim();
   const suffix = review ? '?review=1' : '';
@@ -856,6 +876,7 @@ document.addEventListener('click', async event => {
     } else if (action === 'torrent-delete') {
       await confirmAction(t('Remove torrent?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in your library.'), t('Remove torrent'), target, () => mutate('/api/torrent', `delete:${hash}`));
     } else if (action === 'download-delete') {
+      const deleted: Response[] = [];
       await confirmAction(t('Delete from your library?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
         await player.closeForDelete(path);
         try {
@@ -865,6 +886,7 @@ document.addEventListener('click', async event => {
             removeLibraryEntry(path);
             pruneLibraryPath(path);
           });
+          deleted.push(response);
           if (response.status === 202) notice(t('Removed from the library. The server will retry reclaiming its disk space.'));
         }
         catch (error) {
@@ -872,6 +894,7 @@ document.addEventListener('click', async event => {
           throw error;
         }
       });
+      await confirmEmptyParents(deleted, target);
     } else if (action === 'search-add' || action === 'catalog-add') {
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
@@ -991,11 +1014,12 @@ $('library-select-all').addEventListener('click', () => {
 $('library-delete-selected').addEventListener('click', async event => {
   const paths = [...selectedFiles].filter(path => ![...selectedFiles].some(parent => parent !== path && path.startsWith(parent + '/')));
   if (!paths.length) return;
+  const deleted: Response[] = [];
   await confirmAction(t('Delete selected items?'), t`Permanently delete ${paths.length} items and any folder contents? Associated torrents will be removed. This cannot be undone.`, t('Delete permanently'), $('library-delete-selected'), async () => {
     for (const path of paths) {
       if (!selectedFiles.has(path)) continue;
       await player.closeForDelete(path);
-      await request(`${fileURL(path)}?removeTorrents=1`, { method: 'DELETE', signal: AbortSignal.timeout(60000) });
+      deleted.push(await request(`${fileURL(path)}?removeTorrents=1`, { method: 'DELETE', signal: AbortSignal.timeout(60000) }));
       selectedFiles.delete(path);
       removeLibraryEntry(path);
       library.forget(path);
@@ -1004,6 +1028,9 @@ $('library-delete-selected').addEventListener('click', async event => {
     await poll(true);
     await reloadLibrary();
   });
+  try {
+    await confirmEmptyParents(deleted, $('library-delete-selected'));
+  } catch (error) { report(error); }
 });
 $('library-sort').addEventListener('change', searchLibrary);
 $('library-refresh').addEventListener('click', reloadLibrary);

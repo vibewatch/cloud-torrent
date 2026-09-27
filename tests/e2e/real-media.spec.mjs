@@ -316,7 +316,7 @@ test.describe('real integrated media server', () => {
   });
   test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
     test.setTimeout(120000);
-    await page.getByRole('button', { name: 'Review titles', exact: true }).click();
+    await page.getByRole('button', { name: 'Videos', exact: true }).click();
     const card = page.locator('.media-list-card').filter({ hasText: 'native movie #1.mp4' });
     await expect(card).toBeVisible();
     await card.click();

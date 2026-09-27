@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,6 +237,113 @@ func TestDeleteDownloadRemovesOwningTorrentWhenRequested(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(s.engine.Config().DownloadDirectory, deletingDirectory))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("quarantined download was not cleaned: %v %v", entries, err)
+	}
+}
+
+func TestDeleteDownloadOffersOnlyAnActuallyEmptyParent(t *testing.T) {
+	for _, remaining := range []string{"", "other.txt", ".hidden", "subfolder", "subfolder/keep.txt"} {
+		t.Run(remaining, func(t *testing.T) {
+			s := testServer(t)
+			directory := s.engine.Config().DownloadDirectory
+			parent := "电影 + test"
+			if err := os.MkdirAll(filepath.Join(directory, parent, "subfolder"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if remaining != "" && remaining != "subfolder" {
+				if err := os.WriteFile(filepath.Join(directory, parent, remaining), []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An empty child folder still counts as content.
+			if remaining != "subfolder" && remaining != "subfolder/keep.txt" {
+				if err := os.Remove(filepath.Join(directory, parent, "subfolder")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(directory, parent, "delete.txt"), []byte("delete"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			response := request(s, "DELETE", "/download/"+url.PathEscape(parent)+"/delete.txt?removeTorrents=1", "")
+			if response.Code != 204 {
+				t.Fatalf("delete: %d %s", response.Code, response.Body)
+			}
+			want := ""
+			if remaining == "" {
+				want = url.PathEscape(parent)
+			}
+			if got := response.Header().Get("X-Cloud-Torrent-Empty-Parent"); got != want {
+				t.Fatalf("empty parent: got %q want %q", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(directory, parent)); err != nil {
+				t.Fatalf("parent must remain until separately confirmed: %v", err)
+			}
+		})
+	}
+}
+
+func TestEmptyFolderDeletionNeverRemovesContents(t *testing.T) {
+	s := testServer(t)
+	directory := s.engine.Config().DownloadDirectory
+	for _, name := range []string{"empty", "changed", "hidden", "nested"} {
+		if err := os.Mkdir(filepath.Join(directory, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"changed/new.txt", "hidden/.keep", "file.txt"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(directory, "nested", "child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"changed", "hidden", "nested", "file.txt"} {
+		response := request(s, "DELETE", "/download/"+name+"?emptyOnly=1&removeTorrents=1", "")
+		if response.Code != 409 {
+			t.Fatalf("%s: %d %s", name, response.Code, response.Body)
+		}
+		if _, err := os.Stat(filepath.Join(directory, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"changed/new.txt", "hidden/.keep", "file.txt"} {
+		if data, err := os.ReadFile(filepath.Join(directory, name)); err != nil || string(data) != "keep" {
+			t.Fatalf("contents changed: %s %q %v", name, data, err)
+		}
+	}
+	if response := request(s, "DELETE", "/download/empty?emptyOnly=1", ""); response.Code != 204 {
+		t.Fatalf("empty: %d %s", response.Code, response.Body)
+	}
+	if response := request(s, "DELETE", "/download/file.txt?removeTorrents=1", ""); response.Code != 204 ||
+		response.Header().Get("X-Cloud-Torrent-Empty-Parent") != "" {
+		t.Fatalf("root-level deletion must never offer the download root: %d %v", response.Code, response.Header())
+	}
+	if _, err := os.Stat(filepath.Join(directory, "empty")); !os.IsNotExist(err) {
+		t.Fatalf("empty folder remains: %v", err)
+	}
+	for _, name := range []string{"", ".", ".cloud-torrent", ".."} {
+		if response := request(s, "DELETE", "/download/"+name+"?emptyOnly=1", ""); response.Code < 400 {
+			t.Fatalf("protected path accepted: %q %d", name, response.Code)
+		}
+	}
+}
+
+func TestEmptyFolderDeletionPreservesActiveTransfers(t *testing.T) {
+	s := testServer(t)
+	directory := s.engine.Config().DownloadDirectory
+	if err := os.Mkdir(filepath.Join(directory, "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("2", 40)
+	if err := s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash); err != nil {
+		t.Fatal(err)
+	}
+	response := request(s, "DELETE", "/download/empty?emptyOnly=1&removeTorrents=1", "")
+	if response.Code != 409 {
+		t.Fatalf("busy: %d %s", response.Code, response.Body)
+	}
+	if _, exists := s.engine.GetTorrents()[hash]; !exists {
+		t.Fatal("cleanup removed a torrent")
 	}
 }
 
