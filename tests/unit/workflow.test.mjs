@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { downloadFinished } from '../../web/assets/js/utils.js';
+import { downloadFinished } from '../../web/src/utils.ts';
 
 test('only verified completed downloads leave the activity list', () => {
   for (const torrent of [

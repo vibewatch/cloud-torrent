@@ -1,4 +1,5 @@
 export default {
+  "Application initialization failed: {0}": "应用初始化失败：{0}",
   'Metadata credits': '影视资料来源',
   'This product uses the TMDB API but is not endorsed or certified by TMDB.': '本产品使用 TMDB API，但未经 TMDB 背书或认证。',
   'Chinese metadata uses TMDB, verified Bangumi subjects, Wikidata and Chinese Wikipedia. Availability varies by title.': '中文资料来自 TMDB、经身份核实的番组计划条目、维基数据和中文维基百科，覆盖情况因作品而异。',

@@ -1,15 +1,34 @@
 import { t } from './i18n.js';
-import { request } from './utils.js';
+import { request, errorMessage } from './utils.js';
+import type { LibraryFile } from './types';
+
+export interface LibraryResponse {
+  items: LibraryFile[];
+  nextCursor?: string;
+  total: number;
+}
+interface LibraryPage {
+  items: LibraryFile[];
+  nextCursor: string;
+  total: number;
+  pages: number;
+  refreshPages: number;
+  loaded: boolean;
+  loading: boolean;
+  error: string;
+  status: number;
+  retryMore: boolean;
+  promise: Promise<void> | null;
+  controller: AbortController | null;
+}
 
 export class LibraryStore {
-  constructor(onChange = () => {}, fetchPage = async (params, signal) =>
+  nodes = new Map<string, LibraryPage>();
+  expanded = new Set<string>();
+  revision = 0;
+  queue = Promise.resolve();
+  constructor(public onChange = () => {}, public fetchPage: (params: URLSearchParams, signal: AbortSignal) => Promise<LibraryResponse> = async (params, signal) =>
     (await request(`/api/library?${params}`, { signal, cache: 'no-store' })).json()) {
-    this.nodes = new Map();
-    this.expanded = new Set();
-    this.onChange = onChange;
-    this.fetchPage = fetchPage;
-    this.revision = 0;
-    this.queue = Promise.resolve();
   }
   page(path = '') {
     let page = this.nodes.get(path);
@@ -41,16 +60,16 @@ export class LibraryStore {
       page.retryMore = false;
     }
   }
-  forget(path) {
+  forget(path: string) {
     for (const key of this.nodes.keys()) {
       if (key === path || key.startsWith(path + '/')) {
-        this.nodes.get(key).controller?.abort();
+        this.nodes.get(key)?.controller?.abort();
         this.nodes.delete(key);
       }
     }
     for (const key of this.expanded) if (key === path || key.startsWith(path + '/')) this.expanded.delete(key);
   }
-  collapse(path) {
+  collapse(path: string) {
     for (const key of this.expanded) if (key === path || key.startsWith(path + '/')) this.expanded.delete(key);
     for (const [key, page] of this.nodes) {
       if (key !== path && !key.startsWith(path + '/')) continue;
@@ -62,7 +81,7 @@ export class LibraryStore {
     this.trim();
   }
   trim() {
-    const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path).loading);
+    const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path)?.loading);
     for (const path of closed.slice(0, Math.max(0, closed.length - 16))) this.nodes.delete(path);
   }
   load(path = '', more = false, sort = 'name', query = '') {
@@ -87,7 +106,7 @@ export class LibraryStore {
         const requestedPages = more ? 1 : Math.max(1, page.refreshPages);
         const items = new Map(more ? page.items.map(file => [file.Path, file]) : []);
         const cursors = new Set();
-        let data, pages = 0;
+        let data: LibraryResponse, pages = 0;
         do {
           data = await this.fetchPage(params, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
           if (!current() || controller.signal.aborted) return;
@@ -108,8 +127,8 @@ export class LibraryStore {
         page.loaded = true;
       } catch (error) {
         if (!current() || controller.signal.aborted) return;
-        page.error = error.message;
-        page.status = error.status || 0;
+        page.error = errorMessage(error);
+        page.status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 0;
         page.retryMore = more;
       } finally {
         if (current()) {

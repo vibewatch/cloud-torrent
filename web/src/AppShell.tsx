@@ -1,0 +1,288 @@
+import { t } from './i18n';
+import type { SelectHTMLAttributes } from 'react';
+
+function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
+  return <span className="custom-select"><select {...props} /></span>;
+}
+
+export function AppShell() {
+  return <>
+  <div id="startup-error" />
+  <a className="skip-link" href="#main">{t("Skip to content")}</a>
+  <header className="app-header">
+    <div className="header-inner">
+      <a className="brand" href="/" aria-label={t("Cloud Torrent home")}>
+        <span className="brand-mark" aria-hidden="true">☁</span>
+        <span id="instance-title" className="instance-title">{t("Cloud Torrent")}</span>
+      </a>
+      <nav className="main-nav" aria-label={t("Main navigation")}>
+        <button className="nav active" data-view="movies" aria-current="page"><span className="nav-icon" aria-hidden="true">▣</span><span>{t("Browse")}</span></button>
+        <button className="nav" data-view="library" aria-label={t("Library")}><span className="nav-icon" aria-hidden="true">▤</span><span>{t("Library")}</span></button>
+        <button className="nav" data-view="discover"><span className="nav-icon" aria-hidden="true">⌕</span><span>{t("Search")}</span></button>
+        <button className="nav" data-view="overview"><span className="nav-icon" aria-hidden="true">↓</span><span>{t("Downloads")}</span></button>
+      </nav>
+      <div className="header-actions">
+        <Select id="language-select" aria-label={t("Language")} title={t("Language")}><option value="en">{t("English")}</option><option value="zh-CN">中文</option></Select>
+        <span id="rate-cap" className="badge" hidden>{t("Speed limited")}</span>
+        <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
+        <button id="retry" className="small" hidden>{t("Retry")}</button>
+        <button id="settings-button" className="icon-button" aria-controls="settings-dialog" title={t("Settings")}><span aria-hidden="true">⚙</span><span className="settings-label">{t("Settings")}</span></button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <h1 id="page-title" className="sr-only">{t("Browse")}</h1>
+    <div id="notice" role="status" aria-atomic="true" className="notice" hidden><span></span><button aria-label={t("Dismiss notification")}>×</button></div>
+    <div id="health-warning" role="status" className="inline-alert warning" hidden></div>
+
+    <dialog id="confirm-dialog" className="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h2 id="confirm-title">{t("Confirm action")}</h2>
+      <p id="confirm-message"></p>
+      <p id="confirm-error" className="dialog-error" role="alert" hidden></p>
+      <div className="confirm-actions"><button id="confirm-cancel" type="button" autoFocus>{t("Keep it")}</button><button id="confirm-delete" className="danger" type="button">{t("Delete")}</button></div>
+    </dialog>
+
+    <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
+      <form id="settings-form">
+        <div className="panel-heading"><div><p className="eyebrow">{t("CONFIGURATION")}</p><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
+        <h3>{t("Storage and downloads")}</h3>
+        <div className="settings-grid">
+          <label htmlFor="config-directory">{t("Download directory")}<input id="config-directory" name="DownloadDirectory" required /></label>
+          <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+          <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+          <label htmlFor="config-active-limit"><span>{t("Active downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
+          <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+        </div>
+        <div className="settings-checks">
+          <label><input name="AutoStart" type="checkbox" />{t(" Start new torrents automatically")}</label>
+          <label><input name="EnableUpload" type="checkbox" />{t(" Upload to peers")}</label>
+          <label><input name="EnableSeeding" type="checkbox" />{t(" Keep seeding completed torrents")}</label>
+        </div>
+        <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed downloads leave the Downloads page automatically. Record retention never deletes downloaded files; keeping records allows continued seeding.")}</p>
+        <details className="settings-advanced">
+          <summary>{t("Advanced connection settings")}</summary>
+          <div className="settings-grid">
+            <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
+          </div>
+          <div className="settings-checks"><label><input name="DisableEncryption" type="checkbox" />{t(" Disable peer encryption")}</label></div>
+          <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
+        </details>
+        <div className="panel-actions"><button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button></div>
+      </form>
+      <details className="metadata-credits">
+        <summary>{t("Metadata credits")}</summary>
+        <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
+        <p>{t("This product uses the TMDB API but is not endorsed or certified by TMDB.")}</p>
+        <p>{t("Chinese metadata uses TMDB, verified Bangumi subjects, Wikidata and Chinese Wikipedia. Availability varies by title.")}</p>
+      </details>
+    </section>
+
+    <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")}>
+      <form id="add-form" className="quick-add-form">
+        <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
+        <input id="torrent-source" placeholder={t("Magnet link or torrent URL")} required />
+        <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
+        <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
+        <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
+      </form>
+    </section>
+
+    <section id="status-strip" className="status-strip" aria-label={t("Server statistics")}>
+      <div><span>{t("Download")}</span><strong id="stat-speed">—</strong></div>
+      <div><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
+      <div><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
+    </section>
+    <span id="stat-cpu" hidden></span><span id="stat-memory" hidden></span>
+
+    <section id="overview-view" className="panel">
+      <div className="section-heading">
+        <div><p className="eyebrow">{t("ACTIVITY")}</p><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
+        <div className="toolbar transfer-toolbar">
+          <label className="search-field"><span className="sr-only">{t("Filter torrents")}</span><input id="torrent-filter" type="search" placeholder={t("Filter transfers…")} /></label><button id="torrent-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
+          <button id="resume-all" className="small" data-action="bulk-start" disabled>{t("Resume all")}</button>
+          <button id="pause-all" className="small" data-action="bulk-stop" disabled>{t("Pause all")}</button>
+        </div>
+      </div>
+      <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
+      <p className="transfer-filter-help">{t("Completed downloads move out of this list. Files and title reviews stay in your library. ")}<button className="text-button" data-action="open-library">{t("Open library")}</button></p>
+      <div id="torrents" className="rows"></div>
+      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button></div>
+    </section>
+
+    <section id="collection-heading" className="collection-heading" hidden>
+      <div><p className="eyebrow">{t("YOUR COLLECTION")}</p><h2>{t("Library")}</h2></div>
+      <nav className="collection-tabs" aria-label={t("Library sections")}>
+        <button data-view="library">{t("Files")}</button><button data-view="media">{t("Review titles")}</button>
+      </nav>
+    </section>
+    <div id="library-workspace" className="library-workspace" hidden>
+      <section id="player-dialog" className="inline-panel player-panel" aria-labelledby="player-title" hidden>
+        <div className="panel-heading player-heading">
+          <h2 id="player-title"></h2>
+          <div className="player-heading-actions">
+            <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
+            </button>
+            <button id="player-next" className="player-overlay-button" aria-label={t("Next file")} title={t("Next file")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"></path></svg>
+            </button>
+            <a id="player-download" className="player-overlay-button" download aria-label={t("Download original file")} title={t("Download original file")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4h2v9l3.5-3.5 1.4 1.4-5.9 5.9-5.9-5.9 1.4-1.4L11 13zM5 18h14v2H5z"></path></svg>
+            </a>
+            <button id="player-close" className="player-overlay-button" aria-label={t("Close player")} title={t("Close player")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.7 5.3 5.3 5.3 5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3z"></path></svg>
+            </button>
+          </div>
+        </div>
+        <div id="video-host" />
+        <p id="player-status" role="status"></p>
+        <div id="player-more" className="player-more" popover="auto" aria-label={t("Playback settings")}>
+          <div className="player-settings-heading"><h3>{t("Playback")}</h3><button id="player-settings-close" popoverTarget="player-more" popoverTargetAction="hide" aria-label={t("Close playback settings")}>×</button></div>
+          <div id="player-tracks" className="player-toolbar tracks">
+            <div id="player-audio-option" className="player-track-option"><label htmlFor="player-audio">{t("Audio")}</label><Select id="player-audio" aria-label={t("Audio track")}><option value="">{t("Original audio")}</option></Select></div>
+            <div id="player-subtitle-option" className="player-track-option"><label htmlFor="player-subtitle">{t("Subtitles")}</label><Select id="player-subtitle" aria-label={t("Embedded subtitles")}><option value="">{t("Off")}</option></Select></div>
+            <label id="player-caption-upload-option" className="button">{t("Add subtitles")}<input id="player-caption-upload" className="sr-only" type="file" accept=".vtt,.srt" aria-label={t("Add SRT or VTT subtitles")} /></label>
+            <button id="player-compatible" aria-label={t("Convert for browser")} title={t("Convert for browser if picture or sound is missing")}>{t("Compatibility")}</button>
+          </div>
+          <details id="player-shortcuts" className="player-shortcuts">
+            <summary>{t("Keyboard shortcuts")}</summary>
+            <p id="player-keyboard-help">{t("Focus the video to use shortcuts. Menus and inputs keep their normal keys.")}</p>
+            <dl>
+              <dt><kbd>{t("Space")}</kbd> / <kbd>{t("K")}</kbd></dt><dd>{t("Play / pause")}</dd>
+              <dt><kbd>{t("J")}</kbd> / <kbd>{t("L")}</kbd></dt><dd>{t("Back / forward 10 seconds")}</dd>
+              <dt>{t("Arrow keys ")}<kbd>←</kbd> / <kbd>→</kbd></dt><dd>{t("Back / forward 5 seconds")}</dd>
+              <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{t("Volume up / down 5%")}</dd>
+              <dt><kbd>{t("Home")}</kbd> / <kbd>{t("End")}</kbd></dt><dd>{t("Start / end of seekable media")}</dd>
+              <dt><kbd>0</kbd>–<kbd>9</kbd></dt><dd>{t("Jump to 0%–90%")}</dd>
+              <dt><kbd>{t("M")}</kbd></dt><dd>{t("Mute / unmute")}</dd>
+              <dt><kbd>{t("F")}</kbd></dt><dd>{t("Toggle fullscreen")}</dd>
+              <dt><kbd>{t("Esc")}</kbd></dt><dd>{t("Exit fullscreen, then close player")}</dd>
+            </dl>
+          </details>
+        </div>
+      </section>
+
+      <section id="library-view" className="panel">
+        <div className="section-heading library-heading">
+          <div className="library-heading-copy">
+            <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")}></nav>
+            <span id="library-count" className="badge">0</span>
+            <p id="library-status" role="status" hidden></p>
+          </div>
+          <div className="toolbar library-toolbar">
+            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search this folder…")} aria-describedby="library-filter-help" /></label>
+            <button id="library-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
+            <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort library")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Newest first")}</option><option value="size">{t("Largest first")}</option></Select></div>
+            <button id="library-up" className="small secondary">{t("Up")}</button>
+            <button id="library-select" className="small secondary" aria-pressed="false">{t("Select")}</button>
+            <button id="library-refresh" className="small" hidden>{t("Refresh")}</button>
+          </div>
+          <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
+        </div>
+        <div id="library-selection" className="library-selection" hidden><span id="library-selected-count"></span><button id="library-select-all" className="small">{t("Select loaded items")}</button><button id="library-delete-selected" className="small danger">{t("Delete selected")}</button></div>
+        <p id="library-filter-help" className="library-filter-help" hidden>{t("Searches names in this folder, including items not yet loaded. Subfolders are not searched.")}</p>
+        <p id="library-truncated" className="inline-alert warning" role="status" hidden>{t("Some files are unavailable in this legacy server listing. Update the server for complete folder browsing.")}</p>
+        <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
+        <div id="library" className="rows library-tree" aria-label={t("Library files")}></div>
+        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No downloaded files yet")}</h3><p id="library-empty-description">{t("Completed downloads appear here automatically.")}</p></div>
+      </section>
+    </div>
+
+    <section id="discover-view" className="panel" hidden>
+      <div className="section-heading"><div><p className="eyebrow">{t("DISCOVER")}</p><h2>{t("Search providers")}</h2><p>{t("Use this when a title is not available directly from Browse.")}</p></div></div>
+      <form id="search-form" className="discover-search">
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search torrents")} /><button id="search-submit" className="primary" type="submit" disabled>{t("Search")}</button></div>
+        <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
+        <fieldset id="search-filters" className="search-filters" disabled>
+          <legend className="sr-only">{t("Search filters")}</legend>
+          <div className="search-filter-bar">
+            <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
+            <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort loaded results")}</label><Select id="search-sort"><option value="provider">{t("Provider order")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
+            <button id="search-reset" type="button" className="small secondary">{t("Reset filters")}</button>
+          </div>
+          <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
+          <details id="search-providers" className="search-providers">
+            <summary id="search-provider-summary">{t("Providers")}</summary>
+            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="small secondary" aria-label={t("Clear provider filter")} hidden>{t("Clear filter")}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button></div>
+            <p id="search-provider-match-status" className="search-filter-help" role="status" hidden></p>
+            <div id="search-provider-list" className="search-provider-list"></div>
+            <p className="search-filter-help">{t("All categories applies no category exclusions. The Category menu also includes provider-specific categories and subcategories.")}</p>
+          </details>
+        </fieldset>
+      </form>
+      <div id="search-status" role="status" className="muted search-status"></div>
+      <div id="search-results" className="rows"></div>
+      <div id="search-result-actions" className="search-result-actions" hidden>
+        <p id="search-page-status" role="status" hidden></p>
+        <button id="search-show-more" className="secondary" hidden>{t("Show more results")}</button>
+        <button id="search-more" className="secondary" hidden>{t("Load more results")}</button>
+      </div>
+    </section>
+
+    <section id="media-view" className="media-review" hidden>
+      <div className="media-review-heading">
+        <div><h2>{t("Review titles")}</h2><p>{t("Catalog downloads with film details and twelve preview moments. All downloaded files are available in the Files tab.")}</p></div>
+        <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
+          <button className="small active" type="button" data-media-filter="pending">{t("To review")}</button>
+          <button className="small" type="button" data-media-filter="kept">{t("Kept")}</button>
+          <button className="small" type="button" data-media-filter="all">{t("All")}</button>
+        </div>
+      </div>
+      <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
+      <div className="media-review-layout">
+        <div id="media-list" className="media-list" aria-label={t("Media library")}></div>
+        <article id="media-detail" className="media-detail"></article>
+      </div>
+    </section>
+
+    <section id="movies-view" className="panel movies-view" hidden>
+      <div className="section-heading movies-heading">
+        <div>
+          <p className="eyebrow">{t("DISCOVER SOMETHING NEW")}</p>
+          <h2>{t("Browse Movies & TV ")}<span id="movie-count" className="badge">0</span></h2>
+          <p id="movies-description">{t("This year's films with verified torrent releases. All ratings included.")}</p>
+        </div>
+        <div className="movie-heading-actions">
+          <div className="movie-kind-switch" aria-label={t("Release type")}>
+            <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{t("Movies")}</button>
+            <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{t("TV Series")}</button>
+          </div>
+          <button id="movies-refresh" className="small secondary" type="button">{t("Refresh")}</button>
+        </div>
+      </div>
+      <div className="movie-filters" aria-label={t("Filter releases")}>
+        <label className="movie-filter-query">{t("Find a title or person")}<input id="movies-filter-query" type="search" placeholder={t("Title, actor or director")} maxLength={200} /></label>
+        <label>{t("Genre")}<Select id="movies-filter-genre" /></label>
+        <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
+        <button id="movies-filter-reset" type="button" className="secondary" disabled>{t("Reset filters")}</button>
+        <details className="movie-filter-details">
+          <summary id="movies-more-filters">{t("More filters")}</summary>
+          <div className="movie-filter-extra">
+            <label>{t("Discovery source")}<Select id="movies-filter-source" /></label>
+            <label>{t("Torrent published")}<Select id="movies-filter-period"><option value="">{t("Any time")}</option><option value="7">{t("Last 7 days")}</option><option value="30">{t("Last 30 days")}</option><option value="90">{t("Last 90 days")}</option></Select></label>
+            <label>{t("Runtime")}<Select id="movies-filter-runtime"><option value="">{t("Any length")}</option><option value="short">{t("Under 90 minutes")}</option><option value="standard">{t("90–150 minutes")}</option><option value="long">{t("Over 150 minutes")}</option></Select></label>
+          </div>
+        </details>
+      </div>
+      <div id="movies-status" className="movies-status muted" role="status">{t("Loading new releases…")}</div>
+      <p id="movies-results" className="movies-results" role="status"></p>
+      <div id="movie-wall" className="movie-wall"></div>
+      <div className="movie-more-action"><button id="movies-show-more" className="secondary" type="button" hidden>{t("Show more")}</button></div>
+      <div id="movies-empty" className="empty" hidden>
+        <span aria-hidden="true">☆</span>
+        <h3 id="movies-empty-title">{t("No releases available yet")}</h3>
+        <p id="movies-empty-description">{t("New verified releases appear here as the catalog refreshes.")}</p>
+        <button id="movies-retry" className="primary" type="button">{t("Try again")}</button>
+      </div>
+    </section>
+
+    <footer><span id="version">{t("Cloud Torrent")}</span><span id="system-details"></span></footer>
+  </main>
+  <dialog id="movie-dialog" className="movie-dialog" aria-labelledby="movie-detail-title">
+    <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" aria-label={t("Close movie details")}>{t("Close")}</button></div>
+    <div id="movie-detail-body"></div>
+  </dialog>
+  <div id="drop-overlay" hidden>{t("Drop .torrent files to add them")}</div>
+</>;
+}

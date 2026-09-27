@@ -1,21 +1,17 @@
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 
-const vendor = new URL('../web/assets/js/vendor/', import.meta.url);
-const css = new URL('../web/assets/css/', import.meta.url);
-const fonts = new URL('../web/assets/fonts/', import.meta.url);
-await Promise.all([mkdir(vendor, { recursive: true }), mkdir(css, { recursive: true }), mkdir(fonts, { recursive: true })]);
+const licenses = new URL('../web/public/licenses/', import.meta.url);
+const fonts = new URL('../web/public/fonts/', import.meta.url);
+const vendor = new URL('../web/public/vendor/', import.meta.url);
+await Promise.all([mkdir(licenses, { recursive: true }), mkdir(fonts, { recursive: true }), mkdir(vendor, { recursive: true })]);
 await Promise.all([
-  rm(new URL('hls.min.js', vendor), { force: true }),
-  rm(new URL('hls.LICENSE', vendor), { force: true }),
+  copyFile(new URL('../node_modules/video.js/dist/video.min.js', import.meta.url), new URL('video.min.js', vendor)),
+  copyFile(new URL('../node_modules/video.js/dist/lang/zh-CN.js', import.meta.url), new URL('video-zh-CN.js', vendor)),
 ]);
-for (const [source, target] of [
-  ['dist/video.min.js', 'video.min.js'],
-  ['dist/lang/zh-CN.js', 'video-zh-CN.js'],
-  ['LICENSE', 'video.LICENSE'],
-]) {
-  await copyFile(new URL(`../node_modules/video.js/${source}`, import.meta.url), new URL(target, vendor));
+await rm(new URL('../web/assets/app/', import.meta.url), { recursive: true, force: true });
+for (const [dependency, license] of [['video.js', 'LICENSE'], ['react', 'LICENSE'], ['react-dom', 'LICENSE']]) {
+  await copyFile(new URL(`../node_modules/${dependency}/${license}`, import.meta.url), new URL(`${dependency}.LICENSE`, licenses));
 }
-await copyFile(new URL('../node_modules/video.js/dist/video-js.min.css', import.meta.url), new URL('video-js.min.css', css));
 await copyFile(
   new URL('../node_modules/@fontsource-variable/mona-sans/files/mona-sans-latin-wght-normal.woff2', import.meta.url),
   new URL('mona-sans-latin-wght-normal.woff2', fonts),
@@ -24,4 +20,4 @@ await copyFile(
   new URL('../node_modules/@fontsource-variable/mona-sans/LICENSE', import.meta.url),
   new URL('mona-sans.LICENSE', fonts),
 );
-console.log('Vendored Video.js, its license, and Mona Sans; static files are ready for Go embedding.');
+console.log('Prepared local fonts and dependency licenses for the embedded React build.');

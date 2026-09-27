@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from '../../web/assets/js/search-categories.js';
+import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from '../../web/src/search-categories.ts';
 
 const options = () => ({
   providers: [

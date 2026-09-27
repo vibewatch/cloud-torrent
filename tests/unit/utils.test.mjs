@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/assets/js/utils.js';
+import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, srtToVtt, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 

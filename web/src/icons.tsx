@@ -1,4 +1,3 @@
-import { element } from './dom.js';
 import { fileKind } from './utils.js';
 
 const paths = {
@@ -24,19 +23,19 @@ const actionPaths = {
   retry: ['M19 8a8 8 0 1 0 1 6', 'M19 3v5h-5'],
 };
 
-function icon(paths, className) {
-  return element('svg', {
-    class: className, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-    'aria-hidden': 'true', focusable: 'false',
-  }, ...paths.map(d => element('path', { d })));
+function icon(paths: string[], className: string) {
+  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    {paths.map(d => <path key={d} d={d} />)}
+  </svg>;
 }
 
-export function fileIcon(path, directory, expanded = false) {
+export function fileIcon(path: string, directory = false, expanded = false) {
   const kind = directory ? expanded ? 'folder-open' : 'folder' : fileKind(path);
   return icon(paths[kind], `library-icon library-icon-${kind}`);
 }
 
-export function actionIcon(action) {
+export type ActionIcon = keyof typeof actionPaths;
+export function actionIcon(action: ActionIcon) {
   return icon(actionPaths[action], 'action-icon');
 }

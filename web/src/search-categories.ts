@@ -1,5 +1,8 @@
 import { t } from './i18n.js';
-export function searchCategoryMaps(options) {
+export interface SearchCategory { id: number; name: string; parent?: number; provider?: string }
+export interface SearchProvider { id: string; name: string; categories?: number[] }
+export interface SearchOptions { providers: SearchProvider[]; categories: SearchCategory[] }
+export function searchCategoryMaps(options: SearchOptions) {
   const invalid = () => { throw new Error(t('Invalid search filter response.')); };
   if (!options || !Array.isArray(options.providers) || !options.providers.length || !Array.isArray(options.categories) ||
     !options.providers.every(provider => provider && typeof provider.id === 'string' && provider.id &&
@@ -16,13 +19,13 @@ export function searchCategoryMaps(options) {
   for (const category of categories.values()) {
     if (category.provider != null && !providers.has(category.provider)) invalid();
     const seen = new Set();
-    let current = category;
+    let current: SearchCategory | undefined = category;
     while (current) {
       if (seen.has(current.id)) invalid();
       seen.add(current.id);
       if (current.parent == null) break;
       if (!Number.isSafeInteger(current.parent) || !categories.has(current.parent)) invalid();
-      const parent = categories.get(current.parent);
+      const parent: SearchCategory = categories.get(current.parent)!;
       if (parent.provider != null && parent.provider !== current.provider) invalid();
       current = parent;
     }
@@ -30,16 +33,16 @@ export function searchCategoryMaps(options) {
   return { providers, categories };
 }
 
-function categoryLineage(categories, id) {
-  const lineage = [], seen = new Set();
-  for (let category = categories.get(id); category && !seen.has(category.id); category = categories.get(category.parent)) {
+function categoryLineage(categories: Map<number, SearchCategory>, id: number) {
+  const lineage: SearchCategory[] = [], seen = new Set<number>();
+  for (let category = categories.get(id); category && !seen.has(category.id); category = category.parent == null ? undefined : categories.get(category.parent)) {
     lineage.push(category);
     seen.add(category.id);
   }
   return lineage;
 }
 
-export function searchCategoryLabel(categories, id) {
+export function searchCategoryLabel(categories: Map<number, SearchCategory>, id: number) {
   const lineage = categoryLineage(categories, id);
   if (!lineage.length) return '';
   let label = lineage[0].name;
@@ -51,8 +54,8 @@ export function searchCategoryLabel(categories, id) {
   return label.split(' / ').map(part => t(part)).join(' / ');
 }
 
-export function searchResultCategoryLabels(categories, ids = []) {
-  const known = [...new Set(ids)].map(id => categories.get(id)).filter(Boolean);
+export function searchResultCategoryLabels(categories: Map<number, SearchCategory>, ids: number[] = []) {
+  const known = [...new Set(ids)].map(id => categories.get(id)).filter((category): category is SearchCategory => !!category);
   const native = known.filter(category => category.provider != null);
   const choices = native.length ? native : known;
   const ancestors = new Set(choices.flatMap(category => categoryLineage(categories, category.id).slice(1).map(parent => parent.id)));

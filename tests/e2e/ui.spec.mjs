@@ -125,6 +125,31 @@ function longWorkspaceState() {
   return state;
 }
 
+test('React render surfaces preserve the player and native controls across polling and navigation', async ({ page }) => {
+  const renderingErrors = [];
+  page.on('console', message => {
+    if (message.type() === 'error' && /React|flushSync|Each child|DOM nesting/i.test(message.text())) renderingErrors.push(message.text());
+  });
+  const f = await fixture(page);
+  await expect(page.locator('#root > .app-header')).toHaveCount(1);
+  await expect(page.locator('script[type="module"][src^="/app/index-"]')).toHaveCount(1);
+  await expect(page.locator('script[src="/js/app.js"]')).toHaveCount(0);
+  const player = await page.evaluateHandle(() => videojs('video'));
+  f.state.Torrents.abc.Percent = 85;
+  await expect(page.locator('#torrents progress')).toHaveAttribute('value', '85', { timeout: 10000 });
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('.library-sort-field .custom-select > #library-sort')).toHaveCount(1);
+  await page.locator('#library .library-folder-toggle').click();
+  await expect(page.locator('#library .library-children')).toContainText('movie #1.mp4');
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await page.locator('.main-nav [data-view="overview"]').click();
+  expect(await page.evaluate(previous => videojs('video') === previous, player)).toBe(true);
+  await expect(page.locator('#video-host #video')).toHaveCount(1);
+  expect(renderingErrors).toEqual([]);
+  expect(f.errors).toEqual([]);
+  await player.dispose();
+});
+
 test('Chinese interface switch persists, preserves filenames and protects unsaved settings', async ({ page }) => {
   const f = await fixture(page);
   const languageMenu = () => page.locator('[aria-controls="custom-language-select-list"]');
@@ -1331,7 +1356,12 @@ test('movie catalog shows metadata and searches torrent providers on demand', as
   const acquisition = JSON.parse(f.calls.filter(call => call.path === '/api/acquisitions').at(-1).body);
   expect(acquisition.catalogId).toBe('tt1234567');
   expect(acquisition.kind).toBe('movie');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const geometry = await page.evaluate(() => ({
+    width: document.documentElement.scrollWidth, viewport: innerWidth,
+    overflow: [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth)
+      .map(node => ({ tag: node.tagName, id: node.id, className: node.className, right: node.getBoundingClientRect().right })),
+  }));
+  expect(geometry.width, JSON.stringify(geometry.overflow)).toBeLessThanOrEqual(geometry.viewport);
   expect(f.errors).toEqual([]);
 });
 test('release wall opens a TV season dialog with the latest episode selected', async ({ page }) => {
@@ -3489,7 +3519,7 @@ test('Chinese popup labels stay compact and preserve keyboard navigation', async
 test('popup placement respects a reduced visual viewport and retains scrolling', async ({ page }) => {
   await fixture(page);
   const result = await page.evaluate(async () => {
-    const { positionPopover } = await import('/js/ui-controls.js');
+    const { positionPopover } = await import('/app/controls.js');
     const anchor = document.createElement('button'), panel = document.createElement('div');
     anchor.style.cssText = 'position:fixed;left:260px;top:220px;width:40px;height:40px';
     panel.style.cssText = 'position:fixed;overflow:auto;padding:5px;border:1px solid;box-sizing:border-box';

@@ -1,8 +1,13 @@
 import { t } from './i18n.js';
-const selectInstances = new WeakMap();
-let openSelect;
+import { element } from './dom.js';
 
-export function positionPopover(panel, anchor, { align = 'end', prefer = 'above', maxHeight = 420 } = {}) {
+const selectInstances = new WeakMap<HTMLSelectElement, CustomSelect>();
+const liveSelects = new Set<CustomSelect>();
+let openSelect: CustomSelect | null = null;
+
+export function positionPopover(panel: HTMLElement, anchor: Element, {
+  align = 'end', prefer = 'above', maxHeight = 420,
+}: { align?: 'start' | 'center' | 'end'; prefer?: 'above' | 'below'; maxHeight?: number } = {}): void {
   const gap = 8, bounds = anchor.getBoundingClientRect(), viewport = window.visualViewport;
   const left = (viewport?.offsetLeft || 0) + gap, top = (viewport?.offsetTop || 0) + gap;
   const right = left + (viewport?.width || document.documentElement.clientWidth) - gap * 2;
@@ -24,72 +29,110 @@ export function positionPopover(panel, anchor, { align = 'end', prefer = 'above'
   panel.style.top = `${Math.max(top, Math.min(y, bottom - height))}px`;
 }
 
-function selectLabel(select) {
-  if (select.getAttribute('aria-label')) return select.getAttribute('aria-label');
+function selectLabel(select: HTMLSelectElement): string {
+  const ariaLabel = select.getAttribute('aria-label');
+  if (ariaLabel) return ariaLabel;
   const label = select.labels?.[0];
   if (!label) return t('Select');
   const copy = label.cloneNode(true);
+  if (!(copy instanceof Element)) return t('Select');
   for (const control of copy.querySelectorAll('select, input, button')) control.remove();
-  return copy.textContent.trim() || t('Select');
+  return copy.textContent?.trim() || t('Select');
 }
 
-function enabledOptions(select) {
-  return [...select.options].filter(option => !option.disabled && !option.parentElement?.disabled && !option.hidden);
+function optionDisabled(option: HTMLOptionElement): boolean {
+  return option.disabled || option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled;
+}
+
+function enabledOptions(select: HTMLSelectElement): HTMLOptionElement[] {
+  return [...select.options].filter(option => !optionDisabled(option) && !option.hidden);
 }
 
 class CustomSelect {
-  constructor(select) {
+  readonly select: HTMLSelectElement;
+  readonly label: string;
+  readonly id: string;
+  readonly wrapper: HTMLElement;
+  readonly button: HTMLButtonElement;
+  readonly value: HTMLSpanElement;
+  readonly list: HTMLDivElement;
+  readonly resizeObserver: ResizeObserver;
+  readonly observer: MutationObserver;
+  private readonly ownsWrapper: boolean;
+  private readonly syncListener = (): void => this.sync();
+  active = 0;
+  query = '';
+  queryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(select: HTMLSelectElement) {
     this.select = select;
     this.label = selectLabel(select);
     this.id = `custom-${select.id || Math.random().toString(36).slice(2)}`;
-    this.wrapper = document.createElement('span');
-    this.wrapper.className = 'custom-select';
-    this.button = document.createElement('button');
-    this.button.type = 'button';
-    this.button.className = 'custom-select-button';
-    this.button.setAttribute('role', 'combobox');
-    this.button.setAttribute('aria-haspopup', 'listbox');
-    this.button.setAttribute('aria-expanded', 'false');
-    this.button.setAttribute('aria-controls', `${this.id}-list`);
-    this.button.innerHTML = '<span class="custom-select-value"></span><span class="custom-select-chevron" aria-hidden="true"></span>';
-    this.value = this.button.firstElementChild;
-    this.list = document.createElement('div');
-    this.list.id = `${this.id}-list`;
-    this.list.className = `custom-select-list${select.closest('.player-panel') ? ' dark' : ''}`;
-    this.list.setAttribute('role', 'listbox');
+    const host = select.parentElement;
+    this.ownsWrapper = !host?.classList.contains('custom-select');
+    this.wrapper = !this.ownsWrapper && host ? host : element('span', { class: 'custom-select' });
+    this.value = element('span', { class: 'custom-select-value' });
+    this.button = element('button', {
+      type: 'button', class: 'custom-select-button', role: 'combobox',
+      'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-controls': `${this.id}-list`,
+    }, this.value, element('span', { class: 'custom-select-chevron', 'aria-hidden': 'true' }));
+    this.list = element('div', {
+      id: `${this.id}-list`, class: `custom-select-list${select.closest('.player-panel') ? ' dark' : ''}`,
+      role: 'listbox',
+    });
     this.list.popover = 'manual';
     this.list.hidden = true;
-    select.before(this.wrapper);
-    this.wrapper.append(select, this.button);
+    // Never move a React-owned select; use its stable shell or an owned sibling.
+    if (this.ownsWrapper) select.after(this.wrapper);
+    this.wrapper.append(this.button);
     document.body.append(this.list);
     select.classList.add('custom-select-native');
     select.tabIndex = -1;
     select.setAttribute('aria-hidden', 'true');
-    this.button.addEventListener('click', event => {
-      event.preventDefault();
-      this.toggle();
-    });
+    this.button.addEventListener('click', event => { event.preventDefault(); this.toggle(); });
     this.button.addEventListener('keydown', event => this.keydown(event));
     this.list.addEventListener('pointerdown', event => event.preventDefault());
     this.list.addEventListener('click', event => {
-      const option = event.target.closest('[role="option"]:not([aria-disabled="true"])');
+      const option = event.target instanceof Element ?
+        event.target.closest<HTMLElement>('[role="option"]:not([aria-disabled="true"])') : null;
       if (option) this.choose(Number(option.dataset.index));
     });
-    select.addEventListener('change', () => this.sync());
-    select.addEventListener('custom-select-sync', () => this.sync());
-    this.resizeObserver = new ResizeObserver(() => {
-      if (openSelect === this) this.position();
-    });
+    select.addEventListener('change', this.syncListener);
+    select.addEventListener('custom-select-sync', this.syncListener);
+    this.resizeObserver = new ResizeObserver(() => { if (openSelect === this) this.position(); });
     this.resizeObserver.observe(this.button);
     this.resizeObserver.observe(this.list);
-    this.observer = new MutationObserver(() => this.sync());
-    this.observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'label', 'selected', 'hidden'] });
+    this.observer = new MutationObserver(this.syncListener);
+    this.observer.observe(select, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['disabled', 'label', 'selected', 'hidden'],
+    });
     const fieldset = select.closest('fieldset');
     if (fieldset) this.observer.observe(fieldset, { attributes: true, attributeFilter: ['disabled'] });
+    liveSelects.add(this);
     this.sync();
   }
 
-  sync() {
+  destroy(): void {
+    this.close();
+    clearTimeout(this.queryTimer);
+    this.resizeObserver.disconnect();
+    this.observer.disconnect();
+    this.select.removeEventListener('change', this.syncListener);
+    this.select.removeEventListener('custom-select-sync', this.syncListener);
+    this.button.remove();
+    if (this.ownsWrapper) this.wrapper.remove();
+    this.list.remove();
+    liveSelects.delete(this);
+    selectInstances.delete(this.select);
+  }
+
+  restoreBoundary(): void {
+    if (this.ownsWrapper && this.wrapper.previousElementSibling !== this.select) this.select.after(this.wrapper);
+    if (this.button.parentElement !== this.wrapper) this.wrapper.append(this.button);
+  }
+
+  sync(): void {
     const selected = this.select.selectedOptions[0] || this.select.options[0];
     const disabled = this.select.matches(':disabled');
     this.value.textContent = selected?.textContent || '';
@@ -103,47 +146,36 @@ class CustomSelect {
     else if (openSelect === this) this.position();
   }
 
-  renderOptions() {
+  renderOptions(): void {
     const fragment = document.createDocumentFragment();
-    let group;
+    let group: string | undefined;
     [...this.select.options].forEach((option, index) => {
-      const groupLabel = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement.label : '';
+      const groupLabel = option.parentElement instanceof HTMLOptGroupElement ? option.parentElement.label : '';
       if (groupLabel !== group) {
         group = groupLabel;
-        if (group) {
-          const heading = document.createElement('div');
-          heading.className = 'custom-select-group';
-          heading.textContent = group;
-          fragment.append(heading);
-        }
+        if (group) fragment.append(element('div', { class: 'custom-select-group' }, group));
       }
-      const choice = document.createElement('div');
-      choice.id = `${this.id}-option-${index}`;
-      choice.className = 'custom-select-option';
-      choice.setAttribute('role', 'option');
-      choice.setAttribute('aria-selected', String(option.selected));
-      choice.setAttribute('aria-disabled', String(option.disabled || option.parentElement?.disabled));
-      choice.dataset.index = String(index);
-      choice.textContent = option.textContent;
+      const choice = element('div', {
+        id: `${this.id}-option-${index}`, class: 'custom-select-option', role: 'option',
+        'aria-selected': String(option.selected), 'aria-disabled': String(optionDisabled(option)),
+        'data-index': String(index),
+      }, option.textContent || '');
       if (option.hidden) choice.hidden = true;
       fragment.append(choice);
     });
     this.list.replaceChildren(fragment);
-    const selected = this.list.querySelector(`[data-index="${this.select.selectedIndex}"]:not([aria-disabled="true"]):not([hidden])`);
-    const firstEnabled = this.list.querySelector('[role="option"]:not([aria-disabled="true"]):not([hidden])');
+    const selected = this.list.querySelector<HTMLElement>(`[data-index="${this.select.selectedIndex}"]:not([aria-disabled="true"]):not([hidden])`);
+    const firstEnabled = this.list.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"]):not([hidden])');
     this.active = Number((selected || firstEnabled)?.dataset.index ?? 0);
     this.highlight();
   }
 
-  position() {
-    if (!this.button.isConnected || !this.button.getClientRects().length) {
-      this.close();
-      return;
-    }
+  position(): void {
+    if (!this.button.isConnected || !this.button.getClientRects().length) { this.close(); return; }
     positionPopover(this.list, this.button, { align: 'start', prefer: 'below', maxHeight: 320 });
   }
 
-  open() {
+  open(): void {
     if (this.button.disabled) return;
     openSelect?.close();
     openSelect = this;
@@ -157,49 +189,41 @@ class CustomSelect {
     this.highlight(true);
   }
 
-  close() {
-    this.list.hidePopover();
+  close(): void {
+    if (this.list.matches(':popover-open')) this.list.hidePopover();
     this.list.hidden = true;
     this.button.setAttribute('aria-expanded', 'false');
     this.button.removeAttribute('aria-activedescendant');
     if (openSelect === this) openSelect = null;
   }
 
-  toggle() {
-    if (openSelect === this) this.close();
-    else this.open();
-  }
+  toggle(): void { if (openSelect === this) this.close(); else this.open(); }
 
-  highlight(scroll = false) {
-    const choices = [...this.list.querySelectorAll('[role="option"]')];
+  highlight(scroll = false): void {
+    const choices = [...this.list.querySelectorAll<HTMLElement>('[role="option"]')];
     choices.forEach((choice, index) => choice.classList.toggle('active', index === this.active));
-    if (openSelect !== this) {
-      this.button.removeAttribute('aria-activedescendant');
-      return;
-    }
+    if (openSelect !== this) { this.button.removeAttribute('aria-activedescendant'); return; }
     const active = choices[this.active];
     if (!active || active.getAttribute('aria-disabled') === 'true' || active.hidden) return;
     this.button.setAttribute('aria-activedescendant', active.id);
     if (scroll) active.scrollIntoView({ block: 'nearest' });
   }
 
-  move(direction) {
-    const choices = [...this.list.querySelectorAll('[role="option"]')];
+  move(direction: number): void {
+    const choices = [...this.list.querySelectorAll<HTMLElement>('[role="option"]')];
     let index = this.active;
     for (let count = 0; count < choices.length; count++) {
       index = (index + direction + choices.length) % choices.length;
       const choice = choices[index];
       if (!choice.hidden && choice.getAttribute('aria-disabled') !== 'true') {
-        this.active = index;
-        this.highlight(true);
-        return;
+        this.active = index; this.highlight(true); return;
       }
     }
   }
 
-  choose(index) {
+  choose(index: number): void {
     const option = this.select.options[index];
-    if (!option || option.disabled || option.parentElement?.disabled || option.hidden) return;
+    if (!option || optionDisabled(option) || option.hidden) return;
     const changed = this.select.selectedIndex !== index;
     this.select.selectedIndex = index;
     this.sync();
@@ -211,45 +235,35 @@ class CustomSelect {
     }
   }
 
-  keydown(event) {
+  keydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      if (openSelect === this) {
-        event.preventDefault();
-        this.close();
-      }
+      if (openSelect === this) { event.preventDefault(); this.close(); }
       return;
     }
-    if (event.key === 'Tab') {
-      this.close();
-      return;
-    }
+    if (event.key === 'Tab') { this.close(); return; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (openSelect !== this) this.open();
-      else this.move(event.key === 'ArrowDown' ? 1 : -1);
+      if (openSelect !== this) this.open(); else this.move(event.key === 'ArrowDown' ? 1 : -1);
       return;
     }
     if (openSelect === this && (event.key === 'Home' || event.key === 'End')) {
       event.preventDefault();
       const available = enabledOptions(this.select);
       const option = event.key === 'Home' ? available[0] : available.at(-1);
-      this.active = [...this.select.options].indexOf(option);
-      this.highlight(true);
+      if (option) { this.active = [...this.select.options].indexOf(option); this.highlight(true); }
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      if (openSelect === this) this.choose(this.active);
-      else this.open();
+      if (openSelect === this) this.choose(this.active); else this.open();
       return;
     }
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      this.query = `${this.query || ''}${event.key}`.toLowerCase();
+      this.query = `${this.query}${event.key}`.toLowerCase();
       clearTimeout(this.queryTimer);
       this.queryTimer = setTimeout(() => { this.query = ''; }, 600);
-      const options = [...this.select.options];
-      const match = options.findIndex(option => !option.disabled && !option.parentElement?.disabled &&
-        option.textContent.trim().toLowerCase().startsWith(this.query));
+      const match = [...this.select.options].findIndex(option => !optionDisabled(option) &&
+        (option.textContent || '').trim().toLowerCase().startsWith(this.query));
       if (match >= 0) {
         if (openSelect !== this) this.open();
         this.active = match;
@@ -259,12 +273,12 @@ class CustomSelect {
   }
 }
 
-let tooltip;
-let tooltipTarget;
-let tooltipTimer;
+let tooltip: HTMLDivElement;
+let tooltipTarget: HTMLElement | null = null;
+let tooltipTimer: ReturnType<typeof setTimeout> | undefined;
 
-function prepareTooltip(target) {
-  const title = target.getAttribute?.('title');
+function prepareTooltip(target: HTMLElement): void {
+  const title = target.getAttribute('title');
   if (title == null) return;
   target.removeAttribute('title');
   if (!title.trim()) {
@@ -274,32 +288,31 @@ function prepareTooltip(target) {
   }
   target.dataset.tooltip = title;
   if (target === tooltipTarget) tooltip.textContent = title;
-  if (!target.getAttribute('aria-label') && !target.textContent.trim() &&
+  if (!target.getAttribute('aria-label') && !target.textContent?.trim() &&
       (target.matches('button, a, input') || target.getAttribute('role') === 'button')) {
     target.setAttribute('aria-label', title);
   }
 }
 
-function prepareTree(root) {
-  if (root.nodeType !== 1) return;
-  if (root.matches('select') && !selectInstances.has(root)) selectInstances.set(root, new CustomSelect(root));
-  if (root.hasAttribute('title')) prepareTooltip(root);
+function prepareTree(root: Node): void {
+  if (!(root instanceof Element)) return;
+  if (root instanceof HTMLSelectElement && !selectInstances.has(root)) selectInstances.set(root, new CustomSelect(root));
+  if (root instanceof HTMLElement && root.hasAttribute('title')) prepareTooltip(root);
   for (const select of root.querySelectorAll('select')) {
     if (!selectInstances.has(select)) selectInstances.set(select, new CustomSelect(select));
   }
-  for (const target of root.querySelectorAll('[title]')) prepareTooltip(target);
+  for (const target of root.querySelectorAll<HTMLElement>('[title]')) prepareTooltip(target);
 }
 
-function positionTooltip() {
+function positionTooltip(): void {
   if (!tooltipTarget || tooltip.hidden) return;
-  const bounds = tooltipTarget.getBoundingClientRect();
-  const tip = tooltip.getBoundingClientRect();
+  const bounds = tooltipTarget.getBoundingClientRect(), tip = tooltip.getBoundingClientRect();
   const top = bounds.top >= tip.height + 12 ? bounds.top - tip.height - 8 : bounds.bottom + 8;
   tooltip.style.top = `${Math.max(6, Math.min(top, innerHeight - tip.height - 6))}px`;
   tooltip.style.left = `${Math.max(6, Math.min(bounds.left + bounds.width / 2 - tip.width / 2, innerWidth - tip.width - 6))}px`;
 }
 
-function showTooltip(target, delay) {
+function showTooltip(target: HTMLElement, delay: number): void {
   clearTimeout(tooltipTimer);
   tooltipTimer = setTimeout(() => {
     if (!target.isConnected || !target.dataset.tooltip) return;
@@ -316,56 +329,54 @@ function showTooltip(target, delay) {
   }, delay);
 }
 
-function hideTooltip(target = tooltipTarget) {
+function hideTooltip(target = tooltipTarget): void {
   clearTimeout(tooltipTimer);
   if (target) {
     const ids = (target.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tooltip.id);
-    if (ids.length) target.setAttribute('aria-describedby', ids.join(' '));
-    else target.removeAttribute('aria-describedby');
+    if (ids.length) target.setAttribute('aria-describedby', ids.join(' ')); else target.removeAttribute('aria-describedby');
   }
   tooltip.hidden = true;
   tooltipTarget = null;
 }
 
-export function enhanceUIControls() {
-  tooltip = document.createElement('div');
-  tooltip.id = 'custom-tooltip';
-  tooltip.className = 'custom-tooltip';
-  tooltip.setAttribute('role', 'tooltip');
+export function enhanceUIControls(): void {
+  tooltip = element('div', { id: 'custom-tooltip', class: 'custom-tooltip', role: 'tooltip' });
   tooltip.hidden = true;
   document.body.append(tooltip);
   prepareTree(document.documentElement);
   new MutationObserver(mutations => {
     for (const mutation of mutations) {
-      if (mutation.type === 'attributes') prepareTooltip(mutation.target);
+      if (mutation.type === 'attributes' && mutation.target instanceof HTMLElement) prepareTooltip(mutation.target);
       for (const node of mutation.addedNodes) prepareTree(node);
       for (const node of mutation.removedNodes) {
-        if (tooltipTarget && (node === tooltipTarget || node.contains?.(tooltipTarget))) hideTooltip();
+        if (tooltipTarget && (node === tooltipTarget || node.contains(tooltipTarget))) hideTooltip();
       }
+    }
+    for (const instance of liveSelects) {
+      if (!instance.select.isConnected) instance.destroy();
+      else instance.restoreBoundary();
     }
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
   document.addEventListener('pointerover', event => {
-    const target = event.target.closest?.('[data-tooltip]');
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-tooltip]') : null;
     if (target) showTooltip(target, 350);
   });
   document.addEventListener('pointerout', event => {
-    if (tooltipTarget && !tooltipTarget.contains(event.relatedTarget)) hideTooltip();
+    if (tooltipTarget && (!(event.relatedTarget instanceof Node) || !tooltipTarget.contains(event.relatedTarget))) hideTooltip();
     else if (!tooltipTarget) clearTimeout(tooltipTimer);
   });
   document.addEventListener('focusin', event => {
-    const target = event.target.closest?.('[data-tooltip]');
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-tooltip]') : null;
     if (target) showTooltip(target, 120);
   });
   document.addEventListener('focusout', event => {
-    if (tooltipTarget && !tooltipTarget.contains(event.relatedTarget)) hideTooltip();
+    if (tooltipTarget && (!(event.relatedTarget instanceof Node) || !tooltipTarget.contains(event.relatedTarget))) hideTooltip();
     else clearTimeout(tooltipTimer);
   });
   document.addEventListener('pointerdown', () => hideTooltip());
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') hideTooltip();
-  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hideTooltip(); });
   document.addEventListener('pointerdown', event => {
-    if (openSelect && !openSelect.wrapper.contains(event.target) && !openSelect.list.contains(event.target)) openSelect.close();
+    if (openSelect && event.target instanceof Node && !openSelect.wrapper.contains(event.target) && !openSelect.list.contains(event.target)) openSelect.close();
   });
   addEventListener('resize', () => { openSelect?.position(); positionTooltip(); });
   addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); }, true);
@@ -373,6 +384,7 @@ export function enhanceUIControls() {
   window.visualViewport?.addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); });
   document.addEventListener('fullscreenchange', () => hideTooltip());
   document.addEventListener('toggle', event => {
-    if (event.newState === 'closed' && openSelect && event.target.contains(openSelect.select)) openSelect.close();
+    if (event instanceof ToggleEvent && event.newState === 'closed' && openSelect &&
+      event.target instanceof Node && event.target.contains(openSelect.select)) openSelect.close();
   }, true);
 }

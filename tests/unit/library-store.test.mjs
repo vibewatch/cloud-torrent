@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LibraryStore } from '../../web/assets/js/library-store.js';
+import { LibraryStore } from '../../web/src/library-store.ts';
 
 test('directory search and pagination always carry the same server query', async () => {
   const calls = [];

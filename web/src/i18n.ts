@@ -1,7 +1,7 @@
 import chinese from './zh-CN.js';
 
 export const LANGUAGE_KEY = 'cloud-torrent.language';
-let current = 'en';
+let current: 'en' | 'zh-CN' = 'en';
 if (typeof window !== 'undefined') {
   try {
     const saved = window.localStorage.getItem(LANGUAGE_KEY);
@@ -12,27 +12,19 @@ if (typeof window !== 'undefined') {
 }
 export const language = () => current;
 
-export function t(message, ...values) {
-  const template = Array.isArray(message) ?
-    message.reduce((text, part, index) => text + part + (index < values.length ? `{${index}}` : ''), '') : message;
-  const translated = current === 'zh-CN' ? chinese[template] ?? template : template;
+export function t(message: string | TemplateStringsArray, ...values: unknown[]): string {
+  const template = typeof message === 'string' ? message :
+    message.reduce((text, part, index) => text + part + (index < values.length ? `{${index}}` : ''), '');
+  const dictionary: Record<string, string> = chinese;
+  const translated = current === 'zh-CN' ? dictionary[template] ??
+    (dictionary[template.trim()] ? template.replace(template.trim(), dictionary[template.trim()]) : template) : template;
   return String(translated).replace(/\{(\d+)\}/g, (match, index) => index < values.length ? String(values[index]) : match);
 }
 
 export function initializeLanguage() {
   document.documentElement.lang = current;
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement?.closest('script, style')) continue;
-    const text = node.nodeValue, trimmed = text.trim();
-    if (Object.hasOwn(chinese, trimmed)) node.nodeValue = text.replace(trimmed, t(trimmed));
-  }
-  for (const element of document.querySelectorAll('[aria-label], [title], [placeholder], optgroup[label]')) {
-    for (const attribute of ['aria-label', 'title', 'placeholder', 'label']) {
-      if (element.hasAttribute(attribute)) element.setAttribute(attribute, t(element.getAttribute(attribute)));
-    }
-  }
-  const control = document.getElementById('language-select');
+  const control = document.querySelector<HTMLSelectElement>('#language-select');
+  if (!control) throw new Error('Language control is missing.');
   control.value = current;
   control.addEventListener('change', () => {
     if (!document.dispatchEvent(new Event('before-language-change', { cancelable: true }))) {

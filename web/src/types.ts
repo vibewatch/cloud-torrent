@@ -1,0 +1,115 @@
+export type ReleaseKind = 'movie' | 'series';
+export interface Release {
+  id: string;
+  kind: ReleaseKind;
+  name: string;
+  year: number;
+  searchQuery: string;
+  published: string;
+  released?: string;
+  episodeName?: string;
+  season?: number;
+  episode?: number;
+  rating?: number;
+  runtime?: number;
+  genres?: string[];
+  sources?: string[];
+  director?: string[];
+  stars?: string[];
+  summary?: string;
+  poster?: string;
+  sourceUrl?: string;
+  originalName?: string;
+  originalCredits?: string[];
+  localizedSummary?: boolean;
+  localizedEpisodeSummary?: boolean;
+}
+export interface TorrentFile {
+  Path: string;
+  Size: number;
+  Percent?: number;
+  Started?: boolean;
+  Selected?: boolean;
+  Ready?: boolean;
+}
+export interface Torrent {
+  InfoHash: string;
+  Name?: string;
+  Loaded?: boolean;
+  Downloaded?: number;
+  Size?: number;
+  Started?: boolean;
+  Percent?: number;
+  DownloadRate?: number;
+  UploadRate?: number;
+  Uploaded?: number;
+  ActivePeers?: number;
+  TotalPeers?: number;
+  Active?: boolean;
+  SelectedSize?: number;
+  SelectedDownloaded?: number;
+  Status?: string;
+  Error?: string;
+  Review?: boolean;
+  Ready?: boolean;
+  SelectedReady?: boolean;
+  ETASeconds?: number;
+  Files?: TorrentFile[];
+  FileCount?: number;
+}
+export interface LibraryFile {
+  Name: string;
+  Path?: string;
+  path?: string;
+  Directory?: boolean;
+  Children?: LibraryFile[];
+  Size?: number;
+  Ready?: boolean;
+  Modified?: string;
+  Truncated?: boolean;
+}
+export interface Configuration {
+  DownloadDirectory?: string;
+  DownloadRateLimit?: number;
+  UploadRateLimit?: number;
+  AutoStart?: boolean;
+  EnableUpload?: boolean;
+  EnableSeeding?: boolean;
+  DisableEncryption?: boolean;
+  IncomingPort?: number;
+  MaxActiveDownloads?: number;
+  CompletedRetentionHours?: number;
+}
+export interface AppState {
+  Torrents: Record<string, Torrent>;
+  Downloads: LibraryFile | null;
+  Config: Configuration;
+  Stats: {
+    Title?: string; Version?: string; Runtime?: string; Uptime?: string;
+    System?: { set?: boolean; cpu?: number; diskFree?: number; diskUsed?: number; diskTotal?: number; memoryUsed?: number; memoryTotal?: number; goMemory?: number; goRoutines?: number };
+  };
+  Media: { Available?: boolean };
+  Capabilities?: { Library?: boolean; TransferFiles?: boolean };
+  Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
+}
+export interface MediaItem {
+  id: string;
+  fileName: string;
+  size?: number;
+  contentState: string;
+  previewState: string;
+  previewCount?: number;
+  decision: string;
+  deleteState: string;
+  catalog?: Release;
+}
+export interface MediaStream {
+  index: number;
+  type: string;
+  codec?: string;
+  language?: string;
+  title?: string;
+}
+export interface MediaInfo { duration?: number; streams?: MediaStream[] }
+export interface MediaJob { id: string; status: string; url?: string; error?: string }
+export type ActionData = Record<string, string | number | boolean | undefined>;

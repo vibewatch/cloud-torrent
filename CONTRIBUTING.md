@@ -11,12 +11,20 @@ npm run build
 go run ./cmd/cloud-torrent --host 127.0.0.1
 ```
 
-The UI is plain JavaScript modules and CSS. `npm run build` copies the pinned
-Video.js browser bundle, stylesheet, and license into `web/assets`, plus the
-pinned Mona Sans variable font and license into `web/assets/fonts`; commit
-those generated assets along with the npm lockfile. Node.js is only needed to
-update these assets or run frontend tests, not to build or run the Go
-application from a checkout containing the vendored files.
+The UI uses React, strict TypeScript, and Vite. Edit components/controllers in
+`web/src`, the HTML entry in `web/index.html`, and static inputs in `web/public`.
+`npm run build` runs `tsc --noEmit`, prepares fonts/licenses, and creates the
+production bundle in `web/assets`. Commit generated assets with the source and
+lockfile so Go-only builds and binary releases work from a fresh checkout.
+Node.js is not required at runtime. `npm run dev` runs Vite against the Go
+server at port 3000 without rebuilding the binary for each frontend edit.
+
+React owns the shell and dynamic render surfaces. Keep native DOM work confined
+to controller properties, focus/measurement, native-control enhancement, and the
+Video.js host; do not replace React-owned children or translate its DOM text.
+Use stable keys to preserve focus, disclosures, previews, and in-flight state.
+Shared popup positioning stays in `web/src/ui-controls.ts`; its small public
+module entry also allows browser tests to exercise viewport geometry directly.
 
 ## Regression coverage
 
@@ -25,6 +33,7 @@ go test ./...
 go test -race ./internal/engine ./internal/server
 go vet ./...
 npm test
+npm run build
 npm run test:e2e
 npm run test:integration
 ```
@@ -180,7 +189,7 @@ public Go library. Keep related Go tests next to their package rather than in
 the JavaScript test directories.
 
 Add new HTTP features in focused files in `internal/server/`, torrent behavior
-in `internal/engine/`, and browser features in `web/assets/js/`. Keep build and
+in `internal/engine/`, and browser features in `web/src/`. Keep build and
 integration orchestration in `scripts/`; use the root npm commands rather than
 depending on script working directories. Do not edit vendored Video.js assets
 manually.

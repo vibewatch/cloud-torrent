@@ -1,0 +1,507 @@
+import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { t, language } from './i18n.js';
+import { bytes, errorMessage, request } from './utils.js';
+import { renderInto, requiredElement } from './render.js';
+import type { ActionData, Release, ReleaseKind } from './types.js';
+import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
+
+const REFRESH_INTERVAL = 5 * 60 * 1000;
+const SEEN_KEY = 'cloud-torrent.movies.seen';
+const RELEASE_BATCH_SIZE = 24;
+interface Filters { query: string; genre: string; source: string; period: string; runtime: string; sort: string }
+interface CatalogRelease extends Release { variants?: number }
+interface Season extends CatalogRelease { episodes: CatalogRelease[] }
+interface DownloadOption { name: string; magnet?: string; torrent?: string; provider?: string; quality?: string; size?: number; seeders?: number }
+interface DownloadState { loading: boolean; items: DownloadOption[]; error: string }
+export type MovieButton = (label: ReactNode, action: string, data?: ActionData, className?: string,
+  props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
+const filterDefaults = (): Filters => ({ query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' });
+const filterKeys: (keyof Filters)[] = ['query', 'genre', 'source', 'period', 'runtime', 'sort'];
+const releaseKinds: ReleaseKind[] = ['movie', 'series'];
+const releaseKey = (movie: Release) => `${movie.kind}:${movie.id}`;
+const episodeLabel = (movie: Release) => `S${String(movie.season).padStart(2, '0')}E${String(movie.episode).padStart(2, '0')}`;
+const seasonKey = (movie: Release) => `${movie.id.split(':')[0]}:${movie.season}`;
+const seasonLabel = (movie: Release) => movie.season === 0 ? t('Specials') : t`Season ${movie.season}`;
+
+export function groupSeasons(episodes: CatalogRelease[]): Season[] {
+  const seasons = new Map<string, Season>();
+  for (const episode of episodes) {
+    const key = seasonKey(episode);
+    let season = seasons.get(key);
+    if (!season) {
+      season = { ...episode, id: key, episodes: [] };
+      seasons.set(key, season);
+    }
+    if (!season.episodes.some(item => item.id === episode.id)) season.episodes.push(episode);
+    if (Date.parse(episode.published) > Date.parse(season.published)) season.published = episode.published;
+  }
+  for (const season of seasons.values()) season.episodes.sort((a, b) => (a.episode || 0) - (b.episode || 0));
+  return [...seasons.values()];
+}
+
+export function filterReleases<T extends Release>(movies: T[], filters: Filters, now = Date.now()): T[] {
+  const query = filters.query.trim().toLocaleLowerCase();
+  const result = movies.filter(movie => {
+    const searchable = [movie.name, movie.originalName, movie.episodeName, ...(movie.originalCredits || []),
+      ...(movie.director || []), ...(movie.stars || [])].join(' ').toLocaleLowerCase();
+    if (query && !searchable.includes(query)) return false;
+    if (filters.genre && !movie.genres?.includes(filters.genre)) return false;
+    if (filters.source && !movie.sources?.includes(filters.source)) return false;
+    if (filters.period && !(Date.parse(movie.published) >= now - Number(filters.period) * 86400000)) return false;
+    const runtime = movie.runtime || 0;
+    if (filters.runtime === 'short' && !(runtime > 0 && runtime < 90)) return false;
+    if (filters.runtime === 'standard' && !(runtime >= 90 && runtime <= 150)) return false;
+    if (filters.runtime === 'long' && !(runtime > 150)) return false;
+    return true;
+  });
+  return result.sort((a, b) => {
+    if (filters.sort === 'title') return a.name.localeCompare(b.name, undefined, { numeric: true }) || releaseKey(a).localeCompare(releaseKey(b));
+    const date = filters.sort === 'released' ? 'released' : 'published';
+    return (Date.parse(b[date] || '') || 0) - (Date.parse(a[date] || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
+  });
+}
+
+function movieDate(value: string): string {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return '';
+  const days = Math.max(0, Math.floor((Date.now() - timestamp) / 86400000));
+  if (days === 0) return t('Today');
+  if (days === 1) return t('Yesterday');
+  if (days < 7) return t`${days} days ago`;
+  return new Date(timestamp).toLocaleDateString(language());
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
+  return isRecord(movie) && typeof movie.id === 'string' && typeof movie.name === 'string' &&
+    Number.isInteger(movie.year) && typeof movie.published === 'string' &&
+    typeof movie.searchQuery === 'string' && movie.searchQuery.length >= 2 &&
+    ['genres', 'sources', 'director', 'stars'].every(key => movie[key] == null ||
+      Array.isArray(movie[key]) && movie[key].every((value: unknown) => typeof value === 'string')) &&
+    ['rating', 'runtime', 'season', 'episode', 'variants'].every(key => movie[key] == null || typeof movie[key] === 'number') &&
+    ['released', 'episodeName', 'summary', 'poster', 'sourceUrl'].every(key => movie[key] == null || typeof movie[key] === 'string');
+}
+
+function validDownload(option: unknown): option is DownloadOption {
+  return isRecord(option) && typeof option.name === 'string' &&
+    ['magnet', 'torrent', 'provider', 'quality'].every(key => option[key] == null || typeof option[key] === 'string') &&
+    ['size', 'seeders'].every(key => option[key] == null || typeof option[key] === 'number') &&
+    (typeof option.magnet === 'string' && /^magnet:\?/i.test(option.magnet) ||
+      typeof option.torrent === 'string' && /^https?:\/\//i.test(option.torrent));
+}
+
+function isSeason(movie: CatalogRelease | Season): movie is Season {
+  return 'episodes' in movie && Array.isArray(movie.episodes);
+}
+
+export class MovieView {
+  button: MovieButton;
+  kind: ReleaseKind = 'movie';
+  feeds: Record<ReleaseKind, CatalogRelease[]> = { movie: [], series: [] };
+  filters: Record<ReleaseKind, Filters> = { movie: filterDefaults(), series: filterDefaults() };
+  seenSince: Record<ReleaseKind, number> = { movie: 0, series: 0 };
+  loadedKinds = new Set<ReleaseKind>();
+  visible = { movie: RELEASE_BATCH_SIZE, series: RELEASE_BATCH_SIZE };
+  season: Season | null = null;
+  selected: CatalogRelease | null = null;
+  anchor?: HTMLElement;
+  tasks = new Map<ReleaseKind, Promise<void>>();
+  updated = new Map<ReleaseKind, string>();
+  errors = new Map<ReleaseKind, string>();
+  downloads = new Map<string, DownloadState>();
+  addedSources = new Set<string>();
+  pendingSources = new Set<string>();
+  messages = new Map<string, { text: string; error: boolean }>();
+  failedPosters = new Set<string>();
+  storageWarning = '';
+  status = requiredElement('movies-status');
+  wall = requiredElement('movie-wall');
+  empty = requiredElement('movies-empty');
+  more = requiredElement<HTMLButtonElement>('movies-show-more');
+  dialog = requiredElement<HTMLDialogElement>('movie-dialog');
+  detailBody = requiredElement('movie-detail-body');
+  observer?: IntersectionObserver;
+  frame: number | null = null;
+  metadataUpdated = (): void => { this.render(); this.renderDetails(); };
+
+  constructor(button: MovieButton) {
+    this.button = (label, action, data, className, props = {}) => {
+      const node = button(label, action, data, className);
+      if (!isValidElement<ButtonHTMLAttributes<HTMLButtonElement>>(node)) {
+        throw new Error('Movie button factory must return a React element.');
+      }
+      return cloneElement(node, { ...props, disabled: node.props.disabled || props.disabled });
+    };
+    requiredElement('movies-refresh').addEventListener('click', () => { void this.load(true); });
+    requiredElement('movies-retry').addEventListener('click', () => { void this.load(true); });
+    for (const kind of releaseKinds) {
+      requiredElement(`movies-kind-${kind}`).addEventListener('click', () => this.setKind(kind));
+    }
+    for (const key of filterKeys) {
+      const control = requiredElement<HTMLInputElement | HTMLSelectElement>(`movies-filter-${key}`);
+      control.addEventListener(key === 'query' ? 'input' : 'change', () => {
+        this.filters[this.kind][key] = control.value;
+        this.visible[this.kind] = RELEASE_BATCH_SIZE;
+        this.render();
+      });
+    }
+    requiredElement('movies-filter-reset').addEventListener('click', () => {
+      this.filters[this.kind] = filterDefaults();
+      this.visible[this.kind] = RELEASE_BATCH_SIZE;
+      this.syncFilters();
+      this.render();
+    });
+    this.more.addEventListener('click', () => this.showMore(true));
+    if ('IntersectionObserver' in window) {
+      this.observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting) &&
+          !requiredElement('movies-view').hidden && !this.dialog.open) this.showMore();
+      }, { rootMargin: '400px 0px' });
+      this.observer.observe(this.more);
+    }
+    requiredElement('movie-detail-close').addEventListener('click', () => this.closeDetails());
+    this.dialog.addEventListener('cancel', event => { event.preventDefault(); this.closeDetails(); });
+    this.dialog.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return;
+      const controls = [...this.dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')]
+        .filter(control => control.getClientRects().length);
+      const destination = event.shiftKey ? controls.at(-1) : controls[0];
+      const boundary = event.shiftKey ? controls[0] : controls.at(-1);
+      if (document.activeElement === boundary || !this.dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        destination?.focus();
+      }
+    });
+    this.dialog.addEventListener('click', event => {
+      const bounds = this.dialog.getBoundingClientRect();
+      if (event.target === this.dialog && (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom)) this.closeDetails();
+    });
+    window.setInterval(() => {
+      if (!document.hidden && !requiredElement('movies-view').hidden) void this.load(true);
+    }, REFRESH_INTERVAL);
+    this.syncFilters();
+    this.render();
+  }
+
+  setKind(kind: ReleaseKind): void {
+    if (kind === this.kind) return;
+    this.closeDetails(false);
+    this.season = null;
+    this.kind = kind;
+    this.syncFilters();
+    this.render();
+    void this.load();
+  }
+
+  syncFilters(): void {
+    for (const key of filterKeys) {
+      const value = this.filters[this.kind][key];
+      const control = requiredElement<HTMLInputElement | HTMLSelectElement>(`movies-filter-${key}`);
+      if (key === 'genre' || key === 'source') {
+        const values = new Set(this.feeds[this.kind].flatMap(movie => movie[key === 'genre' ? 'genres' : 'sources'] || []));
+        if (value) values.add(value);
+        renderInto(control, <>
+          <option value="">{key === 'genre' ? t('All genres') : t('All sources')}</option>
+          {[...values].sort().map(name => <option key={name} value={name}>{key === 'genre' ? t(name) : name}</option>)}
+        </>);
+      }
+      control.value = value;
+      control.dispatchEvent(new Event('custom-select-sync'));
+    }
+  }
+
+  load(refresh = false): Promise<void> {
+    const kind = this.kind, existing = this.tasks.get(kind);
+    if (existing) return existing;
+    if (this.loadedKinds.has(kind) && !refresh) return Promise.resolve();
+    this.errors.delete(kind);
+    const task = (async () => {
+      try {
+        const response = await request(kind === 'movie' ? '/api/movies' : '/api/series', {
+          cache: 'no-store', signal: AbortSignal.timeout(20000),
+        });
+        const data: unknown = await response.json();
+        const releases: unknown = isRecord(data) ? kind === 'movie' ? data.movies : data.series : undefined;
+        if (!isRecord(data) || !Array.isArray(releases) || !releases.every(validMovie) ||
+          typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) {
+          throw new Error(t('Invalid release feed response.'));
+        }
+        this.feeds[kind] = releases.map(movie => ({ ...movie, kind }));
+        this.loadedKinds.add(kind);
+        this.updated.set(kind, data.updatedAt);
+        try {
+          if (!this.seenSince[kind]) this.seenSince[kind] = Number(localStorage.getItem(`${SEEN_KEY}.${kind}`)) || Date.now() - 86400000;
+          const newest = releases.reduce((value, movie) => Math.max(value, Date.parse(movie.published) || 0), 0);
+          if (newest) localStorage.setItem(`${SEEN_KEY}.${kind}`, String(newest));
+        } catch {
+          this.storageWarning = t('New-release markers cannot be saved because browser storage is unavailable.');
+        }
+        if (kind === this.kind) this.syncFilters();
+      } catch (error) {
+        this.errors.set(kind, t`Release feed unavailable: ${errorMessage(error)}`);
+      } finally {
+        this.tasks.delete(kind);
+        this.render();
+      }
+    })();
+    this.tasks.set(kind, task);
+    this.render();
+    return task;
+  }
+
+  showMore(focus = false): void {
+    if (this.more.hidden) return;
+    const previous = this.wall.children.length;
+    this.visible[this.kind] += RELEASE_BATCH_SIZE;
+    this.render();
+    if (focus) this.wall.children[previous]?.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  openSeason(id: string, anchor?: HTMLElement): void {
+    const season = groupSeasons(this.feeds.series).find(item => item.id === id);
+    const episode = season?.episodes.at(-1);
+    if (!season || !episode) return;
+    this.season = season;
+    this.openDetails(episode.id, 'series', anchor);
+    this.detailBody.querySelector('.movie-episode-picker [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  selectEpisode(id: string): void {
+    const episode = this.season?.episodes.find(item => item.id === id);
+    if (!episode) return;
+    this.selected = episode;
+    this.renderDetails();
+    void this.loadDownloads(id, 'series');
+  }
+
+  openDetails(id: string, kind: ReleaseKind, anchor?: HTMLElement): void {
+    const movie = this.feeds[kind]?.find(item => item.id === id);
+    if (!movie) return;
+    this.selected = movie;
+    loadChineseMetadata([movie], this.metadataUpdated, false, true);
+    this.anchor = anchor;
+    this.renderDetails();
+    document.documentElement.style.setProperty('--movie-scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
+    document.documentElement.classList.add('movie-dialog-open');
+    this.dialog.showModal();
+    this.dialog.scrollTop = 0;
+    requiredElement('movie-detail-close').focus({ preventScroll: true });
+    void this.loadDownloads(id, kind);
+  }
+
+  closeDetails(restore = true): void {
+    if (!this.dialog.open) return;
+    this.dialog.close();
+    this.selected = null;
+    this.season = null;
+    document.documentElement.classList.remove('movie-dialog-open');
+    document.documentElement.style.removeProperty('--movie-scrollbar-width');
+    if (restore && this.anchor?.isConnected) this.anchor.focus({ preventScroll: true });
+    this.observer?.unobserve(this.more);
+    this.observer?.observe(this.more);
+  }
+
+  async loadDownloads(id: string, kind: ReleaseKind): Promise<void> {
+    const key = `${kind}:${id}`, existing = this.downloads.get(key);
+    if (existing?.loading || existing && !existing.error) return;
+    const state: DownloadState = { loading: true, items: [], error: '' };
+    this.downloads.set(key, state);
+    this.renderDetails();
+    try {
+      const response = await request(`/api/catalog/downloads?id=${encodeURIComponent(id)}&kind=${encodeURIComponent(kind)}`, {
+        cache: 'no-store', signal: AbortSignal.timeout(15000),
+      });
+      const data: unknown = await response.json();
+      if (!isRecord(data) || !Array.isArray(data.downloads)) throw new Error(t('Invalid download options response.'));
+      state.items = data.downloads.filter(validDownload).slice(0, 8);
+    } catch (error) {
+      state.error = errorMessage(error);
+    } finally {
+      state.loading = false;
+      this.renderDetails();
+    }
+  }
+
+  setPending(source: string, pending: boolean): void {
+    if (pending) this.pendingSources.add(source); else this.pendingSources.delete(source);
+    this.renderDetails();
+  }
+
+  markAdded(source: string, id: string, kind: ReleaseKind): void {
+    this.addedSources.add(source);
+    this.messages.set(`${kind}:${id}`, { text: t('Added to Downloads. You can keep browsing.'), error: false });
+    this.renderDetails();
+  }
+
+  showError(error: unknown, id: string, kind: ReleaseKind): void {
+    this.messages.set(`${kind}:${id}`, { text: errorMessage(error), error: true });
+    this.renderDetails();
+  }
+
+  poster(movie: Release, lazy = true, children?: ReactNode): ReactNode {
+    const poster = movie.poster || '';
+    return <div className="movie-poster">
+      <div className="movie-poster-placeholder" aria-hidden="true">{movie.kind === 'series' ? t('TV') : t('Film')}</div>
+      {/^\/api\/movies\/poster\?id=/.test(poster) && !this.failedPosters.has(poster) &&
+        <img src={poster} alt="" loading={lazy ? 'lazy' : 'eager'} referrerPolicy="no-referrer" data-poster={poster}
+          onError={() => { this.failedPosters.add(poster); this.render(); this.renderDetails(); }} />}
+      {children}
+    </div>;
+  }
+
+  downloadPanel(movie: Release): ReactNode {
+    const state = this.downloads.get(releaseKey(movie));
+    return <div className="movie-downloads">
+      {!state || state.loading ? <p className="muted" role="status">{t('Loading direct download options…')}</p> :
+        state.error ? <>
+          <p className="inline-error" role="alert">{t`Direct options unavailable: ${state.error}`}</p>
+          {this.button(t('Retry downloads'), 'catalog-downloads', { id: movie.id, kind: movie.kind }, 'small secondary')}
+        </> : !state.items.length ?
+          <p className="muted">{t('No saved direct release is available. Search all providers instead.')}</p> :
+          state.items.map(option => {
+            const source = option.magnet || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
+            const metadata = [option.provider || t('Catalog source')];
+            if (option.quality) metadata.push(option.quality);
+            if (option.size && option.size > 0) metadata.push(bytes(option.size));
+            if (Number.isInteger(option.seeders)) metadata.push(t`${option.seeders} seeders`);
+            return <div className="movie-download-row" data-key={source} key={source}>
+              <div className="movie-download-copy"><strong>{option.name || t('Torrent release')}</strong><span>{metadata.join(' · ')}</span></div>
+              <div className="movie-download-actions">
+                {this.button(added ? t('Added') : pending ? t('Adding…') : t('Download'), 'catalog-add',
+                  { source, id: movie.id, kind: movie.kind }, 'small primary', { disabled: added || pending })}
+                {this.button(t('Choose files'), 'catalog-review', { source, id: movie.id, kind: movie.kind },
+                  'small secondary', { disabled: added || pending })}
+              </div>
+            </div>;
+          })}
+    </div>;
+  }
+
+  renderDetails(): void {
+    const movie = localizedRelease(this.selected, true);
+    if (!movie) return;
+    loadChineseEpisode(this.selected, this.metadataUpdated);
+    requiredElement('movie-detail-title').textContent = movie.name;
+    const facts = [String(movie.year)];
+    if (movie.kind === 'series') facts.push(episodeLabel(movie), movie.episodeName || '');
+    if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
+    if (movie.runtime && movie.runtime > 0) facts.push(t`${movie.runtime} min`);
+    facts.push(...(movie.genres || []).map(name => t(name)));
+    const message = this.messages.get(releaseKey(movie));
+    renderInto(this.detailBody, <>
+      {this.season && movie.kind === 'series' && <div className="movie-season-selector" data-key="episodes" key="episodes">
+        <h3>{seasonLabel(this.season)}</h3>
+        <div className="movie-episode-picker" role="group" aria-label={t('Episodes')}>
+          {this.season.episodes.map(episode => <EpisodeButton key={episode.id} button={this.button} episode={episode} selected={movie.id} />)}
+        </div>
+      </div>}
+      <div className="movie-detail-layout" data-key={releaseKey(movie)} key={releaseKey(movie)}>
+        {this.poster(movie, false)}
+        <div className="movie-detail-copy">
+          <p className="movie-detail-facts">{facts.filter(Boolean).join(' · ')}</p>
+          {movie.kind === 'series' && movie.localizedSummary && <h3>{t('Series introduction')}</h3>}
+          {movie.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
+          <p className="movie-summary">{movie.summary || t('No introduction is available yet.')}</p>
+          <div className="movie-credits">
+            {!!movie.director?.length && <p><strong>{movie.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{movie.director.join(', ')}</p>}
+            {!!movie.stars?.length && <p><strong>{t('Stars ')}</strong>{movie.stars.join(', ')}</p>}
+          </div>
+          <p className="movie-source">{t`Discovery sources · ${(movie.sources || []).join(' + ') || t('Catalog')}`}</p>
+          <p className="movie-source">{t`Torrent published ${movieDate(movie.published)}${movie.variants ? t` · Seen in ${movie.variants} ${movie.variants === 1 ? 'release' : 'releases'}` : ''}`}</p>
+          {/^https?:\/\//i.test(movie.sourceUrl || '') && <a href={movie.sourceUrl} target="_blank" rel="noopener noreferrer" className="movie-source">{t('View source')}</a>}
+          {metadataNotice(movie, () => {
+            loadChineseMetadata([this.selected], this.metadataUpdated, true, true);
+            loadChineseEpisode(this.selected, this.metadataUpdated, true);
+          })}
+        </div>
+      </div>
+      <div className="movie-detail-downloads" data-key="downloads" key="downloads">
+        <div className="movie-detail-actions"><h3>{t('Download options')}</h3>
+          {this.button(t('Search all providers'), 'catalog-search', {
+            query: movie.searchQuery, category: movie.kind === 'series' ? 5000 : 2000, id: movie.id, kind: movie.kind,
+          }, 'secondary')}
+        </div>
+        <p className="movie-detail-message" role={message?.error ? 'alert' : 'status'} hidden={!message}>{message?.text || ''}</p>
+        {this.downloadPanel(movie)}
+      </div>
+    </>);
+  }
+
+  render(): void {
+    const movies = this.feeds[this.kind].map(movie => localizedRelease(movie));
+    const matching = filterReleases(movies, this.filters[this.kind]);
+    const seasons = this.kind === 'series' ? groupSeasons(movies) : [];
+    const matchingSeasons = new Set(matching.map(seasonKey));
+    const filtered = this.kind === 'series' ? filterReleases(seasons.filter(item => matchingSeasons.has(item.id)),
+      { ...filterDefaults(), sort: this.filters.series.sort }) : matching;
+    const visible = this.visible[this.kind];
+    const loading = this.tasks.has(this.kind), error = this.errors.get(this.kind);
+    for (const value of releaseKinds) {
+      const button = requiredElement(`movies-kind-${value}`), selected = value === this.kind;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    requiredElement('movies-description').textContent = this.kind === 'movie' ?
+      t`Discover ${new Date().getUTCFullYear()} films with verified torrent releases. All ratings included.` :
+      t('TV seasons with releases in the last 12 months. Open a season to browse available episodes. All ratings included.');
+    const updated = this.updated.get(this.kind);
+    this.status.textContent = (error || (loading ? t('Checking for new releases…') : updated ?
+      t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : t('Loading new releases…'))) +
+      (this.storageWarning ? ` ${this.storageWarning}` : '');
+    requiredElement<HTMLButtonElement>('movies-refresh').disabled = loading;
+    requiredElement('movies-retry').hidden = !error;
+    const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
+    const extraFilters = (['source', 'period', 'runtime'] as const).filter(key => this.filters[this.kind][key]).length;
+    requiredElement('movies-more-filters').textContent = extraFilters ? t`More filters (${extraFilters} active)` : t('More filters');
+    requiredElement<HTMLButtonElement>('movies-filter-reset').disabled = !activeFilters;
+    renderInto(this.wall, filtered.slice(0, visible).map(movie => {
+      const facts = [String(movie.year)];
+      if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
+      if (movie.runtime && movie.runtime > 0) facts.push(t`${movie.runtime}m`);
+      const season = isSeason(movie) ? movie : undefined;
+      const poster = this.poster(movie, true, <>
+        <div className="movie-card-badges">
+          {Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
+          <span className="movie-published">{movieDate(movie.published)}</span>
+        </div>
+        <div className="movie-overlay">
+          <h3>{movie.name}</h3>
+          <p className="movie-card-facts">{facts.join(' · ')}</p>
+          <p className="movie-card-genre">{season ?
+            `${seasonLabel(season)} · ${season.episodes.length} ${season.episodes.length === 1 ? t('episode') : t('episodes')}` :
+            (movie.genres || []).slice(0, 2).map(name => t(name)).join(' · ')}</p>
+        </div>
+      </>);
+      const label = `${movie.name}${movie.kind === 'series' ? ` ${seasonLabel(movie)}` : ` (${movie.year})`}`;
+      return <article className="movie-card" data-key={releaseKey(movie)} key={releaseKey(movie)}>
+        {this.button(poster, movie.kind === 'series' ? 'catalog-season' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
+          { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : t('Details for')} ${label}`, 'aria-haspopup': 'dialog' })}
+      </article>;
+    }));
+    loadChineseMetadata(filtered.slice(0, visible), this.metadataUpdated);
+    requiredElement('movie-count').textContent = String(filtered.length);
+    requiredElement('movies-results').textContent = t`Showing ${Math.min(filtered.length, visible)} of ${filtered.length} ${this.kind === 'series' ? t('seasons') : t('films')}${activeFilters ? t` matching · ${this.kind === 'series' ? seasons.length : movies.length} in catalog` : ''}`;
+    this.more.hidden = filtered.length <= visible;
+    this.more.textContent = t`Load ${Math.min(RELEASE_BATCH_SIZE, Math.max(0, filtered.length - this.visible[this.kind]))} more`;
+    this.empty.hidden = filtered.length > 0 || loading;
+    requiredElement('movies-empty-title').textContent = activeFilters ? t('No matching releases') : t('No releases available yet');
+    requiredElement('movies-empty-description').textContent = activeFilters ?
+      t('Try a different filter or reset filters to see the full catalog.') :
+      error ? t('The catalog could not be loaded. Try again.') : t('The daily catalog refresh will add verified releases as providers publish them.');
+    if (this.observer && !this.frame) this.frame = requestAnimationFrame(() => {
+      this.frame = null;
+      if (this.more.hidden || this.dialog.open || document.hidden || requiredElement('movies-view').hidden) return;
+      const bounds = this.more.getBoundingClientRect();
+      if (bounds.top <= innerHeight + 400 && bounds.bottom >= 0) this.showMore();
+    });
+  }
+}
+
+function EpisodeButton({ button, episode, selected }: { button: MovieButton; episode: Release; selected: string }): ReactNode {
+  return button(String(episode.episode), 'catalog-episode', { id: episode.id, key: episode.id }, 'movie-episode-choice',
+    { 'aria-label': t`Episode ${episode.episode}`, 'aria-pressed': episode.id === selected });
+}

@@ -7,6 +7,7 @@ every device.
 ## Features
 
 - Compact, responsive interface with live transfer progress and server statistics.
+- React and strict TypeScript frontend, built with Vite and embedded in the Go binary.
 - Magnet links, remote `.torrent` URLs, multi-file upload, and drag and drop.
 - Optional file review before download, individual-file selection, persisted
   download state, and pause/resume controls.
@@ -55,6 +56,24 @@ directory and transfer settings in the UI. Torrent metadata and file selections
 are stored in `downloads/.cloud-torrent/state.json`; preserve this hidden
 directory when moving or backing up downloads. Remove managed torrents before
 changing download directories; any saved session in the destination is restored.
+
+Production frontend assets are checked in, so running unmodified source requires
+only Go. After changing the frontend, use Node.js 22.12+ (or 24 LTS) and run
+`npm ci && npm run build` before rebuilding the Go binary. `npm run build` first
+checks strict TypeScript and then packages React, Video.js, styles, and local
+assets into `web/assets`; neither Node.js nor a CDN is needed at runtime.
+Video.js uses its official local prebuilt runtime with npm-provided TypeScript
+definitions; it is not reparsed into the React bundle.
+
+For frontend development, start the Go server on port 3000 and run `npm run dev`.
+Vite serves the interface and proxies API, download, and media requests to Go.
+Application source lives in `web/src`, static inputs in `web/public`, and
+`web/index.html` is the Vite entry. Edit those sources, not generated `web/assets`.
+The shell and dynamic lists/details render through React; typed controllers retain
+the existing request sequencing and polling. Native select enhancement and
+Video.js are explicit imperative integration boundaries; React never owns the
+video node that Video.js replaces. Language strings are translated while rendering,
+not by rewriting React's text nodes after the fact.
 
 For broad media compatibility, install **FFmpeg and ffprobe** on the server and
 make both available on `PATH` before starting Cloud Torrent. The build needs the
@@ -476,7 +495,7 @@ in metadata caches. Outbound HTTPS to `api.themoviedb.org`, `www.wikidata.org`,
 No credentials or network bypasses are bundled.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
-The unmodified logo in `web/assets/tmdb-logo.svg` is from TMDB's
+The unmodified logo in `web/public/tmdb-logo.svg` is from TMDB's
 [official logos page](https://www.themoviedb.org/about/logos-attribution);
 TMDB data and branding remain subject to its attribution and usage terms.
 
@@ -718,10 +737,14 @@ cmd/cloud-torrent/   CLI entrypoint and CLI tests
 internal/engine/    Torrent lifecycle, state, and transfer logic
 internal/server/    HTTP handlers, library, health, and media services
 web/               Go asset embedding
-  assets/          Browser HTML, CSS, JavaScript, and vendored libraries
+  src/             React components and strict TypeScript controllers/helpers
+  public/          Local static inputs and dependency licenses
+  assets/          Generated production bundle embedded by Go
+  index.html       Vite entry
+  vite.config.ts   Frontend build and development API proxy
 scripts/           Asset preparation and real-server integration runner
 tests/
-  unit/            JavaScript unit tests
+  unit/            TypeScript-source unit tests run through tsx
   e2e/             Browser tests, Playwright configuration, and fixture server
 .github/workflows/ CI and image publishing
 Dockerfile         Container build

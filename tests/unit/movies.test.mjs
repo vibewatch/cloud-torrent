@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterReleases, groupSeasons } from '../../web/assets/js/movies.js';
+import { filterReleases, groupSeasons } from '../../web/src/movies.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };

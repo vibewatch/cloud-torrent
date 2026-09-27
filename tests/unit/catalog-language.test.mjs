@@ -15,7 +15,7 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
     return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    const { loadChineseMetadata, loadChineseEpisode, localizedRelease } = await import('../../web/assets/js/catalog-language.js');
+    const { loadChineseMetadata, loadChineseEpisode, localizedRelease } = await import('../../web/src/catalog-language.tsx');
     const episodes = [1, 2].map(episode => ({ kind: 'series', id: `tt0000001:1:${episode}`, episode,
       name: 'Original title', director: ['Original director'], searchQuery: `Original S01E0${episode}`,
       episodeName: `Episode title ${episode}`, summary: 'Original introduction' }));
