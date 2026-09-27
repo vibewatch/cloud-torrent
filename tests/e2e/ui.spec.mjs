@@ -208,6 +208,7 @@ for (const width of [1440, 390, 320]) test(`design system keeps typography and c
   await expect(page.locator('.movies-heading h2')).toHaveCSS('font-size', '20px');
   await expect(page.locator('.movie-filters label').first()).toHaveCSS('font-size', '13px');
   await expect(page.locator('#movies-filter-query')).toHaveCSS('font-size', width <= 680 ? '16px' : '14px');
+  await page.locator('#movies-more-filters').click();
   const trigger = page.locator('[aria-controls="custom-movies-filter-sort-list"]');
   await trigger.click();
   await expect(trigger).toHaveCSS('font-size', '14px');
@@ -248,6 +249,7 @@ for (const motion of ['reduce', 'no-preference']) test(`UI motion respects ${mot
   await page.locator('#movies-refresh').click();
   expect(await page.locator('.movie-card').evaluate((element, previous) => element === previous, card)).toBe(true);
   expect(await page.evaluate(() => window.cardEntrances)).toBe(0);
+  await page.locator('#movies-more-filters').click();
   const trigger = page.locator('[aria-controls="custom-movies-filter-sort-list"]');
   await trigger.click();
   const menu = page.locator('#custom-movies-filter-sort-list');
@@ -1500,6 +1502,70 @@ function browseReleases(count = 120) {
     poster: `/api/movies/poster?id=tt${String(index + 1).padStart(7, '0')}&kind=movie`,
   }));
 }
+for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) test(`Browse compact header preserves filter disclosure at ${width}px in ${language}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const f = await fixture(page, { language, url: '/?view=movies', movies: { movies: browseReleases(4), updatedAt: new Date().toISOString() } });
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('#movie-count')).toHaveText('4');
+  await expect(page.locator('#movies-filter-options')).toBeHidden();
+  await expect(page.locator('#movies-filter-reset')).toBeHidden();
+  await expect(page.locator('#movies-status')).toBeHidden();
+  await expect(page.locator('#movies-description')).toBeHidden();
+  await expect(page.locator('.movies-heading .eyebrow')).toHaveCount(0);
+  await expect(page.locator('#movies-results')).toHaveClass('sr-only');
+  const wall = await page.locator('#movie-wall').boundingBox();
+  expect(wall.y).toBeLessThanOrEqual(width > 680 ? 190 : 220);
+  const search = await page.locator('#movies-filter-query').boundingBox();
+  expect(Math.abs(search.x - wall.x)).toBeLessThanOrEqual(4);
+  await page.screenshot({ path: test.info().outputPath(`browse-compact-${language}-${width}.png`), animations: 'disabled' });
+  const toggle = page.locator('#movies-more-filters');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#movies-filter-options')).toBeVisible();
+  await expect(page.locator('#movies-updated')).not.toBeEmpty();
+  await page.locator('[aria-controls="custom-movies-filter-genre-list"]').click();
+  await page.getByRole('option', { name: language === 'en' ? 'Drama' : '剧情', exact: true }).click();
+  await expect(page.locator('#movie-count')).toHaveText('2');
+  await expect(toggle).toContainText('1');
+  await toggle.click();
+  await expect(page.locator('#movies-filter-options')).toBeHidden();
+  await expect(page.locator('#movie-count')).toHaveText('2');
+  await page.locator('#movies-filter-reset').click();
+  await expect(page.locator('#movie-count')).toHaveText('4');
+  await expect(page.locator('#movies-filter-query')).toBeFocused();
+  await expect(page.locator('#movies-filter-reset')).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse quiet refresh preserves space but exposes errors and recovery', async ({ page }) => {
+  const movies = { movies: browseReleases(4), updatedAt: new Date().toISOString() };
+  await fixture(page, { url: '/?view=movies', movies });
+  await expect(page.locator('#movie-count')).toHaveText('4');
+  const before = await page.locator('#movie-wall').boundingBox();
+  let release;
+  await page.route('**/api/movies', async route => {
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ status: 503, body: 'Catalog offline' });
+  });
+  await page.locator('#movies-refresh').click();
+  await expect(page.locator('#movies-refresh')).toHaveAttribute('aria-busy', 'true');
+  await expect(page.locator('#movies-status')).toBeHidden();
+  expect((await page.locator('#movie-wall').boundingBox()).y).toBe(before.y);
+  await expect.poll(() => typeof release).toBe('function');
+  release();
+  await expect(page.locator('#movies-status')).toBeVisible();
+  await expect(page.locator('#movies-status')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('#movies-status')).toContainText('Catalog offline');
+  await expect(page.locator('.movie-card')).toHaveCount(4);
+  await page.route('**/api/movies', route => route.fulfill({ json: movies }));
+  await page.locator('#movies-refresh').click();
+  await expect(page.locator('#movies-refresh')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#movies-status')).toBeHidden();
+  expect((await page.locator('#movie-wall').boundingBox()).y).toBe(before.y);
+});
+
 for (const width of [1440, 390, 320]) test(`Browse filters the entire catalog and automatically appends compact cards at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
   const f = await fixture(page, { movies: { movies: browseReleases(), updatedAt: new Date().toISOString() } });
@@ -1528,7 +1594,7 @@ for (const width of [1440, 390, 320]) test(`Browse filters the entire catalog an
   await page.locator('#movies-filter-period').selectOption('7', { force: true });
   await page.locator('#movies-filter-runtime').selectOption('short', { force: true });
   await expect(page.locator('.movie-card')).toHaveCount(4);
-  await expect(page.locator('#movies-more-filters')).toContainText('3 active');
+  await expect(page.locator('#movies-more-filters')).toContainText('Filters (4)');
   await page.locator('#movies-filter-source').selectOption('Knaben', { force: true });
   await expect(page.locator('#movies-empty')).toContainText('No matching releases');
   await page.locator('#movies-filter-reset').click();

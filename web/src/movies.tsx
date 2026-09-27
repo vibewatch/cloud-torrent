@@ -137,6 +137,11 @@ export class MovieView {
     };
     requiredElement('movies-refresh').addEventListener('click', () => { void this.load(true); });
     requiredElement('movies-retry').addEventListener('click', () => { void this.load(true); });
+    requiredElement('movies-more-filters').addEventListener('click', () => {
+      const options = requiredElement('movies-filter-options');
+      options.hidden = !options.hidden;
+      requiredElement('movies-more-filters').setAttribute('aria-expanded', String(!options.hidden));
+    });
     for (const kind of releaseKinds) {
       requiredElement(`movies-kind-${kind}`).addEventListener('click', () => this.setKind(kind));
     }
@@ -153,6 +158,7 @@ export class MovieView {
       this.visible[this.kind] = RELEASE_BATCH_SIZE;
       this.syncFilters();
       this.render();
+      requiredElement('movies-filter-query').focus();
     });
     this.more.addEventListener('click', () => this.showMore(true));
     if ('IntersectionObserver' in window) {
@@ -446,18 +452,25 @@ export class MovieView {
       button.setAttribute('aria-pressed', String(selected));
     }
     requiredElement('movies-description').textContent = this.kind === 'movie' ?
-      t`Discover ${new Date().getUTCFullYear()} films with verified torrent releases. All ratings included.` :
-      t('TV seasons with releases in the last 12 months. Open a season to browse available episodes. All ratings included.');
+      `${new Date().getUTCFullYear()} · ${t('Movies')}` : t('Last 12 months');
     const updated = this.updated.get(this.kind);
-    this.status.textContent = (error || (loading ? t('Checking for new releases…') : updated ?
-      t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : t('Loading new releases…'))) +
-      (this.storageWarning ? ` ${this.storageWarning}` : '');
-    requiredElement<HTMLButtonElement>('movies-refresh').disabled = loading;
+    requiredElement('movies-updated').textContent = updated ?
+      t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : '';
+    this.status.textContent = [error || (!this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning].filter(Boolean).join(' ');
+    this.status.hidden = !this.status.textContent;
+    this.status.setAttribute('role', error || this.storageWarning ? 'alert' : 'status');
+    this.status.classList.toggle('catalog-warning', !!error || !!this.storageWarning);
+    const refresh = requiredElement<HTMLButtonElement>('movies-refresh');
+    refresh.disabled = loading;
+    refresh.setAttribute('aria-busy', String(loading));
     requiredElement('movies-retry').hidden = !error;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
-    const extraFilters = (['source', 'period', 'runtime'] as const).filter(key => this.filters[this.kind][key]).length;
-    requiredElement('movies-more-filters').textContent = extraFilters ? t`More filters (${extraFilters} active)` : t('More filters');
-    requiredElement<HTMLButtonElement>('movies-filter-reset').disabled = !activeFilters;
+    const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
+    requiredElement('movies-filter-label').textContent = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
+    requiredElement('movies-more-filters').classList.toggle('has-filters', extraFilters > 0);
+    const reset = requiredElement<HTMLButtonElement>('movies-filter-reset');
+    reset.disabled = !activeFilters;
+    reset.hidden = !activeFilters;
     renderInto(this.wall, filtered.slice(0, visible).map(movie => {
       const facts = [String(movie.year)];
       if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);

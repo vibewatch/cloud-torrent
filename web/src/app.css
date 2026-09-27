@@ -439,19 +439,25 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 #search-page-status[role="alert"] { color: var(--red); }
 #search-results .row { scroll-margin-top: calc(var(--app-header-height, 55px) + 12px); }
 #search-results .row:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
-.movies-heading p { margin-top: 4px; color: var(--muted); font-size: var(--text-meta); }
+.movies-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px var(--browse-gutter) 10px; }
 .movie-heading-actions, .movie-kind-switch { display: flex; align-items: center; gap: 6px; }
+.movie-heading-actions { min-width: 0; gap: 10px; }
 .movie-kind-switch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px; border-radius: 9px; padding: 3px; background: var(--surface-soft); }
 .movie-kind-switch button { border-color: transparent; background: transparent; box-shadow: none; }
 .movie-kind-switch button.active { color: var(--ink); background: transparent; }
 .movies-status { padding: 0 18px 15px; font-size: var(--text-meta); }
-.movie-filters { display: grid; grid-template-columns: minmax(200px, 2fr) repeat(2, minmax(140px, 1fr)) auto; align-items: end; gap: 12px; padding: 0 18px 16px; }
+.movies-view .movies-status { padding: 0 var(--browse-gutter) 12px; }
+.movies-view .catalog-warning { margin: 0 var(--browse-gutter) 12px; border-left: 2px solid var(--orange); padding: 8px 12px; color: var(--orange); background: var(--surface-warm); border-radius: var(--radius-control); }
+.movie-filters { padding: 0 var(--browse-gutter) 12px; }
+.movie-filter-bar { display: flex; align-items: center; gap: 8px; }
+.movie-filter-query { flex: 1; }
+.movie-tool-button { flex: 0 0 var(--control-height); width: var(--control-height); padding: 0; }
+#movies-more-filters { flex-shrink: 0; }
+#movies-more-filters[aria-expanded="true"], #movies-more-filters.has-filters { border-color: var(--muted); background: var(--surface-soft); }
 .movie-filters label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: var(--text-meta); }
 .movie-filters input { width: 100%; min-width: 0; }
-.movie-filter-details { grid-column: 1 / -1; }
-.movie-filter-details > summary { width: fit-content; padding: 6px 0; color: var(--muted); font-size: var(--text-meta); cursor: pointer; }
-.movie-filter-extra { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-top: 8px; }
-.movies-results { padding: 0 18px 10px; color: var(--muted); font-size: var(--text-meta); }
+.movie-filter-extra { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); }
+.movie-filter-info { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: var(--text-caption); }
 .movie-wall {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
@@ -508,10 +514,7 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 .movie-detail-message { margin-top: 12px; font-size: var(--text-body); overflow-wrap: anywhere; }
 .movie-detail-message[role="alert"] { color: var(--red); }
 @media (max-width: 700px) {
-  .movies-heading, .movie-heading-actions { flex-wrap: wrap; }
-  .movie-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .movie-filter-query { grid-column: 1 / -1; }
-  .movie-filter-extra { grid-template-columns: minmax(0, 1fr); }
+  .movie-filter-extra { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; gap: 10px; }
   .movie-dialog { width: calc(100% - 16px); max-height: calc(100dvh - 16px); padding: 0 16px 16px; border-radius: 12px; }
   .movie-detail-layout { display: block; }
   .movie-detail-layout > .movie-poster { float: left; width: 100px; margin: 0 16px 12px 0; }
@@ -788,15 +791,13 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px 2px 0; color: var(--muted); font-size: var(--text-caption); }
 
 /* Web-centric media experience */
-.movies-view { border: 0; background: transparent; }
-.movies-view .section-heading { padding-inline: 4px; }
-.movie-wall { grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 12px; padding-inline: 4px; }
+.movies-view { --browse-gutter: 4px; border: 0; background: transparent; }
+.movie-wall { grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 12px; padding-inline: var(--browse-gutter); }
 .movie-card { border: 0; border-radius: 8px; background: #17171b; box-shadow: 0 10px 32px rgba(0, 0, 0, .28); transition: transform var(--motion-normal) var(--ease-out), box-shadow var(--motion-normal) var(--ease-out); }
 .movie-card:hover { z-index: 2; transform: translateY(-3px) scale(1.012); box-shadow: 0 18px 44px rgba(0, 0, 0, .5); }
 .movie-poster { aspect-ratio: 2 / 3; background: linear-gradient(145deg, #23171a, #4a2026); }
 .movie-summary { color: #c5c5ca; }
 .movie-kind-switch { background: #202024; }
-.movie-kind-switch button.active { border-color: #414148; color: white; background: #35353b; }
 .movie-download-row { background: #242429; }
 .movie-search-action { border-color: #303036; }
 .movie-content h3 > span:last-child, .movie-source, .movie-credits { color: #9999a2; }
@@ -866,6 +867,7 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px
 @keyframes dialog-in { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes popup-in { from { opacity: 0; clip-path: inset(var(--popover-reveal, 0 0 14px) round 10px); } to { opacity: 1; clip-path: inset(0 round 10px); } }
 @keyframes selection-pop { 50% { scale: 1.06; } }
+@keyframes refresh-turn { to { rotate: 360deg; } }
 [data-placement="top"] { --popover-reveal: 14px 0 0; }
 @media (prefers-reduced-motion: no-preference) {
   button, .button, .nav, .segmented-choice > span, .switch-track {
@@ -888,6 +890,8 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px
   .confirm-dialog[open], .movie-dialog[open] { animation: dialog-in var(--motion-slow) var(--ease-out); }
   .confirm-dialog[open]::backdrop, .movie-dialog[open]::backdrop { animation: surface-in var(--motion-slow) var(--ease-out); }
   .movie-detail-layout { animation: surface-in var(--motion-slow) var(--ease-out); }
+  .movie-filter-extra:not([hidden]) { animation: surface-in var(--motion-normal) var(--ease-out); }
+  #movies-refresh[aria-busy="true"] svg { animation: refresh-turn 1s linear infinite; }
   #overview-view:not([hidden]), #discover-view:not([hidden]), #movies-view:not([hidden]),
   #settings-dialog:not([hidden]), #library-workspace:not([hidden]) { animation: surface-in var(--motion-normal) var(--ease-out); }
 }
@@ -962,7 +966,8 @@ footer { display: flex; justify-content: space-between; gap: 15px; padding: 16px
   .library-filter-help { padding-inline: 15px; }
   .row-actions .row-action-icon { min-height: 40px; }
   .discover-search { padding-inline: 15px; }
-  .movie-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding-inline: 10px; }
+  .movies-view { --browse-gutter: 0px; }
+  .movie-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .search-filter-field { flex: 1 1 calc(50% - 5px); min-width: 0; }
   #search-reset { margin-left: auto; }
   .search-filter-bar select { width: 100%; min-width: 0; }

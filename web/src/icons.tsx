@@ -14,6 +14,7 @@ const paths = {
 };
 
 const actionPaths = {
+  close: ['m6 6 12 12M6 18 18 6'],
   settings: ['M4 7h16M4 17h16', 'M9 4v6M15 14v6'],
   play: ['m9 7 8 5-8 5z'],
   download: ['M12 4v11', 'm7.5 10.5 4.5 4.5 4.5-4.5', 'M5 20h14'],

@@ -135,7 +135,7 @@ interface Elements {
   'movies-filter-genre': HTMLElementTagNameMap['select'];
   'movies-filter-sort': HTMLElementTagNameMap['select'];
   'movies-filter-reset': HTMLElementTagNameMap['button'];
-  'movies-more-filters': HTMLElementTagNameMap['summary'];
+  'movies-more-filters': HTMLElementTagNameMap['button'];
   'movies-filter-source': HTMLElementTagNameMap['select'];
   'movies-filter-period': HTMLElementTagNameMap['select'];
   'movies-filter-runtime': HTMLElementTagNameMap['select'];

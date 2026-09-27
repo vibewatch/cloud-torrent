@@ -1,6 +1,7 @@
 import { t } from './i18n';
 import type { SelectHTMLAttributes } from 'react';
 import { LanguageSwitch, SwitchField } from './controls';
+import { actionIcon } from './icons';
 
 function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return <span className="custom-select"><select {...props} /></span>;
@@ -237,37 +238,35 @@ export function AppShell() {
       </div>
     </section>
 
-    <section id="movies-view" className="panel movies-view" hidden>
-      <div className="section-heading movies-heading">
-        <div>
-          <p className="eyebrow">{t("DISCOVER SOMETHING NEW")}</p>
-          <h2>{t("Browse Movies & TV ")}<span id="movie-count" className="badge">0</span></h2>
-          <p id="movies-description">{t("This year's films with verified torrent releases. All ratings included.")}</p>
-        </div>
+    <section id="movies-view" className="panel movies-view" aria-labelledby="movies-title" hidden>
+      <div className="movies-heading">
+        <h2 id="movies-title" className="sr-only">{t("Browse Movies & TV")}</h2>
         <div className="movie-heading-actions">
-          <div className="movie-kind-switch" aria-label={t("Release type")}>
+          <div className="movie-kind-switch" role="group" aria-label={t("Release type")}>
             <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{t("Movies")}</button>
             <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{t("TV Series")}</button>
           </div>
-          <button id="movies-refresh" className="small secondary" type="button">{t("Refresh")}</button>
+          <span id="movie-count" className="badge" aria-hidden="true">0</span>
         </div>
+        <button id="movies-refresh" className="movie-tool-button secondary" type="button" aria-label={t("Refresh")} title={t("Refresh")}>{actionIcon('retry')}</button>
       </div>
       <div className="movie-filters" aria-label={t("Filter releases")}>
-        <label className="movie-filter-query">{t("Find a title or person")}<input id="movies-filter-query" type="search" placeholder={t("Title, actor or director")} maxLength={200} /></label>
-        <label>{t("Genre")}<Select id="movies-filter-genre" /></label>
-        <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
-        <button id="movies-filter-reset" type="button" className="secondary" disabled>{t("Reset filters")}</button>
-        <details className="movie-filter-details">
-          <summary id="movies-more-filters">{t("More filters")}</summary>
-          <div className="movie-filter-extra">
-            <label>{t("Discovery source")}<Select id="movies-filter-source" /></label>
-            <label>{t("Torrent published")}<Select id="movies-filter-period"><option value="">{t("Any time")}</option><option value="7">{t("Last 7 days")}</option><option value="30">{t("Last 30 days")}</option><option value="90">{t("Last 90 days")}</option></Select></label>
-            <label>{t("Runtime")}<Select id="movies-filter-runtime"><option value="">{t("Any length")}</option><option value="short">{t("Under 90 minutes")}</option><option value="standard">{t("90–150 minutes")}</option><option value="long">{t("Over 150 minutes")}</option></Select></label>
-          </div>
-        </details>
+        <div className="movie-filter-bar">
+          <label className="movie-filter-query"><span className="sr-only">{t("Find a title or person")}</span><input id="movies-filter-query" type="search" placeholder={t("Title, actor or director")} maxLength={200} /></label>
+          <button id="movies-more-filters" type="button" className="secondary" aria-expanded="false" aria-controls="movies-filter-options">{actionIcon('settings')}<span id="movies-filter-label">{t("Filters")}</span></button>
+          <button id="movies-filter-reset" type="button" className="movie-tool-button secondary" aria-label={t("Reset filters")} title={t("Reset filters")} hidden disabled>{actionIcon('close')}</button>
+        </div>
+        <div id="movies-filter-options" className="movie-filter-extra" hidden>
+          <label>{t("Genre")}<Select id="movies-filter-genre" /></label>
+          <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
+          <label>{t("Discovery source")}<Select id="movies-filter-source" /></label>
+          <label>{t("Torrent published")}<Select id="movies-filter-period"><option value="">{t("Any time")}</option><option value="7">{t("Last 7 days")}</option><option value="30">{t("Last 30 days")}</option><option value="90">{t("Last 90 days")}</option></Select></label>
+          <label>{t("Runtime")}<Select id="movies-filter-runtime"><option value="">{t("Any length")}</option><option value="short">{t("Under 90 minutes")}</option><option value="standard">{t("90–150 minutes")}</option><option value="long">{t("Over 150 minutes")}</option></Select></label>
+          <div className="movie-filter-info"><p id="movies-description"></p><p id="movies-updated"></p></div>
+        </div>
       </div>
       <div id="movies-status" className="movies-status muted" role="status">{t("Loading new releases…")}</div>
-      <p id="movies-results" className="movies-results" role="status"></p>
+      <p id="movies-results" className="sr-only" role="status"></p>
       <div id="movie-wall" className="movie-wall"></div>
       <div className="movie-more-action"><button id="movies-show-more" className="secondary" type="button" hidden>{t("Show more")}</button></div>
       <div id="movies-empty" className="empty" hidden>

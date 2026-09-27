@@ -390,6 +390,13 @@ that disappear from recent provider pages. Previous years are excluded even
 when serving an older snapshot. Provider coverage and bounded scans mean this
 is not a guarantee that every movie released worldwide will be present.
 
+Browse keeps its header to two rows: Movies/TV selection and count, then search
+and a **Filters** disclosure. Genre, sorting, source, publication window, runtime,
+and the catalog update time appear only when Filters is expanded. Applied filter
+counts remain visible when collapsed; reset appears only when a search or filter
+is active. Background refreshes stay quiet, while loading failures and storage
+warnings remain visible without discarding the catalog.
+
 Browse supports combined title/actor/director search, genre, discovery source,
 torrent publication window, and runtime filters, plus publication/release-date
 or alphabetical sorting. Movies and TV retain separate filter selections.
