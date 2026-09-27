@@ -175,15 +175,18 @@ of the selected files, leaves downloaded files in the library, and stops seeding
 that transfer when its record is removed.
 
 Incoming-port and encryption options are under **Advanced connection settings**.
-They limit BitTorrent traffic, not browser downloads or media playback. Existing
-configurations without limits remain unlimited. The API stores limits as bytes
-per second in `DownloadRateLimit` and `UploadRateLimit`.
+The rate limits apply to BitTorrent traffic, not browser downloads or media
+playback. Existing configurations without limits remain unlimited. The API stores
+limits as bytes per second in `DownloadRateLimit` and `UploadRateLimit`.
 Bandwidth, queue, and retention changes keep existing peers connected. The token
 buckets allow a 1 MiB protocol burst; already-reserved requests can retain their
 previous delay briefly after a change. The corresponding JSON settings are
 `MaxActiveDownloads` and `CompletedRetentionHours`.
-If you edit settings while a save is pending, the page stays open with those
-newer edits unsaved. Save again to apply them.
+
+Settings keep **Save settings** and **Discard changes** within reach in a sticky
+action bar above mobile navigation. An inline indicator shows unsaved changes,
+saving, or saved state. If you edit settings while a save is pending, the page
+stays open with those newer edits unsaved. Save again to apply them.
 
 Pause all and Resume all operate on the current transfer list and preserve
 individual-file selections. Transfer details distinguish waiting for peers,
@@ -206,6 +209,11 @@ verification.
 aligned to the right. Files shows all downloaded content, while Videos adds
 metadata, previews and keep/delete decisions for catalog acquisitions and
 existing videos.
+
+Video filters update their selected state immediately while loading. Failed
+switches restore the last loaded view and provide **Retry** without discarding
+its videos. Preview-list failures keep existing images and show an inline retry;
+unavailable thumbnails can be opened to retry in the enlarged viewer.
 
 Files defaults to an expandable directory tree. Click a folder to expand or
 collapse it in place; parents and siblings remain available for management.

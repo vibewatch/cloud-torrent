@@ -27,16 +27,20 @@ const headerObserver = new ResizeObserver(entries => {
       if (reviewToolbars.has(target)) reviewToolbars.set(target, target.getBoundingClientRect().height);
       continue;
     }
-    const property = target.classList.contains('app-header') ? '--app-header-height' : '--library-heading-height';
+    const property = target.classList.contains('app-header') ? '--app-header-height' :
+      target.classList.contains('settings-actions') ? '--settings-actions-height' : '--library-heading-height';
     document.documentElement.style.setProperty(property, `${target.getBoundingClientRect().height}px`);
   }
   updateReviewOffset();
 });
 headerObserver.observe(document.querySelector('.app-header')!);
 headerObserver.observe(document.querySelector('.library-heading')!);
+headerObserver.observe(document.querySelector('.settings-actions')!);
 let state: AppState = { Torrents: {}, Downloads: { Name: '', Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder: string[] = [], pollTask: Promise<void> | null, pollTimer: ReturnType<typeof setTimeout> | undefined, configDraft: Configuration | undefined;
 let settingsRevision = 0;
+let settingsSaving = false;
+let settingsSaved = false;
 let settingsReturn: { view: string; scroll: number } | undefined;
 type View = 'overview' | 'library' | 'media' | 'movies' | 'discover' | 'settings';
 let activeView: View = 'movies', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
@@ -315,9 +319,6 @@ function renderLibrary() {
   positionFileMenus();
   for (const selected of selectedFiles) if (!visible.has(selected)) selectedFiles.delete(selected);
   text('library-count', paginated ? `${shown} / ${page.total}` : shown);
-  const libraryStatus = loading ? t('Loading files…') : firstError ? t`Could not load folder: ${firstError}` : '';
-  text('library-status', libraryStatus);
-  $('library-status').hidden = !paginated || !libraryStatus;
   $('library-empty').hidden = shown > 0 || loading || !!firstError;
   text('library-empty-title', query ? t('No matching files in this folder') : path ? t('This folder is empty') : t('No downloaded files yet'));
   text('library-empty-description', query ? t('Try another name or clear the search. Subfolders are not included.') : t('Your downloaded files appear here automatically.'));
@@ -455,7 +456,9 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   $('collection-heading').hidden = activeView !== 'library' && activeView !== 'media';
   $('library-workspace').hidden = activeView !== 'library' && activeView !== 'media';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { overview: t('Downloads'), library: t('Library files'), media: t('Library review'), movies: t('Browse Movies and TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  text('page-title', { overview: t('Downloads'), library: t('Library files'), media: t('Videos'), movies: t('Browse Movies and TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
+  if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
   if (activeView === 'discover') searchView.loadOptions();
   if (activeView === 'movies') movieView.load();
@@ -518,7 +521,7 @@ function render() {
   text('version', `Cloud Torrent ${stats.Version || ''}`);
   const uptime = typeof stats.Uptime === 'string' ? Math.max(0, Math.floor((Date.now() - Date.parse(stats.Uptime)) / 3600000)) : null;
   text('system-details', `${stats.Runtime || ''}${sys.set ? t` · ${sys.goRoutines || 0} goroutines · ${bytes(sys.goMemory)} Go memory` : ''}${Number.isFinite(uptime) ? t` · Up ${uptime}h` : ''}`);
-  document.title = stats.Title || 'Cloud Torrent';
+  document.title = `${$('page-title').textContent} · ${stats.Title || t('Cloud Torrent')}`;
   text('instance-title', stats.Title || 'Cloud Torrent');
   $('instance-title').title = stats.Title || 'Cloud Torrent';
   renderTorrents();
@@ -1075,11 +1078,29 @@ function closeSettings() {
   settingsReturn = undefined;
 }
 function initializeSettings() {
+  settingsSaved = false;
   configDraft = structuredClone({ DownloadRateLimit: 0, UploadRateLimit: 0, MaxActiveDownloads: 0, CompletedRetentionHours: 0, ...state.Config });
   for (const field of settingsFields()) if (field.name in configDraft) {
     showSetting(field, configDraft[field.name]);
   }
   $('settings-dialog').querySelector('.dialog-error')?.remove();
+  renderSettingsStatus();
+}
+function settingsDirty(): boolean {
+  const draft = configDraft;
+  return !!draft && settingsFields().some(field => {
+    if (!(field.name in draft)) return false;
+    const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ?
+      Number(field.value) * (field.name.endsWith('RateLimit') ? 1024 : 1) : field.value;
+    return value !== draft[field.name];
+  });
+}
+function renderSettingsStatus() {
+  const status = $('settings-save-status');
+  const dirty = settingsDirty();
+  status.textContent = settingsSaving ? t('Saving…') : dirty ? t('Unsaved changes') : settingsSaved ? t('Saved') : '';
+  status.dataset.dirty = String(dirty);
+  $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
 $('settings-button').addEventListener('click', () => {
   navigate('settings');
@@ -1089,6 +1110,10 @@ $('settings-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (!configDraft) { report(new Error(t('Waiting for server')), $('settings-dialog')); return; }
   const submit = $('settings-form').querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  if (settingsSaving) return;
+  settingsSaving = true;
+  settingsSaved = false;
+  renderSettingsStatus();
   submit.disabled = true;
   const draft = configDraft, revision = settingsRevision;
   const config = { ...state.Config };
@@ -1106,25 +1131,19 @@ $('settings-form').addEventListener('submit', async event => {
         if ((field.type === 'checkbox' ? field.checked : field.value) === value) showSetting(field, config[field.name]);
       }
       configDraft = config;
+      settingsSaved = true;
       $('settings-dialog').querySelector('.dialog-error')?.remove();
     }
     notice(sameDraft && settingsRevision !== revision && !$('settings-dialog').hidden ?
       t('Server settings saved. Your newer edits are still unsaved.') : t('Server settings saved.'));
   }
   catch (error) { report(error, configDraft === draft ? $('settings-dialog') : undefined); }
-  finally { submit.disabled = false; }
+  finally { settingsSaving = false; submit.disabled = false; renderSettingsStatus(); }
 });
-$('settings-form').addEventListener('input', () => { settingsRevision++; });
+$('settings-form').addEventListener('input', () => { settingsRevision++; renderSettingsStatus(); });
 document.addEventListener('before-language-change', event => {
   if (!configDraft || $('settings-dialog').hidden) return;
-  const draft = configDraft;
-  const dirty = settingsFields().some(field => {
-    if (!(field.name in draft)) return false;
-    const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ?
-      Number(field.value) * (field.name.endsWith('RateLimit') ? 1024 : 1) : field.value;
-    return value !== draft[field.name];
-  });
-  if (dirty) {
+  if (settingsDirty()) {
     event.preventDefault();
     notice(t('Save or discard your settings before changing language.'));
   }

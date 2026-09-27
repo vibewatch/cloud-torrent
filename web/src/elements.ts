@@ -19,6 +19,7 @@ interface Elements {
   'settings-dialog': HTMLElementTagNameMap['section'];
   'settings-form': HTMLElementTagNameMap['form'];
   'settings-title': HTMLElementTagNameMap['h2'];
+  'settings-save-status': HTMLElementTagNameMap['p'];
   'config-directory': HTMLElementTagNameMap['input'];
   'config-download-limit': HTMLElementTagNameMap['input'];
   'config-upload-limit': HTMLElementTagNameMap['input'];
@@ -77,7 +78,6 @@ interface Elements {
   'library-view': HTMLElementTagNameMap['section'];
   'library-breadcrumbs': HTMLElementTagNameMap['nav'];
   'library-count': HTMLElementTagNameMap['span'];
-  'library-status': HTMLElementTagNameMap['p'];
   'library-filter': HTMLElementTagNameMap['input'];
   'library-filter-clear': HTMLElementTagNameMap['button'];
   'library-sort': HTMLElementTagNameMap['select'];

@@ -62,28 +62,39 @@ function validPreviews(value: unknown): value is PreviewResponse {
 export class MediaLibraryView {
   items: LibraryItem[] = [];
   filter = 'pending';
+  loadedFilter = 'pending';
   selected = '';
   armedDelete = '';
   loading = false;
+  loadError = '';
+  retryFilter?: string;
   working = false;
   list = requiredElement('media-list');
   detail = requiredElement('media-detail');
   status = requiredElement('media-status');
   loadController?: AbortController;
   previewController?: AbortController;
+  previewLoading = '';
   previews = new Map<string, PreviewState>();
+  previewErrors = new Map<string, string>();
   metadataUpdated = (): void => { if (!this.working) this.render(); };
 
   constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void,
     public confirmEmptyParent: (response: Response) => Promise<void>) {
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
+        if (this.filter === button.dataset.mediaFilter && !this.loadError) return;
+        this.closePreview();
         this.filter = button.dataset.mediaFilter || 'pending';
-        this.selected = '';
         this.armedDelete = '';
+        this.previewController?.abort();
         void this.load();
       });
     }
+    requiredElement('media-retry').addEventListener('click', () => {
+      if (this.retryFilter) this.filter = this.retryFilter;
+      void this.load();
+    });
     this.list.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-media-id]') : null;
       if (!target || this.working) return;
@@ -99,12 +110,18 @@ export class MediaLibraryView {
   }
 
   async load(background = false): Promise<void> {
-    if (this.working || background && this.loading) return;
+    if (this.working || background && (this.loading || this.retryFilter && this.retryFilter !== this.filter)) return;
     this.loadController?.abort();
     const controller = new AbortController();
     this.loadController = controller;
     this.loading = true;
-    if (!background && !this.items.length) this.showStatus(t('Loading your library…'));
+    requiredElement<HTMLButtonElement>('media-retry').disabled = true;
+    this.list.setAttribute('aria-busy', 'true');
+    if (!background) {
+      this.loadError = '';
+      this.showStatus(this.items.length || this.filter !== this.loadedFilter ? t('Loading your library…') : '');
+      this.render();
+    }
     try {
       const response = await request(`/api/media-library?decision=${encodeURIComponent(this.filter)}`, {
         cache: 'no-store',
@@ -115,16 +132,31 @@ export class MediaLibraryView {
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
         data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
       this.items = data.items;
+      this.loadedFilter = this.filter;
+      this.loadError = '';
+      this.retryFilter = undefined;
       if (!this.items.some(item => item.id === this.selected)) this.selected = this.items[0]?.id || '';
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
+      for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
       requiredElement('media-count').textContent = String(this.items.length);
       this.showStatus(data.warning ? t(data.warning) : '', !!data.warning);
       this.render();
       if (this.selected) void this.loadPreviews();
     } catch (error) {
-      if (!controller.signal.aborted) this.showStatus(t`Library unavailable: ${errorMessage(error)}`, true);
+      if (!controller.signal.aborted) {
+        this.loadError = errorMessage(error);
+        this.retryFilter = this.filter;
+        this.filter = this.loadedFilter;
+        this.showStatus(t`Library unavailable: ${this.loadError}`, true);
+      }
     } finally {
-      if (this.loadController === controller) this.loading = false;
+      if (this.loadController === controller) {
+        this.loading = false;
+        this.list.setAttribute('aria-busy', 'false');
+        requiredElement<HTMLButtonElement>('media-retry').disabled = false;
+        requiredElement('media-retry').hidden = !this.loadError;
+        if (!this.items.length || this.loadError) this.render();
+      }
     }
   }
 
@@ -143,6 +175,10 @@ export class MediaLibraryView {
   }
 
   render(): void {
+    const switching = this.filter !== this.loadedFilter;
+    this.list.hidden = switching;
+    this.detail.hidden = switching;
+    requiredElement('media-count').textContent = switching ? '—' : String(this.items.length);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       const active = button.dataset.mediaFilter === this.filter;
       button.classList.toggle('active', active);
@@ -152,7 +188,8 @@ export class MediaLibraryView {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
       const description = facts(item);
       return <button type="button" className={`media-list-card${item.id === this.selected ? ' active' : ''}`}
-        data-media-id={item.id} data-key={item.id} key={item.id} disabled={this.working}>
+        data-media-id={item.id} data-key={item.id} key={item.id} disabled={this.working}
+        aria-pressed={item.id === this.selected} aria-controls="media-detail">
         <span className="media-list-poster">{item.catalog?.poster ?
           <img src={item.catalog.poster} alt="" loading="lazy" /> :
           <span className="media-list-placeholder" aria-hidden="true">▶</span>}</span>
@@ -175,12 +212,19 @@ export class MediaLibraryView {
     const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog, true) } : undefined;
     if (selected) loadChineseEpisode(selected.catalog, this.metadataUpdated);
     if (!item) {
+      if (this.loading || this.loadError) {
+        renderInto(this.detail, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
+          <h3>{this.loading ? t('Loading your library…') : t('Could not load videos')}</h3>
+          {!this.loading && <p>{t('Retry to load your videos. Nothing has been changed.')}</p>}
+        </div>);
+        return;
+      }
       renderInto(this.detail, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
         <h3>{this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
-        <p>{this.filter === 'pending' ?
+        <p>{this.filter === 'pending' || this.filter === 'all' ?
           t('Videos in Library appear here automatically with twelve preview moments.') :
-          t('Titles will appear here after you review them.')}</p>
+          t('Choose Keep on a video to find it here.')}</p>
         <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Browse titles')}</button>
       </div>);
       return;
@@ -235,6 +279,11 @@ export class MediaLibraryView {
   }
 
   private previewStatus(item: LibraryItem, previews?: PreviewResponse): ReactNode {
+    const error = this.previewErrors.get(item.id);
+    if (error) return <span className="preview-error" role="alert">
+      {t`Previews unavailable: ${error}`} {' '}
+      <button type="button" className="text-button" data-media-action="reload-previews" disabled={this.working}>{t('Retry')}</button>
+    </span>;
     if (!previews) return item.contentState === 'ready' ? t('Loading…') : t('Available after completion');
     return <>
       {previews.status === 'ready' ? t('12 of 12 ready') :
@@ -244,12 +293,14 @@ export class MediaLibraryView {
     </>;
   }
 
-  async loadPreviews(): Promise<void> {
+  async loadPreviews(force = false): Promise<void> {
     const item = this.selectedItem();
     if (!item || item.contentState !== 'ready') return;
+    if (!force && this.previewLoading === item.id && !this.previewController?.signal.aborted) return;
     this.previewController?.abort();
     const controller = new AbortController();
     this.previewController = controller;
+    this.previewLoading = item.id;
     try {
       const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, {
         cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
@@ -257,12 +308,18 @@ export class MediaLibraryView {
       const data: unknown = await response.json();
       if (controller.signal.aborted || item.id !== this.selected) return;
       if (!validPreviews(data)) throw new Error(t('Invalid media library response.'));
+      this.previewErrors.delete(item.id);
       const frames = new Map((this.previews.get(item.id)?.frames || []).map(image => [image.index, image]));
       for (const image of data.images) if (!frames.has(image.index)) frames.set(image.index, image);
       this.previews.set(item.id, { ...data, frames: [...frames.values()] });
       this.renderDetail();
     } catch (error) {
-      if (!controller.signal.aborted && item.id === this.selected) this.report(error);
+      if (!controller.signal.aborted && item.id === this.selected) {
+        this.previewErrors.set(item.id, errorMessage(error));
+        this.renderDetail();
+      }
+    } finally {
+      if (this.previewController === controller) this.previewLoading = '';
     }
   }
 
@@ -270,6 +327,12 @@ export class MediaLibraryView {
     const control = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-media-action]') : null;
     if (!control || control.disabled || this.working) return;
     const action = control.dataset.mediaAction;
+    if (action === 'reload-previews') {
+      control.disabled = true;
+      try { await this.loadPreviews(true); }
+      finally { if (control.isConnected) control.disabled = false; }
+      return;
+    }
     if (action === 'browse') {
       document.querySelector<HTMLElement>('[data-view="movies"]')?.click();
       return;

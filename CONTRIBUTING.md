@@ -115,6 +115,21 @@ use inverse focus over video. Disabled controls use
 `--control-disabled-opacity` and a non-interactive cursor, not smaller text.
 Keep error text explicit and preserve inline validation/health warnings.
 
+Navigation uses the shared SVG icon set and a focusable main landmark for the
+skip link; document titles identify the current view even after state polling.
+Expose loading with `aria-busy` and the selected video with `aria-pressed`.
+Show each loading/error message once, adjacent to its affected content.
+Do not show a play badge for an unfinished file.
+
+Settings keep save/discard actions in a sticky footer above mobile navigation,
+with persistent unsaved/saving/saved feedback. Edits made during a save remain
+unsaved; an older request must not mark a reopened draft as saved.
+Video-filter changes hide the previous filter's content while loading and
+restore the last successful selection on failure, with an explicit retry of the
+requested filter. Preview failures retain downloaded frames and offer a read-only
+retry beside the preview grid; background polling must not repeatedly abort a
+slow request or repeatedly emit error notifications.
+
 Use `SegmentedControl` for mutually exclusive short choices (the language
 selector uses native radios with arrow-key support) and `SwitchField` for
 boolean settings. Language changes still protect unsaved settings and report

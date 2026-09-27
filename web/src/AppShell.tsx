@@ -18,22 +18,22 @@ export function AppShell() {
         <span id="instance-title" className="instance-title">{t("Cloud Torrent")}</span>
       </a>
       <nav className="main-nav" aria-label={t("Main navigation")}>
-        <button className="nav active" data-view="movies" aria-current="page"><span className="nav-icon" aria-hidden="true">▣</span><span>{t("Browse")}</span></button>
-        <button className="nav" data-view="library" aria-label={t("Library")}><span className="nav-icon" aria-hidden="true">▤</span><span>{t("Library")}</span></button>
-        <button className="nav" data-view="discover"><span className="nav-icon" aria-hidden="true">⌕</span><span>{t("Search")}</span></button>
-        <button className="nav" data-view="overview"><span className="nav-icon" aria-hidden="true">↓</span><span>{t("Downloads")}</span></button>
+        <button className="nav active" data-view="movies" aria-current="page"><span className="nav-icon">{actionIcon('browse')}</span><span>{t("Browse")}</span></button>
+        <button className="nav" data-view="library" aria-label={t("Library")}><span className="nav-icon">{actionIcon('library')}</span><span>{t("Library")}</span></button>
+        <button className="nav" data-view="discover"><span className="nav-icon">{actionIcon('search')}</span><span>{t("Search")}</span></button>
+        <button className="nav" data-view="overview"><span className="nav-icon">{actionIcon('download')}</span><span>{t("Downloads")}</span></button>
       </nav>
       <div className="header-actions">
         <LanguageSwitch />
         <span id="rate-cap" className="badge" hidden>{t("Speed limited")}</span>
         <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
         <button id="retry" className="small" hidden>{t("Retry")}</button>
-        <button id="settings-button" className="icon-button" aria-controls="settings-dialog" title={t("Settings")}><span aria-hidden="true">⚙</span><span className="settings-label">{t("Settings")}</span></button>
+        <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}<span className="settings-label">{t("Settings")}</span></button>
       </div>
     </div>
   </header>
 
-  <main id="main">
+  <main id="main" tabIndex={-1} aria-labelledby="page-title">
     <h1 id="page-title" className="sr-only">{t("Browse")}</h1>
     <div id="notice" role="status" aria-atomic="true" className="notice" hidden><span></span><button aria-label={t("Dismiss notification")}>×</button></div>
     <div id="health-warning" role="status" className="inline-alert warning" hidden></div>
@@ -70,7 +70,10 @@ export function AppShell() {
           <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
           <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
         </details>
-        <div className="panel-actions"><button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button></div>
+        <div className="panel-actions settings-actions">
+          <p id="settings-save-status" role="status" aria-live="polite"></p>
+          <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
+        </div>
       </form>
       <details className="metadata-credits">
         <summary>{t("Metadata credits")}</summary>
@@ -160,7 +163,6 @@ export function AppShell() {
           <div className="library-heading-copy">
             <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")}></nav>
             <span id="library-count" className="badge">0</span>
-            <p id="library-status" role="status" hidden></p>
           </div>
           <div className="toolbar library-toolbar">
             <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search this folder…")} aria-describedby="library-filter-help" /></label>
@@ -222,7 +224,10 @@ export function AppShell() {
         </div>
         <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
       </div>
-      <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
+      <div className="media-feedback">
+        <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
+        <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
+      </div>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" aria-label={t("Media library")}></div>
         <article id="media-detail" className="media-detail"></article>

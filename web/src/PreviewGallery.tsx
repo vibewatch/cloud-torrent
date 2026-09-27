@@ -4,6 +4,15 @@ import { t } from './i18n';
 
 export interface PreviewImage { index: number; url: string }
 
+function Thumbnail({ image, title }: { image: PreviewImage; title: string }) {
+  const [failed, setFailed] = useState(false);
+  return <>
+    <img src={image.url} alt={t`Preview ${image.index} from ${title}`} loading="lazy"
+      hidden={failed} onError={() => setFailed(true)} />
+    {failed && <span className="preview-thumbnail-error">{t('Preview unavailable')}<span>{t('Open to retry')}</span></span>}
+  </>;
+}
+
 function EnlargedImage({ image, title }: { image: PreviewImage; title: string }) {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -85,7 +94,7 @@ export function PreviewGallery({ frames, title, itemId, disabled }: {
           {frame ? <button type="button" className="preview-open" disabled={disabled}
             aria-label={t`Enlarge preview ${number}`} aria-haspopup="dialog"
             onClick={event => { opener.current = event.currentTarget; setSelected(number); }}>
-            <img src={frame.url} alt={t`Preview ${number} from ${title}`} loading="lazy" />
+            <Thumbnail key={frame.url} image={frame} title={title} />
           </button> : <span>{String(number).padStart(2, '0')}</span>}
         </div>;
       })}

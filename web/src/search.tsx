@@ -141,7 +141,10 @@ export class SearchView {
     });
   }
 
-  private setStatus(content: ReactNode): void { renderInto(this.status, content); }
+  private setStatus(content: ReactNode, error = false): void {
+    this.status.setAttribute('role', error ? 'alert' : 'status');
+    renderInto(this.status, content);
+  }
 
   loadOptions({ refresh = false } = {}): Promise<void> | null {
     if (this.optionsTask || this.options && !refresh) return this.optionsTask;
@@ -370,7 +373,7 @@ export class SearchView {
     } catch (error) {
       if (controller === this.controller) {
         if (more) this.pageError = t`Could not load more results: ${errorMessage(error)}`;
-        else this.setStatus(t`Search unavailable: ${errorMessage(error)}`);
+        else this.setStatus(t`Search unavailable: ${errorMessage(error)}`, true);
       }
     } finally {
       if (controller === this.controller) {
@@ -418,6 +421,7 @@ export class SearchView {
   }
 
   renderResults(): void {
+    this.list.setAttribute('aria-busy', String(!!this.controller));
     const rows = this.results.map((result, index) => ({ result, index }));
     const numeric = (value: number | undefined): number => typeof value === 'number' && Number.isFinite(value) ? value : -Infinity;
     rows.sort((a, b) => {

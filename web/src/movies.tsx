@@ -446,6 +446,7 @@ export class MovieView {
       { ...filterDefaults(), sort: this.filters.series.sort }) : matching;
     const visible = this.visible[this.kind];
     const loading = this.tasks.has(this.kind), error = this.errors.get(this.kind);
+    this.wall.setAttribute('aria-busy', String(loading));
     for (const value of releaseKinds) {
       const button = requiredElement(`movies-kind-${value}`), selected = value === this.kind;
       button.classList.toggle('active', selected);

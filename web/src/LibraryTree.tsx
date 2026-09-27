@@ -45,7 +45,7 @@ export function LibraryTree(props: Props) {
                 <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
                 {selecting && <span className="file-selection-mark" aria-hidden="true">{selected.has(itemPath) ? '✓' : '○'}</span>}
                 <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
-                  {playable && <span className="library-play-indicator">{actionIcon('play')}</span>}
+                  {playable && isReady && <span className="library-play-indicator">{actionIcon('play')}</span>}
                 </span>
                 <span className="row-main"><span className="row-title" title={file.Name}>{file.Name}</span>
                   <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${size}`}</span>
