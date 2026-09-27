@@ -73,10 +73,15 @@ const operationKey = ({ action, hash, path, source }: Action) => hash ? `torrent
 const busy = (data: Action) => pending.has(operationKey(data)) || (!!(data.hash || data.action?.startsWith('bulk-')) && pending.has('bulk'));
 let playbackReturnScroll = 0;
 const player = new Player(() => state, open => {
-  if (open && !$('library-workspace').classList.contains('playing')) playbackReturnScroll = scrollY;
-  $('library-workspace').classList.toggle('playing', open);
-  $('library-workspace').hidden = !open && activeView !== 'library';
-  if (!open && matchMedia('(max-width: 700px)').matches && ['library', 'media'].includes(activeView)) {
+  const review = activeView === 'media';
+  const panel = $('player-dialog');
+  const host = review && open ? $('media-player-slot') : $('library-workspace');
+  if (panel.parentElement !== host) host.prepend(panel);
+  if (open && !review && !$('library-workspace').classList.contains('playing')) playbackReturnScroll = scrollY;
+  $('library-workspace').classList.toggle('playing', open && !review);
+  $('library-workspace').hidden = review || !open && activeView !== 'library';
+  mediaLibraryView.renderDetail();
+  if (!open && !review && matchMedia('(max-width: 700px)').matches && activeView === 'library') {
     requestAnimationFrame(() => window.scrollTo({ top: playbackReturnScroll, behavior: 'instant' }));
   }
 });
@@ -430,6 +435,7 @@ function restoreFolderControls(path: string) {
   $('library-sort').dispatchEvent(new Event('custom-select-sync'));
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
+  if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
   mediaLibraryView.closePreview();
   closeFileMenus();
   closeConfirmation(false);
@@ -454,7 +460,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     if (!configDraft && stateLoaded) initializeSettings();
   } else $('settings-button').removeAttribute('aria-current');
   $('collection-heading').hidden = activeView !== 'library' && activeView !== 'media';
-  $('library-workspace').hidden = activeView !== 'library' && activeView !== 'media';
+  $('library-workspace').hidden = activeView !== 'library';
   $('library-view').hidden = activeView !== 'library';
   text('page-title', { overview: t('Downloads'), library: t('Library files'), media: t('Videos'), movies: t('Browse Movies and TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;

@@ -8,6 +8,8 @@ import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
+  itemId: string | null;
+  close(restoreFocus?: boolean): void;
   openItem(id: string, title: string, force: boolean, anchor?: HTMLElement, fileName?: string): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
@@ -71,6 +73,8 @@ export class MediaLibraryView {
   working = false;
   list = requiredElement('media-list');
   detail = requiredElement('media-detail');
+  content = requiredElement('media-detail-content');
+  previewContent = requiredElement('media-preview-content');
   status = requiredElement('media-status');
   loadController?: AbortController;
   previewController?: AbortController;
@@ -84,6 +88,7 @@ export class MediaLibraryView {
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError) return;
+        this.closePlayer();
         this.closePreview();
         this.filter = button.dataset.mediaFilter || 'pending';
         this.armedDelete = '';
@@ -98,6 +103,7 @@ export class MediaLibraryView {
     this.list.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-media-id]') : null;
       if (!target || this.working) return;
+      if (target.dataset.mediaId !== this.selected) this.closePlayer();
       this.selected = target.dataset.mediaId || '';
       this.armedDelete = '';
       this.render();
@@ -164,6 +170,17 @@ export class MediaLibraryView {
     return this.items.find(item => item.id === this.selected);
   }
 
+  closePlayer(): void {
+    if (this.player.itemId) this.player.close(false);
+  }
+
+  syncPlayback(): void {
+    const playing = this.player.itemId === this.selected && !!this.selected;
+    requiredElement('media-player-slot').hidden = !playing;
+    this.previewContent.hidden = playing;
+    this.detail.classList.toggle('playing', playing);
+  }
+
   private showStatus(message: string, error = false): void {
     this.status.textContent = message;
     this.status.hidden = !message;
@@ -209,17 +226,20 @@ export class MediaLibraryView {
 
   renderDetail(): void {
     const selected = this.selectedItem();
+    if (this.player.itemId && (this.player.itemId !== selected?.id || selected.contentState !== 'ready' || selected.deleteState !== 'active')) this.closePlayer();
+    this.syncPlayback();
     const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog, true) } : undefined;
     if (selected) loadChineseEpisode(selected.catalog, this.metadataUpdated);
     if (!item) {
+      renderInto(this.previewContent, null);
       if (this.loading || this.loadError) {
-        renderInto(this.detail, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
+        renderInto(this.content, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
           <h3>{this.loading ? t('Loading your library…') : t('Could not load videos')}</h3>
           {!this.loading && <p>{t('Retry to load your videos. Nothing has been changed.')}</p>}
         </div>);
         return;
       }
-      renderInto(this.detail, <div className="media-detail-empty">
+      renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
         <h3>{this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
         <p>{this.filter === 'pending' || this.filter === 'all' ?
@@ -232,7 +252,8 @@ export class MediaLibraryView {
     const unavailable = item.deleteState !== 'active' || this.working;
     const genres = (item.catalog?.genres || []).map(name => t(name)).join(' · ');
     const previews = this.previews.get(item.id);
-    renderInto(this.detail, <Fragment key={item.id}>
+    const playing = this.player.itemId === item.id;
+    renderInto(this.content, <Fragment key={item.id}>
       <header className="media-detail-header">
         <div>
           <p className="eyebrow sr-only">{item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
@@ -242,7 +263,8 @@ export class MediaLibraryView {
         </div>
         <div className="media-detail-actions">
           <button type="button" className="primary" data-media-action="play"
-            disabled={unavailable || item.contentState !== 'ready'}>{t('▶ Play')}</button>
+            aria-label={playing ? t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
+            disabled={unavailable || item.contentState !== 'ready'}>{playing ? t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             disabled={unavailable}>{item.decision === 'kept' ? t('✓ Kept') : t('Keep')}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
@@ -268,6 +290,8 @@ export class MediaLibraryView {
         {item.origin === 'library' ? t('Permanently delete this video file? Other files in this folder will be kept.') :
           t('Permanently delete this download and all files in its download folder? This cannot be undone. Other kept titles are protected.')}
       </p>}
+    </Fragment>);
+    renderInto(this.previewContent, <Fragment key={item.id}>
       <div className="preview-heading">
         <h3>{t('Preview moments')}</h3>
         <span data-preview-status="" data-signature={previews ? JSON.stringify([previews.status, previews.error, previews.images.length]) : undefined}>
@@ -339,6 +363,15 @@ export class MediaLibraryView {
     }
     const item = this.selectedItem();
     if (!item) return;
+    if (action === 'play') {
+      if (this.player.itemId === item.id) this.player.close();
+      else {
+        this.closePreview();
+        try { await this.player.openItem(item.id, title(item), true, control, item.fileName); }
+        catch (error) { this.report(error); }
+      }
+      return;
+    }
     if (action === 'cancel-delete' || action === 'delete' && this.armedDelete !== item.id) {
       this.armedDelete = action === 'cancel-delete' ? '' : item.id;
       this.renderDetail();
@@ -354,9 +387,7 @@ export class MediaLibraryView {
     filters.forEach(control => { control.disabled = true; });
     this.render();
     try {
-      if (action === 'play') {
-        await this.player.openItem(item.id, title(item), true, control, item.fileName);
-      } else if (action === 'keep') {
+      if (action === 'keep') {
         const decision = item.decision === 'kept' ? 'undecided' : 'kept';
         await request(`/api/media-library/${encodeURIComponent(item.id)}/decision`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },

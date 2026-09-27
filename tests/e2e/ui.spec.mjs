@@ -2189,6 +2189,87 @@ test('preview viewer reports image failures and retries without losing its selec
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
+  test(`review playback replaces the preview region at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const f = await previewFixture(page, language);
+    const wav = wavFixture(60);
+    await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wav, 'audio/wav'));
+    const play = page.locator('[data-media-action="play"]');
+    await play.click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+    await page.evaluate(() => {
+      window.reviewTech = document.querySelector('#video_html5_api');
+      window.reviewPreview = document.querySelector('[data-preview-index="4"] button');
+      videojs.getPlayer('video').pause();
+      videojs.getPlayer('video').currentTime(20);
+    });
+    await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+    await expect(page.locator('#media-preview-content')).toBeHidden();
+    await expect(page.locator('#library-workspace')).toBeHidden();
+    await expect(play).toHaveText(language === 'en' ? 'Previews' : '预览');
+    await expect(page.locator('#video')).toBeFocused();
+    const playerBox = await page.locator('#player-dialog').boundingBox();
+    const detailBox = await page.locator('#media-detail').boundingBox();
+    const listBox = await page.locator('#media-list').boundingBox();
+    expect(playerBox.x).toBeGreaterThanOrEqual(detailBox.x);
+    expect(playerBox.x + playerBox.width).toBeLessThanOrEqual(detailBox.x + detailBox.width);
+    if (width > 900) expect(playerBox.x).toBeGreaterThan(listBox.x + listBox.width);
+    const headingBox = await page.locator('.player-heading').boundingBox();
+    const controlsBox = await page.locator('#video .vjs-control-bar').boundingBox();
+    expect(headingBox.y + headingBox.height).toBeLessThanOrEqual(controlsBox.y);
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before + 1);
+    expect(await page.evaluate(() => window.reviewTech === document.querySelector('#video_html5_api'))).toBe(true);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(20, 0);
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(25, 0);
+    await page.screenshot({ path: test.info().outputPath(`review-player-${language}-${width}.png`), animations: 'disabled' });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#player-dialog')).toBeHidden();
+    await expect(page.locator('#media-preview-content')).toBeVisible();
+    await expect(play).toBeFocused();
+    expect(await page.evaluate(() => window.reviewPreview === document.querySelector('[data-preview-index="4"] button'))).toBe(true);
+    await expect(page.locator('#video')).toHaveCount(1);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+test('review selection, filters, removal and navigation never leave mismatched playback running', async ({ page }) => {
+  const f = await previewFixture(page);
+  f.preview.items.push({ ...f.preview.items[0], id: 'second-film', fileName: 'second.mp4' });
+  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  const wav = wavFixture(60);
+  await page.route('**/api/media-library/*/content*', route => fulfillRange(route, wav, 'audio/wav'));
+  const play = () => page.locator('[data-media-action="play"]').click();
+  const closed = async () => {
+    await expect(page.locator('#player-dialog')).toBeHidden();
+    await expect(mediaTech(page)).not.toHaveAttribute('src');
+    await expect(page.locator('#media-preview-content')).toBeVisible();
+  };
+  await play();
+  await page.locator('[data-media-id="second-film"]').click();
+  await closed();
+  await play();
+  await page.locator('[data-media-filter="all"]').click();
+  await closed();
+  await play();
+  f.preview.items = [f.preview.items[0]];
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
+  await closed();
+  await play();
+  await page.locator('.collection-tabs [data-view="library"]').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(page.locator('#library-view')).toBeVisible();
+  await page.locator('.collection-tabs [data-view="media"]').click();
+  await expect(page.locator('#media-preview-content')).toBeVisible();
+  await play();
+  await page.locator('[data-media-action="play"]').click();
+  await closed();
+  expect(f.errors).toEqual([]);
+});
+
 test('review item IDs play and seek native video without FFmpeg or a URL extension', async ({ page }) => {
   const f = await previewFixture(page);
   const wav = wavFixture(60);
@@ -2205,6 +2286,32 @@ test('review item IDs play and seek native video without FFmpeg or a URL extensi
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(36, 0);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
   await expect(page.locator('#player-compatible')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
+test('slow review media inspection does not lock selection or restart closed playback', async ({ page }) => {
+  const f = await previewFixture(page);
+  f.state.Media = { Available: true };
+  f.preview.items.push({ ...f.preview.items[0], id: 'other-film' });
+  const before = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(before + 1);
+  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  let release;
+  await page.route('**/api/media/info*', async route => {
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: { duration: 60, streams: [] } });
+  });
+  await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wavFixture(60), 'audio/wav'));
+  await page.locator('[data-media-action="play"]').click();
+  await expect.poll(() => typeof release).toBe('function');
+  await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
+  await page.locator('[data-media-id="other-film"]').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  release();
+  const after = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(after);
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(mediaTech(page)).not.toHaveAttribute('src');
   expect(f.errors).toEqual([]);
 });
 test('compact review status keeps failures and discovery warnings visible until recovery', async ({ page }) => {
@@ -4273,6 +4380,56 @@ async function keyboardPlayer(page, options = {}) {
   await page.locator('#video').focus();
   return f;
 }
+for (const width of [1440, 390]) for (const language of ['en', 'zh-CN']) test(`player keyboard help is local, accessible and available fullscreen at ${width}px in ${language}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const f = await keyboardPlayer(page, { language });
+  const help = page.locator('#player-shortcuts');
+  await page.keyboard.press('?');
+  await expect(help).toBeVisible();
+  await expect(page.locator('#player-shortcuts-close')).toBeFocused();
+  await expect(help).toContainText(language === 'en' ? 'Seek 10 seconds' : '后退 / 前进 10 秒');
+  await page.keyboard.press('k');
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(help).toBeHidden();
+  await expect(page.locator('#video')).toBeFocused();
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await page.keyboard.press('f');
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+  await page.keyboard.press('?');
+  await expect(help).toBeVisible();
+  expect(await help.evaluate(node => document.fullscreenElement.contains(node))).toBe(true);
+  await page.locator('#player-shortcuts-close').click();
+  await page.keyboard.press('f');
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
+  await page.locator('#player-shortcuts-toggle').click();
+  await expect(help).toBeVisible();
+  await page.locator('#player-shortcuts-close').click();
+  await page.locator('.main-nav [data-view="library"]').focus();
+  await page.keyboard.press('k');
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+test('audio keyboard help remains readable and Escape closes menus before playback', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const f = await keyboardPlayer(page, { path: 'keyboard.mp3' });
+  await page.keyboard.press('?');
+  await expect(page.locator('#player-shortcuts')).toBeVisible();
+  expect((await page.locator('#player-shortcuts').boundingBox()).height).toBeGreaterThan(250);
+  await page.locator('#player-shortcuts-close').click();
+  const speed = page.locator('#video .vjs-playback-rate.vjs-control');
+  await speed.locator('button').click();
+  await expect(speed.locator('.vjs-menu')).toHaveClass(/vjs-lock-showing/);
+  await page.keyboard.press('Escape');
+  await expect(speed.locator('.vjs-menu')).not.toHaveClass(/vjs-lock-showing/);
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await page.locator('#video').focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
 for (const language of ['en', 'zh-CN']) test(`player text and every speed option use shared control roles in ${language}`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const f = await keyboardPlayer(page, { language, media: true });
@@ -4669,7 +4826,8 @@ test('player controls expose useful actions directly and adapt to narrow screens
   await expect(page.locator('#player-prev')).toBeHidden();
   await expect(page.locator('#player-next')).toBeHidden();
   await expect(page.locator('#video .vjs-control-bar #player-tools')).toBeVisible();
-  await expect(page.locator('#player-more, #player-settings, #player-shortcuts')).toHaveCount(0);
+  await expect(page.locator('#player-more, #player-settings')).toHaveCount(0);
+  await expect(page.locator('#player-shortcuts')).toBeHidden();
   await expect(page.getByRole('combobox', { name: /^Audio track:/ })).toBeVisible();
   await expect(page.locator('#player-audio-option .custom-select-button')).toHaveCSS('display', 'inline-flex');
   await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();

@@ -27,6 +27,9 @@ interface PlayerElements {
   tracks: HTMLElement;
   title: HTMLElement;
   download: HTMLAnchorElement;
+  shortcuts: HTMLElement;
+  'shortcuts-toggle': HTMLButtonElement;
+  'shortcuts-close': HTMLButtonElement;
 }
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
@@ -116,11 +119,14 @@ export class Player {
     const root = componentElement(this.media);
     root.tabIndex = 0;
     root.setAttribute('aria-describedby', 'player-keyboard-help');
-    root.setAttribute('aria-keyshortcuts', 'Space k j l ArrowLeft ArrowRight ArrowUp ArrowDown Home End 0 1 2 3 4 5 6 7 8 9 m f Escape');
+    root.setAttribute('aria-keyshortcuts', 'Space k j l ArrowLeft ArrowRight ArrowUp ArrowDown Home End 0 1 2 3 4 5 6 7 8 9 m f Shift+/ Escape');
     this.panel = $('dialog');
     const heading = this.panel.querySelector<HTMLElement>('.player-heading');
     if (!heading) throw new Error('Required player heading not found.');
     this.heading = heading;
+    root.append($('shortcuts'));
+    $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts($('shortcuts').hidden));
+    $('shortcuts-close').addEventListener('click', () => this.showShortcuts(false));
     const controls = this.media.getChild('ControlBar');
     if (!controls) throw new Error('Video.js control bar not found.');
     const progress = controls.getChild('ProgressControl');
@@ -246,6 +252,24 @@ export class Player {
     if (!(target instanceof HTMLElement) || target.isContentEditable ||
       target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, .vjs-menu-button.vjs-hover')) return;
     const key = event.key.toLowerCase();
+    if (key === '?' || !$('shortcuts').hidden && key === 'escape') {
+      event.preventDefault(); event.stopPropagation();
+      if (!event.repeat) this.showShortcuts(key === '?' && $('shortcuts').hidden);
+      return;
+    }
+    if (!$('shortcuts').hidden) return;
+    if (key === 'escape') {
+      const menus = this.media.getChild('ControlBar')?.children().filter(control =>
+        control instanceof videojs.getComponent('MenuButton') &&
+        componentElement(control).querySelector('.vjs-lock-showing'));
+      if (menus?.length) {
+        event.preventDefault(); event.stopPropagation();
+        for (const menu of menus) {
+          if ('unpressButton' in menu && typeof menu.unpressButton === 'function') menu.unpressButton();
+        }
+        return;
+      }
+    }
     if (event.shiftKey && !['k', 'j', 'l', 'm', 'f'].includes(key)) return;
     const arrows: Record<string, number> = { arrowleft: -5, arrowright: 5, j: -10, l: 10 };
     const digit = /^[0-9]$/.test(key);
@@ -275,6 +299,14 @@ export class Player {
       if (duration == null || !Number.isFinite(duration) || duration <= 0) throw new Error(t('the duration is not available yet'));
       this.seek(duration * Number(key) / 10);
     });
+  }
+
+  showShortcuts(open: boolean): void {
+    $('shortcuts').hidden = !open;
+    $('shortcuts-toggle').setAttribute('aria-expanded', String(open));
+    this.media.userActive(true);
+    if (open) $('shortcuts-close').focus({ preventScroll: true });
+    else componentElement(this.media).focus({ preventScroll: true });
   }
 
   seek(position: number): void {
@@ -431,6 +463,8 @@ export class Player {
   }
 
   cleanup(): void {
+    $('shortcuts').hidden = true;
+    $('shortcuts-toggle').setAttribute('aria-expanded', 'false');
     this.lastSaved = 0; this.savePosition(); ++this.generation;
     this.probeController?.abort(); this.clearMedia();
     void this.release(this.job?.id); this.job = null;

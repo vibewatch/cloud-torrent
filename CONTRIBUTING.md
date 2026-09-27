@@ -130,6 +130,14 @@ requested filter. Preview failures retain downloaded frames and offer a read-onl
 retry beside the preview grid; background polling must not repeatedly abort a
 slow request or repeatedly emit error notifications.
 
+Review playback uses a stable `media-player-slot` between independently rendered
+metadata and previews. Move the existing player panel, never recreate Video.js
+or let a metadata/preview React render own its children. Preserve preview nodes
+while playing; close playback when its item/filter/view changes or disappears.
+Player keyboard events stay scoped to the panel, respect editable fields and
+focused controls, and dismiss help/menus before closing playback. Keep keyboard
+help inside the Video.js root so it remains available in fullscreen.
+
 Use `SegmentedControl` for mutually exclusive short choices (the language
 selector uses native radios with arrow-key support) and `SwitchField` for
 boolean settings. Language changes still protect unsaved settings and report

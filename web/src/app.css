@@ -643,6 +643,15 @@ body:has(#settings-dialog:not([hidden])) .notice { top: calc(var(--app-header-he
 .player-overlay-button:disabled { opacity: var(--control-disabled-opacity); }
 .player-overlay-button svg { display: block; width: var(--icon-size); height: var(--icon-size); fill: currentColor; }
 .player-panel p { color: var(--muted); }
+.player-shortcuts { position: absolute; inset: var(--space-4); z-index: 8; overflow: auto; padding: var(--space-6); border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--surface); color: var(--ink); font: var(--type-body); }
+.player-shortcuts-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); }
+.player-shortcuts p { margin-block: var(--space-4); }
+.player-shortcuts dl { margin: 0; }
+.player-shortcuts dl > div { display: grid; grid-template-columns: minmax(90px, 1fr) 2fr; gap: var(--space-4); padding-block: var(--space-2); }
+.player-shortcuts dt { font-weight: var(--weight-control); }
+.player-shortcuts dd { margin: 0; }
+#video .player-shortcuts button { min-height: var(--control-touch); padding-inline: var(--space-4); border: var(--border-width) solid var(--line); border-radius: var(--radius-control); }
+#video .player-shortcuts button:hover, #video .player-shortcuts button:active { border: var(--border-width) solid var(--line-strong); background: var(--surface-raised); }
 #video { width: 100%; background: var(--player-surface); font-family: inherit; }
 #video:focus-visible { outline: var(--focus-width) solid var(--accent); outline-offset: -2px; }
 #video.vjs-fluid { padding-top: 56.25%; }
@@ -742,6 +751,7 @@ body:has(#settings-dialog:not([hidden])) .notice { top: calc(var(--app-header-he
 #video[data-control-layout="narrow"] .vjs-volume-control { display: none; }
 #video[data-control-layout="narrow"] .vjs-volume-panel.vjs-volume-panel-horizontal { width: 44px; }
 .player-panel.audio-only #video.vjs-fluid[data-control-rows="2"] { height: 116px; }
+.player-panel.audio-only #video.vjs-fluid:has(.player-shortcuts:not([hidden])) { height: 360px; }
 .player-panel.audio-only .player-heading {
   position: relative;
   min-height: 44px;
@@ -818,6 +828,10 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .preview-error { overflow-wrap: anywhere; }
 .media-review-layout { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
 .media-review-layout:has(.media-list:empty) { grid-template-columns: minmax(0, 1fr); }
+#media-player-slot { min-width: 0; margin-top: var(--space-5); }
+#media-player-slot .player-panel { margin: 0; }
+#media-player-slot #video.vjs-fluid:not(.vjs-fullscreen) { height: auto; min-height: 260px; aspect-ratio: 16 / 9; padding-top: 0; }
+#media-preview-content { margin-top: var(--space-5); }
 .media-list:empty { display: none; }
 .media-list { display: grid; max-height: calc(100vh - 190px); overflow-y: auto; gap: var(--space-2); padding-right: var(--space-2); }
 .media-list-card { width: 100%; min-width: 0; justify-content: flex-start; gap: var(--space-5); border-color: transparent; padding: var(--space-4); color: var(--ink); background: transparent; text-align: left; white-space: normal; }

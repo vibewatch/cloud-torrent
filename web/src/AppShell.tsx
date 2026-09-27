@@ -126,6 +126,7 @@ export function AppShell() {
         <div className="panel-heading player-heading">
           <h2 id="player-title"></h2>
           <div className="player-heading-actions">
+            <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">?</button>
             <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
             </button>
@@ -156,6 +157,22 @@ export function AppShell() {
           <a id="player-download" className="player-tool-button" download aria-label={t("Download original file")} title={t("Download original file")}>{actionIcon('download')}</a>
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. F: fullscreen. Escape: close.")}</p>
+        <div id="player-shortcuts" className="player-shortcuts" role="region" aria-label={t("Keyboard shortcuts")} tabIndex={-1} hidden>
+          <div className="player-shortcuts-heading"><h3>{t("Keyboard shortcuts")}</h3><button id="player-shortcuts-close" type="button">{t("Close")}</button></div>
+          <p>{t("Shortcuts work while the player is focused. Tab moves between controls.")}</p>
+          <dl>
+            <div><dt>{t("Space / K")}</dt><dd>{t("Play / pause")}</dd></div>
+            <div><dt>← / →</dt><dd>{t("Seek 5 seconds")}</dd></div>
+            <div><dt>{t("J / L")}</dt><dd>{t("Seek 10 seconds")}</dd></div>
+            <div><dt>↑ / ↓</dt><dd>{t("Adjust volume")}</dd></div>
+            <div><dt>M</dt><dd>{t("Mute / unmute")}</dd></div>
+            <div><dt>0–9</dt><dd>{t("Jump to 0–90%")}</dd></div>
+            <div><dt>{t("Home / End")}</dt><dd>{t("Start / end of available video")}</dd></div>
+            <div><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
+            <div><dt>?</dt><dd>{t("Keyboard shortcuts")}</dd></div>
+            <div><dt>Esc</dt><dd>{t("Close help or menu, exit fullscreen, then close player")}</dd></div>
+          </dl>
+        </div>
       </section>
 
       <section id="library-view" className="panel">
@@ -230,7 +247,11 @@ export function AppShell() {
       </div>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" aria-label={t("Media library")}></div>
-        <article id="media-detail" className="media-detail"></article>
+        <article id="media-detail" className="media-detail">
+          <div id="media-detail-content"></div>
+          <div id="media-player-slot" hidden></div>
+          <div id="media-preview-content"></div>
+        </article>
       </div>
     </section>
 

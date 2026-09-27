@@ -55,6 +55,7 @@ interface Elements {
   'empty-search': HTMLElementTagNameMap['button'];
   'collection-heading': HTMLElementTagNameMap['section'];
   'library-workspace': HTMLElementTagNameMap['div'];
+  'media-player-slot': HTMLElementTagNameMap['div'];
   'player-dialog': HTMLElementTagNameMap['section'];
   'player-title': HTMLElementTagNameMap['h2'];
   'player-prev': HTMLElementTagNameMap['button'];
@@ -73,7 +74,7 @@ interface Elements {
   'player-caption-upload-option': HTMLElementTagNameMap['label'];
   'player-caption-upload': HTMLElementTagNameMap['input'];
   'player-compatible': HTMLElementTagNameMap['button'];
-  'player-shortcuts': HTMLElementTagNameMap['details'];
+  'player-shortcuts': HTMLElementTagNameMap['div'];
   'player-keyboard-help': HTMLElementTagNameMap['p'];
   'library-view': HTMLElementTagNameMap['section'];
   'library-breadcrumbs': HTMLElementTagNameMap['nav'];

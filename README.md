@@ -215,6 +215,18 @@ switches restore the last loaded view and provide **Retry** without discarding
 its videos. Preview-list failures keep existing images and show an inline retry;
 unavailable thumbnails can be opened to retry in the enlarged viewer.
 
+In Videos, **Play** replaces the preview grid in the right-hand detail area,
+leaving the title, keep/delete actions and video list available. **Previews** or
+closing the player restores the same images. Selecting another video, changing
+filters, or leaving Videos stops playback so it cannot refer to a different
+review item. Mobile uses the same flow in a single column.
+The player's **?** button or `?` key reveals keyboard help inside the player,
+including in fullscreen via the key. Shortcuts only apply while focus is inside
+the player: Space/K plays or pauses, arrows seek five seconds or adjust volume,
+J/L seek ten seconds, M toggles mute, 0–9 jumps by percentage, and F toggles
+fullscreen. Escape dismisses help/menus before exiting fullscreen or closing the
+player; focused controls retain their own keyboard behavior.
+
 Files defaults to an expandable directory tree. Click a folder to expand or
 collapse it in place; parents and siblings remain available for management.
 For a focused view, choose **Open folder** from its menu, then use the path
