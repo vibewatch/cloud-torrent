@@ -129,9 +129,6 @@ export function AppShell() {
             <button id="player-next" className="player-overlay-button" aria-label={t("Next file")} title={t("Next file")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"></path></svg>
             </button>
-            <a id="player-download" className="player-overlay-button" download aria-label={t("Download original file")} title={t("Download original file")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4h2v9l3.5-3.5 1.4 1.4-5.9 5.9-5.9-5.9 1.4-1.4L11 13zM5 18h14v2H5z"></path></svg>
-            </a>
             <button id="player-close" className="player-overlay-button" aria-label={t("Close player")} title={t("Close player")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.7 5.3 5.3 5.3 5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3z"></path></svg>
             </button>
@@ -139,30 +136,23 @@ export function AppShell() {
         </div>
         <div id="video-host" />
         <p id="player-status" role="status"></p>
-        <div id="player-more" className="player-more" popover="auto" aria-label={t("Playback settings")}>
-          <div className="player-settings-heading"><h3>{t("Playback")}</h3><button id="player-settings-close" popoverTarget="player-more" popoverTargetAction="hide" aria-label={t("Close playback settings")}>×</button></div>
-          <div id="player-tracks" className="player-toolbar tracks">
-            <div id="player-audio-option" className="player-track-option"><label htmlFor="player-audio">{t("Audio")}</label><Select id="player-audio" aria-label={t("Audio track")}><option value="">{t("Original audio")}</option></Select></div>
-            <div id="player-subtitle-option" className="player-track-option"><label htmlFor="player-subtitle">{t("Subtitles")}</label><Select id="player-subtitle" aria-label={t("Embedded subtitles")}><option value="">{t("Off")}</option></Select></div>
-            <label id="player-caption-upload-option" className="button">{t("Add subtitles")}<input id="player-caption-upload" className="sr-only" type="file" accept=".vtt,.srt" aria-label={t("Add SRT or VTT subtitles")} /></label>
-            <button id="player-compatible" aria-label={t("Convert for browser")} title={t("Convert for browser if picture or sound is missing")}>{t("Compatibility")}</button>
+        <div id="player-tools" className="player-tools" role="group" aria-label={t("Playback controls")}>
+          <div id="player-tracks" className="player-track-controls">
+            <div id="player-audio-option" className="player-track-option" title={t("Audio track")}>
+              <label className="sr-only" htmlFor="player-audio">{t("Audio")}</label>{actionIcon('audio')}
+              <Select id="player-audio" aria-label={t("Audio track")}><option value="">{t("Original audio")}</option></Select>
+            </div>
+            <div id="player-subtitle-option" className="player-track-option" title={t("Subtitles")}>
+              <label className="sr-only" htmlFor="player-subtitle">{t("Subtitles")}</label>{actionIcon('captions')}
+              <Select id="player-subtitle" aria-label={t("Subtitles")}><option value="">{t("Off")}</option></Select>
+            </div>
+            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add SRT or VTT subtitles")}>{actionIcon('addCaptions')}</button>
+            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt" aria-label={t("Add SRT or VTT subtitles")} />
+            <button id="player-compatible" type="button" aria-label={t("Convert for browser")} title={t("Convert for browser if picture or sound is missing")}>{actionIcon('compatible')}</button>
           </div>
-          <details id="player-shortcuts" className="player-shortcuts">
-            <summary>{t("Keyboard shortcuts")}</summary>
-            <p id="player-keyboard-help">{t("Focus the video to use shortcuts. Menus and inputs keep their normal keys.")}</p>
-            <dl>
-              <dt><kbd>{t("Space")}</kbd> / <kbd>{t("K")}</kbd></dt><dd>{t("Play / pause")}</dd>
-              <dt><kbd>{t("J")}</kbd> / <kbd>{t("L")}</kbd></dt><dd>{t("Back / forward 10 seconds")}</dd>
-              <dt>{t("Arrow keys ")}<kbd>←</kbd> / <kbd>→</kbd></dt><dd>{t("Back / forward 5 seconds")}</dd>
-              <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{t("Volume up / down 5%")}</dd>
-              <dt><kbd>{t("Home")}</kbd> / <kbd>{t("End")}</kbd></dt><dd>{t("Start / end of seekable media")}</dd>
-              <dt><kbd>0</kbd>–<kbd>9</kbd></dt><dd>{t("Jump to 0%–90%")}</dd>
-              <dt><kbd>{t("M")}</kbd></dt><dd>{t("Mute / unmute")}</dd>
-              <dt><kbd>{t("F")}</kbd></dt><dd>{t("Toggle fullscreen")}</dd>
-              <dt><kbd>{t("Esc")}</kbd></dt><dd>{t("Exit fullscreen, then close player")}</dd>
-            </dl>
-          </details>
+          <a id="player-download" className="player-tool-button" download aria-label={t("Download original file")} title={t("Download original file")}>{actionIcon('download')}</a>
         </div>
+        <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. F: fullscreen. Escape: close.")}</p>
       </section>
 
       <section id="library-view" className="panel">

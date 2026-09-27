@@ -3534,11 +3534,11 @@ test('native audio player is compact and stable across polling without FFmpeg', 
   await expect(page.locator('#player-dialog')).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.querySelector('#video').contains(document.activeElement))).toBe(true);
   await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
-  expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(64);
+  expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(72);
   await expect(mediaTech(page)).toHaveAttribute('disablepictureinpicture', '');
   await expect(page.locator('#player-pip, #player-loop, #player-fullscreen')).toHaveCount(0);
-  await expect(page.locator('#player-settings')).toBeVisible();
-  await expect(page.locator('#player-more')).toBeHidden();
+  await expect(page.locator('#player-tools')).toBeVisible();
+  await expect(page.locator('#player-more, #player-settings')).toHaveCount(0);
   await expect(page.locator('#player-tracks')).toBeHidden();
   const [headerBox, titleBox, playerBox, libraryBox] = await Promise.all([page.locator('.app-header').boundingBox(), page.locator('#player-title').boundingBox(), page.locator('#player-dialog').boundingBox(), page.locator('#library-view').boundingBox()]);
   expect(titleBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
@@ -3573,8 +3573,7 @@ test('native video keeps local captions available without exposing unavailable c
   expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
   await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '14px');
-  await expect(page.locator('#player-settings')).toBeVisible();
-  await page.locator('#player-settings').click();
+  await expect(page.locator('#video .vjs-control-bar #player-caption-upload-option')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();
   await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
   await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(true);
@@ -3613,13 +3612,12 @@ test('conversion waits for readiness, supports track selection and releases jobs
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
-  await page.locator('#player-settings').click();
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText('Preparing compatible playback');
   await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
   expect(f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).audio === 2)).toBeTruthy();
-  await page.getByLabel('Embedded subtitles', { exact: true }).selectOption('3');
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
   await expect.poll(() => f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).subtitle === 3)).toBeTruthy();
   await page.getByLabel('Close player').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/jobs/job1' && call.method === 'DELETE').length).toBeGreaterThanOrEqual(2);
@@ -3700,8 +3698,9 @@ test('long names wrap in deletion dialog and player without horizontal overflow'
   expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(headingBox.y + headingBox.height);
   await expect(page.locator('#library-view')).toBeHidden();
   await expect(page.locator('#video')).toHaveClass(/vjs-layout-(small|x-small|tiny)/);
-  await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'none');
-  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'block');
+  await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'block');
+  await expect(page.locator('#video .vjs-duration')).toHaveCSS('display', 'block');
+  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'none');
 });
 test('offline polling is single flight and retry reconnects without losing entered text', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
@@ -3801,8 +3800,8 @@ async function keyboardPlayer(page, options = {}) {
   });
   const wav = wavFixture(60);
   await page.route(`**/download/${path}`, route => fulfillRange(route, wav, 'audio/wav'));
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.locator(`[data-key="${path}"]`).getByRole('button', { name: 'Play' }).click();
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator(`[data-key="${path}"] .library-file-target`).click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(60);
   await page.evaluate(() => {
     const player = videojs.getPlayer('video');
@@ -3812,6 +3811,125 @@ async function keyboardPlayer(page, options = {}) {
   await page.locator('#video').focus();
   return f;
 }
+test('player timeline handles short growing HLS windows and disables empty seek ranges', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.duration = () => Infinity;
+    player.seekable = () => ({ length: 1, start: () => 0, end: () => 0 });
+    player.trigger('durationchange');
+    player.trigger('progress');
+  });
+  const progress = page.locator('#video .vjs-progress-control');
+  await expect(progress).toHaveAttribute('aria-disabled', 'true');
+  await progress.click();
+  expect(await mediaTech(page).evaluate(video => video.currentTime)).toBe(20);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.seekable = () => ({ length: 1, start: () => 0, end: () => 12 });
+    player.trigger('durationchange');
+    player.trigger('progress');
+  });
+  await expect(progress).toHaveAttribute('aria-disabled', 'false');
+  expect(await page.evaluate(() => videojs.getPlayer('video').liveTracker.isLive())).toBe(true);
+  const timeline = page.locator('#video .vjs-progress-holder');
+  await timeline.hover();
+  const box = await timeline.boundingBox();
+  await page.mouse.click(box.x + box.width * .7, box.y + box.height / 2);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(8.4, 0);
+  expect(f.errors).toEqual([]);
+});
+for (const manual of [false, true]) test(`growing streams restore saved positions without overriding manual seeks (${manual})`, async ({ page }) => {
+  const f = await fixture(page, { state: { Torrents: {}, Downloads: { Children: [{ Name: 'resume.mp4', Size: 960044 }] } } });
+  const wav = wavFixture(60);
+  await page.route('**/download/resume.mp4', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.evaluate(() => {
+    localStorage.setItem('cloud-torrent:resume:resume.mp4', '30');
+    const player = videojs.getPlayer('video');
+    window.readyUntil = 10;
+    player.duration = () => Infinity;
+    player.seekable = () => ({ length: 1, start: () => 0, end: () => window.readyUntil });
+  });
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('[data-key="resume.mp4"] .library-file-target').click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => { videojs.getPlayer('video').pause(); videojs.getPlayer('video').trigger('durationchange'); });
+  await expect(page.locator('#player-status')).toContainText('Resuming at');
+  if (manual) {
+    const timeline = page.locator('#video .vjs-progress-holder');
+    await timeline.hover();
+    const box = await timeline.boundingBox();
+    await page.mouse.click(box.x + box.width * .7, box.y + box.height / 2);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(7, 0);
+  }
+  await page.evaluate(() => { window.readyUntil = 60; videojs.getPlayer('video').trigger('progress'); });
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(manual ? 7 : 30, 0);
+  await expect(page.locator('#player-status')).toBeEmpty();
+  expect(f.errors).toEqual([]);
+});
+test('growing on-demand streams start at the beginning and never extrapolate past converted media', async ({ page }) => {
+  const f = await keyboardPlayer(page);
+  await page.evaluate(() => {
+    const player = videojs.getPlayer('video');
+    player.liveTracker.stopTracking();
+    player.currentTime(0);
+    player.hasStarted(false);
+    player.duration = () => Infinity;
+    player.seekable = () => ({ length: 1, start: () => 0, end: () => 12 });
+    player.trigger('durationchange');
+    player.trigger('progress');
+  });
+  await page.locator('#video .vjs-play-control').click();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(.2);
+  expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(3);
+  expect(await page.evaluate(() => videojs.getPlayer('video').liveTracker.liveCurrentTime())).toBe(12);
+  expect(f.errors).toEqual([]);
+});
+test.describe('touch player timeline', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test('tap and drag seek without scrolling or changing paused state', async ({ page, context }) => {
+    const f = await keyboardPlayer(page);
+    const box = await page.locator('#video .vjs-progress-holder').boundingBox();
+    const y = box.y + box.height / 2, before = await page.evaluate(() => scrollY);
+    await page.touchscreen.tap(box.x + box.width * .7, y);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(42, 0);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * .7, y }] });
+    for (let fraction = .65; fraction >= .25; fraction -= .05) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * fraction, y }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(15, 0);
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await page.locator('#video .vjs-play-control').tap();
+    await page.touchscreen.tap(box.x + box.width * .4, y);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(23.5);
+    expect(await mediaTech(page).evaluate(video => video.paused)).toBe(false);
+    expect(f.errors).toEqual([]);
+  });
+});
+for (const width of [1440, 390]) test(`player timeline seeks with clicks and drags at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const f = await keyboardPlayer(page);
+  const timeline = page.locator('#video .vjs-progress-holder');
+  await timeline.hover();
+  const box = await timeline.boundingBox();
+  await page.mouse.click(box.x + box.width * .7, box.y + box.height / 2);
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(42, 0);
+  await expect.poll(() => page.locator('#video .vjs-play-progress').evaluate(bar =>
+    bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width)).toBeCloseTo(.7, 1);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.mouse.move(box.x + box.width * .7, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .3, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(18, 0);
+  await expect.poll(() => page.locator('#video .vjs-play-progress').evaluate(bar =>
+    bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width)).toBeCloseTo(.3, 1);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
 for (const { width, height, audio = false } of [
   { width: 1440, height: 900 }, { width: 390, height: 900 }, { width: 320, height: 900 },
   { width: 667, height: 320 }, { width: 1440, height: 900, audio: true }, { width: 320, height: 700, audio: true },
@@ -3991,21 +4109,19 @@ test('player menus reposition on resize and keep caption and speed choices usabl
   }).toBe(true);
   await menu.getByRole('menuitemradio', { name: '2x', exact: true }).click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.playbackRate)).toBe(2);
-  await page.locator('#player-settings').click();
   await page.locator('#player-caption-upload').setInputFiles({
     name: 'English.vtt', mimeType: 'text/vtt', buffer: Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nCaption example\n'),
   });
-  await page.locator('#player-settings').click();
   await page.locator('#video').focus();
   await page.keyboard.press('f');
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
   await rate.click();
   await menu.getByRole('menuitemradio', { name: '0.75x', exact: true }).click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.playbackRate)).toBe(.75);
-  await page.locator('#video .vjs-subs-caps-button > button').click();
-  const captions = page.locator('#video .vjs-subs-caps-button .vjs-menu-content');
+  await page.getByRole('combobox', { name: /^Subtitles:/ }).click();
+  const captions = page.getByRole('listbox');
   await expect(captions).toBeVisible();
-  const off = captions.getByRole('menuitemradio', { name: 'captions off', exact: true });
+  const off = captions.getByRole('option', { name: 'Off', exact: true });
   await off.click();
   await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).filter(track => track.kind === 'subtitles').every(track => track.mode === 'disabled'))).toBe(true);
   await rate.click();
@@ -4017,48 +4133,97 @@ test('player menus reposition on resize and keep caption and speed choices usabl
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
   expect(f.errors).toEqual([]);
 });
-test('player options disclose only useful tracks and keep keyboard help collapsed', async ({ page }) => {
+test('one subtitle chooser switches local captions without conversion and preserves embedded choices', async ({ page }) => {
+  const f = await keyboardPlayer(page, { media: true });
+  for (const name of ['English.vtt', 'Chinese.vtt']) {
+    await page.locator('#player-caption-upload').setInputFiles({
+      name, mimeType: 'text/vtt', buffer: Buffer.from(`WEBVTT\n\n00:00:00.000 --> 00:01:00.000\n${name}\n`),
+    });
+    await expect(page.getByLabel('Subtitles', { exact: true })).toContainText(name);
+  }
+  await expect(page.locator('#video .vjs-subs-caps-button')).toHaveCount(0);
+  await expect(page.getByLabel('Subtitles', { exact: true })).toContainText(/English · SRT/i);
+  const showing = () => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks())
+    .filter(track => track.mode === 'showing').map(track => track.label));
+  await expect.poll(showing).toEqual(['Chinese.vtt']);
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('local:0');
+  await expect.poll(showing).toEqual(['English.vtt']);
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('');
+  await expect.poll(showing).toEqual([]);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  await page.getByLabel('Close player').click();
+  await page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' }).click();
+  await expect(page.getByLabel('Subtitles', { exact: true })).not.toContainText('.vtt');
+  expect(f.errors).toEqual([]);
+});
+for (const language of ['en', 'zh-CN']) test(`direct player controls fit desktop, mobile and fullscreen in ${language}`, async ({ page }) => {
+  const f = await keyboardPlayer(page, { media: true, language });
+  for (const width of [1440, 900, 480, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator('#video').hover();
+    await expect.poll(() => page.locator('#video .vjs-control-bar').evaluate(bar => {
+      const bounds = bar.getBoundingClientRect();
+      return [...bar.querySelectorAll('button, a[href]')].filter(node => node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        .every(node => {
+          const r = node.getBoundingClientRect();
+          return r.width >= 44 && r.height >= 44 && r.left >= bounds.left - 1 && r.right <= bounds.right + 1 &&
+            r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 &&
+            node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        });
+    })).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`player-direct-${language}-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#video .vjs-fullscreen-control').click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
+  await expect(page.locator('#video')).toHaveAttribute('data-control-rows', '1');
+  await expect(page.locator('#video .vjs-control-bar #player-compatible')).toBeVisible();
+  await expect(page.locator('#video .vjs-control-bar #player-caption-upload-option')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath(`player-fullscreen-${language}.png`) });
+  await page.locator('#video .vjs-fullscreen-control').click();
+  expect(f.errors).toEqual([]);
+});
+test('player controls expose useful actions directly and adapt to narrow screens', async ({ page }) => {
   const f = await keyboardPlayer(page, { media: true });
   await expect(page.locator('#player-prev')).toBeHidden();
   await expect(page.locator('#player-next')).toBeHidden();
-  await page.locator('#player-settings').click();
-  await expect(page.locator('#video #player-more')).toBeVisible();
-  await expect(page.locator('#player-dialog > #player-more')).toHaveCount(0);
+  await expect(page.locator('#video .vjs-control-bar #player-tools')).toBeVisible();
+  await expect(page.locator('#player-more, #player-settings, #player-shortcuts')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: /^Audio track:/ })).toBeVisible();
-  await expect(page.locator('#player-audio-option .custom-select-button')).toHaveCSS('display', 'flex');
-  await expect(page.getByRole('combobox', { name: /^Embedded subtitles:/ })).toBeVisible();
-  await expect(page.locator('#player-shortcuts dl')).toBeHidden();
-  await expect(page.locator('#player-compatible')).toHaveText('Compatibility');
-  await expect(page.locator('#player-shortcuts')).toHaveCSS('scrollbar-color', 'rgb(85, 85, 95) rgba(0, 0, 0, 0)');
+  await expect(page.locator('#player-audio-option .custom-select-button')).toHaveCSS('display', 'inline-flex');
+  await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();
+  await expect(page.locator('#player-compatible')).toBeVisible();
+  await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#player-caption-upload-option')).toBeVisible();
   await page.setViewportSize({ width: 320, height: 700 });
   await expect(page.locator('#video')).toHaveClass(/vjs-layout-x-small/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('player-options-mobile.png'), fullPage: true });
-  await page.locator('#player-shortcuts > summary').click();
-  await expect(page.locator('#player-shortcuts dl')).toBeVisible();
-  await expect.poll(async () => {
-    const box = await page.locator('#player-more').boundingBox();
-    return box.x >= 8 && box.x + box.width <= 312 && box.y >= 8 && box.y + box.height <= 692;
-  }).toBe(true);
-  expect(await page.locator('#player-more').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-  await page.locator('#player-settings-close').click();
-  await expect(page.locator('#player-more')).toBeHidden();
+  for (const selector of ['#player-compatible', '#player-caption-upload-option', '#player-download', '#player-audio-option .custom-select-button', '#player-subtitle-option .custom-select-button']) {
+    const control = page.locator(selector), box = await control.boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(await control.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+  }
   await page.getByLabel('Close player').click();
   await page.route('**/api/media/info*', route => route.fulfill({ json: { streams: [{ index: 1, type: 'audio', codec: 'aac' }] } }));
   await page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' }).click();
-  await page.locator('#player-settings').click();
   await expect(page.locator('#player-audio-option')).toBeHidden();
   await expect(page.locator('#player-subtitle-option')).toBeHidden();
-  await expect(page.locator('#player-shortcuts dl')).toBeHidden();
   await expect(page.locator('#player-caption-upload-option')).toBeVisible();
   expect(f.errors).toEqual([]);
 });
-test('fullscreen player settings keep nested track menus usable and close in the right order', async ({ page }) => {
+test('fullscreen player keeps direct track menus usable without an intermediate settings popup', async ({ page }) => {
   const f = await keyboardPlayer(page, { media: true });
   await page.locator('#video').focus();
   await page.keyboard.press('f');
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
-  await page.locator('#player-settings').click();
   const audio = page.getByRole('combobox', { name: /^Audio track:/ });
   await audio.click();
   await expect(page.getByRole('listbox')).toBeVisible();
@@ -4070,11 +4235,7 @@ test('fullscreen player settings keep nested track menus usable and close in the
   })).toBe(true);
   await audio.press('Escape');
   await expect(page.getByRole('listbox')).toBeHidden();
-  await expect(page.locator('#player-more')).toBeVisible();
-  await page.locator('#player-settings-close').focus();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#player-more')).toBeHidden();
-  await expect(page.locator('#player-settings')).toBeFocused();
+  await expect(audio).toBeFocused();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
   await page.locator('#video').focus();
   await page.keyboard.press('f');
@@ -4109,10 +4270,6 @@ test('player keyboard shortcuts seek, adjust volume and toggle playback without 
   await page.keyboard.press('End');
   await expect.poll(position).toBe(60);
   expect(await page.evaluate(() => scrollY)).toBe(scroll);
-  await page.locator('#player-settings').click();
-  await expect(page.locator('#player-shortcuts dl')).toBeHidden();
-  await page.locator('#player-shortcuts > summary').click();
-  await expect(page.locator('#player-shortcuts')).toContainText('Arrow keys');
   await expect(page.locator('#video')).toHaveAttribute('aria-describedby', 'player-keyboard-help');
   await page.setViewportSize({ width: 320, height: 700 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -4210,21 +4367,20 @@ test('player keyboard seeking respects partial ranges, volume bounds and unavail
 });
 test('player keyboard shortcuts leave track selection and caption input unchanged', async ({ page }) => {
   const f = await keyboardPlayer(page, { media: true });
-  await page.locator('#player-settings').click();
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByRole('combobox', { name: /^Audio track:/ }).focus();
   await page.keyboard.press('m');
   await page.keyboard.press('Escape');
   await expect(page.locator('#player-dialog')).toBeVisible();
   expect(await mediaTech(page).evaluate(video => video.muted)).toBe(false);
-  await expect(page.locator('#player-more')).toBeHidden();
-  await page.locator('#player-settings').click();
-  await page.locator('#player-caption-upload').focus();
-  await page.keyboard.press('k');
+  await expect(page.locator('#player-more')).toHaveCount(0);
+  await page.locator('#player-caption-upload').dispatchEvent('keydown', { key: 'k' });
   expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
-  await page.locator('#player-settings').focus();
+  const chooserPromise = page.waitForEvent('filechooser');
+  await page.locator('#player-caption-upload-option').focus();
   await page.keyboard.press('Space');
-  await expect(page.locator('#player-more')).toBeHidden();
+  const chooser = await chooserPromise;
+  await chooser.setFiles([]);
   expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -4270,7 +4426,6 @@ test('failed job release is visible and blocks additional conversion capacity un
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
-  await page.locator('#player-settings').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
@@ -4308,7 +4463,6 @@ test('an already expired conversion does not block compatible playback', async (
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
-  await page.locator('#player-settings').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(2);

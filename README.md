@@ -268,13 +268,18 @@ stay inside screen edges, and reposition on scrolling, resizing, fullscreen,
 and visual-viewport changes such as zoom or an on-screen keyboard.
 Speed and caption menus open on click, not hover, and remain open while moving
 the pointer to a choice. They adapt to the available viewport, including compact
-audio playback and fullscreen. The **Playback settings** control inside the
-player contains available track choices,
-**Add subtitles** (SRT/VTT), and **Compatibility** for missing picture or sound.
-Settings remain available after playback errors, without a separate options
-section below the player, and work in fullscreen.
-Keyboard help stays in a separate collapsed disclosure; single-item playback
+audio playback and fullscreen. Audio tracks, embedded subtitles,
+**Add subtitles** (SRT/VTT), **Compatibility** for missing picture or sound, and
+the original-file download are direct buttons in the playback control bar,
+without an intermediate settings menu. Unavailable track choices are hidden.
+The single subtitle chooser includes both embedded tracks and uploaded files;
+local captions can be switched or turned off without starting a conversion.
+On narrow players these actions form a second control row; wide players keep
+them on one row. Buttons have accessible labels and hover/focus hints, remain
+available after playback errors, and work in fullscreen. Single-item playback
 does not show unnecessary previous/next controls.
+The full-width timeline supports clicks, dragging, touch, and keyboard navigation;
+seeking preserves whether playback was paused or playing.
 Video.js tries the original file first, preserving quality and avoiding server
 CPU use. Common native formats
 include MP4/H.264/AAC, WebM/VP8/VP9/Opus, MP3, WAV, FLAC, and Ogg, depending on
@@ -293,6 +298,11 @@ cannot decode its audio.
 Compatible playback starts as segments become available. **Seeking is available
 within the portion converted so far**, not necessarily the entire movie
 immediately. Conversion speed depends on server hardware and source complexity.
+The timeline is disabled until a nonempty seekable range exists. Short growing
+HLS playlists are seekable too, without waiting for a 20-second live window or
+trying to seek to an infinite duration.
+Unlike live broadcasts, playback does not automatically jump to the conversion
+edge, and the seek window never advances past media that is actually ready.
 Switching audio tracks or embedded subtitles prepares a new compatible stream.
 Embedded text subtitles are burned into that stream; bitmap subtitles, DVD/Blu-ray
 menus, DRM, and every possible codec are not supported. Use an external player
@@ -320,8 +330,8 @@ media cache directories.
 | F | Toggle fullscreen |
 | Escape | Exit fullscreen; press again to close the player |
 
-Click the video or Tab into the player to use shortcuts. **Playback options**
-includes a keyboard reference. Shortcuts apply only while focus is in the player;
+Click the video or Tab into the player to use the shortcuts above. Shortcuts
+apply only while focus is in the player;
 inputs, editable text, menus, and focused controls retain their normal keyboard
 behavior. Browser shortcuts using Ctrl, Alt, or Command are not intercepted.
 Seeking stays within available media, including partially converted streams.

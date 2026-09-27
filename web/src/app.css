@@ -662,18 +662,21 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 }
 #video button:hover, #video button:active { border: 0; background: transparent; transform: none; }
 #video button:focus-visible { outline: 2px solid rgba(255, 255, 255, .8); outline-offset: -3px; }
-#video .vjs-control-bar { height: 5.6em; padding: 1.4em 8px 0; background: linear-gradient(transparent, rgba(8, 8, 9, .96)); }
+#video .vjs-control-bar { height: 72px; padding: 28px 8px 0; align-items: center; background: linear-gradient(transparent, rgba(8, 8, 9, .96)); }
 #video:not(.vjs-controls-disabled):not(.vjs-using-native-controls) .vjs-control-bar { display: flex; }
 #video.vjs-error:not(.vjs-controls-disabled):not(.vjs-using-native-controls) .vjs-control-bar { display: flex !important; }
 #video.vjs-error .vjs-error-display { display: none; }
 #video .vjs-control-bar:has(.vjs-hover.vjs-menu-button-popup, .vjs-lock-showing) { z-index: 6; }
-#video .vjs-progress-control { display: flex; position: absolute; top: 0; right: 0; left: 0; width: 100%; height: 1.6em; }
-#video .vjs-button { opacity: .82; transition: opacity var(--motion-fast) var(--ease-out); }
+#video .vjs-progress-control { display: flex; position: absolute; top: 0; right: 0; left: 0; width: 100%; height: 28px; }
+#video .vjs-progress-control[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+#video .vjs-progress-holder { transition: none; }
+#video .vjs-button { width: 44px; height: 44px; flex-shrink: 0; opacity: .82; transition: opacity var(--motion-fast) var(--ease-out); }
 #video .vjs-button:hover, #video .vjs-button:focus-visible { opacity: 1; }
 #video .vjs-button > .vjs-icon-placeholder::before { line-height: 2.25; }
-#video .vjs-time-control { font-size: var(--text-caption); line-height: 42px; font-variant-numeric: tabular-nums; }
+#video .vjs-time-control { width: auto; min-width: 0; padding: 0 3px; flex-shrink: 0; font-size: var(--text-caption); line-height: 44px; font-variant-numeric: tabular-nums; }
 #video .vjs-volume-bar { margin-top: 2em; }
-#video .vjs-fullscreen-control { margin-left: auto; }
+#video .vjs-volume-panel { width: 44px; height: 44px; flex-shrink: 0; }
+#video .vjs-fullscreen-control { margin-left: 0; }
 #video .vjs-volume-bar.vjs-slider-horizontal { width: 72px; }
 #video .vjs-volume-panel.vjs-hover .vjs-volume-control.vjs-volume-horizontal,
 #video .vjs-volume-panel:active .vjs-volume-control.vjs-volume-horizontal,
@@ -682,13 +685,12 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 #video .vjs-volume-panel .vjs-volume-control.vjs-slider-active.vjs-volume-horizontal { width: 82px; }
 #video .vjs-volume-panel.vjs-volume-panel-horizontal.vjs-hover,
 #video .vjs-volume-panel.vjs-volume-panel-horizontal:active,
-#video .vjs-volume-panel.vjs-volume-panel-horizontal.vjs-slider-active { width: 122px; }
-#video .vjs-playback-rate:not(.vjs-hidden) { display: block; width: 4.2em; }
+#video .vjs-volume-panel.vjs-volume-panel-horizontal.vjs-slider-active { width: 126px; }
+#video .vjs-playback-rate:not(.vjs-hidden) { display: block; width: 44px; margin-left: auto; }
 #video .vjs-menu-button-popup .vjs-menu:not(.vjs-lock-showing) { display: none; }
-#video.vjs-user-inactive:has(.vjs-lock-showing, :popover-open) .vjs-control-bar { opacity: 1; visibility: visible; }
-#video #player-settings { display: flex; align-items: center; justify-content: center; }
-#player-settings .vjs-icon-placeholder { display: none; }
-#player-settings .action-icon { width: 20px; height: 20px; }
+#video .vjs-menu-button-popup:has(.vjs-lock-showing) { z-index: 7; opacity: 1; }
+#video.vjs-user-inactive:has(.vjs-lock-showing, [aria-expanded="true"]) .vjs-control-bar,
+#video .vjs-control-bar:focus-within { opacity: 1; visibility: visible; }
 #video .vjs-playback-rate .vjs-playback-rate-value {
   font-family: inherit;
   font-size: var(--text-control);
@@ -698,10 +700,7 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 }
 #video .vjs-current-time, #video .vjs-time-divider, #video .vjs-duration { display: block; }
 #video .vjs-remaining-time { display: none; }
-#video.vjs-layout-small .vjs-current-time, #video.vjs-layout-small .vjs-time-divider, #video.vjs-layout-small .vjs-duration,
-#video.vjs-layout-x-small .vjs-current-time, #video.vjs-layout-x-small .vjs-time-divider, #video.vjs-layout-x-small .vjs-duration,
-#video.vjs-layout-tiny .vjs-current-time, #video.vjs-layout-tiny .vjs-time-divider, #video.vjs-layout-tiny .vjs-duration { display: none; }
-#video.vjs-layout-small .vjs-remaining-time, #video.vjs-layout-x-small .vjs-remaining-time, #video.vjs-layout-tiny .vjs-remaining-time { display: block; }
+#video .vjs-custom-control-spacer { display: none; }
 #video.vjs-layout-x-small .vjs-skip-backward-10, #video.vjs-layout-x-small .vjs-skip-forward-10,
 #video.vjs-layout-tiny .vjs-skip-backward-10, #video.vjs-layout-tiny .vjs-skip-forward-10 { display: none; }
 #video .vjs-play-progress, #video .vjs-volume-level { background: var(--blue); }
@@ -732,28 +731,22 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 #video .vjs-menu .vjs-menu-item.vjs-selected::after { content: ""; position: absolute; right: 14px; top: 15px; width: 9px; height: 5px; border-left: 2px solid var(--blue-dark); border-bottom: 2px solid var(--blue-dark); transform: rotate(-45deg); }
 #player-status { border-top: 1px solid var(--line); padding: 10px 14px; background: var(--surface); font-size: var(--text-meta); }
 #player-status:empty { display: none; }
-.player-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
-.player-toolbar button, .player-toolbar .button, .player-toolbar select { min-height: 40px; border-color: var(--line); color: white; background: var(--surface-soft); box-shadow: none; font-size: var(--text-control); }
-.player-toolbar button:hover, .player-toolbar .button:hover { border-color: var(--muted); color: white; background: #303036; transform: none; }
-.player-toolbar label { color: var(--muted); font-size: var(--text-meta); }
-.player-toolbar .button { color: white; }
-.player-toolbar .button:focus-within { outline: 2px solid white; outline-offset: 2px; }
-.player-track-option { display: grid; min-width: 0; gap: 6px; }
-.player-more { position: fixed; inset: auto; width: max-content; max-width: calc(100vw - 16px); margin: 0; padding: 0; border: 1px solid #45454d; border-radius: 12px; color: var(--ink); background: var(--surface); box-shadow: 0 8px 30px #0008; font: var(--text-body)/var(--leading-body) var(--font-sans); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; text-align: left; }
-.player-settings-heading { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 6px 14px; }
-.player-settings-heading h3 { font-size: var(--text-body); }
-#video #player-settings-close { width: 32px; height: 32px; border-radius: 6px; font-size: var(--text-heading); }
-.player-shortcuts > summary { min-height: 42px; padding: 12px 14px; cursor: pointer; font-size: var(--text-meta); font-weight: var(--weight-medium); }
-.player-more summary:hover { color: white; background: #ffffff08; }
-#video .player-toolbar button { min-height: 40px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--surface-soft); }
-#video .player-toolbar .custom-select-button { display: flex; justify-content: space-between; text-align: left; }
-.tracks { padding: 4px 14px 14px; }
-.player-shortcuts { border-top: 1px solid var(--line); font-size: var(--text-meta); }
-.player-shortcuts p { padding: 0 14px; }
-.player-shortcuts dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 14px; margin: 0; padding: 14px; }
-.player-shortcuts dt, .player-shortcuts dd { margin: 0; }
-.player-shortcuts kbd { border: 1px solid #55555f; border-radius: 4px; padding: 1px 4px; color: white; font-family: inherit; }
-.player-panel.audio-only #video.vjs-fluid { height: 64px; padding-top: 0; }
+.player-tools, .player-track-controls { display: flex; align-items: center; flex-shrink: 0; }
+#video .player-tools button, #video .player-tool-button { display: inline-flex; justify-content: center; align-items: center; width: 44px; height: 44px; min-height: 44px; flex-shrink: 0; border: 0; padding: 0; border-radius: 6px; color: white; background: transparent; }
+#video .player-tools button:hover, #video .player-tool-button:hover { background: #ffffff18; }
+.player-tools .action-icon { width: 20px; height: 20px; }
+.player-track-option { position: relative; width: 44px; height: 44px; }
+.player-track-option > .action-icon { position: absolute; top: 12px; left: 12px; pointer-events: none; }
+.player-track-option .custom-select-value { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.player-track-option .custom-select-chevron { display: none; }
+#video #player-compatible[aria-pressed="true"] { color: var(--blue-dark); }
+.player-panel.audio-only #video.vjs-fluid { height: 72px; padding-top: 0; }
+#video[data-control-rows="2"] .vjs-control-bar { height: 116px; padding-bottom: 44px; }
+#video[data-control-rows="2"] .player-tools { position: absolute; bottom: 0; right: 8px; left: 8px; justify-content: flex-end; border-top: 1px solid #ffffff18; }
+#video[data-control-layout="narrow"] .vjs-skip-backward-10, #video[data-control-layout="narrow"] .vjs-skip-forward-10 { display: none; }
+#video[data-control-layout="narrow"] .vjs-volume-control { display: none; }
+#video[data-control-layout="narrow"] .vjs-volume-panel.vjs-volume-panel-horizontal { width: 44px; }
+.player-panel.audio-only #video.vjs-fluid[data-control-rows="2"] { height: 116px; }
 .player-panel.audio-only .player-heading {
   position: relative;
   min-height: 44px;
@@ -901,7 +894,7 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .movie-card:hover .movie-poster img, .movie-card:focus-within .movie-poster img { transform: scale(1.045); filter: brightness(1.08); }
   .movie-card:active { transform: scale(.985); }
   button.movie-episode-choice[aria-pressed="true"] { animation: selection-pop var(--motion-slow) var(--ease-out); }
-  .custom-select-list:popover-open, .file-action-list:popover-open, .player-more:popover-open,
+  .custom-select-list:popover-open, .file-action-list:popover-open,
   #video .vjs-menu:popover-open { animation: popup-in var(--motion-normal) var(--ease-out); }
   .custom-tooltip:not([hidden]) { animation: surface-in var(--motion-fast) var(--ease-out); }
   .confirm-dialog[open], .movie-dialog[open] { animation: dialog-in var(--motion-slow) var(--ease-out); }

@@ -1,17 +1,18 @@
 import videojs from 'video.js';
 import type VideoJSPlayer from 'video.js/dist/types/player';
 import type Component from 'video.js/dist/types/component';
+import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
+import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
 import { fileKind, fileURL, mediaStreamLabel, request, srtToVtt, timeLabel } from './utils.js';
-import { actionIcon } from './icons.js';
 import { element } from './dom.js';
-import { renderInto, requiredElement } from './render.js';
+import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
 import type { AppState, MediaInfo, MediaJob, MediaStream } from './types.js';
 
 interface PlayerElements {
   dialog: HTMLElement;
-  more: HTMLElement;
+  tools: HTMLElement;
   close: HTMLButtonElement;
   prev: HTMLButtonElement;
   next: HTMLButtonElement;
@@ -20,7 +21,6 @@ interface PlayerElements {
   subtitle: HTMLSelectElement;
   'caption-upload': HTMLInputElement;
   status: HTMLElement;
-  shortcuts: HTMLDetailsElement;
   'audio-option': HTMLElement;
   'subtitle-option': HTMLElement;
   'caption-upload-option': HTMLElement;
@@ -30,6 +30,7 @@ interface PlayerElements {
 }
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
+const convertingStatus = t('Converting… You can seek within the ready portion.');
 type CaptionElement = ReturnType<VideoJSPlayer['addRemoteTextTrack']> & { track: TextTrack };
 interface Caption { label: string; url: string; element: CaptionElement | null }
 interface PlaybackItem { itemId: string; title: string; contentURL: string }
@@ -43,6 +44,17 @@ function componentElement(component: Component): HTMLElement {
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function errorStatus(error: unknown): unknown { return typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined; }
 
+class OnDemandTracker extends (videojs.getComponent('LiveTracker') as typeof VideoJSLiveTracker) {
+  constructor(player: VideoJSPlayer, options: NonNullable<ConstructorParameters<typeof Component>[1]> &
+    NonNullable<ConstructorParameters<typeof VideoJSLiveTracker>[1]> = {}) {
+    super(player, options);
+  }
+  // Growing conversion playlists are not broadcasts: no automatic edge jumps or time extrapolation.
+  override handlePlay(): void {}
+  override liveCurrentTime(): number { return this.seekableEnd(); }
+}
+videojs.registerComponent('LiveTracker', OnDemandTracker);
+
 export class Player {
   readonly getState: () => AppState;
   readonly onVisibilityChange: (visible: boolean) => void;
@@ -51,12 +63,14 @@ export class Player {
   readonly media: VideoJSPlayer;
   readonly panel: HTMLElement;
   readonly heading: HTMLElement;
-  readonly settings: Component;
+  readonly progress: ProgressControl;
   readonly menuObserver: MutationObserver;
   readonly menuResizeObserver: ResizeObserver;
   generation = 0;
   captionURLs: string[] = [];
   captionTracks: Caption[] = [];
+  subtitleStreams: MediaStream[] = [];
+  selectedSubtitle = '';
   pendingReleases = new Set<string>();
   releasing = new Map<string, Promise<boolean>>();
   path: string | null = null;
@@ -89,9 +103,11 @@ export class Player {
       controls: true, fluid: true, responsive: true, liveui: true,
       // Keep platform/VHS defaults; report errors without hiding recovery settings.
       errorDisplay: false, enableSmoothSeeking: true, preload: 'metadata',
+      // EVENT playlists are seekable before they reach Video.js's 20-second live threshold.
+      liveTracker: { trackingThreshold: 0 },
       playbackRates: this.playbackRates, disablePictureInPicture: true, experimentalSvgIcons: true,
       userActions: { hotkeys: false },
-      controlBar: { pictureInPictureToggle: false, skipButtons: { backward: 10, forward: 10 } },
+      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, liveDisplay: false, seekToLive: false, skipButtons: { backward: 10, forward: 10 } },
     });
     const root = componentElement(this.media);
     root.tabIndex = 0;
@@ -103,28 +119,22 @@ export class Player {
     this.heading = heading;
     const controls = this.media.getChild('ControlBar');
     if (!controls) throw new Error('Video.js control bar not found.');
-    this.settings = controls.addChild('Button', { controlText: t('Playback settings') }, controls.children().indexOf(controls.getChild('FullscreenToggle')));
-    const settings = componentElement(this.settings);
-    settings.id = 'player-settings';
-    const icon = element('span');
-    settings.append(icon);
-    renderInto(icon, actionIcon('settings'));
-    settings.setAttribute('popovertarget', 'player-more');
-    settings.setAttribute('aria-expanded', 'false');
-    root.append($('more'));
-    $('more').addEventListener('toggle', event => {
-      if (!(event instanceof ToggleEvent)) return;
-      settings.setAttribute('aria-expanded', String(event.newState === 'open'));
-      if (event.newState === 'open') { this.media.userActive(true); positionPopover($('more'), settings); }
-    });
-    $('more').addEventListener('click', event => event.stopPropagation());
-    $('more').addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.defaultPrevented &&
-        !(event.target instanceof Element && event.target.closest('[role="combobox"]'))) {
-        event.preventDefault(); $('more').hidePopover(); settings.focus();
-      }
-      event.stopPropagation();
-    });
+    const progress = controls.getChild('ProgressControl');
+    if (!(progress instanceof videojs.getComponent('ProgressControl'))) throw new Error('Video.js progress control not found.');
+    this.progress = progress as ProgressControl;
+    const fullscreen = controls.getChild('FullscreenToggle');
+    componentElement(controls).insertBefore($('tools'), fullscreen ? componentElement(fullscreen) : null);
+    const manualSeek = (): void => { if (this.progress.enabled()) this.cancelResume(); };
+    componentElement(this.progress).addEventListener('pointerdown', manualSeek);
+    componentElement(this.progress).addEventListener('touchstart', manualSeek, { passive: true });
+    componentElement(this.progress).addEventListener('keydown', event => {
+      if (!event.ctrlKey && !event.altKey && !event.metaKey &&
+        (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key) ||
+          /^[0-9]$/.test(event.key))) manualSeek();
+    }, true);
+    componentElement(controls).addEventListener('click', event => {
+      if (event.target instanceof Element && event.target.closest('.vjs-skip-backward-10, .vjs-skip-forward-10')) manualSeek();
+    }, true);
     document.addEventListener('pointerdown', event => {
       const children: Component[] = controls.children();
       for (const control of children) {
@@ -137,7 +147,9 @@ export class Player {
     const activateControls = (): void => { this.panel.classList.remove('controls-idle'); this.media.userActive(true); };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
-      if (root.querySelector('.vjs-lock-showing, :popover-open')) { this.media.userActive(true); return; }
+      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || componentElement(controls).contains(document.activeElement)) {
+        this.media.userActive(true); return;
+      }
       if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !this.heading.contains(document.activeElement)) this.panel.classList.add('controls-idle');
     });
     this.media.on('pause', () => this.panel.classList.remove('controls-idle'));
@@ -147,13 +159,17 @@ export class Player {
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
     $('compatible').addEventListener('click', () => { void this.prepare('transcode'); });
-    for (const id of ['audio', 'subtitle'] as const) $(id).addEventListener('change', () => { void this.prepare('auto'); });
+    $('caption-upload-option').addEventListener('click', () => $('caption-upload').click());
+    $('audio').addEventListener('change', () => { void this.prepare('auto'); });
+    $('subtitle').addEventListener('change', () => this.selectSubtitle($('subtitle').value));
     $('caption-upload').addEventListener('change', () => { void this.addCaption($('caption-upload').files?.[0]); });
     this.media.on('loadedmetadata', () => { if (this.path) this.applyResume(); });
     this.media.on('durationchange', () => this.applyResume());
     this.media.on('progress', () => this.applyResume());
     this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
     this.media.on('timeupdate', () => this.savePosition());
+    this.media.on(['loadedmetadata', 'durationchange', 'progress', 'timeupdate', 'emptied'], () => this.updateSeeking());
+    this.updateSeeking();
     this.media.on('ended', () => {
       this.panel.classList.remove('controls-idle');
       this.storage(() => localStorage.removeItem(`cloud-torrent:resume:${this.path}`));
@@ -186,15 +202,16 @@ export class Player {
     window.visualViewport?.addEventListener('scroll', positionMenus);
     document.addEventListener('fullscreenchange', positionMenus);
     this.menuResizeObserver = new ResizeObserver(positionMenus);
-    this.menuResizeObserver.observe(root); this.menuResizeObserver.observe($('more'));
-    $('shortcuts').addEventListener('toggle', positionMenus);
+    this.menuResizeObserver.observe(root);
     this.media.on('playerresize', positionMenus);
     window.addEventListener('pagehide', () => this.cleanup());
   }
 
   positionMenus(): void {
     if (this.panel.hidden) return;
-    if ($('more').matches(':popover-open')) positionPopover($('more'), componentElement(this.settings));
+    const root = componentElement(this.media);
+    root.dataset.controlLayout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 850 ? 'compact' : 'wide';
+    root.dataset.controlRows = root.clientWidth <= 850 && (!this.panel.classList.contains('audio-only') || !$('tracks').hidden) ? '2' : '1';
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
       const menu = control.querySelector<HTMLElement>('.vjs-menu-content');
       if (!menu || (!control.classList.contains('vjs-hover') && !menu.parentElement?.classList.contains('vjs-lock-showing'))) continue;
@@ -204,11 +221,26 @@ export class Player {
 
   status(message: string): void { $('status').textContent = message; }
 
+  updateSeeking(): void {
+    const available = this.canSeek();
+    if (available !== this.progress.enabled()) {
+      if (available) this.progress.enable();
+      else this.progress.disable();
+    }
+    componentElement(this.progress).setAttribute('aria-disabled', String(!available));
+  }
+
+  private canSeek(): boolean {
+    const ranges = this.media.seekable();
+    return !this.preparing && Array.from({ length: ranges.length }, (_, index) =>
+      Number.isFinite(ranges.end(index)) && ranges.end(index) > ranges.start(index)).some(Boolean);
+  }
+
   handleKeyDown(event: KeyboardEvent): void {
     if (!this.path || this.panel.hidden || event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.isContentEditable ||
-      target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, #player-more, .vjs-menu-button.vjs-hover')) return;
+      target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, .vjs-menu-button.vjs-hover')) return;
     const key = event.key.toLowerCase();
     if (event.shiftKey && !['k', 'j', 'l', 'm', 'f'].includes(key)) return;
     const arrows: Record<string, number> = { arrowleft: -5, arrowright: 5, j: -10, l: 10 };
@@ -243,7 +275,7 @@ export class Player {
 
   seek(position: number): void {
     const ranges = this.media.seekable();
-    if (this.preparing || !ranges.length || Number.isNaN(position)) throw new Error(t('seeking is not available yet'));
+    if (!this.canSeek() || Number.isNaN(position)) throw new Error(t('seeking is not available yet'));
     const bounded = Math.max(ranges.start(0), Math.min(ranges.end(ranges.length - 1), position));
     let closest = bounded, distance = Infinity;
     // Converting streams can expose only part of a file, with gaps.
@@ -251,7 +283,7 @@ export class Player {
       const candidate = Math.max(ranges.start(index), Math.min(ranges.end(index), bounded));
       if (Math.abs(candidate - bounded) < distance) { closest = candidate; distance = Math.abs(candidate - bounded); }
     }
-    this.pendingResume = 0; this.media.currentTime(closest);
+    this.cancelResume(); this.media.currentTime(closest);
   }
 
   close(restoreFocus = true): void {
@@ -307,15 +339,19 @@ export class Player {
   applyResume(): void {
     if (!this.pendingResume) return;
     const duration = this.media.duration();
-    if (this.media.readyState() < 1 || duration == null || !Number.isFinite(duration) || duration <= this.pendingResume + 1) return;
+    if (this.media.readyState() < 1 || duration == null || Number.isNaN(duration) || duration <= this.pendingResume + 1) return;
     const ranges = this.media.seekable();
     if (![...Array(ranges.length).keys()].some(index => ranges.start(index) <= this.pendingResume && ranges.end(index) >= this.pendingResume)) return;
     try {
-      this.media.currentTime(this.pendingResume); this.pendingResume = 0;
-      if ($('status').textContent?.startsWith(t('Resuming at '))) this.status('');
+      this.media.currentTime(this.pendingResume); this.cancelResume();
     } catch (error) {
       if (!this.seekWarned) { console.warn(t('Resume seeking is not yet available; playback will retry when more media is ready.'), error); this.seekWarned = true; }
     }
+  }
+
+  private cancelResume(): void {
+    this.pendingResume = 0;
+    if ($('status').textContent?.startsWith(t('Resuming at '))) this.status('');
   }
 
   release(id?: string): Promise<boolean> {
@@ -347,18 +383,39 @@ export class Player {
     if (!revoke) return;
     for (const url of this.captionURLs) URL.revokeObjectURL(url);
     this.captionURLs = []; this.captionTracks = []; $('caption-upload').value = '';
+    this.selectedSubtitle = ''; this.subtitleStreams = [];
   }
 
   attachCaptions(): void {
-    for (const caption of this.captionTracks) {
-      if (caption.element) continue;
-      // Video.js exposes .track at runtime, but its generated declaration omits it.
-      caption.element = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
-      caption.element.track.mode = 'showing';
-      caption.element.addEventListener('error', () => {
-        if (this.captionURLs.includes(caption.url)) this.status(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
-      });
+    for (const [index, caption] of this.captionTracks.entries()) {
+      if (!caption.element) {
+        // Video.js exposes .track at runtime, but its generated declaration omits it.
+        caption.element = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
+        caption.element.addEventListener('error', () => {
+          if (this.captionURLs.includes(caption.url)) this.status(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
+        });
+      }
+      caption.element.track.mode = this.selectedSubtitle === `local:${index}` ? 'showing' : 'disabled';
     }
+  }
+
+  syncSubtitles(): void {
+    const select = $('subtitle');
+    select.replaceChildren(new Option(t('Off'), ''),
+      ...this.subtitleStreams.map(stream => new Option(mediaStreamLabel(stream), String(stream.index))),
+      ...this.captionTracks.map((caption, index) => new Option(caption.label, `local:${index}`)));
+    select.value = this.selectedSubtitle;
+    select.disabled = select.options.length === 1;
+    $('subtitle-option').hidden = this.panel.classList.contains('audio-only') || select.disabled;
+    select.dispatchEvent(new Event('custom-select-sync'));
+  }
+
+  selectSubtitle(value: string): void {
+    const previous = this.selectedSubtitle;
+    this.selectedSubtitle = value;
+    this.syncSubtitles();
+    this.attachCaptions();
+    if (/^\d+$/.test(previous) || /^\d+$/.test(value)) void this.prepare('auto');
   }
 
   clearMedia(preserveCaptions = false): void {
@@ -370,7 +427,6 @@ export class Player {
   }
 
   cleanup(): void {
-    if ($('more').matches(':popover-open')) $('more').hidePopover();
     this.lastSaved = 0; this.savePosition(); ++this.generation;
     this.probeController?.abort(); this.clearMedia();
     void this.release(this.job?.id); this.job = null;
@@ -387,7 +443,7 @@ export class Player {
   }
 
   async open(path: string, playlist: string[], autoplay = false, opener = this.opener, item: PlaybackItem | null = null): Promise<void> {
-    this.cleanup(); $('shortcuts').open = false; this.opener = opener;
+    this.cleanup(); this.opener = opener;
     this.path = path; this.playlist = playlist; this.itemId = item?.itemId || null;
     const displayName = item?.title || path.split('/').pop() || path;
     const sourceURL = item?.contentURL || fileURL(path);
@@ -398,11 +454,13 @@ export class Player {
     $('tracks').hidden = kind === 'audio' && !conversionAvailable;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.autoplayRequested = autoplay;
-    this.setOptions('audio', [], t('Original audio')); this.setOptions('subtitle', [], t('Off'));
+    this.setOptions('audio', [], t('Original audio')); this.syncSubtitles();
     $('title').textContent = displayName; $('title').title = displayName; $('download').href = `${sourceURL}?save=1`;
     $('prev').disabled = playlist.indexOf(path) <= 0; $('next').disabled = playlist.indexOf(path) >= playlist.length - 1;
     $('prev').hidden = $('next').hidden = playlist.length < 2; $('compatible').disabled = false;
+    $('compatible').setAttribute('aria-pressed', 'false');
     this.panel.hidden = false; this.onVisibilityChange(true);
+    this.positionMenus();
     this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     componentElement(this.media).focus({ preventScroll: true });
     this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : '');
@@ -417,7 +475,8 @@ export class Player {
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
         this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), t('Original audio'));
-        this.setOptions('subtitle', (info.streams || []).filter(stream => stream.type === 'subtitle'), t('Off'));
+        this.subtitleStreams = (info.streams || []).filter(stream => stream.type === 'subtitle');
+        this.syncSubtitles();
         $('audio-option').hidden = $('audio').options.length < 3;
         $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
       } catch (error) {
@@ -449,10 +508,11 @@ export class Player {
     this.autoplayRequested ||= !this.media.paused();
     this.preparing = true; this.compatible = true; this.clearMedia(true); this.pendingResume = position;
     const previous = this.job; this.job = null; $('compatible').disabled = true;
+    $('compatible').setAttribute('aria-pressed', 'true');
     this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload: Preparation = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
-    if ($('subtitle').value !== '') payload.subtitle = Number($('subtitle').value);
+    if (/^\d+$/.test(this.selectedSubtitle)) payload.subtitle = Number(this.selectedSubtitle);
     try {
       // Superseded requests can still own jobs until their response arrives.
       await previousPreparation;
@@ -483,7 +543,10 @@ export class Player {
     if ((job.status === 'ready' || job.status === 'complete') && this.preparing) {
       this.preparing = false; $('compatible').disabled = false; this.loadHLS(job.url || '');
     }
-    if (job.status === 'complete') return;
+    if (job.status === 'complete') {
+      if ($('status').textContent === convertingStatus) this.status('');
+      return;
+    }
     this.jobTimer = setTimeout(async () => {
       try {
         const update: Partial<MediaJob> = await (await request(`/api/media/jobs/${encodeURIComponent(job.id)}`, {
@@ -506,7 +569,7 @@ export class Player {
       resolved = new URL(url, location.origin);
       if (resolved.origin !== location.origin || !resolved.pathname.startsWith('/media/')) throw new Error();
     } catch { this.status(t('The server returned an invalid playback URL. Download the original instead.')); return; }
-    this.status(t('Compatible playback · seeking becomes available as conversion proceeds. Press play to begin.'));
+    this.status(this.job?.status === 'complete' ? '' : convertingStatus);
     this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
     this.attachCaptions(); this.media.load();
   }
@@ -522,17 +585,9 @@ export class Player {
       const url = URL.createObjectURL(new Blob([srtToVtt(content)], { type: 'text/vtt' }));
       this.captionURLs.push(url);
       const caption: Caption = { label: file.name, url, element: null };
-      this.captionTracks.push(caption); this.attachCaptions();
-      const tracks = this.media.textTracks();
-      // Video.js declares the length but omits the list's numeric properties.
-      for (let index = 0; index < tracks.length; index++) {
-        const textTrack: unknown = Reflect.get(tracks, String(index));
-        if (typeof textTrack !== 'object' || textTrack === null || !('mode' in textTrack)) {
-          throw new Error(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
-        }
-        textTrack.mode = textTrack === caption.element?.track ? 'showing' : 'disabled';
-      }
-      this.status(t`Local captions loaded: ${file.name}`);
+      this.captionTracks.push(caption);
+      this.selectSubtitle(`local:${this.captionTracks.length - 1}`);
+      if (!this.preparing) this.status(t`Local captions loaded: ${file.name}`);
     } catch (error) { if (generation === this.generation) this.status(errorMessage(error)); }
     $('caption-upload').value = '';
   }

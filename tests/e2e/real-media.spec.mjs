@@ -81,6 +81,12 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('.player-heading')).toHaveCSS('opacity', '1');
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+    const timeline = page.locator('#video .vjs-progress-holder');
+    await timeline.hover();
+    const seekBox = await timeline.boundingBox();
+    await page.mouse.click(seekBox.x + seekBox.width * .7, seekBox.y + seekBox.height / 2);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(11.2, 0);
+    await expect.poll(() => mediaTech(page).evaluate(video => !video.seeking && video.readyState >= 2)).toBe(true);
     await mediaTech(page).evaluate(video => { video.currentTime = 12; });
     await page.locator('[data-tooltip="Skip backward 10 seconds"]').click();
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(3);
@@ -143,7 +149,6 @@ test.describe('real integrated media server', () => {
     await open(page, 'compatible movie.mkv');
     await mediaTech(page).evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
-    await page.locator('#player-settings').click();
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
     const convert = page.getByRole('button', { name: 'Convert for browser', exact: true });
     if (prepared.length === 0 && await convert.isEnabled()) await convert.click();
@@ -151,6 +156,7 @@ test.describe('real integrated media server', () => {
     await playAndAdvance(page);
     expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
     expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+    await expect(page.locator('#video .vjs-progress-control')).toHaveAttribute('aria-disabled', 'false', { timeout: 45000 });
     await page.locator('#video').focus();
     await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
@@ -163,19 +169,34 @@ test.describe('real integrated media server', () => {
       return ranges.end(ranges.length - 1);
     });
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(Math.min(seekableStart + 5, seekableEnd), 1);
+    const timeline = page.locator('#video .vjs-progress-holder');
+    await timeline.hover();
+    const seekBox = await timeline.boundingBox();
+    await page.mouse.click(seekBox.x + seekBox.width * .7, seekBox.y + seekBox.height / 2);
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(seekableStart);
+    await expect.poll(() => mediaTech(page).evaluate(video => !video.seeking && video.readyState >= 2)).toBe(true);
+    expect(await mediaTech(page).evaluate(video => Number.isFinite(video.currentTime))).toBe(true);
+    await page.locator('#video').focus();
     await page.keyboard.press('Space');
     await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(false);
     await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
-    await expect(page.getByLabel('Embedded subtitles', { exact: true })).toContainText('English · SRT');
+    await expect(page.getByLabel('Subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(2);
     await playAndAdvance(page);
-    await page.getByLabel('Embedded subtitles', { exact: true }).selectOption('3');
+    await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(3);
     await playAndAdvance(page);
     await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
-    await expect(page.locator('[data-tooltip="Captions"]')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(4);
+    await playAndAdvance(page);
     await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+    await page.getByLabel('Subtitles', { exact: true }).selectOption('');
+    await page.getByLabel('Audio track', { exact: true }).selectOption('1');
+    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(5);
+    await playAndAdvance(page);
+    expect(await page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
     await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
     await page.getByLabel('Close player').click();
     await expect.poll(() => deleted.length).toBeGreaterThanOrEqual(prepared.length);
@@ -196,7 +217,7 @@ test.describe('real integrated media server', () => {
     expect(firstRow.y - panel.y).toBeLessThan(190);
     await open(page, 'native movie #1.mp4');
     await expect(page.locator('#video')).toHaveClass(/vjs-layout-small/);
-    await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeVisible();
+    await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeHidden();
     const [mobileVideoBox, mobileHeadingBox] = await Promise.all([
       page.locator('#video').boundingBox(),
       page.locator('.player-heading').boundingBox(),
