@@ -28,7 +28,7 @@ test('language follows saved preference then browser locale and preserves interp
 
 test('initial HTML interface text and accessibility labels have Chinese translations', async () => {
   const html = renderToStaticMarkup(createElement(AppShell));
-  const allowed = new Set(['Cloud Torrent', 'C', 'K', 'J', 'L', 'Home', 'End', 'M', 'F', 'Esc']);
+  const allowed = new Set(['Cloud Torrent', 'EN', 'C', 'K', 'J', 'L', 'Home', 'End', 'M', 'F', 'Esc']);
   const strings = [...html.matchAll(/>([^<>]+)</g)].map(match => match[1].trim());
   strings.push(...[...html.matchAll(/(?:aria-label|placeholder|title)="([^"]+)"/g)].map(match => match[1]));
   for (const text of strings) {

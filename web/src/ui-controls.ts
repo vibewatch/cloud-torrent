@@ -23,6 +23,7 @@ export function positionPopover(panel: HTMLElement, anchor: Element, {
     below < desired && (above >= desired || above > below);
   panel.style.maxHeight = `${Math.min(maxHeight, up ? above : below)}px`;
   const width = panel.offsetWidth, height = panel.offsetHeight;
+  panel.dataset.placement = up ? 'top' : 'bottom';
   const x = align === 'start' ? bounds.left : align === 'center' ? bounds.left + (bounds.width - width) / 2 : bounds.right - width;
   const y = up ? bounds.top - height - gap : bounds.bottom + gap;
   panel.style.left = `${Math.max(left, Math.min(x, right - width))}px`;

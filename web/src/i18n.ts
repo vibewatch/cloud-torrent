@@ -1,7 +1,8 @@
 import chinese from './zh-CN.js';
 
 export const LANGUAGE_KEY = 'cloud-torrent.language';
-let current: 'en' | 'zh-CN' = 'en';
+export type Language = 'en' | 'zh-CN';
+let current: Language = 'en';
 if (typeof window !== 'undefined') {
   try {
     const saved = window.localStorage.getItem(LANGUAGE_KEY);
@@ -23,23 +24,15 @@ export function t(message: string | TemplateStringsArray, ...values: unknown[]):
 
 export function initializeLanguage() {
   document.documentElement.lang = current;
-  const control = document.querySelector<HTMLSelectElement>('#language-select');
-  if (!control) throw new Error('Language control is missing.');
-  control.value = current;
-  control.addEventListener('change', () => {
-    if (!document.dispatchEvent(new Event('before-language-change', { cancelable: true }))) {
-      control.value = current;
-      control.dispatchEvent(new Event('custom-select-sync'));
-      return;
-    }
-    try {
-      localStorage.setItem(LANGUAGE_KEY, control.value);
-      location.reload();
-    } catch (error) {
-      control.value = current;
-      control.dispatchEvent(new Event('custom-select-sync'));
-      document.dispatchEvent(new CustomEvent('player-notice', { detail: t('Language preference could not be saved.') }));
-      console.error('Language preference could not be saved:', error);
-    }
-  });
+}
+
+export function changeLanguage(next: Language): void {
+  if (next === current || !document.dispatchEvent(new Event('before-language-change', { cancelable: true }))) return;
+  try {
+    localStorage.setItem(LANGUAGE_KEY, next);
+    location.reload();
+  } catch (error) {
+    document.dispatchEvent(new CustomEvent('player-notice', { detail: t('Language preference could not be saved.') }));
+    console.error('Language preference could not be saved:', error);
+  }
 }

@@ -1,5 +1,6 @@
 import { t } from './i18n';
 import type { SelectHTMLAttributes } from 'react';
+import { LanguageSwitch, SwitchField } from './controls';
 
 function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return <span className="custom-select"><select {...props} /></span>;
@@ -22,7 +23,7 @@ export function AppShell() {
         <button className="nav" data-view="overview"><span className="nav-icon" aria-hidden="true">↓</span><span>{t("Downloads")}</span></button>
       </nav>
       <div className="header-actions">
-        <Select id="language-select" aria-label={t("Language")} title={t("Language")}><option value="en">{t("English")}</option><option value="zh-CN">中文</option></Select>
+        <LanguageSwitch />
         <span id="rate-cap" className="badge" hidden>{t("Speed limited")}</span>
         <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
         <button id="retry" className="small" hidden>{t("Retry")}</button>
@@ -55,9 +56,9 @@ export function AppShell() {
           <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
         </div>
         <div className="settings-checks">
-          <label><input name="AutoStart" type="checkbox" />{t(" Start new torrents automatically")}</label>
-          <label><input name="EnableUpload" type="checkbox" />{t(" Upload to peers")}</label>
-          <label><input name="EnableSeeding" type="checkbox" />{t(" Keep seeding completed torrents")}</label>
+          <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+          <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
+          <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
         </div>
         <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed downloads leave the Downloads page automatically. Record retention never deletes downloaded files; keeping records allows continued seeding.")}</p>
         <details className="settings-advanced">
@@ -65,7 +66,7 @@ export function AppShell() {
           <div className="settings-grid">
             <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
           </div>
-          <div className="settings-checks"><label><input name="DisableEncryption" type="checkbox" />{t(" Disable peer encryption")}</label></div>
+          <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
           <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
         </details>
         <div className="panel-actions"><button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button></div>

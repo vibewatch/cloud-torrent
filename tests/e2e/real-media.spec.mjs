@@ -59,11 +59,11 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(page.locator('#video .vjs-volume-control')).toBeVisible();
     await expect.poll(async () => (await page.locator('#video .vjs-volume-bar').boundingBox()).width).toBeGreaterThanOrEqual(64);
-    await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '12px');
+    await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '14px');
     await page.screenshot({ path: test.info().outputPath('real-volume-control.png'), fullPage: true });
     await page.locator('[data-tooltip="Playback Rate"]').click();
     await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeVisible();
-    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-item').first()).toHaveCSS('font-size', '13px');
+    await expect(page.locator('#video .vjs-playback-rate .vjs-menu-item').first()).toHaveCSS('font-size', '14px');
     await page.screenshot({ path: test.info().outputPath('real-speed-menu.png'), fullPage: true });
     await page.keyboard.press('Escape');
     await expect(page.locator('#player-dialog')).toBeVisible();

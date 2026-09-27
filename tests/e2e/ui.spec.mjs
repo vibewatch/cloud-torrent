@@ -152,9 +152,7 @@ test('React render surfaces preserve the player and native controls across polli
 
 test('Chinese interface switch persists, preserves filenames and protects unsaved settings', async ({ page }) => {
   const f = await fixture(page);
-  const languageMenu = () => page.locator('[aria-controls="custom-language-select-list"]');
-  await languageMenu().click();
-  await page.getByRole('option', { name: '中文', exact: true }).click();
+  await page.getByRole('radio', { name: '中文', exact: true }).check();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page.locator('#connection')).toHaveText('已连接');
   await expect(page.locator('[data-view="movies"]')).toContainText('浏览');
@@ -165,18 +163,111 @@ test('Chinese interface switch persists, preserves filenames and protects unsave
   await page.locator('#settings-button').click();
   await expect(page.locator('#settings-form')).toContainText('下载目录');
   await page.locator('#config-directory').fill('./other-downloads');
-  await languageMenu().click();
-  await page.getByRole('option', { name: 'English', exact: true }).click();
+  await page.getByRole('radio', { name: 'English', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page.locator('#config-directory')).toHaveValue('./other-downloads');
   await expect(page.locator('#notice')).toContainText('请先保存或放弃');
+  await expect(page.getByRole('radio', { name: '中文', exact: true })).toBeChecked();
   await page.getByRole('button', { name: '放弃修改', exact: true }).click();
-  await languageMenu().click();
-  await page.getByRole('option', { name: 'English', exact: true }).click();
+  await page.getByRole('radio', { name: 'English', exact: true }).check();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('#connection')).toHaveText('Connected');
   expect(await page.evaluate(() => localStorage.getItem('cloud-torrent.language'))).toBe('en');
   expect(f.errors).toEqual([]);
+});
+
+test('language segmented control supports keyboard, preserves URL and reports storage failure', async ({ page }) => {
+  await fixture(page, { url: '/?view=library&path=films' });
+  const url = page.url();
+  await page.getByRole('radio', { name: 'English', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.getByRole('radio', { name: '中文', exact: true })).toBeChecked();
+  expect(page.url()).toBe(url);
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'cloud-torrent.language') throw new DOMException('Storage denied', 'SecurityError');
+      return save.call(this, key, value);
+    };
+  });
+  await page.getByRole('radio', { name: 'English', exact: true }).click();
+  await expect(page.getByRole('radio', { name: '中文', exact: true })).toBeChecked();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('#notice')).toContainText('语言偏好');
+  expect(await page.evaluate(() => localStorage.getItem('cloud-torrent.language'))).toBe('zh-CN');
+});
+
+for (const width of [1440, 390, 320]) test(`design system keeps typography and controls consistent at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await fixture(page, { url: '/?view=movies', movies: { movies: browseReleases(3), updatedAt: new Date().toISOString() } });
+  for (const selector of ['#movies-kind-movie', '#movies-refresh', '#movies-filter-reset', '.language-switch .segmented-choice > span']) {
+    await expect(page.locator(selector).first()).toHaveCSS('font-size', '14px');
+    await expect(page.locator(selector).first()).toHaveCSS('font-weight', '500');
+  }
+  await expect(page.locator('.movies-heading h2')).toHaveCSS('font-size', '20px');
+  await expect(page.locator('.movie-filters label').first()).toHaveCSS('font-size', '13px');
+  await expect(page.locator('#movies-filter-query')).toHaveCSS('font-size', width <= 680 ? '16px' : '14px');
+  const trigger = page.locator('[aria-controls="custom-movies-filter-sort-list"]');
+  await trigger.click();
+  await expect(trigger).toHaveCSS('font-size', '14px');
+  await expect(page.getByRole('option', { name: 'Newest torrent' })).toHaveCSS('font-size', '14px');
+  await expect(page.getByRole('option', { name: 'Newest torrent' })).toHaveCSS('line-height', '19.6px');
+  await page.keyboard.press('Escape');
+  await page.locator('.movie-card button').first().click();
+  await expect(page.locator('#movie-detail-title')).toHaveCSS('font-size', '24px');
+  await page.screenshot({ path: test.info().outputPath(`design-dialog-${width}.png`), animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await page.locator('#settings-button').click();
+  await expect(page.locator('.settings-grid > label').first()).toHaveCSS('font-size', '13px');
+  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '14px');
+  const upload = page.getByRole('switch', { name: 'Upload to peers' });
+  await expect(upload).toBeChecked();
+  await upload.focus();
+  await page.keyboard.press('Space');
+  await expect(upload).not.toBeChecked();
+  await expect(page.locator('.switch-control input:focus-visible')).toHaveCount(1);
+  await page.screenshot({ path: test.info().outputPath(`design-settings-${width}.png`), animations: 'disabled' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await page.locator('#settings-button').click();
+  await expect(upload).toBeChecked();
+  await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
+  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '21px');
+});
+
+for (const motion of ['reduce', 'no-preference']) test(`UI motion respects ${motion} without changing popup geometry`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: motion });
+  await fixture(page, { url: '/?view=movies', movies: { movies: browseReleases(1), updatedAt: new Date().toISOString() } });
+  await expect(page.locator('.movie-card')).toHaveCSS('animation-name', motion === 'reduce' ? 'none' : 'card-in');
+  const card = await page.locator('.movie-card').elementHandle();
+  await page.evaluate(() => {
+    window.cardEntrances = 0;
+    document.querySelector('.movie-card').addEventListener('animationstart', () => { window.cardEntrances++; });
+  });
+  await page.locator('#movies-refresh').click();
+  expect(await page.locator('.movie-card').evaluate((element, previous) => element === previous, card)).toBe(true);
+  expect(await page.evaluate(() => window.cardEntrances)).toBe(0);
+  const trigger = page.locator('[aria-controls="custom-movies-filter-sort-list"]');
+  await trigger.click();
+  const menu = page.locator('#custom-movies-filter-sort-list');
+  await expect(menu).toHaveCSS('animation-name', motion === 'reduce' ? 'none' : 'popup-in');
+  await expect(menu).toHaveCSS('transform', 'none');
+  const bounds = await menu.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(8);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize().width - 8);
+  await page.keyboard.press('Escape');
+  await page.locator('.movie-card button').click();
+  await expect(page.locator('#movie-dialog')).toHaveCSS('animation-name', motion === 'reduce' ? 'none' : 'dialog-in');
+  if (motion === 'reduce') {
+    expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
+  }
+  await page.keyboard.press('Escape');
+  await page.locator('#movies-kind-series').click();
+  await expect.poll(() => page.locator('.movie-kind-switch').evaluate(element =>
+    new DOMMatrix(getComputedStyle(element, '::before').transform).m41)).toBeGreaterThan(20);
+  expect(await page.locator('.movie-kind-switch').evaluate(element =>
+    getComputedStyle(element, '::before').transitionDuration)).toBe(motion === 'reduce' ? '0s' : '0.24s');
 });
 
 for (const width of [1440, 390, 320]) test(`Chinese TV dialog localizes metadata without changing episode identity at ${width}px`, async ({ page }) => {
@@ -3142,7 +3233,7 @@ test('native video keeps local captions available without exposing unavailable c
   expect(videoBox.y - panelBox.y).toBeLessThan(3);
   expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
   await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '12px');
+  await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '14px');
   await expect(page.locator('#player-settings')).toBeVisible();
   await page.locator('#player-settings').click();
   await expect(page.getByRole('button', { name: 'Convert for browser', exact: true })).toBeHidden();

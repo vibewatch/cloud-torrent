@@ -2,7 +2,6 @@ import { requiredElement } from './render';
 
 interface Elements {
   'instance-title': HTMLElementTagNameMap['span'];
-  'language-select': HTMLElementTagNameMap['select'];
   'rate-cap': HTMLElementTagNameMap['span'];
   'connection': HTMLElementTagNameMap['span'];
   'retry': HTMLElementTagNameMap['button'];

@@ -26,6 +26,42 @@ Use stable keys to preserve focus, disclosures, previews, and in-flight state.
 Shared popup positioning stays in `web/src/ui-controls.ts`; its small public
 module entry also allows browser tests to exercise viewport geometry directly.
 
+### UI standards
+
+Use the semantic tokens in `web/src/tokens.css`, not one-off font sizes or weights.
+Sizes are rem-based and follow the browser's default text size (values below
+assume 16px). Use 400/500/600/700 for normal, control, emphasized, and strong text.
+
+| Role | Token | Default size |
+| --- | --- | --- |
+| Selected media / detail title | `--text-display` | 24px |
+| Page / section heading | `--text-heading` | 20px |
+| Subheading | `--text-title` | 16px |
+| Body / list title | `--text-body` | 14px |
+| Buttons / dropdown triggers and options / segmented choices | `--text-control` | 14px |
+| Field labels / supporting descriptions | `--text-meta` | 13px |
+| Badges / secondary data / mobile navigation | `--text-caption` | 12px |
+
+Controls use a 1.4 line height, body text 1.5, and headings 1.25. Long synopses
+may use 1.6. Compact buttons reduce padding and height, **not** font size.
+Default controls are 40px high; compact controls are 32px. Mobile controls use
+44px; text inputs use 16px to avoid iOS focus zoom. Video.js retains its internal
+em-based icon geometry; player text and popup choices use the same rem tokens.
+
+Use `SegmentedControl` for mutually exclusive short choices (the language
+selector uses native radios with arrow-key support) and `SwitchField` for
+boolean settings. Language changes still protect unsaved settings and report
+storage failures. Keep switches native so settings drafts and form submission
+remain the source of truth.
+
+Default motion is enabled: spring-like segmented indicators and switches,
+staggered catalog-card entry, poster hover zoom, episode-selection feedback,
+dialog lift/scale and backdrop fades. Feedback uses 120–240ms; card entrance
+uses 360ms with at most 120ms stagger. Popup masks reveal from their anchor side
+without transforming measured geometry. Never replay list-entry animations on
+polling or move focused content. Only disable motion when the user's system
+requests `prefers-reduced-motion`. Popups remain content-sized and viewport-positioned.
+
 ## Regression coverage
 
 ```sh
