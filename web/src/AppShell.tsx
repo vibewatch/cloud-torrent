@@ -113,7 +113,7 @@ export function AppShell() {
     </section>
 
     <section id="collection-heading" className="collection-heading" hidden>
-      <div><p className="eyebrow">{t("YOUR COLLECTION")}</p><h2>{t("Library")}</h2></div>
+      <h2 className="sr-only">{t("Library")}</h2>
       <nav className="collection-tabs" aria-label={t("Library sections")}>
         <button data-view="library">{t("Files")}</button><button data-view="media">{t("Review titles")}</button>
       </nav>
@@ -224,12 +224,13 @@ export function AppShell() {
 
     <section id="media-view" className="media-review" hidden>
       <div className="media-review-heading">
-        <div><h2>{t("Review titles")}</h2><p>{t("Review downloaded videos with twelve preview moments.")}</p></div>
+        <h2 className="sr-only">{t("Review titles")}</h2>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
           <button className="small active" type="button" data-media-filter="pending">{t("To review")}</button>
           <button className="small" type="button" data-media-filter="kept">{t("Kept")}</button>
           <button className="small" type="button" data-media-filter="all">{t("All")}</button>
         </div>
+        <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
       </div>
       <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
       <div className="media-review-layout">

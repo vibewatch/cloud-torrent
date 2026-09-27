@@ -299,12 +299,21 @@ test.describe('real integrated media server', () => {
     const card = page.locator('.media-list-card').filter({ hasText: 'native movie #1.mp4' });
     await expect(card).toBeVisible();
     await card.click();
-    await expect(page.locator('#media-detail h2')).toHaveText('native movie #1.mp4');
+    await expect(page.locator('.media-detail-header h2')).toHaveText('native movie #1.mp4');
     await expect(page.locator('#media-detail .eyebrow')).toHaveText('VIDEO');
     await expect(card.locator('.media-state')).toHaveText('12 previews ready', { timeout: 95000 });
     await expect(page.locator('.preview-frame img')).toHaveCount(12);
     await expect.poll(() => page.locator('.preview-frame img').evaluateAll(images =>
       images.filter(image => image.complete && image.naturalWidth > 0).length)).toBe(12);
+    await page.locator('[data-preview-index="6"] button').click();
+    const viewer = page.locator('.preview-viewer');
+    await expect(viewer).toBeVisible();
+    await expect.poll(() => viewer.locator('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await page.keyboard.press('ArrowRight');
+    await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('7 / 12');
+    await expect.poll(() => viewer.locator('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-preview-index="6"] button')).toBeFocused();
     const id = await card.getAttribute('data-media-id');
     const response = await request.get(`${server}/api/media-library/${id}`);
     const item = await response.json();

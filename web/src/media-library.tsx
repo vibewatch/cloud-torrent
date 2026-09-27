@@ -4,13 +4,13 @@ import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { MediaItem, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
+import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
   openItem(id: string, title: string, force: boolean, anchor?: HTMLElement): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
-interface PreviewImage { index: number; url: string }
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
 interface PreviewState extends PreviewResponse { frames: PreviewImage[] }
 interface LibraryItem extends Omit<MediaItem, 'catalog'> { catalog?: Partial<Release> }
@@ -103,7 +103,7 @@ export class MediaLibraryView {
     const controller = new AbortController();
     this.loadController = controller;
     this.loading = true;
-    if (!background) this.status.textContent = t('Loading your library…');
+    if (!background && !this.items.length) this.showStatus(t('Loading your library…'));
     try {
       const response = await request(`/api/media-library?decision=${encodeURIComponent(this.filter)}`, {
         cache: 'no-store',
@@ -116,15 +116,12 @@ export class MediaLibraryView {
       this.items = data.items;
       if (!this.items.some(item => item.id === this.selected)) this.selected = this.items[0]?.id || '';
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
-      this.status.textContent = this.items.length ?
-        t`${this.items.length} ${this.items.length === 1 ? 'title' : 'titles'} · previews appear as they are generated` :
-        this.filter === 'pending' ? t('Nothing is waiting for review.') : t('No titles in this view.');
-      if (data.warning) this.status.textContent += ` ${t(data.warning)}`;
-      this.status.setAttribute('role', data.warning ? 'alert' : 'status');
+      requiredElement('media-count').textContent = String(this.items.length);
+      this.showStatus(data.warning ? t(data.warning) : '', !!data.warning);
       this.render();
       if (this.selected) void this.loadPreviews();
     } catch (error) {
-      if (!controller.signal.aborted) this.status.textContent = t`Library unavailable: ${errorMessage(error)}`;
+      if (!controller.signal.aborted) this.showStatus(t`Library unavailable: ${errorMessage(error)}`, true);
     } finally {
       if (this.loadController === controller) this.loading = false;
     }
@@ -132,6 +129,16 @@ export class MediaLibraryView {
 
   selectedItem(): LibraryItem | undefined {
     return this.items.find(item => item.id === this.selected);
+  }
+
+  private showStatus(message: string, error = false): void {
+    this.status.textContent = message;
+    this.status.hidden = !message;
+    this.status.setAttribute('role', error ? 'alert' : 'status');
+  }
+
+  closePreview(): void {
+    this.detail.querySelector<HTMLDialogElement>('.preview-viewer[open]')?.close();
   }
 
   render(): void {
@@ -183,7 +190,7 @@ export class MediaLibraryView {
     renderInto(this.detail, <Fragment key={item.id}>
       <header className="media-detail-header">
         <div>
-          <p className="eyebrow">{item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
+          <p className="eyebrow sr-only">{item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
           <h2>{title(item)}</h2>
           <p className="media-detail-facts">{facts(item)}</p>
           {genres && <p className="media-detail-genres">{genres}</p>}
@@ -198,17 +205,20 @@ export class MediaLibraryView {
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
-      {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
-      {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
-      {item.catalog?.id && <p className="media-detail-summary">{item.catalog.summary || t('No introduction is available yet.')}</p>}
+      {(item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description">
+        <summary>{t('Details')}</summary>
+        {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
+        {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
+        {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
+        {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
+        {!!item.catalog?.director?.length && <p className="media-detail-credits">
+          <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
+        </p>}
+      </details>}
       {metadataNotice(item.catalog, () => {
         loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
-      {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
-      {!!item.catalog?.director?.length && <p className="media-detail-credits">
-        <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
-      </p>}
       {this.armedDelete === item.id && <p className="inline-alert warning">
         {item.origin === 'library' ? t('Permanently delete this video file? Other files in this folder will be kept.') :
           t('Permanently delete this download and all files in its download folder? This cannot be undone. Other kept titles are protected.')}
@@ -219,15 +229,7 @@ export class MediaLibraryView {
           {this.previewStatus(item, previews)}
         </span>
       </div>
-      <div className="preview-grid" data-item-id={item.id} aria-label={t('Twelve media previews')}>
-        {Array.from({ length: 12 }, (_, index) => {
-          const number = index + 1, image = previews?.frames.find(image => image.index === number);
-          return <div className="preview-frame" data-preview-index={number} key={number}>
-            {image ? <img src={image.url} alt={t`Preview ${number} from ${title(item)}`} loading="lazy" /> :
-              <span>{String(number).padStart(2, '0')}</span>}
-          </div>;
-        })}
-      </div>
+      <PreviewGallery frames={previews?.frames || []} title={title(item)} itemId={item.id} disabled={unavailable} />
     </Fragment>);
   }
 

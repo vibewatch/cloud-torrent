@@ -510,8 +510,13 @@ Catalog downloads are recorded as durable acquisitions so their verified
 metadata remains associated with the downloaded media. After the selected
 video completes and is verified, **My Library** automatically generates exactly
 12 evenly spaced WebP preview frames with a bounded background worker. Preview
-images appear progressively alongside the title, introduction, cast, director,
-rating, runtime, and genres. The review workspace provides item-ID-based
+images appear progressively alongside the title, rating, runtime, and genres.
+Introduction, cast, and director are available in the compact **Details**
+disclosure. Click any available preview to enlarge it; use previous/next controls,
+Left/Right arrows, Home/End, or a horizontal touch swipe to browse available frames.
+Escape closes the viewer and restores focus to the thumbnail. New frames arriving
+in the background do not change the selected image.
+The review workspace provides item-ID-based
 playback plus **Keep** and inline two-step **Delete** actions. Deletion resolves
 paths on the server, removes the complete torrent ownership group, cancels
 preview work, and uses the same rooted quarantine cleanup as the file library.
@@ -549,6 +554,11 @@ while missing files are marked unavailable. Deleting an imported video targets
 that file alone, preserving sibling files. Catalog acquisitions still review
 their primary video with verified metadata; other videos in packs are discovered
 individually without duplicating the primary review.
+
+Transient notifications dismiss automatically after five seconds, or ten seconds
+for errors. Hovering, keyboard focus, or a hidden browser tab pauses the countdown.
+They can also be dismissed manually; inline errors and persistent health warnings
+remain until their underlying condition is resolved.
 
 YTS, Knaben, EZTV, and Cinemeta are public third-party services and can be
 unavailable or change independently. The existing provider search remains the

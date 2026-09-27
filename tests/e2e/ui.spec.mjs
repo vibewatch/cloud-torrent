@@ -462,7 +462,8 @@ test('Chinese library loads selected episode details without changing its owners
       return route.fulfill({ status: 404 });
     },
   });
-  await expect(page.locator('#media-detail h2')).toHaveText('中文剧集');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('中文剧集');
+  await page.locator('.media-description summary').click();
   await expect(page.locator('#media-detail')).toContainText('第二集中文内容');
   await expect(page.locator('#media-detail')).toContainText('本集简介');
   await expect(page.locator('.media-list-card')).toContainText('中文剧集');
@@ -503,7 +504,7 @@ test('Chinese library metadata preserves previews and shows offline cache attrib
   await page.evaluate(() => { window.originalPreview = document.querySelector('.preview-frame img'); });
   await expect.poll(() => typeof releaseMetadata).toBe('function');
   releaseMetadata();
-  await expect(page.locator('#media-detail h2')).toHaveText('中文电影');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('中文电影');
   await expect(page.locator('#media-detail')).toContainText('当前显示缓存的中文资料');
   await expect(page.locator('#media-detail')).toContainText('维基数据／中文维基百科');
   await expect(page.locator('[data-preview-status]')).not.toContainText('加载');
@@ -1855,7 +1856,7 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('.library-file-target')).toHaveAttribute('data-ready', 'true');
   await page.locator('.file-actions-toggle').click();
   await page.getByRole('menuitem', { name: language === 'en' ? 'Review video' : '审核视频' }).click();
-  await expect(page.locator('#media-detail h2')).toHaveText('existing.mp4');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('existing.mp4');
   await expect(page.locator('#media-detail .eyebrow')).toHaveText(language === 'en' ? 'VIDEO' : '视频');
   await expect(page.locator('.media-state')).toContainText(language === 'en' ? 'Review not ready' : '审核预览未就绪');
   await expect(page.locator('.preview-frame')).toHaveCount(12);
@@ -1874,6 +1875,226 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#library')).toContainText(language === 'en' ? 'Kept' : '已保留');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+async function previewFixture(page, language = 'en') {
+  const item = {
+    id: 'preview-film', fileName: 'film.mp4', contentState: 'ready', previewState: 'running',
+    decision: 'undecided', deleteState: 'active',
+    catalog: { name: 'Preview Film', kind: 'movie', year: 2026, summary: 'A short film introduction.', stars: ['Film Star'], director: ['Film Director'] },
+  };
+  const state = { indices: [1, 4, 12], items: [item], warning: '', fail: false };
+  const f = await fixture(page, {
+    language, url: '/?view=media',
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill(state.fail ?
+        { status: 503, body: 'Library offline' } : { json: { items: state.items, warning: state.warning } });
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: {
+        status: 'running', images: state.indices.map(index => ({ index, url: `/api/media-library/preview-film/previews/${index}` })),
+      } });
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/><circle cx="800" cy="450" r="180" fill="#a0b8dc"/></svg>' });
+    },
+  });
+  await expect(page.locator('.preview-open')).toHaveCount(3);
+  return { ...f, preview: state };
+}
+
+for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
+  test(`review toolbar and enlarged previews fit ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await previewFixture(page, language);
+    await expect(page.locator('#media-count')).toHaveText('1');
+    await expect(page.locator('#media-status')).toBeHidden();
+    await expect(page.locator('.media-detail-summary')).toBeHidden();
+    expect((await page.locator('.media-review-layout').boundingBox()).y).toBeLessThan(width > 900 ? 200 : 220);
+    await page.locator('.media-description summary').click();
+    await expect(page.locator('.media-detail-summary')).toBeVisible();
+    await expect(page.locator('.media-detail-credits').last()).toContainText('Film Director');
+    await page.locator('.media-description summary').click();
+    await page.screenshot({ path: test.info().outputPath(`review-${width}-${language}.png`) });
+    const opener = page.locator('[data-preview-index="4"] button');
+    await opener.click();
+    const viewer = page.locator('.preview-viewer');
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('button').first()).toHaveAccessibleName(language === 'en' ? 'Close preview' : '关闭预览图');
+    await expect(viewer.locator('button').first()).toBeFocused();
+    await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('4 / 12');
+    await expect.poll(() => viewer.locator('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    const box = await viewer.boundingBox(), imageBox = await viewer.locator('img').boundingBox();
+    expect(box.width).toBeLessThanOrEqual(width);
+    expect(box.height).toBeLessThanOrEqual(844);
+    expect(imageBox.width).toBeGreaterThan(width > 900 ? 900 : 240);
+    expect(imageBox.y + imageBox.height).toBeLessThanOrEqual((await viewer.locator('footer').boundingBox()).y);
+    expect(await viewer.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`preview-${width}-${language}.png`) });
+    await page.keyboard.press('ArrowRight');
+    await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('12 / 12');
+    await expect(viewer.locator('footer button').last()).toBeDisabled();
+    await page.keyboard.press('Home');
+    await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('1 / 12');
+    await expect(viewer.locator('footer button').first()).toBeDisabled();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowLeft');
+    await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('4 / 12');
+    await page.keyboard.press('Shift+Tab');
+    await expect(viewer.locator('footer button').last()).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(viewer.locator('button').first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(viewer).toBeHidden();
+    await expect(opener).toBeFocused();
+    expect(await page.locator('html').getAttribute('class')).not.toContain('preview-viewer-open');
+    await opener.click();
+    await expect(viewer).toBeVisible();
+    await viewer.locator('button').first().click();
+    await expect(opener).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+test('preview viewer preserves selection as frames arrive, supports swipes, and closes on navigation and removal', async ({ page }) => {
+  const f = await previewFixture(page);
+  const viewer = page.locator('.preview-viewer');
+  await page.locator('[data-preview-index="4"] button').click();
+  const current = await viewer.locator('img').elementHandle();
+  f.preview.indices = [1, 4, 7, 12];
+  await expect(page.locator('.preview-open')).toHaveCount(4, { timeout: 10000 });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('4 / 12');
+  expect(await current.evaluate(image => image === document.querySelector('.preview-viewer img'))).toBe(true);
+  const stage = viewer.locator('.preview-viewer-stage');
+  await stage.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 200 });
+  await stage.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 210 });
+  await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('7 / 12');
+  await stage.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 200 });
+  await stage.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 210 });
+  await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('4 / 12');
+  await page.setViewportSize({ width: 844, height: 390 });
+  expect(await viewer.evaluate(node => node.scrollHeight <= node.clientHeight)).toBe(true);
+  await page.evaluate(() => document.querySelector('.main-nav [data-view="movies"]').click());
+  await expect(viewer).toBeHidden();
+  await expect(page.locator('html')).not.toHaveClass(/preview-viewer-open/);
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('[data-view="media"]').click();
+  await page.locator('[data-preview-index="1"] button').click();
+  f.preview.items = [];
+  await expect(viewer).toHaveCount(0, { timeout: 10000 });
+  await expect(page.locator('#media-count')).toHaveText('0');
+  await expect(page.locator('html')).not.toHaveClass(/preview-viewer-open/);
+  expect(f.errors).toEqual([]);
+});
+
+test('preview viewer reports image failures and retries without losing its selected frame', async ({ page }) => {
+  const f = await previewFixture(page);
+  let failed = true;
+  await page.route('**/api/media-library/preview-film/previews/4', route => failed ?
+    route.fulfill({ status: 503, body: 'Unavailable' }) :
+    route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"/>' }));
+  await page.locator('[data-preview-index="4"] button').click();
+  const viewer = page.locator('.preview-viewer');
+  await expect(viewer.getByRole('alert')).toContainText('Preview image could not be loaded.');
+  failed = false;
+  await viewer.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(viewer.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => viewer.locator('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+  await expect(viewer.locator('.preview-viewer-controls span')).toHaveText('4 / 12');
+  await page.keyboard.press('Escape');
+  expect(f.errors).toEqual([]);
+});
+
+test('compact review status keeps failures and discovery warnings visible until recovery', async ({ page }) => {
+  const f = await previewFixture(page);
+  f.preview.warning = 'Discovery needs attention';
+  await page.locator('[data-media-filter="all"]').click();
+  await expect(page.locator('#media-status')).toBeVisible();
+  await expect(page.locator('#media-status')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('#media-status')).toContainText('Discovery needs attention');
+  f.preview.fail = true;
+  await page.locator('[data-media-filter="pending"]').click();
+  await expect(page.locator('#media-status')).toContainText('Library unavailable');
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
+  f.preview.fail = false; f.preview.warning = '';
+  await page.locator('[data-media-filter="all"]').click();
+  await expect(page.locator('#media-status')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
+test('notifications expire, replace old timers, and pause while hovered or keyboard focused', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const f = await fixture(page);
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const notice = page.locator('#notice');
+  const notify = text => page.evaluate(message =>
+    document.dispatchEvent(new CustomEvent('player-notice', { detail: message })), text);
+  await notify('First notification');
+  await page.clock.runFor(4000);
+  await expect(notice).toBeVisible();
+  await notify('Second notification');
+  await page.clock.runFor(1100);
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('Second notification');
+  await notice.hover();
+  await page.clock.runFor(10000);
+  await expect(notice).toBeVisible();
+  await notice.locator('button').focus();
+  await page.mouse.move(0, 0);
+  await page.clock.runFor(10000);
+  await expect(notice).toBeVisible();
+  await page.locator('.brand').focus();
+  await page.clock.runFor(3800);
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(200);
+  await expect(notice).toBeHidden();
+  await notify('Manual dismissal');
+  await notice.locator('button').click();
+  await expect(notice).toBeHidden();
+  await page.mouse.move(0, 0);
+  await page.locator('.brand').focus();
+  await notify('Fresh notification');
+  await page.clock.runFor(5001);
+  await expect(notice).toBeHidden();
+  await notify('Background notification');
+  await page.clock.runFor(2000);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(10000);
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(2900);
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(200);
+  await expect(notice).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
+test('error notifications last longer without dismissing inline errors or health warnings', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const f = await fixture(page, {
+    state: { Health: { Status: 'degraded', Warnings: ['Persistent storage warning'] } },
+    mutation: route => route.fulfill({ status: 503, body: 'Storage is temporarily unavailable' }),
+  });
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await page.locator('#settings-button').click();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  const notice = page.locator('#notice');
+  await expect(notice).toHaveAttribute('role', 'alert');
+  await expect(notice).toContainText('Storage is temporarily unavailable');
+  await expect(page.locator('#settings-dialog .dialog-error')).toBeVisible();
+  await page.clock.runFor(5001);
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(5000);
+  await expect(notice).toBeHidden();
+  await expect(page.locator('#settings-dialog .dialog-error')).toBeVisible();
+  await expect(page.locator('#health-warning')).toBeVisible();
   expect(f.errors).toEqual([]);
 });
 

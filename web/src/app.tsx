@@ -84,12 +84,35 @@ const button = (label: ReactNode, action: string, data: ButtonData = {}, style =
 const searchView = new SearchView(button);
 const movieView = new MovieView(button);
 let mediaLibraryView: MediaLibraryView;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let noticeRemaining = 0, noticeStarted = 0, noticeHovered = false;
+function pauseNotice() {
+  if (noticeTimer === undefined) return;
+  clearTimeout(noticeTimer);
+  noticeTimer = undefined;
+  noticeRemaining = Math.max(0, noticeRemaining - (performance.now() - noticeStarted));
+}
+function dismissNotice() {
+  pauseNotice();
+  $('notice').hidden = true;
+  noticeRemaining = 0;
+  noticeHovered = false;
+}
+function resumeNotice() {
+  const panel = $('notice');
+  if (panel.hidden || noticeHovered || document.hidden || panel.contains(document.activeElement) || noticeTimer !== undefined) return;
+  noticeStarted = performance.now();
+  noticeTimer = setTimeout(dismissNotice, noticeRemaining);
+}
 function notice(message: string, error = false) {
+  pauseNotice();
   const panel = $('notice');
   panel.classList.toggle('error', error);
   panel.setAttribute('role', error ? 'alert' : 'status');
   panel.firstElementChild!.textContent = message;
   panel.hidden = false;
+  noticeRemaining = error ? 10000 : 5000;
+  resumeNotice();
 }
 document.addEventListener('player-notice', event => notice((event as CustomEvent<string>).detail));
 function report(error: unknown, panel?: HTMLElement) {
@@ -405,6 +428,7 @@ function restoreFolderControls(path: string) {
   $('library-sort').dispatchEvent(new Event('custom-select-sync'));
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
+  mediaLibraryView.closePreview();
   closeFileMenus();
   closeConfirmation(false);
   movieView.closeDetails(false);
@@ -919,7 +943,12 @@ $('confirm-dialog').addEventListener('keydown', event => {
     destination?.focus({ preventScroll: true });
   }
 });
-$('notice').lastElementChild!.addEventListener('click', () => { $('notice').hidden = true; });
+$('notice').lastElementChild!.addEventListener('click', dismissNotice);
+$('notice').addEventListener('pointerenter', () => { noticeHovered = true; pauseNotice(); });
+$('notice').addEventListener('pointerleave', () => { noticeHovered = false; resumeNotice(); });
+$('notice').addEventListener('focusin', pauseNotice);
+$('notice').addEventListener('focusout', () => { queueMicrotask(resumeNotice); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseNotice(); else resumeNotice(); });
 $('retry').addEventListener('click', () => { void poll(true); });
 $('torrents').addEventListener('toggle', event => {
   if (!(event.target instanceof HTMLDetailsElement)) return;
