@@ -114,6 +114,99 @@ async function fixture(page, options = {}) {
   await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
   return { state, calls, errors, polls: () => polls };
 }
+async function trackUIWork(page) {
+  await page.addInitScript(() => {
+    window.uiCommits = {};
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber: true,
+      inject: () => 1,
+      onCommitFiberRoot: (_id, root) => {
+        const id = root.containerInfo?.id;
+        if (id) window.uiCommits[id] = (window.uiCommits[id] || 0) + 1;
+      },
+      onCommitFiberUnmount: () => {},
+    };
+  });
+}
+
+for (const view of ['library', 'media']) test(`unchanged ${view} polling avoids rebuilding a large list`, async ({ page }) => {
+  await trackUIWork(page);
+  const items = Array.from({ length: 300 }, (_, index) => ({
+    id: `performance-${index}`, fileName: `Video ${index}.mp4`, contentState: 'ready',
+    previewState: 'ready', previewCount: 12, decision: 'undecided', deleteState: 'active',
+  }));
+  const f = await fixture(page, {
+    url: `/?view=${view}`,
+    state: { Capabilities: { Library: true }, Downloads: null, Torrents: {} },
+    library: (route, url) => {
+      const start = Number(url.searchParams.get('cursor') || 0);
+      return route.fulfill({ json: {
+        items: items.slice(start, start + 100).map(item => ({ Name: item.fileName, Path: item.fileName, Ready: true })),
+        total: items.length, nextCursor: start < 200 ? String(start + 100) : '',
+      } });
+    },
+    mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+      { items } : { status: 'ready', images: [] } }),
+  });
+  if (view === 'library') {
+    await page.getByRole('button', { name: 'Load more', exact: true }).click();
+    await page.getByRole('button', { name: 'Load more', exact: true }).click();
+    await expect(page.locator('#library .library-entry')).toHaveCount(300);
+  } else await expect(page.locator('.media-list-card')).toHaveCount(300);
+  const root = view === 'library' ? 'library' : 'media-list';
+  const commits = () => page.evaluate(id => window.uiCommits[id] || 0, root);
+  expect(await commits()).toBeGreaterThan(0);
+  const before = await commits(), polls = f.polls();
+  await expect.poll(f.polls, { timeout: 12000 }).toBeGreaterThan(polls + 3);
+  console.log(`UI performance ${view}: ${await commits() - before} list commits across ${f.polls() - polls} state polls (300 rows)`);
+  expect(await commits()).toBe(before);
+  items[0].fileName = 'Updated video.mp4';
+  if (view === 'library') await page.locator('#library-refresh').click();
+  await expect(view === 'library' ? page.locator('#library .row-title').first() :
+    page.locator('.media-list-card strong').first()).toHaveText('Updated video.mp4', { timeout: 10000 });
+  expect(await commits()).toBeGreaterThan(before);
+  expect(f.errors).toEqual([]);
+});
+
+test('large file review does not rebuild unchanged file rows during progress polling', async ({ page }) => {
+  await trackUIWork(page);
+  await page.addInitScript(() => {
+    window.fileClassificationCalls = 0;
+    const split = String.prototype.split;
+    String.prototype.split = function (...args) {
+      if (args[0] === '.' && /^file-\d+\.bin$/.test(this)) window.fileClassificationCalls++;
+      return split.apply(this, args);
+    };
+  });
+  const review = reviewFixture(1000);
+  const f = await fixture(page, review);
+  await expect(page.locator('.review-file-checkbox')).toHaveCount(1000);
+  const client = await page.context().newCDPSession(page);
+  await client.send('Performance.enable');
+  const scriptTime = async () => (await client.send('Performance.getMetrics')).metrics.find(metric => metric.name === 'ScriptDuration').value;
+  const before = await scriptTime(), polls = f.polls();
+  const classifications = () => page.evaluate(() => window.fileClassificationCalls);
+  const classifiedBefore = await classifications();
+  f.state.Torrents.abc.DownloadRate = 2000;
+  await expect.poll(f.polls, { timeout: 12000 }).toBeGreaterThan(polls + 3);
+  const elapsed = await scriptTime() - before;
+  const classifiedAfter = await classifications();
+  const toggle = await page.locator('.review-file-checkbox').last().evaluate(input => {
+    const start = performance.now();
+    input.click();
+    return performance.now() - start;
+  });
+  console.log(`UI performance 1000 review files: ${(elapsed * 1000).toFixed(1)}ms script across ${f.polls() - polls} state polls, ${toggle.toFixed(1)}ms selection`);
+  console.log(`File row classifications: ${classifiedAfter - classifiedBefore} during polling, ${await classifications() - classifiedAfter} after selecting one file`);
+  expect(classifiedAfter - classifiedBefore).toBe(0);
+  expect(await classifications() - classifiedAfter).toBe(1);
+  await expect(page.locator('.review-actions')).toContainText('999 of 1000 selected');
+  review.transferFiles.abc[0].Percent = 42;
+  await expect(page.locator('.torrent-file').first()).toContainText('42%', { timeout: 10000 });
+  expect(await classifications() - classifiedAfter).toBe(2);
+  expect(f.errors).toEqual([]);
+});
+
 function longWorkspaceState() {
   const state = initialState();
   state.Torrents = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`transfer-${index}`, {

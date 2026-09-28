@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { t } from './i18n';
 import { actionIcon, type ActionIcon } from './icons';
 import { bytes, clamp, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
@@ -22,6 +23,24 @@ function Action({ label, icon, action, hash, path, disabled, ready, primary = fa
     aria-label={label} disabled={disabled} data-action={action} data-key={`action:${action}`}
     data-hash={hash} data-path={path} data-ready={ready == null ? undefined : String(ready)}>{actionIcon(icon)}</button>;
 }
+const FileRow = memo(function FileRow({ hash, path, size, percent, started, ready, review, selected, disabled, playDisabled, onSelection }: {
+  hash: string; path: string; size: number; percent?: number; started?: boolean;
+  ready: boolean; review: boolean; selected: boolean; disabled: boolean; playDisabled: boolean;
+  onSelection: Props['onSelection'];
+}) {
+  return <div className="torrent-file" data-key={`file:${path}`}>
+    {review ? <label className="torrent-file-select">
+      <input type="checkbox" className="review-file-checkbox" data-hash={hash} data-path={path} disabled={disabled}
+        checked={selected} onChange={event => onSelection(hash, path, event.target.checked)} />
+      <span>{path}</span>
+    </label> : <span>{path}</span>}
+    <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
+      {!review && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
+      {isMedia(path) && <Action label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
+    </div>
+  </div>;
+});
+
 export function Transfers({ torrents, config, expanded, selections, files, fileStates, busy, onSelection }: Props) {
   return <>{torrents.map(([key, torrent]) => {
     const hash = torrent.InfoHash || key;
@@ -71,17 +90,10 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           <div className="review-selection-actions">{smallButton(t('Select all'), 'review-all')}{smallButton(t('Clear'), 'review-none')}</div>
           <div className="review-submit-actions">{smallButton(t('Cancel review'), 'torrent-delete')}{smallButton(t('Download selected'), 'review-confirm', 'small primary', selection.size === 0)}</div>
         </div>}
-        {(expanded.has(hash) ? torrentFiles : []).map(file => <div key={file.Path} className="torrent-file" data-key={`file:${file.Path}`}>
-          {torrent.Review ? <label className="torrent-file-select">
-            <input type="checkbox" className="review-file-checkbox" data-hash={hash} data-path={file.Path} disabled={busy({ hash })}
-              checked={selection.has(file.Path)} onChange={event => onSelection(hash, file.Path, event.target.checked)} />
-            <span>{file.Path}</span>
-          </label> : <span>{file.Path}</span>}
-          <div><span className="muted">{clamp(file.Percent).toFixed(0)}% · {bytes(file.Size)}</span>
-            {!torrent.Review && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={file.Path} disabled={busy({ hash })}>{file.Started ? t('Stop') : t('Start')}</button>}
-            {isMedia(file.Path) && <Action label={fileComplete(file) ? t('Play') : t('Not ready')} icon="play" action="play" path={file.Path} ready={fileComplete(file)} disabled={!fileComplete(file) || busy({ action: 'play', path: file.Path })} />}
-          </div>
-        </div>)}
+        {(expanded.has(hash) ? torrentFiles : []).map(file => <FileRow key={file.Path} hash={hash}
+          path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
+          review={!!torrent.Review} selected={selection.has(file.Path)} disabled={busy({ hash })}
+          playDisabled={busy({ action: 'play', path: file.Path })} onSelection={onSelection} />)}
       </details>
     </article>;
   })}</>;

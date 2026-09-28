@@ -158,12 +158,7 @@ function renderTorrents() {
   }
   renderInto($('torrents'), <Transfers torrents={filtered} config={state.Config} expanded={expanded}
     selections={reviewSelections} files={torrentFiles} fileStates={transferFiles} busy={busy}
-    onSelection={(hash, path, selected) => {
-      const selection = reviewSelections.get(hash) ?? new Set<string>();
-      if (selected) selection.add(path); else selection.delete(path);
-      reviewSelections.set(hash, selection);
-      renderTorrents();
-    }} />);
+    onSelection={updateReviewSelection} />);
   for (const toolbar of reviewToolbars.keys()) {
     if (toolbar.isConnected) continue;
     headerObserver.unobserve(toolbar);
@@ -191,6 +186,12 @@ function renderTorrents() {
     if (hiddenTransfers) control.setAttribute('aria-describedby', 'torrent-filter-help');
     else control.removeAttribute('aria-describedby');
   }
+}
+function updateReviewSelection(hash: string, path: string, selected: boolean) {
+  const selection = reviewSelections.get(hash) ?? new Set<string>();
+  if (selected) selection.add(path); else selection.delete(path);
+  reviewSelections.set(hash, selection);
+  renderTorrents();
 }
 async function loadTorrentFiles(hash: string, { refresh = false, newerThan }: { refresh?: boolean; newerThan?: number } = {}): Promise<void> {
   if (!lazyTransferFiles() || !state.Torrents?.[hash]) return;
@@ -534,7 +535,8 @@ function render() {
   $('instance-title').title = stats.Title || 'Cloud Torrent';
   renderTorrents();
   if (activeView === 'library') {
-    renderLibrary();
+    // Paginated rows are rendered by LibraryStore updates and navigation, not state polling.
+    if (!paginatedLibrary()) renderLibrary();
     const pages = [...library.nodes.entries()].filter(([path]) => path === folder.join('/') || library.expanded.has(path)).map(([, page]) => page);
     const readinessStale = Date.now() - libraryRefreshedAt >= 5000 &&
       pages.some(page => page.loaded && !page.error && page.items.some(file => file.Ready === false));

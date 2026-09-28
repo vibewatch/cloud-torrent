@@ -75,6 +75,13 @@ Video.js are explicit imperative integration boundaries; React never owns the
 video node that Video.js replaces. Language strings are translated while rendering,
 not by rewriting React's text nodes after the fact.
 
+Routine state polling does not re-render cached Files pages. Videos compares
+visible row data before committing its list and skips unchanged preview responses.
+Transfer file rows are memoized by their displayed values and action state, so
+progress polling or selecting one file does not re-render every unchanged row.
+Readiness changes, errors, selections, metadata updates and explicit refreshes
+still update the appropriate UI.
+
 For broad media compatibility, install **FFmpeg and ffprobe** on the server and
 make both available on `PATH` before starting Cloud Torrent. The build needs the
 `libx264` and AAC encoders and the `subtitles`/libass filter. Install a font package

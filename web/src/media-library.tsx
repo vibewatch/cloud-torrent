@@ -14,7 +14,7 @@ interface LibraryPlayer {
   closeForDelete(key: string): Promise<void>;
 }
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
-interface PreviewState extends PreviewResponse { frames: PreviewImage[] }
+interface PreviewState extends PreviewResponse { frames: PreviewImage[]; signature: string }
 interface LibraryItem extends Omit<MediaItem, 'catalog'> { catalog?: Partial<Release> }
 
 function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string }) {
@@ -92,6 +92,7 @@ export class MediaLibraryView {
   previewController?: AbortController;
   previewLoading = '';
   mutationNeedsRefresh = false;
+  listSignature = '';
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
   metadataUpdated = (): void => { if (!this.working) this.render(); };
@@ -222,23 +223,31 @@ export class MediaLibraryView {
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     }
-    renderInto(this.list, this.items.map(original => {
+    const rows = this.items.map(original => {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
-      const description = facts(item);
-      return <button type="button" className={`media-list-card${item.id === this.selected ? ' active' : ''}`}
-        data-media-id={item.id} data-key={item.id} key={item.id} disabled={this.working}
-        aria-pressed={item.id === this.selected} aria-controls="media-detail">
-        <LibraryArtwork poster={item.catalog?.poster} preview={item.previewThumbnail} />
+      return {
+        id: item.id, title: title(item), description: facts(item), poster: item.catalog?.poster, preview: item.previewThumbnail,
+        previewState: item.previewState,
+        status: item.contentState === 'missing' ? t('File unavailable') :
+          item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
+          item.previewState === 'ready' ? t('12 previews ready') :
+            item.previewState === 'error' ? t('Preview failed') : t`Review not ready · ${item.previewCount || 0}/12 previews`,
+      };
+    });
+    const signature = JSON.stringify([this.selected, this.working, rows]);
+    if (signature !== this.listSignature) {
+      renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.id === this.selected ? ' active' : ''}`}
+        data-media-id={row.id} data-key={row.id} key={row.id} disabled={this.working}
+        aria-pressed={row.id === this.selected} aria-controls="media-detail">
+        <LibraryArtwork poster={row.poster} preview={row.preview} />
         <span className="media-list-copy">
-          <strong>{title(item)}</strong>
-          {description && <small>{description}</small>}
-          <span className={`media-state ${item.previewState}`}>{item.contentState === 'missing' ? t('File unavailable') :
-            item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
-            item.previewState === 'ready' ? t('12 previews ready') :
-              item.previewState === 'error' ? t('Preview failed') : t`Review not ready · ${item.previewCount || 0}/12 previews`}</span>
+          <strong>{row.title}</strong>
+          {row.description && <small>{row.description}</small>}
+          <span className={`media-state ${row.previewState}`}>{row.status}</span>
         </span>
-      </button>;
-    }));
+      </button>));
+      this.listSignature = signature;
+    }
     loadChineseMetadata(this.items.map(item => item.catalog), this.metadataUpdated);
     this.renderDetail();
   }
@@ -352,10 +361,12 @@ export class MediaLibraryView {
       const data: unknown = await response.json();
       if (controller.signal.aborted || item.id !== this.selected) return;
       if (!validPreviews(data)) throw new Error(t('Invalid media library response.'));
-      this.previewErrors.delete(item.id);
-      const frames = new Map((this.previews.get(item.id)?.frames || []).map(image => [image.index, image]));
+      const recovered = this.previewErrors.delete(item.id), previous = this.previews.get(item.id);
+      const signature = JSON.stringify(data);
+      if (!recovered && previous?.signature === signature) return;
+      const frames = new Map((previous?.frames || []).map(image => [image.index, image]));
       for (const image of data.images) if (!frames.has(image.index)) frames.set(image.index, image);
-      this.previews.set(item.id, { ...data, frames: [...frames.values()] });
+      this.previews.set(item.id, { ...data, frames: [...frames.values()], signature });
       this.renderDetail();
     } catch (error) {
       if (!controller.signal.aborted && item.id === this.selected) {
