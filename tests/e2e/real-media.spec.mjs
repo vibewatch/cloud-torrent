@@ -36,6 +36,38 @@ test.describe('real integrated media server', () => {
     const start = await mediaTech(page).evaluate(video => video.currentTime);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
   }
+  test('embedded frontend compresses initial assets and reuses them on reload', async ({ page, request }) => {
+    const resources = () => page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(entry => /\.(js|css)$/.test(new URL(entry.name).pathname))
+      .map(entry => ({ name: new URL(entry.name).pathname, wire: entry.transferSize,
+        encoded: entry.encodedBodySize, decoded: entry.decodedBodySize })));
+    const cold = await resources();
+    const vendor = cold.find(entry => entry.name === '/vendor/video.min.js');
+    expect(vendor.decoded).toBeGreaterThan(500000);
+    expect(vendor.encoded).toBeLessThan(vendor.decoded / 2);
+    const response = await request.get(`${server}/vendor/video.min.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+    expect(response.headers()['content-encoding']).toBe('gzip');
+    expect(response.headers()['cache-control']).toBe('no-cache');
+    const unchanged = await request.get(`${server}/vendor/video.min.js`, {
+      headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': response.headers().etag },
+    });
+    expect(unchanged.status()).toBe(304);
+    expect((await unchanged.body()).length).toBe(0);
+    const entry = await request.get(`${server}/`);
+    expect(entry.headers()['cache-control']).toBe('no-cache');
+    const state = await request.get(`${server}/api/state?files=0&torrentFiles=0`);
+    expect(state.headers()['cache-control']).toBe('no-store');
+    expect(state.headers()['content-encoding']).toBeUndefined();
+    await page.reload();
+    await expect(page.locator('#connection')).toHaveText('Connected');
+    const warm = await resources();
+    expect(warm.map(entry => entry.name).sort()).toEqual(cold.map(entry => entry.name).sort());
+    const coldBytes = cold.reduce((sum, entry) => sum + entry.wire, 0);
+    const warmBytes = warm.reduce((sum, entry) => sum + entry.wire, 0);
+    expect(warmBytes).toBeLessThan(coldBytes / 4);
+    console.log(`Browser script/style transfer: cold ${coldBytes} bytes, reload ${warmBytes} bytes`);
+  });
+
   test('native video plays, seeks, changes speed and resumes without conversion', async ({ page }) => {
     const prepares = [];
     page.on('request', request => { if (request.url().endsWith('/api/media/prepare')) prepares.push(request.postData()); });

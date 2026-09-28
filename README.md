@@ -64,6 +64,13 @@ checks strict TypeScript and then packages React, Video.js, styles, and local
 assets into `web/assets`; neither Node.js nor a CDN is needed at runtime.
 Video.js uses its official local prebuilt runtime with npm-provided TypeScript
 definitions; it is not reparsed into the React bundle.
+The embedded server gzip-compresses text assets once per file, sharing the cached
+result across requests. Content-hashed scripts, styles and fonts use immutable
+one-year caching. HTML and stable-name assets such as Video.js revalidate with
+ETags, so repeat visits avoid retransmitting unchanged files while deployments
+still load the current entry point. Compression negotiation and representation-
+specific ETags preserve HEAD and byte-range behavior. API responses and downloaded
+media are not covered by this static-asset cache.
 
 For frontend development, start the Go server on port 3000 and run `npm run dev`.
 Vite serves the interface and proxies API, download, and media requests to Go.
