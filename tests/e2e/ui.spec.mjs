@@ -100,6 +100,10 @@ async function fixture(page, options = {}) {
       if (typeof options.catalogDownloads === 'function') return options.catalogDownloads(route, url);
       return route.fulfill({ json: options.catalogDownloads || { downloads: [], searchQuery: '' } });
     }
+    if (url.pathname === '/api/catalog/refresh') {
+      if (options.catalogRefresh) return options.catalogRefresh(route, url);
+      return route.fulfill({ json: { available: true, running: false, queued: false, outcome: '' } });
+    }
     if (url.pathname === '/api/catalog/metadata') {
       if (typeof options.catalogMetadata === 'function') return options.catalogMetadata(route, url);
       return route.fulfill({ json: options.catalogMetadata || { available: false, metadata: {} } });
@@ -1915,6 +1919,165 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) te
   expect(f.errors).toEqual([]);
 });
 
+for (const language of ['en', 'zh-CN']) test(`Browse checks providers, retains filters and refreshes download options (${language})`, async ({ page }) => {
+  const movies = { movies: browseReleases(2), updatedAt: new Date(Date.now() - 3600000).toISOString() };
+  let state = { available: true, running: false, queued: false, outcome: '' };
+  let requests = 0, optionRequests = 0, version = 1;
+  const f = await fixture(page, {
+    language, url: '/?view=movies', movies,
+    catalogDownloads: route => {
+      optionRequests++;
+      return route.fulfill({ json: { downloads: [{ name: version === 1 ? 'Old option' : 'New option',
+        magnet: `magnet:?xt=urn:btih:${'a'.repeat(40)}` }], searchQuery: 'Film' } });
+    },
+    catalogRefresh: route => {
+      if (route.request().method() === 'POST') {
+        requests++;
+        state = { ...state, running: true, startedAt: new Date().toISOString(),
+          nextManualAt: new Date(Date.now() + 300000).toISOString() };
+      }
+      return route.fulfill({ status: route.request().method() === 'POST' ? 202 : 200, json: state });
+    },
+  });
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  await page.locator('.movie-card-open').first().click();
+  await expect(page.locator('#movie-detail-body')).toContainText('Old option');
+  await page.locator('#movie-detail-close').click();
+  await page.locator('#movies-filter-query').fill('Film 00');
+  await page.locator('#movies-refresh').click();
+  await expect(page.locator('#movies-status')).toContainText(language === 'en' ? 'Checking for new releases' : '正在检查新作品');
+  await expect(page.locator('#movies-refresh')).toBeDisabled();
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  movies.movies = browseReleases(3);
+  movies.updatedAt = new Date().toISOString();
+  version = 2;
+  state = { ...state, running: false, outcome: 'ok', finishedAt: new Date().toISOString(),
+    nextAttemptAt: new Date(Date.now() + 86400000).toISOString() };
+  await expect(page.locator('.movie-card')).toHaveCount(3, { timeout: 12000 });
+  await expect(page.locator('#movies-filter-query')).toHaveValue('Film 00');
+  await expect(page.locator('#movies-status')).toBeHidden();
+  await expect(page.locator('#movies-refresh')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#movies-refresh')).toBeDisabled();
+  await page.locator('.movie-card-open').first().click();
+  await expect(page.locator('#movie-detail-body')).toContainText('New option');
+  expect(requests).toBe(1);
+  expect(optionRequests).toBe(2);
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse exposes partial refresh failures and keeps the last catalog usable', async ({ page }) => {
+  const f = await fixture(page, {
+    url: '/?view=movies', movies: { movies: browseReleases(2), updatedAt: new Date().toISOString() },
+    catalogRefresh: route => route.fulfill({ json: { available: true, running: false, queued: false,
+      outcome: 'partial', message: 'Some catalog sources are unavailable. Available updates were saved; automatic retry is scheduled.',
+      finishedAt: new Date(Date.now() - 10000).toISOString(), nextAttemptAt: new Date(Date.now() + 900000).toISOString() } }),
+  });
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  await expect(page.locator('#movies-status')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('#movies-status')).toContainText('automatic retry is scheduled');
+  await expect(page.locator('#movies-status')).toContainText('Next check:');
+  await page.locator('.movie-card-open').first().click();
+  await expect(page.locator('#movie-dialog')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse reconciles an ambiguous refresh without replaying the POST', async ({ page }) => {
+  let posts = 0, state = { available: true, running: false, queued: false, outcome: '' };
+  const f = await fixture(page, {
+    url: '/?view=movies', movies: { movies: browseReleases(2), updatedAt: new Date().toISOString() },
+    catalogRefresh: route => {
+      if (route.request().method() === 'POST') {
+        posts++;
+        state = { ...state, running: true, startedAt: new Date().toISOString() };
+        return route.abort('connectionreset');
+      }
+      return route.fulfill({ json: state });
+    },
+  });
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  await page.locator('#movies-refresh').click();
+  await expect(page.locator('#movies-status')).toContainText('Checking for new releases');
+  state = { ...state, running: false, outcome: 'error', finishedAt: new Date().toISOString(),
+    message: 'Catalog sources are unavailable. Existing releases are retained; automatic retry is scheduled.' };
+  await expect(page.locator('#movies-status')).toContainText('automatic retry is scheduled', { timeout: 12000 });
+  expect(posts).toBe(1);
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse ignores a stale status response after starting a refresh', async ({ page }) => {
+  const idle = { available: true, running: false, queued: false, outcome: '' };
+  let state = idle, reads = 0, releaseFirst, releaseNext;
+  const f = await fixture(page, {
+    url: '/?view=movies', movies: { movies: browseReleases(2), updatedAt: new Date().toISOString() },
+    catalogRefresh: async route => {
+      if (route.request().method() === 'POST') {
+        state = { ...idle, running: true, startedAt: new Date().toISOString() };
+        return route.fulfill({ status: 202, json: state });
+      }
+      const read = ++reads;
+      if (read === 1) await new Promise(resolve => { releaseFirst = resolve; });
+      if (read === 2) await new Promise(resolve => { releaseNext = resolve; });
+      return route.fulfill({ json: read === 1 ? idle : state });
+    },
+  });
+  await expect(page.locator('.movie-card')).toHaveCount(2);
+  await expect.poll(() => typeof releaseFirst).toBe('function');
+  await page.locator('#movies-refresh').click();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/catalog/refresh' && call.method === 'POST').length).toBe(1);
+  releaseFirst();
+  await expect.poll(() => typeof releaseNext).toBe('function');
+  await expect(page.locator('#movies-status')).toContainText('Checking for new releases');
+  await expect(page.locator('#movies-refresh')).toBeDisabled();
+  releaseNext();
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse reloads after collection even when an older feed response is still pending', async ({ page }) => {
+  const oldFeed = { movies: browseReleases(2), updatedAt: new Date(Date.now() - 3600000).toISOString() };
+  const newFeed = { movies: browseReleases(3), updatedAt: new Date().toISOString() };
+  let reads = 0, releaseOld, state = { available: true, running: true, queued: false, outcome: '', startedAt: new Date().toISOString() };
+  const f = await fixture(page, {
+    url: '/?view=movies',
+    movies: async route => {
+      const old = ++reads === 1;
+      if (old) await new Promise(resolve => { releaseOld = resolve; });
+      return route.fulfill({ json: old ? oldFeed : newFeed });
+    },
+    catalogRefresh: route => route.fulfill({ json: state }),
+  });
+  await expect.poll(() => typeof releaseOld).toBe('function');
+  await expect(page.locator('#movies-status')).toContainText('Checking for new releases');
+  state = { ...state, running: false, outcome: 'ok', finishedAt: new Date().toISOString() };
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.locator('#movies-status')).not.toContainText('Checking for new releases');
+  releaseOld();
+  await expect(page.locator('#movie-count')).toHaveText('3');
+  expect(reads).toBe(2);
+  expect(f.errors).toEqual([]);
+});
+
+test('Browse pauses refresh monitoring offscreen and observes completion on return', async ({ page }) => {
+  const movies = { movies: browseReleases(2), updatedAt: new Date(Date.now() - 3600000).toISOString() };
+  let reads = 0, state = { available: true, running: true, queued: false, outcome: '', startedAt: new Date().toISOString() };
+  const f = await fixture(page, { url: '/?view=movies', movies, catalogRefresh: route => {
+    reads++;
+    return route.fulfill({ json: state });
+  } });
+  await expect(page.locator('#movies-status')).toContainText('Checking for new releases');
+  await page.locator('.main-nav [data-view="library"]').click();
+  const before = reads;
+  await page.waitForTimeout(5500);
+  expect(reads).toBe(before);
+  movies.movies = browseReleases(3);
+  movies.updatedAt = new Date().toISOString();
+  state = { ...state, running: false, outcome: 'ok', finishedAt: new Date().toISOString() };
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await expect(page.locator('.movie-card')).toHaveCount(3);
+  expect(reads).toBeGreaterThan(before);
+  expect(f.errors).toEqual([]);
+});
+
 test('Browse quiet refresh preserves space but exposes errors and recovery', async ({ page }) => {
   const movies = { movies: browseReleases(4), updatedAt: new Date().toISOString() };
   await fixture(page, { url: '/?view=movies', movies });
@@ -2173,6 +2336,26 @@ test('Browse isolates TV episode choices and download-response races between dia
   expect(acquisition.review).toBe(true);
   expect(f.errors).toEqual([]);
 });
+test('catalog refresh updates an open TV season without changing the selected episode', async ({ page }) => {
+  const episode = number => ({ ...browseReleases(1)[0], id: `tt1234567:1:${number}`, kind: 'series',
+    name: 'Growing Show', season: 1, episode: number, searchQuery: `Growing Show S01E0${number}` });
+  const series = { series: [episode(1)], updatedAt: new Date(Date.now() - 3600000).toISOString() };
+  let state = { available: true, running: true, queued: false, outcome: '', startedAt: new Date().toISOString() };
+  const f = await fixture(page, { url: '/?view=movies', series,
+    catalogRefresh: route => route.fulfill({ json: state }) });
+  await page.getByRole('button', { name: 'TV Series', exact: true }).click();
+  await page.getByRole('button', { name: 'Episodes for Growing Show Season 1' }).click();
+  const picker = page.locator('#movie-dialog .movie-episode-picker');
+  await expect(picker.getByRole('button', { name: 'Episode 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  series.series.push(episode(2));
+  series.updatedAt = new Date().toISOString();
+  state = { ...state, running: false, outcome: 'ok', finishedAt: new Date().toISOString() };
+  await expect(picker.getByRole('button', { name: 'Episode 2', exact: true })).toBeVisible({ timeout: 12000 });
+  await expect(picker.getByRole('button', { name: 'Episode 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#movie-dialog')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+
 for (const width of [1440, 390, 320]) test(`TV season dialog selects episodes and preserves wall filters at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
   const episode = (season, number, name = 'Same Show', imdb = 'tt1234567') => ({
@@ -2211,7 +2394,7 @@ for (const width of [1440, 390, 320]) test(`TV season dialog selects episodes an
   await expect(page.locator('#movies-filter-query')).toHaveValue('Finding the answer');
   await expect(page.locator('.movie-card')).toHaveCount(1);
   episodes = [...episodes, episode(1, 3)];
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Check for new releases', exact: true }).click();
   await expect(season).toContainText('3 episodes');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await season.click();

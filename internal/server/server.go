@@ -79,6 +79,11 @@ type Server struct {
 	providerSlots            chan struct{}
 	moviesMu                 sync.Mutex
 	catalogRefreshMu         sync.Mutex
+	catalogSavePending       bool
+	catalogScheduleMu        sync.Mutex
+	catalogWake              chan traceContext
+	catalogWorkerDone        <-chan struct{}
+	catalogRefreshState      catalogRefreshState
 	movies                   []movieRelease
 	moviesUpdated            time.Time
 	series                   []movieRelease

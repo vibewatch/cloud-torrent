@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -127,7 +128,8 @@ func storeReleases(releases []movieRelease) []storedRelease {
 	return stored
 }
 
-func (s *Server) saveReleaseCatalog() error {
+func (s *Server) saveReleaseCatalog() (saveErr error) {
+	defer func() { s.catalogSavePending = saveErr != nil }()
 	s.moviesMu.Lock()
 	snapshot := releaseCatalogSnapshot{
 		Version: releaseCatalogVersion, MoviesUpdated: s.moviesUpdated, SeriesUpdated: s.seriesUpdated,
@@ -167,55 +169,41 @@ func (s *Server) saveReleaseCatalog() error {
 	return os.Rename(temporaryPath, path)
 }
 
-func (s *Server) runReleaseCatalog(ctx context.Context) {
-	s.refreshReleaseCatalog(ctx)
-	timer := time.NewTicker(releaseCatalogRefresh)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			s.refreshReleaseCatalog(ctx)
-		}
-	}
-}
-
-func (s *Server) refreshReleaseCatalog(parent context.Context) {
+func (s *Server) refreshReleaseCatalog(parent context.Context) (result catalogRefreshResult) {
 	s.catalogRefreshMu.Lock()
 	defer s.catalogRefreshMu.Unlock()
 	parent, finish := s.operation(parent, "catalog.refresh")
-	var outcome error
-	defer func() { finish(outcome) }()
+	defer func() { finish(result.err()) }()
 	ctx, cancel := context.WithTimeout(parent, releaseRefreshTimeout)
 	defer cancel()
 	now := time.Now()
-	movies, movieErr := s.loadRecentMovies(ctx, now)
-	seriesCtx, seriesCancel := context.WithTimeout(parent, releaseRefreshTimeout)
-	defer seriesCancel()
-	series, seriesErr := s.loadRecentSeries(seriesCtx, now)
-	outcome = errors.Join(movieErr, seriesErr)
-	if movieErr != nil {
-		log.Printf("Refresh local movie catalog: %v", movieErr)
+	var movies, series []movieRelease
+	var workers sync.WaitGroup
+	workers.Go(func() { movies, result.movies = s.loadRecentMovies(ctx, now) })
+	workers.Go(func() { series, result.series = s.loadRecentSeries(ctx, now) })
+	workers.Wait()
+	if result.movies != nil {
+		log.Printf("Refresh local movie catalog: %v", result.movies)
 	} else {
 		s.moviesMu.Lock()
 		s.movies = mergeYearMovies(s.movies, movies, now)
 		s.moviesUpdated = time.Now()
 		s.moviesMu.Unlock()
 	}
-	if seriesErr != nil {
-		log.Printf("Refresh local TV catalog: %v", seriesErr)
+	if result.series != nil {
+		log.Printf("Refresh local TV catalog: %v", result.series)
 	} else {
 		s.moviesMu.Lock()
 		s.series = mergeRecentSeries(s.series, series, now)
 		s.seriesUpdated = time.Now()
 		s.moviesMu.Unlock()
 	}
-	if movieErr != nil && seriesErr != nil {
+	if result.movies != nil && result.series != nil && !s.catalogSavePending {
 		return
 	}
 	if err := s.saveReleaseCatalog(); err != nil {
-		outcome = errors.Join(outcome, err)
+		result.persistence = err
 		log.Printf("Save local media catalog: %v", err)
 	}
+	return
 }

@@ -48,6 +48,14 @@ test.describe('real integrated media server', () => {
     expect(report.http.Total).toBeGreaterThan(0);
     expect(report.http.Panics).toBe(0);
     expect(report.playback.Available).toBe(true);
+    expect(report.catalog.Refresh.available).toBe(true);
+    const catalog = await request.get(`${server}/api/catalog/refresh`);
+    expect(catalog.status()).toBe(200);
+    const refresh = await catalog.json();
+    expect(refresh.available).toBe(true);
+    expect(typeof refresh.running).toBe('boolean');
+    expect(typeof refresh.queued).toBe('boolean');
+    expect(['', 'ok', 'partial', 'error', 'canceled']).toContain(refresh.outcome);
     expect(JSON.stringify(report)).not.toMatch(/native movie|compatible movie|music\.flac|magnet:|DownloadDirectory|previewRoot/);
     await page.locator('#settings-button').click();
     await page.getByText('Diagnostics', { exact: true }).click();

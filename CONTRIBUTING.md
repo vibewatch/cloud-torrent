@@ -88,6 +88,18 @@ with validated `X-Request-ID` references added by the shared frontend helper.
 HTTP panic recovery is a last-resort transport boundary, not a substitute for
 returning domain errors or an excuse to continue after partial writes.
 
+**Catalog collection.** `catalog_refresh.go` owns scheduling, request coalescing,
+manual cooldowns and status. `catalogScheduleMu` guards only scheduler state and
+the wake channel; never hold it across provider I/O or take `catalogRefreshMu`
+while holding it. `catalogRefreshMu` serializes collection/cold loads and
+`catalogSavePending`; `moviesMu` protects published snapshots. GET status must
+not wait for provider collection. Successful movie and TV results are published
+independently after parallel loading, then persisted together. Preserve the
+failed side, and retry failed persistence even during a subsequent provider
+outage. Background jobs inherit request trace labels, not request cancellation.
+The small `catalog-refresh.ts` controller owns status polling and ambiguous-POST
+reconciliation; the Browse view remains responsible for rendering and feed caches.
+
 `npm run test:integration` also asserts a clean SIGTERM exit; Playwright flags
 can be forwarded, for example `npm run test:integration -- --workers=1`.
 Changes to HTTP

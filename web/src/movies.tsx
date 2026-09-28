@@ -5,6 +5,7 @@ import { renderInto, requiredElement } from './render.js';
 import type { ActionData, Release, ReleaseKind, Torrent } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
+import { CatalogRefresh } from './catalog-refresh';
 
 const REFRESH_INTERVAL = 5 * 60 * 1000;
 const SEEN_KEY = 'cloud-torrent.movies.seen';
@@ -127,6 +128,11 @@ export class MovieView {
   observer?: IntersectionObserver;
   frame: number | null = null;
   metadataUpdated = (): void => { this.render(); this.renderDetails(); };
+  catalogRefresh = new CatalogRefresh(
+    () => !document.hidden && !requiredElement('movies-view').hidden,
+    () => this.render(),
+    () => { void this.collectionFinished(); },
+  );
 
   constructor(button: MovieButton) {
     this.button = (label, action, data, className, props = {}) => {
@@ -136,7 +142,7 @@ export class MovieView {
       }
       return cloneElement(node, { ...props, disabled: node.props.disabled || props.disabled });
     };
-    requiredElement('movies-refresh').addEventListener('click', () => { void this.load(true); });
+    requiredElement('movies-refresh').addEventListener('click', () => { void this.refreshCatalog(); });
     requiredElement('movies-retry').addEventListener('click', () => { void this.load(true); });
     requiredElement('movies-more-filters').addEventListener('click', () => {
       const options = requiredElement('movies-filter-options');
@@ -222,6 +228,7 @@ export class MovieView {
   }
 
   load(refresh = false): Promise<void> {
+    void this.catalogRefresh.check();
     const kind = this.kind, existing = this.tasks.get(kind);
     if (existing) return existing;
     if (this.loadedKinds.has(kind) && !refresh) return Promise.resolve();
@@ -237,9 +244,20 @@ export class MovieView {
           typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) {
           throw new Error(t('Invalid release feed response.'));
         }
+        const changed = this.updated.has(kind) && this.updated.get(kind) !== data.updatedAt;
         this.feeds[kind] = releases.map(movie => ({ ...movie, kind }));
         this.loadedKinds.add(kind);
         this.updated.set(kind, data.updatedAt);
+        if (changed) {
+          for (const key of this.downloads.keys()) if (key.startsWith(`${kind}:`)) this.downloads.delete(key);
+          if (kind === 'series' && this.season) {
+            this.season = groupSeasons(this.feeds.series).find(season => season.id === this.season?.id) || this.season;
+          }
+          if (this.selected?.kind === kind) {
+            this.selected = this.feeds[kind].find(movie => movie.id === this.selected?.id) || this.selected;
+            void this.loadDownloads(this.selected.id, kind);
+          }
+        }
         try {
           if (!this.seenSince[kind]) this.seenSince[kind] = Number(localStorage.getItem(`${SEEN_KEY}.${kind}`)) || Date.now() - 86400000;
           const newest = releases.reduce((value, movie) => Math.max(value, Date.parse(movie.published) || 0), 0);
@@ -258,6 +276,17 @@ export class MovieView {
     this.tasks.set(kind, task);
     this.render();
     return task;
+  }
+
+  async refreshCatalog(): Promise<void> {
+    await this.catalogRefresh.start();
+    await this.load(true);
+  }
+
+  async collectionFinished(): Promise<void> {
+    await Promise.all(this.tasks.values());
+    this.loadedKinds.clear();
+    if (!document.hidden && !requiredElement('movies-view').hidden) await this.load(true);
   }
 
   showMore(focus = false): void {
@@ -457,7 +486,12 @@ export class MovieView {
     const filtered = this.kind === 'series' ? filterReleases(seasons.filter(item => matchingSeasons.has(item.id)),
       { ...filterDefaults(), sort: this.filters.series.sort }) : matching;
     const visible = this.visible[this.kind];
-    const loading = this.tasks.has(this.kind), error = this.errors.get(this.kind);
+    const refreshing = this.catalogRefresh.active;
+    const loading = this.tasks.has(this.kind);
+    const error = this.catalogRefresh.error || (!refreshing ? this.errors.get(this.kind) : '');
+    const refreshState = this.catalogRefresh.state;
+    const refreshWarning = !refreshing && refreshState?.message ? t(refreshState.message) : '';
+    const nextAttempt = refreshState?.nextAttemptAt ? new Date(refreshState.nextAttemptAt).toLocaleString(language()) : '';
     this.wall.setAttribute('aria-busy', String(loading));
     for (const value of releaseKinds) {
       const button = requiredElement(`movies-kind-${value}`), selected = value === this.kind;
@@ -469,13 +503,17 @@ export class MovieView {
     const updated = this.updated.get(this.kind);
     requiredElement('movies-updated').textContent = updated ?
       t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : '';
-    this.status.textContent = [error || (!this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning].filter(Boolean).join(' ');
+    this.status.textContent = [error || (refreshing ? t('Checking for new releases…') :
+      refreshWarning ? `${refreshWarning}${nextAttempt ? ` ${t`Next check: ${nextAttempt}`}` : ''}` :
+      !this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning].filter(Boolean).join(' ');
     this.status.hidden = !this.status.textContent;
-    this.status.setAttribute('role', error || this.storageWarning ? 'alert' : 'status');
-    this.status.classList.toggle('catalog-warning', !!error || !!this.storageWarning);
+    this.status.setAttribute('role', error || refreshWarning || this.storageWarning ? 'alert' : 'status');
+    this.status.classList.toggle('catalog-warning', !!error || !!refreshWarning || !!this.storageWarning);
     const refresh = requiredElement<HTMLButtonElement>('movies-refresh');
-    refresh.disabled = loading;
-    refresh.setAttribute('aria-busy', String(loading));
+    refresh.disabled = loading || this.catalogRefresh.busy || refreshing || this.catalogRefresh.coolingDown;
+    refresh.setAttribute('aria-busy', String(loading || this.catalogRefresh.busy || refreshing));
+    refresh.dataset.tooltip = this.catalogRefresh.coolingDown && refreshState?.nextManualAt ?
+      t`Check again after ${new Date(refreshState.nextManualAt).toLocaleTimeString(language())}` : t('Check for new releases');
     requiredElement('movies-retry').hidden = !error;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
@@ -513,7 +551,7 @@ export class MovieView {
     requiredElement('movies-results').textContent = t`Showing ${Math.min(filtered.length, visible)} of ${filtered.length} ${this.kind === 'series' ? t('seasons') : t('films')}${activeFilters ? t` matching · ${this.kind === 'series' ? seasons.length : movies.length} in catalog` : ''}`;
     this.more.hidden = filtered.length <= visible;
     this.more.textContent = t`Load ${Math.min(RELEASE_BATCH_SIZE, Math.max(0, filtered.length - this.visible[this.kind]))} more`;
-    this.empty.hidden = filtered.length > 0 || loading;
+    this.empty.hidden = filtered.length > 0 || loading || refreshing;
     requiredElement('movies-empty-title').textContent = activeFilters ? t('No matching releases') : t('No releases available yet');
     requiredElement('movies-empty-description').textContent = activeFilters ?
       t('Try a different filter or reset filters to see the full catalog.') :

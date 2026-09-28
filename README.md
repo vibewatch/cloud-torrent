@@ -16,6 +16,8 @@ every device.
 - Optional automatic cleanup of completed transfer records without deleting files.
 - Built-in search across twenty-two public sources, with provider/category
   filters and result sorting; no indexer service required.
+- Current movie/TV release catalogs with manual checks, background collection,
+  automatic outage recovery, and persistent download choices.
 - Single-folder, paginated library with file-type icons, directory search, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
 - Embedded Video.js audio/video playback with HLS, speed control, keyboard
@@ -478,8 +480,8 @@ Browse keeps its header to two rows: Movies/TV selection and count, then search
 and a **Filters** disclosure. Genre, sorting, source, publication window, runtime,
 and the catalog update time appear only when Filters is expanded. Applied filter
 counts remain visible when collapsed; reset appears only when a search or filter
-is active. Background refreshes stay quiet, while loading failures and storage
-warnings remain visible without discarding the catalog.
+is active. Snapshot reloads stay quiet; provider collection shows a compact
+status, and failures remain visible without discarding the catalog.
 
 All pages follow one [UI specification](CONTRIBUTING.md#ui-standards), including
 shared typography, control states, spacing, colors and motion. English and Chinese
@@ -525,9 +527,41 @@ configured `cloud-torrent.json` when that directory is writable, otherwise
 under the current user's cache directory. `--catalog-path` selects an explicit
 location. The snapshot is loaded at startup, remains available when upstream
 services are offline, and is atomically refreshed by a background job at
-startup and every 24 hours. `/api/movies` and `/api/series` therefore serve the
+startup and every 24 hours after a successful collection. `/api/movies` and `/api/series` therefore serve the
 local snapshot directly; their `updatedAt` value reports the last successful
 refresh for each catalog.
+
+The refresh icon in Browse now **checks providers for new releases**, rather
+than only rereading the snapshot. Movies and TV run concurrently within a shared
+ten-minute deadline, using the existing per-provider limits. Work is owned by
+the server, so navigating away or closing the requesting browser does not
+cancel it. Repeated requests while queued/running join the existing job; new
+manual jobs have a five-minute cooldown to protect provider quotas.
+
+Provider or snapshot-save failures automatically retry after 15, then 30, then
+60 minutes, remaining at one hour until recovery. Successful collection restores
+the daily cadence. A successful side can update while the other retains its
+previous snapshot. Unsaved in-memory catalog changes are retried even if
+providers subsequently go offline. Pending changes cannot survive a crash on
+an unwritable volume, but the previous atomic snapshot remains intact and a
+restart collects again.
+
+`GET /api/catalog/refresh` returns collection availability, queued/running state,
+start/finish times, outcome, and next automatic/manual check times.
+`POST /api/catalog/refresh` queues or joins a check and returns HTTP 202.
+It uses normal authentication and same-origin mutation protection. HTTP 429
+includes `Retry-After`; HTTP 503 means no collector is available. Progress and
+queued requests are process-local, not a persistent general-purpose job queue.
+Diagnostics exports include this same sanitized status. Cold reads no longer
+start competing movie collectors while a collection is already in progress.
+
+Browse monitors active jobs every five seconds and idle status every thirty
+seconds while visible, pausing when hidden or offscreen. Completion refreshes
+the visible feed, invalidates the other feed for its next visit, and drops stale
+download-option caches when a feed's update timestamp changes. Filters and loaded
+card counts are preserved; open season dialogs pick up new episodes without
+changing the selected episode. Ambiguous POST failures are reconciled with GET
+status checks, never automatically replayed.
 
 Catalog list responses and downloads are intentionally separated. YTS, Knaben,
 and EZTV establish that a title or episode has active releases; up to eight

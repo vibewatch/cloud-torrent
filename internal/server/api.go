@@ -124,6 +124,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "catalog/downloads":
 		s.serveCatalogDownloads(w, r)
 		return
+	case action == "catalog/refresh":
+		s.serveCatalogRefresh(w, r)
+		return
 	case action == "catalog/metadata":
 		s.serveCatalogMetadata(w, r)
 		return

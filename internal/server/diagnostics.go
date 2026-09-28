@@ -23,6 +23,7 @@ type diagnosticsReport struct {
 	} `json:"http"`
 	Catalog struct {
 		Movies, Series catalogDiagnostics
+		Refresh        catalogRefreshState
 	} `json:"catalog"`
 	Library struct {
 		Items, Acquisitions, Pending, Running, Ready, Failed, Deleting, Deleted int
@@ -47,6 +48,7 @@ func (s *Server) diagnostics() diagnosticsReport {
 	report.Catalog.Movies = catalogDiagnostics{len(s.movies), s.moviesUpdated, now.Sub(s.moviesUpdated) > releaseCatalogRefresh}
 	report.Catalog.Series = catalogDiagnostics{len(s.series), s.seriesUpdated, now.Sub(s.seriesUpdated) > releaseCatalogRefresh}
 	s.moviesMu.Unlock()
+	report.Catalog.Refresh = s.catalogRefreshStatus()
 	if m := s.mediaLibrary; m != nil {
 		m.mu.Lock()
 		report.Library.Items, report.Library.Acquisitions = len(m.items), len(m.acquisitions)

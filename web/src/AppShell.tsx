@@ -267,7 +267,7 @@ export function AppShell() {
           </div>
           <span id="movie-count" className="badge" aria-hidden="true">0</span>
         </div>
-        <button id="movies-refresh" className="movie-tool-button secondary" type="button" aria-label={t("Refresh")} title={t("Refresh")}>{actionIcon('retry')}</button>
+        <button id="movies-refresh" className="movie-tool-button secondary" type="button" aria-label={t("Check for new releases")} title={t("Check for new releases")}>{actionIcon('retry')}</button>
       </div>
       <div className="movie-filters" aria-label={t("Filter releases")}>
         <div className="movie-filter-bar">

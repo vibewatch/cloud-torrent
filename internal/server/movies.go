@@ -193,6 +193,10 @@ func (s *Server) recentMovies(ctx context.Context) ([]movieRelease, time.Time, e
 	}
 	s.moviesMu.Unlock()
 
+	if !s.catalogRefreshMu.TryLock() {
+		return nil, time.Time{}, errors.New("movie catalog is being collected; retry shortly")
+	}
+	defer s.catalogRefreshMu.Unlock()
 	loadCtx, cancel := context.WithTimeout(ctx, searchProviderTimeout)
 	defer cancel()
 	movies, err := s.loadRecentMovies(loadCtx, time.Now())
