@@ -184,6 +184,9 @@ func (s *Server) runReleaseCatalog(ctx context.Context) {
 func (s *Server) refreshReleaseCatalog(parent context.Context) {
 	s.catalogRefreshMu.Lock()
 	defer s.catalogRefreshMu.Unlock()
+	parent, finish := s.operation(parent, "catalog.refresh")
+	var outcome error
+	defer func() { finish(outcome) }()
 	ctx, cancel := context.WithTimeout(parent, releaseRefreshTimeout)
 	defer cancel()
 	now := time.Now()
@@ -191,6 +194,7 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) {
 	seriesCtx, seriesCancel := context.WithTimeout(parent, releaseRefreshTimeout)
 	defer seriesCancel()
 	series, seriesErr := s.loadRecentSeries(seriesCtx, now)
+	outcome = errors.Join(movieErr, seriesErr)
 	if movieErr != nil {
 		log.Printf("Refresh local movie catalog: %v", movieErr)
 	} else {
@@ -211,6 +215,7 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) {
 		return
 	}
 	if err := s.saveReleaseCatalog(); err != nil {
+		outcome = errors.Join(outcome, err)
 		log.Printf("Save local media catalog: %v", err)
 	}
 }

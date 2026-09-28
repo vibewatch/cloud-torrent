@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -87,6 +88,9 @@ type Server struct {
 	chineseMetadata          *chineseMetadataCache
 	version                  string
 	started                  time.Time
+	eventLog                 *slog.Logger
+	requests                 requestMetrics
+	healthCatalog            string
 }
 
 func (s *Server) Run(version string) error {
@@ -103,6 +107,7 @@ func (s *Server) Run(version string) error {
 		}
 	}
 	s.version, s.started = version, time.Now()
+	s.eventLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()
 	s.engine = engine.New()
@@ -140,17 +145,14 @@ func (s *Server) Run(version string) error {
 	if err != nil {
 		return fmt.Errorf("initialize media library: %w", err)
 	}
-	libraryDone := make(chan struct{})
-	go func() {
-		defer close(libraryDone)
-		s.mediaLibrary.run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { s.mediaLibrary.run(ctx) })
+	workers.Go(func() { s.runReleaseCatalog(ctx) })
+	workers.Go(func() { s.collectStats(ctx) })
 	defer func() {
 		stop()
-		<-libraryDone
+		workers.Wait()
 	}()
-	go s.runReleaseCatalog(ctx)
-	go s.collectStats(ctx)
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 	h := s.handler()
 	server := &http.Server{
@@ -309,6 +311,10 @@ func (s *Server) writeConfiguration(data []byte) error {
 }
 
 func (s *Server) handler() http.Handler {
+	return s.observeHTTP(s.routes())
+}
+
+func (s *Server) routes() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
@@ -333,10 +339,6 @@ func (s *Server) handler() http.Handler {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
 			http.Error(w, "Cross-origin changes are not allowed", http.StatusForbidden)
 			return
-		}
-		if s.Log {
-			// Queries can contain private filenames and magnet URIs.
-			log.Printf("%s %s", r.Method, r.URL.EscapedPath())
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")

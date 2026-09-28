@@ -2,6 +2,7 @@ import { t } from './i18n';
 import type { SelectHTMLAttributes } from 'react';
 import { LanguageSwitch, SwitchField } from './controls';
 import { actionIcon } from './icons';
+import { Diagnostics } from './Diagnostics';
 
 function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return <span className="custom-select"><select {...props} /></span>;
@@ -75,6 +76,7 @@ export function AppShell() {
           <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
         </div>
       </form>
+      <Diagnostics />
       <details className="metadata-credits">
         <summary>{t("Metadata credits")}</summary>
         <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>

@@ -97,6 +97,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "health":
 		s.serveHealth(w, r)
 		return
+	case action == "diagnostics":
+		s.serveDiagnostics(w, r)
+		return
 	case action == "search":
 		s.serveSearch(w, r)
 		return
@@ -138,8 +141,6 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "POST")
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	defer r.Body.Close()
 	data, err := io.ReadAll(r.Body)

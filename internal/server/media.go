@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -322,7 +323,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 	return args, nil
 }
 
-func (m *mediaManager) start(source string, info mediaInfo, options mediaOptions) (mediaJob, error) {
+func (m *mediaManager) start(parent context.Context, source string, info mediaInfo, options mediaOptions) (mediaJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.jobs) >= maxMediaJobs {
@@ -338,7 +339,7 @@ func (m *mediaManager) start(source string, info mediaInfo, options mediaOptions
 		os.Remove(directory)
 		return mediaJob{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 6*time.Hour)
 	job := &mediaJob{ID: id, Status: "starting", URL: "/media/" + id + "/index.m3u8",
 		name: options.Path, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{}}
 	m.jobs[id] = job
@@ -350,6 +351,17 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	defer close(job.done)
 	defer job.cancel()
 	defer m.removeSource(source)
+	ctx, finish := startOperation(ctx, "media.convert", slog.String("job_id", job.ID))
+	defer func() {
+		m.mu.Lock()
+		failed := job.Status == "failed"
+		m.mu.Unlock()
+		var err error
+		if failed {
+			err = errors.New("media conversion failed")
+		}
+		finish(err)
+	}()
 	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
 	cmd.WaitDelay = 3 * time.Second
 	stderr := &limitedBuffer{limit: 32 << 10}
@@ -703,7 +715,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "The media request was cancelled, deleted, or its download directory changed", http.StatusConflict)
 		return
 	}
-	job, err := s.media.start(source, info, options)
+	job, err := s.media.start(r.Context(), source, info, options)
 	s.opMu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

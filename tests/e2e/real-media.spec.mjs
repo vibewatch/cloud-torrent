@@ -36,6 +36,25 @@ test.describe('real integrated media server', () => {
     const start = await mediaTech(page).evaluate(video => video.currentTime);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
   }
+  test('real diagnostics downloads report durable storage health without media names', async ({ page, request }) => {
+    const response = await request.get(`${server}/api/diagnostics`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['x-request-id']).toMatch(/^[0-9a-f]{32}$/);
+    expect(response.headers().traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(response.headers()['cache-control']).toBe('no-store');
+    const report = await response.json();
+    expect(report.health.Ready).toBe(true);
+    for (const check of ['catalog', 'media-library', 'previews']) expect(report.health.Checks[check]).toBe(true);
+    expect(report.http.Total).toBeGreaterThan(0);
+    expect(report.http.Panics).toBe(0);
+    expect(report.playback.Available).toBe(true);
+    expect(JSON.stringify(report)).not.toMatch(/native movie|compatible movie|music\.flac|magnet:|DownloadDirectory|previewRoot/);
+    await page.locator('#settings-button').click();
+    await page.getByText('Diagnostics', { exact: true }).click();
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download diagnostics', exact: true }).click();
+    expect((await downloading).suggestedFilename()).toBe('cloud-torrent-diagnostics.json');
+  });
   test('embedded frontend compresses initial assets and reuses them on reload', async ({ page, request }) => {
     const resources = () => page.evaluate(() => performance.getEntriesByType('resource')
       .filter(entry => /\.(js|css)$/.test(new URL(entry.name).pathname))

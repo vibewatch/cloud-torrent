@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -601,7 +602,9 @@ func (m *mediaLibraryManager) generatePreviews(ctx context.Context, id string) {
 		log.Printf("Save running preview status: %v", err)
 	}
 	m.mu.Unlock()
+	ctx, finish := m.server.operation(ctx, "preview.generate", slog.String("item_id", id))
 	err := m.extractPreviews(ctx, item)
+	defer func() { finish(err) }()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, exists = m.items[id]
@@ -613,6 +616,9 @@ func (m *mediaLibraryManager) generatePreviews(ctx context.Context, id string) {
 		item.PreviewState, item.PreviewError = "ready", ""
 	} else if ctx.Err() == nil {
 		item.PreviewState, item.PreviewError = "error", previewErrorMessage(err)
+		if err == nil {
+			err = errors.New("preview generation produced incomplete output")
+		}
 	} else {
 		item.PreviewState, item.PreviewError = "pending", ""
 	}
@@ -620,6 +626,7 @@ func (m *mediaLibraryManager) generatePreviews(ctx context.Context, id string) {
 	m.items[id] = item
 	m.reviewRevision++
 	if saveErr := m.saveLocked(); saveErr != nil {
+		err = errors.Join(err, saveErr)
 		log.Printf("Save preview status: %v", saveErr)
 	}
 }

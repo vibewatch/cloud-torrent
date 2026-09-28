@@ -821,8 +821,8 @@ limit with enough headroom for the operating system and FFmpeg.
 ## Health and storage
 
 `GET /healthz` reports HTTP liveness. `GET /readyz` checks that the torrent engine
-is running and its download, torrent-state, and configuration directories can
-be written. These two probes intentionally require no authentication and expose
+is running and its download, torrent-state, configuration, catalog, review
+metadata, and preview directories can be read and written. These two probes intentionally require no authentication and expose
 only a status, never configuration or filesystem paths. Detailed diagnostics at
 `GET /api/health` use the application's normal authentication. `HEAD` probes are
 also supported. Filesystem checks are cached for 15 seconds.
@@ -836,6 +836,51 @@ The container includes a readiness health check using its default HTTP port, or
 the `PORT` environment variable. If you change the internal port using CLI flags,
 bind only a non-loopback address, or enable direct TLS, override Docker's
 `--health-cmd` to match. Host-side port mappings do not require any change.
+
+### Diagnostics and tracing
+
+Settings → **Diagnostics → Download diagnostics** exports a small JSON report
+from `GET /api/diagnostics` (also supports HEAD). It uses the application's normal
+authentication and is never cached. The report contains version/uptime, storage
+checks, process-local HTTP counters, movie/series catalog freshness, review and
+preview counts, playback availability/job count, and outstanding cleanup retries.
+It excludes titles, filenames, filesystem paths, magnets, credentials, and raw
+error messages. A degraded server can still export its report. No report is
+uploaded automatically.
+
+Every server response includes a new `X-Request-ID` and a W3C `traceparent`.
+Errors displayed by the shared UI request helper include the request reference,
+which can be matched to server logs. Valid version-00 incoming trace contexts
+are accepted; invalid contexts are replaced, and caller-supplied request IDs
+are never trusted. Correlation IDs are diagnostic labels, not authorization.
+
+Structured JSON events record request status, duration, bytes, and safe route
+templates, without query strings, request bodies, authentication headers, or
+download filenames. `--log` enables successful request events as well; errors
+and aborted requests are logged regardless. Catalog refresh, preview generation,
+and compatible conversion emit operation start/end events with trace/span IDs
+and outcomes. Conversion retains its initiating request's correlation but has
+an independent bounded lifetime, so an HTTP disconnect does not stop playback.
+Preview/catalog workers start their own traces rather than pretending to be
+children of historical acquisition requests.
+
+This is **local correlated tracing**, not an OpenTelemetry exporter or an APM
+service. It does not trace individual BitTorrent peers or automatically forward
+context to external metadata providers. Counters reset on restart; `Failed`
+counts server errors/panics, not ordinary 4xx responses, and `Active` includes
+the diagnostics request itself. Counts are sampled independently, not a
+transactional snapshot. Catalog `stale` means no successful refresh within
+24 hours; cached releases remain usable. Existing low-level logs can contain
+paths or tool output: share the sanitized report, not unreviewed raw logs.
+
+Unexpected HTTP panics return a generic, non-cacheable 500 before headers are
+committed; if streaming has started, the connection/stream is aborted instead
+of appending an error to media bytes. Mutation body reads have a 30-second
+deadline; long media responses retain their existing streaming behavior.
+On shutdown the server drains HTTP requests, cancels and joins catalog,
+statistics, discovery, and preview workers, then closes playback and the engine.
+Quarantine cleanup remains bounded best-effort work, with leftovers retried
+when the download directory is reopened.
 
 ## Resource usage
 

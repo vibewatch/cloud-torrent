@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 const mediaTech = page => page.locator('#video .vjs-tech');
 const initialState = () => ({
@@ -128,6 +129,54 @@ async function trackUIWork(page) {
     };
   });
 }
+
+for (const language of ['en', 'zh-CN']) test(`diagnostics download preserves settings drafts and recovers after errors (${language})`, async ({ page }) => {
+  const f = await fixture(page, { language });
+  const reference = 'abcd'.repeat(8);
+  let attempts = 0;
+  const report = { version: 'test-version', health: { Ready: true }, http: { Total: 5 } };
+  await page.route('**/api/diagnostics', route => ++attempts === 1 ?
+    route.fulfill({ status: 503, body: 'Internal server error', headers: { 'X-Request-ID': reference } }) :
+    route.fulfill({ json: report }));
+  await page.locator('#settings-button').click();
+  await page.locator('#config-directory').fill('./unsaved-downloads');
+  const disclosure = page.locator('#settings-dialog details').filter({
+    has: page.locator('summary', { hasText: language === 'zh-CN' ? /^诊断$/ : /^Diagnostics$/ }),
+  });
+  await disclosure.locator('summary').click();
+  const button = disclosure.getByRole('button');
+  await button.click();
+  await expect(disclosure.getByRole('status')).toContainText(reference);
+  await expect(disclosure.getByRole('status')).toContainText(language === 'zh-CN' ? '服务器内部错误' : 'Internal server error');
+  await expect(button).toBeEnabled();
+  const downloaded = page.waitForEvent('download');
+  await button.click();
+  const download = await downloaded;
+  expect(download.suggestedFilename()).toBe('cloud-torrent-diagnostics.json');
+  expect(JSON.parse(await readFile(await download.path(), 'utf8'))).toEqual(report);
+  await expect(page.locator('#config-directory')).toHaveValue('./unsaved-downloads');
+  expect(f.calls.filter(call => call.path === '/api/configure')).toEqual([]);
+  expect(f.errors).toEqual([]);
+});
+
+test('diagnostics timeout releases its button and leaves an inline error', async ({ page }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => timeout(ms === 15000 ? 100 : ms);
+  });
+  const f = await fixture(page);
+  await page.route('**/api/diagnostics', async route => {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await route.fulfill({ json: {} }).catch(() => {});
+  });
+  await page.locator('#settings-button').click();
+  const disclosure = page.locator('#settings-dialog details').filter({ has: page.locator('summary', { hasText: /^Diagnostics$/ }) });
+  await disclosure.locator('summary').click();
+  await disclosure.getByRole('button').click();
+  await expect(disclosure.getByRole('status')).toContainText('Unable to download diagnostics');
+  await expect(disclosure.getByRole('button')).toBeEnabled();
+  expect(f.errors).toEqual([]);
+});
 
 for (const view of ['library', 'media']) test(`unchanged ${view} polling avoids rebuilding a large list`, async ({ page }) => {
   await trackUIWork(page);

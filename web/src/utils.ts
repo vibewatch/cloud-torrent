@@ -99,7 +99,9 @@ export function mediaStreamLabel(stream: MediaStream) {
   return codec ? `${name} · ${mediaCodecNames[codec] || codec.toUpperCase()}` : name;
 }
 export class RequestError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public requestID = '') {
+    super(requestID ? `${message} (${t`Reference: ${requestID}`})` : message);
+  }
 }
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 export async function request(url: string, { body, method = 'GET', ...options }: RequestInit = {}) {
@@ -107,8 +109,10 @@ export async function request(url: string, { body, method = 'GET', ...options }:
   if (!response.ok) {
     const original = (await response.text()).trim().slice(0, 500);
     const translated = t(original);
+    const reference = response.headers.get('X-Request-ID') || '';
+    const requestID = /^[0-9a-f]{32}$/.test(reference) ? reference : '';
     const error = new RequestError(original ? uiLanguage() === 'zh-CN' && translated === original ?
-      t`Request failed (${response.status}): ${original}` : translated : t`Request failed (${response.status})`, response.status);
+      t`Request failed (${response.status}): ${original}` : translated : t`Request failed (${response.status})`, response.status, requestID);
     throw error;
   }
   return response;

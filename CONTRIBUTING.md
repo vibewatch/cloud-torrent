@@ -26,6 +26,74 @@ Use stable keys to preserve focus, disclosures, previews, and in-flight state.
 Shared popup positioning stays in `web/src/ui-controls.ts`; its small public
 module entry also allows browser tests to exercise viewport geometry directly.
 
+### Application boundaries and recovery contracts
+
+The application is a domain-organized monolith, not separate services.
+`internal/server` and `web/src/app.tsx` remain composition/coordinator layers;
+avoid adding domain authority to HTTP handlers or presentation controllers.
+Keep new cross-cutting behavior in focused modules, as with
+`observability.go`, `diagnostics.go`, and `Diagnostics.tsx`, rather than
+splitting packages solely to reduce file length.
+
+| Owner | Authority | Must not decide |
+| --- | --- | --- |
+| `internal/engine` | Torrent identities, selected files, verified bytes, transfer scheduling and persisted torrent state | Review decisions, catalog inclusion, UI navigation |
+| `release_catalog.go`, `movies.go`, `series.go`, provider modules | Replaceable discovery snapshots, verified metadata and ranked download options | Whether files are downloaded or safe to delete |
+| `media_library.go`, `media_discovery.go` | Durable acquisition association, filesystem identity, review decisions, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames |
+| `files.go`, `library.go` | Root-confined filesystem access, paginated listings and ownership-aware quarantine operations | Bypassing engine verification or kept-title protection |
+| `media.go` | Temporary probes/conversion jobs, bounded resources and source handles | Durable review state or long-term media ownership |
+| `server.go`, `api.go` | Composition, auth/origin checks, input validation, HTTP routing and mutation coordination | A second copy of domain state machines |
+| `health.go`, `observability.go`, `diagnostics.go` | Storage health, request boundaries, local correlated events and allowlisted diagnostic summaries | Logging private transport payloads or serializing whole domain objects |
+| `web/src` | React presentation, user drafts, selection and recoverable server snapshots | Authoritative file readiness or mutation success after a timeout |
+
+**Independent state axes.** Download/content readiness, preview readiness,
+review decision, and deletion state are not one status. An acquired/imported
+item waits for content readiness before preview work; previews move
+`pending → running → ready/error`, with ready requiring exactly twelve files.
+Cancellation returns unfinished work to pending. A failed preview waits for
+explicit retry rather than looping indefinitely. Keeping a title changes its
+decision, not its download or preview status. Deletion moves
+`active → deleting → deleted`, or returns to active on failure, and must respect
+the entire ownership group and kept siblings. Persisted deleted entries can
+remain as tombstones; diagnostic item totals include them.
+
+**Durability.** The catalog is a rebuildable cache: provider failure keeps the
+last successful side of the snapshot, and a corrupt catalog can be regenerated.
+The review library is authoritative user/ownership data: corrupt or unreadable
+state fails startup rather than silently replacing decisions with an empty
+library. Atomic saves and explicit persistence errors must be retained.
+Restart reconciles interrupted previews and deletions against actual files.
+File identity includes directory/path/size/mtime; replacement content must not
+reuse immutable preview URLs. Torrent record retention never authorizes deleting
+the corresponding downloaded files.
+
+**Locks and lifetime.** Use `Server.opMu` to serialize coordinated mutations.
+When both are needed, take it before `mediaLibraryManager.mu`; never wait for
+preview cancellation while holding locks needed by that worker. Work requiring
+network or FFmpeg waits runs outside the library-state lock. Diagnostic readers
+take one domain lock at a time, copy only aggregates, and release it before
+entering another domain. Startup owns long-lived workers; shutdown drains HTTP,
+cancels/joins catalog and stats as well as the library's discovery/preview
+workers, then closes playback and engine resources. Compatible conversion jobs
+inherit trace labels through `context.WithoutCancel`, not the request deadline;
+their own timeout and explicit release still control cancellation.
+
+**Retry policy.** Bounded read-only operations may retry or serve a clearly
+identified cached result. A timeout or connection error on a mutation is
+ambiguous: reconcile server state before re-enabling the action; never
+automatically replay downloads, deletion, or review decisions. Quarantine
+cleanup is idempotent, bounded best effort; it is not claimed as a durable
+general-purpose job queue. API errors remain plain text for compatibility,
+with validated `X-Request-ID` references added by the shared frontend helper.
+HTTP panic recovery is a last-resort transport boundary, not a substitute for
+returning domain errors or an excuse to continue after partial writes.
+
+`npm run test:integration` also asserts a clean SIGTERM exit; Playwright flags
+can be forwarded, for example `npm run test:integration -- --workers=1`.
+Changes to HTTP
+middleware must cover conditional/range/compressed assets and real media
+streaming, not just JSON endpoints.
+
 ### UI standards
 
 `web/src/tokens.css` is the source of truth for every visual value;

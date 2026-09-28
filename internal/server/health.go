@@ -53,18 +53,37 @@ func (s *Server) health() healthReport {
 	s.statsMu.RUnlock()
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
+	catalogKey := s.CatalogPath
+	if s.mediaLibrary != nil {
+		catalogKey += "\x00" + s.mediaLibrary.path + "\x00" + s.mediaLibrary.previewRoot
+	}
 	if time.Since(s.healthAt) >= 15*time.Second || s.healthRoot != config.DownloadDirectory ||
-		s.healthConfig != s.ConfigPath || s.healthCache.Checks["engine"] != engineReady {
+		s.healthConfig != s.ConfigPath || s.healthCatalog != catalogKey || s.healthCache.Checks["engine"] != engineReady {
 		report := healthReport{Ready: engineReady, Warnings: []string{}, Checks: map[string]bool{"engine": engineReady}}
 		if !engineReady {
 			report.Warnings = append(report.Warnings, "The torrent engine is not running.")
 		} else {
-			for _, check := range []struct{ name, directory, message string }{
+			type storageCheck struct{ name, directory, message string }
+			checks := []storageCheck{
 				{"downloads", config.DownloadDirectory, "The download directory is missing or not accessible for reading and writing."},
 				{"state", filepath.Join(config.DownloadDirectory, ".cloud-torrent"), "Torrent state cannot be saved. Check the download volume's permissions and free space."},
 				{"configuration", filepath.Dir(s.ConfigPath), "Server settings cannot be saved. Check the configuration volume's permissions and free space."},
-			} {
-				err := probeWritableDirectory(check.directory)
+			}
+			if s.CatalogPath != "" {
+				checks = append(checks, storageCheck{"catalog", filepath.Dir(s.CatalogPath), "The catalog storage directory is not accessible for reading and writing."})
+			}
+			if s.mediaLibrary != nil {
+				checks = append(checks,
+					storageCheck{"media-library", filepath.Dir(s.mediaLibrary.path), "Review decisions cannot be saved. Check the media library volume."},
+					storageCheck{"previews", s.mediaLibrary.previewRoot, "Preview storage is not accessible for reading and writing."})
+			}
+			probed := make(map[string]error)
+			for _, check := range checks {
+				err, exists := probed[check.directory]
+				if !exists {
+					err = probeWritableDirectory(check.directory)
+					probed[check.directory] = err
+				}
 				ok := err == nil
 				report.Checks[check.name] = ok
 				if !ok {
@@ -76,6 +95,7 @@ func (s *Server) health() healthReport {
 		}
 		s.healthCache, s.healthAt = report, time.Now()
 		s.healthRoot, s.healthConfig = config.DownloadDirectory, s.ConfigPath
+		s.healthCatalog = catalogKey
 	}
 	report := s.healthCache
 	report.Warnings = append([]string{}, report.Warnings...)

@@ -1,0 +1,98 @@
+package server
+
+import (
+	"net/http"
+	"runtime"
+	"time"
+)
+
+type catalogDiagnostics struct {
+	Count   int       `json:"count"`
+	Updated time.Time `json:"updated,omitzero"`
+	Stale   bool      `json:"stale"`
+}
+
+type diagnosticsReport struct {
+	Version       string       `json:"version"`
+	Runtime       string       `json:"runtime"`
+	Generated     time.Time    `json:"generated"`
+	UptimeSeconds int64        `json:"uptimeSeconds"`
+	Health        healthReport `json:"health"`
+	HTTP          struct {
+		Total, Active, Failed, Panics int64
+	} `json:"http"`
+	Catalog struct {
+		Movies, Series catalogDiagnostics
+	} `json:"catalog"`
+	Library struct {
+		Items, Acquisitions, Pending, Running, Ready, Failed, Deleting, Deleted int
+		DiscoveryFailed                                                         bool
+	} `json:"library"`
+	Playback struct {
+		Available bool
+		Jobs      int
+	} `json:"playback"`
+	CleanupPending int `json:"cleanupPending"`
+}
+
+func (s *Server) diagnostics() diagnosticsReport {
+	now := time.Now().UTC()
+	report := diagnosticsReport{Version: s.version, Runtime: runtime.Version(), Generated: now, Health: s.health()}
+	if !s.started.IsZero() {
+		report.UptimeSeconds = max(0, int64(now.Sub(s.started).Seconds()))
+	}
+	report.HTTP.Total, report.HTTP.Active = s.requests.total.Load(), s.requests.active.Load()
+	report.HTTP.Failed, report.HTTP.Panics = s.requests.failed.Load(), s.requests.panics.Load()
+	s.moviesMu.Lock()
+	report.Catalog.Movies = catalogDiagnostics{len(s.movies), s.moviesUpdated, now.Sub(s.moviesUpdated) > releaseCatalogRefresh}
+	report.Catalog.Series = catalogDiagnostics{len(s.series), s.seriesUpdated, now.Sub(s.seriesUpdated) > releaseCatalogRefresh}
+	s.moviesMu.Unlock()
+	if m := s.mediaLibrary; m != nil {
+		m.mu.Lock()
+		report.Library.Items, report.Library.Acquisitions = len(m.items), len(m.acquisitions)
+		report.Library.DiscoveryFailed = m.discoveryError != ""
+		for _, item := range m.items {
+			if item.DeleteState == "deleted" {
+				report.Library.Deleted++
+				continue
+			}
+			if item.DeleteState == "deleting" {
+				report.Library.Deleting++
+				continue
+			}
+			switch item.PreviewState {
+			case "pending":
+				report.Library.Pending++
+			case "running":
+				report.Library.Running++
+			case "ready":
+				report.Library.Ready++
+			case "error":
+				report.Library.Failed++
+			}
+		}
+		m.mu.Unlock()
+	}
+	if m := s.media; m != nil {
+		m.mu.Lock()
+		report.Playback.Available, report.Playback.Jobs = m.available, len(m.jobs)
+		m.mu.Unlock()
+	}
+	s.cleanupMu.Lock()
+	report.CleanupPending = len(s.cleanupRetries)
+	s.cleanupMu.Unlock()
+	return report
+}
+
+func (s *Server) serveDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodError(w, "GET, HEAD")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="cloud-torrent-diagnostics.json"`)
+	if r.Method == http.MethodGet {
+		writeJSON(w, s.diagnostics())
+	}
+}

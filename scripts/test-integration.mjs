@@ -147,7 +147,14 @@ try {
   console.log(`Integration server ready at ${url}; running unmocked Chrome tests…`);
   environment.E2E_REAL_URL = url;
   environment.E2E_BASE_URL = url;
-  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs', 'tests/e2e/real-media.spec.mjs'], 240000);
+  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs',
+    'tests/e2e/real-media.spec.mjs', ...process.argv.slice(2)], 240000);
+  server.kill('SIGTERM');
+  const shutdown = await Promise.race([
+    server.finished,
+    sleep(15000, undefined, { ref: false }).then(() => { throw new Error('Server did not shut down gracefully within 15 seconds'); }),
+  ]);
+  if (shutdown.code !== 0 || shutdown.signal) throw new Error(`Ungraceful server shutdown: ${JSON.stringify(shutdown)}`);
   console.log('Real integration passed. Screenshots remain in test-results/.');
 } catch (error) {
   console.error(error.message);
