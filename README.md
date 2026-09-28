@@ -897,6 +897,21 @@ uses a lightweight runtime heap metric, and media-cache checks enumerate entries
 in bounded batches without sorting them. These optimizations do not lower
 download concurrency, encoding quality, or existing cache-budget enforcement.
 
+Media-library reconciliation reads lightweight torrent summaries and requests
+file details only for associated acquisitions. Unchanged items retain their
+update timestamps and do not rewrite/fsync the library snapshot every five
+seconds. Actual content, association, or preview changes still save immediately
+in that reconciliation; failed saves remain pending for retry even if no further
+change occurs. Acquisition `lastSeenAt` advances in memory, but heartbeat-only
+updates do not cause disk writes; its persisted value is sampled with meaningful
+state saves, not a durable liveness guarantee.
+
+Preview availability uses one directory listing instead of twelve separate
+file checks on the normal path, without caching away additions or removals.
+Known-file checks remain as a fallback when enumeration is unavailable.
+Video-list preview I/O and sorting run outside the library-state lock so
+browsing does not hold that lock while checking every title's artwork.
+
 ## Development
 
 ```text

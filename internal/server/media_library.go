@@ -109,6 +109,7 @@ type mediaLibraryManager struct {
 	jobs           map[string]*previewJob
 	discoveryError string
 	reviewRevision uint64
+	reconcileDirty bool
 }
 
 func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
@@ -344,7 +345,8 @@ func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, ad
 func (m *mediaLibraryManager) reconcile(ctx context.Context) {
 	m.server.opMu.Lock()
 	defer m.server.opMu.Unlock()
-	torrents := m.server.engine.GetTorrents()
+	directory := m.server.engine.Config().DownloadDirectory
+	torrents := m.server.engine.GetTorrentSummaries()
 	m.mu.Lock()
 	acquisitions := make([]mediaAcquisition, 0, len(m.acquisitions))
 	for _, acquisition := range m.acquisitions {
@@ -355,15 +357,16 @@ func (m *mediaLibraryManager) reconcile(ctx context.Context) {
 acquisitionsLoop:
 	for _, acquisition := range acquisitions {
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		if acquisition.DownloadDirectory == "" || acquisition.DownloadDirectory != m.server.engine.Config().DownloadDirectory {
+		if acquisition.DownloadDirectory == "" || acquisition.DownloadDirectory != directory {
 			continue
 		}
 		current := torrents[acquisition.InfoHash]
 		if current == nil {
 			continue
 		}
+		previousAcquisition := acquisition
 		acquisition.LastSeenAt = time.Now().UTC()
 		acquisition.ContentState = "acquiring"
 		if !current.Loaded {
@@ -386,6 +389,7 @@ acquisitionsLoop:
 			itemID = acquisition.ItemID
 		}
 		item, exists := m.items[itemID]
+		adopted := false
 		if !exists {
 			for _, candidate := range m.items {
 				if candidate.Origin == "library" && candidate.DeleteState == "active" &&
@@ -407,6 +411,7 @@ acquisitionsLoop:
 					itemID, item, exists = candidate.ID, candidate, true
 					item.AcquisitionID, item.InfoHash = acquisition.ID, acquisition.InfoHash
 					item.Catalog, item.PosterURL = acquisition.Catalog, acquisition.PosterURL
+					adopted = true
 					break
 				}
 			}
@@ -433,7 +438,6 @@ acquisitionsLoop:
 		}
 		item.DownloadDirectory = acquisition.DownloadDirectory
 		item.Size = primary.Size
-		item.UpdatedAt = now
 		if primary.Ready {
 			item.ContentState = "ready"
 			if item.CompletedAt.IsZero() {
@@ -446,7 +450,12 @@ acquisitionsLoop:
 		if item.PreviewCount == mediaPreviewCount {
 			item.PreviewState, item.PreviewError = "ready", ""
 		}
-		if !exists || previousItem.ContentState != item.ContentState || previousItem.PreviewState != item.PreviewState {
+		itemChanged := !exists || adopted || previousItem.DownloadDirectory != item.DownloadDirectory ||
+			previousItem.Size != item.Size || previousItem.ContentState != item.ContentState ||
+			previousItem.PreviewState != item.PreviewState || previousItem.PreviewError != item.PreviewError ||
+			previousItem.PreviewCount != item.PreviewCount || !previousItem.CompletedAt.Equal(item.CompletedAt)
+		if itemChanged {
+			item.UpdatedAt = now
 			m.reviewRevision++
 		}
 		m.items[itemID] = item
@@ -454,20 +463,27 @@ acquisitionsLoop:
 		acquisition.ContentState = item.ContentState
 		m.acquisitions[acquisition.ID] = acquisition
 		m.mu.Unlock()
-		changed = true
+		changed = changed || itemChanged || previousAcquisition.ItemID != acquisition.ItemID ||
+			previousAcquisition.ContentState != acquisition.ContentState || previousAcquisition.LastSeenAt.IsZero()
 	}
-	if changed {
-		m.mu.Lock()
+	m.mu.Lock()
+	if changed || m.reconcileDirty {
 		if err := m.saveLocked(); err != nil {
+			m.reconcileDirty = true
 			log.Printf("Save media library: %v", err)
+		} else {
+			m.reconcileDirty = false
 		}
-		m.mu.Unlock()
+	}
+	m.mu.Unlock()
+	if ctx.Err() != nil {
+		return
 	}
 	// Completed downloads can outlive the engine's retained torrent records.
 	m.mu.Lock()
 	var pending []string
 	for id, item := range m.items {
-		if previewPending(item) && item.DownloadDirectory == m.server.engine.Config().DownloadDirectory {
+		if previewPending(item) && item.DownloadDirectory == directory {
 			pending = append(pending, id)
 		}
 	}
@@ -481,11 +497,9 @@ func (m *mediaLibraryManager) updateAcquisition(acquisition mediaAcquisition) bo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous, exists := m.acquisitions[acquisition.ID]
-	if exists && previous.ContentState == acquisition.ContentState && previous.LastSeenAt.Equal(acquisition.LastSeenAt) {
-		return false
-	}
 	m.acquisitions[acquisition.ID] = acquisition
-	return true
+	return !exists || previous.ContentState != acquisition.ContentState || previous.ItemID != acquisition.ItemID ||
+		previous.LastSeenAt.IsZero()
 }
 
 func primaryMediaFile(files []*engine.File) *engine.File {
@@ -739,6 +753,42 @@ func (m *mediaLibraryManager) availablePreviewCount(id string) int {
 }
 
 func (m *mediaLibraryManager) availablePreviewIndices(id string) []int {
+	directory := filepath.Join(m.previewRoot, id)
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		// Known files may remain readable even when directory enumeration is denied.
+		return m.statPreviewIndices(id)
+	}
+	var present [mediaPreviewCount]bool
+	for _, entry := range entries {
+		name := entry.Name()
+		if len(name) != 7 || !strings.EqualFold(name[2:], ".webp") || name[0] < '0' || name[0] > '9' || name[1] < '0' || name[1] > '9' {
+			continue
+		}
+		index := int(name[0]-'0')*10 + int(name[1]-'0')
+		if index < 1 || index > mediaPreviewCount {
+			continue
+		}
+		regular := entry.Type().IsRegular()
+		if entry.Type()&os.ModeSymlink != 0 || name[2:] != ".webp" {
+			info, statErr := os.Stat(filepath.Join(directory, fmt.Sprintf("%02d.webp", index)))
+			regular = statErr == nil && info.Mode().IsRegular()
+		}
+		present[index-1] = regular
+	}
+	var available []int
+	for index, exists := range present {
+		if exists {
+			available = append(available, index+1)
+		}
+	}
+	return available
+}
+
+func (m *mediaLibraryManager) statPreviewIndices(id string) []int {
 	var available []int
 	for index := 1; index <= mediaPreviewCount; index++ {
 		info, err := os.Stat(filepath.Join(m.previewRoot, id, fmt.Sprintf("%02d.webp", index)))
@@ -914,7 +964,6 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 
 func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	query = strings.ToLower(strings.TrimSpace(query))
 	items := make([]mediaLibraryItem, 0, len(m.items))
 	for _, item := range m.items {
@@ -925,13 +974,17 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		if query != "" && !strings.Contains(strings.ToLower(item.Catalog.Name+" "+item.FileName), query) {
 			continue
 		}
+		items = append(items, item)
+	}
+	m.mu.Unlock()
+	for index := range items {
+		item := &items[index]
 		available := m.availablePreviewIndices(item.ID)
 		item.PreviewCount = len(available)
 		item.PreviewThumbnail = ""
 		if len(available) > 0 {
 			item.PreviewThumbnail = "/api/media-library/" + item.ID + "/previews/" + strconv.Itoa(available[0])
 		}
-		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
