@@ -91,6 +91,7 @@ export class MediaLibraryView {
   loadController?: AbortController;
   previewController?: AbortController;
   previewLoading = '';
+  mutationNeedsRefresh = false;
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
   metadataUpdated = (): void => { if (!this.working) this.render(); };
@@ -127,8 +128,8 @@ export class MediaLibraryView {
     }, POLL_INTERVAL);
   }
 
-  async load(background = false): Promise<void> {
-    if (this.working || background && (this.loading || this.retryFilter && this.retryFilter !== this.filter)) return;
+  async load(background = false, afterMutation = false): Promise<void> {
+    if (this.working && !afterMutation || background && (this.loading || this.retryFilter && this.retryFilter !== this.filter)) return;
     this.loadController?.abort();
     const controller = new AbortController();
     this.loadController = controller;
@@ -158,6 +159,7 @@ export class MediaLibraryView {
         this.selected = neighbor?.id || data.items[0]?.id || '';
       }
       this.items = data.items;
+      this.mutationNeedsRefresh = false;
       this.loadedFilter = this.filter;
       this.loadError = '';
       this.retryFilter = undefined;
@@ -267,6 +269,7 @@ export class MediaLibraryView {
       return;
     }
     const unavailable = item.deleteState !== 'active' || this.working;
+    const cannotMutate = unavailable || !!this.loadError || this.mutationNeedsRefresh;
     const genres = (item.catalog?.genres || []).map(name => t(name)).join(' · ');
     const previews = this.previews.get(item.id);
     const playing = this.player.itemId === item.id;
@@ -283,9 +286,9 @@ export class MediaLibraryView {
             aria-label={playing ? t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
             disabled={unavailable || item.contentState !== 'ready'}>{playing ? t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
-            disabled={unavailable}>{item.decision === 'kept' ? t('✓ Kept') : t('Keep')}</button>
+            disabled={cannotMutate}>{item.decision === 'kept' ? t('✓ Kept') : t('Keep')}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={unavailable}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete')}</button>
+            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
@@ -330,7 +333,7 @@ export class MediaLibraryView {
       {previews.status === 'ready' ? t('12 of 12 ready') :
         previews.status === 'error' ? previews.error || t('Preview generation failed') : t`${previews.images.length} of 12 ready`}
       {previews.status === 'error' && <>{' '}<button type="button" className="text-button" data-media-action="retry"
-        disabled={item.deleteState !== 'active' || this.working}>{t('Retry')}</button></>}
+        disabled={item.deleteState !== 'active' || this.working || !!this.loadError || this.mutationNeedsRefresh}>{t('Retry')}</button></>}
     </>;
   }
 
@@ -397,39 +400,41 @@ export class MediaLibraryView {
       return;
     }
     this.working = true;
+    this.mutationNeedsRefresh = true;
     this.loadController?.abort();
     this.previewController?.abort();
     const filters = [...document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')];
     const disabled = filters.map(control => control.disabled);
     filters.forEach(control => { control.disabled = true; });
     this.render();
+    const signal = AbortSignal.timeout(60000);
     try {
       if (action === 'keep') {
         const decision = item.decision === 'kept' ? 'undecided' : 'kept';
         await request(`/api/media-library/${encodeURIComponent(item.id)}/decision`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ decision }),
         });
         item.decision = decision;
         this.notice(decision === 'kept' ? t('Kept in your library.') : t('Moved back to review.'));
       } else if (action === 'retry') {
-        await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST' });
+        await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST', signal });
         this.notice(t('Preview generation restarted.'));
       } else if (action === 'delete') {
         await this.player.closeForDelete(`item:${item.id}`);
-        const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/delete`, { method: 'DELETE' });
+        const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/delete`, { method: 'DELETE', signal });
         this.armedDelete = '';
         this.notice(response.status === 202 ? t('Removed from your library. Disk cleanup will continue in the background.') :
           t('Media and its owned download files were deleted.'));
         await this.confirmEmptyParent(response);
       }
     } catch (error) {
-      this.report(error);
+      this.report(signal.aborted && error === signal.reason ? new Error(t('The request timed out. Refreshing the library to check its result.')) : error);
     } finally {
+      await this.load(false, true);
       this.working = false;
       filters.forEach((control, index) => { if (control.isConnected) control.disabled = disabled[index]; });
       this.render();
-      await this.load();
     }
   }
 }

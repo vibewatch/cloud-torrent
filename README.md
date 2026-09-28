@@ -187,6 +187,9 @@ Settings keep **Save settings** and **Discard changes** within reach in a sticky
 action bar above mobile navigation. An inline indicator shows unsaved changes,
 saving, or saved state. If you edit settings while a save is pending, the page
 stays open with those newer edits unsaved. Save again to apply them.
+Language changes cannot discard a draft or interrupt an in-flight save, even
+after navigating away; resolve the draft in Settings before switching language.
+Native checkboxes and custom switches share the same visible keyboard-focus ring.
 
 Pause all and Resume all operate on the current transfer list and preserve
 individual-file selections. Transfer details distinguish waiting for peers,
@@ -223,6 +226,10 @@ Video filters update their selected state immediately while loading. Failed
 switches restore the last loaded view and provide **Retry** without discarding
 its videos. Preview-list failures keep existing images and show an inline retry;
 unavailable thumbnails can be opened to retry in the enlarged viewer.
+Keep, preview retry and delete requests time out after 60 seconds instead of
+locking the screen indefinitely. The UI refreshes server state before enabling
+another mutation; failed reconciliation offers **Retry**, never an automatic
+repeat of the original action.
 
 In Videos, **Play** replaces the preview grid in the right-hand detail area,
 leaving the title, keep/delete actions and video list available. **Previews** or
@@ -283,7 +290,10 @@ current directory, including items not yet loaded, but not recursively inside
 subfolders. Sort naturally by name (Episode 2 before Episode 10),
 newest, or largest, and load more when needed. Direct links and browser
 back/forward navigation restore the view and folder. Completed download
-selections refresh the listing automatically; use **Refresh** for changes made
+selections refresh the listing automatically. While Files is visible, loaded
+pages with unready entries also revalidate at most once every five seconds,
+without cancelling a slow scan, so individual files can become playable before
+the whole torrent completes. Use **Refresh** for changes made
 outside the app. Refreshing or deleting retains expanded branches and the pages
 you have already loaded; failed refreshes keep the previous rows available.
 **Load more** moves keyboard focus to the newly loaded items, with pagination
@@ -511,7 +521,10 @@ ranked, validated magnet or torrent options per item are retained in the local
 snapshot but omitted from `/api/movies` and `/api/series`. Clicking a poster
 opens an accessible **details dialog** with the full introduction, credits,
 and lazily loaded download choices. A release can be downloaded directly or
-opened in file-review mode. **Search all providers** remains available even if
+opened in file-review mode. Canceling its review or removing its transfer
+re-enables that release's download choices without reloading Browse; unrelated
+identified transfers remain marked **Added**.
+**Search all providers** remains available even if
 direct options fail and opens Search with the verified title, year, or
 exact `SxxExx` episode when broader or fresher choices are needed.
 Escape, the close button, or clicking the backdrop dismisses the dialog and

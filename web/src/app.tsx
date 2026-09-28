@@ -45,6 +45,7 @@ let settingsReturn: { view: string; scroll: number } | undefined;
 type View = 'overview' | 'library' | 'media' | 'movies' | 'discover' | 'settings';
 let activeView: View = 'movies', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
 let libraryNeedsRefresh = false;
+let libraryRefreshedAt = 0;
 let transferRequestSequence = 0;
 let readiness: Map<string, boolean> | undefined;
 function fileReady(path: string, fallback = true) {
@@ -341,6 +342,7 @@ async function loadLibrary(path = '', more = false) {
   return library.load(path, more, $('library-sort').value, path === folder.join('/') ? $('library-filter').value.trim() : '');
 }
 async function reloadLibrary() {
+  libraryRefreshedAt = Date.now();
   libraryNeedsRefresh = false;
   invalidateLibrary();
   return resumeLibrary();
@@ -533,7 +535,10 @@ function render() {
   renderTorrents();
   if (activeView === 'library') {
     renderLibrary();
-    if (paginatedLibrary() && libraryNeedsRefresh && !libraryRestoring) {
+    const pages = [...library.nodes.entries()].filter(([path]) => path === folder.join('/') || library.expanded.has(path)).map(([, page]) => page);
+    const readinessStale = Date.now() - libraryRefreshedAt >= 5000 &&
+      pages.some(page => page.loaded && !page.error && page.items.some(file => file.Ready === false));
+    if (paginatedLibrary() && (libraryNeedsRefresh || readinessStale) && !libraryRestoring && !pages.some(page => page.loading)) {
       reloadLibrary();
       return;
     }
@@ -583,6 +588,7 @@ function poll(fresh = false): Promise<void> {
       state = await result.json();
       updateLibraryState(previous);
       searchView.updateTransfers(previous.Torrents || {}, state.Torrents || {});
+      movieView.updateTransfers(previous.Torrents || {}, state.Torrents || {});
       for (const hash of transferFiles.keys()) if (!state.Torrents?.[hash]) transferFiles.delete(hash);
       for (const hash of reviewSelections.keys()) if (!state.Torrents?.[hash]?.Review) reviewSelections.delete(hash);
       for (const hash of reviewAutoExpanded) if (!state.Torrents?.[hash]?.Review) reviewAutoExpanded.delete(hash);
@@ -911,7 +917,7 @@ document.addEventListener('click', async event => {
         }));
       } else await addSource(source, false);
       if (action === 'search-add') searchView.markAdded(source, state.Torrents);
-      else movieView.markAdded(source, catalogId!, catalogKind);
+      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       notice(t('Torrent added to transfers.'));
     } else if (action === 'search-review' || action === 'catalog-review') {
       if (target.dataset.id && target.dataset.kind) {
@@ -920,7 +926,7 @@ document.addEventListener('click', async event => {
         }));
       } else await addSource(source, true);
       if (action === 'search-review') searchView.markAdded(source, state.Torrents);
-      else movieView.markAdded(source, catalogId!, catalogKind);
+      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       navigate('overview');
       notice(t('Torrent added. Choose files when the file list is ready.'));
     }
@@ -1148,11 +1154,11 @@ $('settings-form').addEventListener('submit', async event => {
 });
 $('settings-form').addEventListener('input', () => { settingsRevision++; renderSettingsStatus(); });
 document.addEventListener('before-language-change', event => {
-  if (!configDraft || $('settings-dialog').hidden) return;
-  if (settingsDirty()) {
-    event.preventDefault();
-    notice(t('Save or discard your settings before changing language.'));
-  }
+  if (!settingsDirty() && !settingsSaving) return;
+  event.preventDefault();
+  if ($('settings-dialog').hidden) navigate('settings');
+  notice(settingsSaving ? t('Wait for settings to finish saving before changing language.') :
+    t('Save or discard your settings before changing language.'));
 });
 $('settings-form').addEventListener('invalid', event => {
   const details = event.target instanceof Element ? event.target.closest('details') : null;

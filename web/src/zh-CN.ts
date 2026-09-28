@@ -17,6 +17,8 @@ export default {
   '{0}m': '{0}分钟',
   ' selected': '（已选择）',
   'Save or discard your settings before changing language.': '请先保存或放弃设置修改，再切换语言。',
+  'Wait for settings to finish saving before changing language.': '请等待设置保存完成后再切换语言。',
+  'The request timed out. Refreshing the library to check its result.': '请求超时，正在刷新媒体库以确认操作结果。',
   'Wikidata': '维基数据',
   'Wikipedia': '维基百科',
   'Playback': '播放',

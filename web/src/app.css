@@ -58,6 +58,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--control-disa
 input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 input:focus, select:focus, textarea:focus { border-color: var(--accent-hover); box-shadow: var(--focus-shadow); }
 input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; accent-color: var(--accent); box-shadow: none; }
+input[type="checkbox"]:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
 .custom-select { position: relative; display: inline-block; min-width: 0; max-width: 100%; width: 100%; }
 .custom-select-native {
   position: absolute;

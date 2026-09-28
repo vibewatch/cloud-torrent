@@ -79,6 +79,27 @@ function searchResultKeys(result: SearchResult): string[] {
   return keys;
 }
 
+export function sourceTransferHashes(source: string, torrents: Record<string, Torrent>): string[] {
+  const keys = new Set(searchResultKeys({ magnet: source }));
+  return Object.entries(torrents).filter(([key, torrent]) => {
+    const hash = (torrent.InfoHash || key).toLowerCase();
+    return keys.has(`hash:urn:btih:${hash}`) || keys.has(`hash:urn:btmh:1220${hash}`);
+  }).map(([hash]) => hash);
+}
+
+export function forgetRemovedSources(sources: Map<string, string[]>, previous: Record<string, Torrent>, current: Record<string, Torrent>): string[] {
+  if (!Object.keys(previous).some(hash => !current[hash])) return [];
+  const removed: string[] = [];
+  for (const [source, hashes] of sources) {
+    // URL additions lack identity; unlock them conservatively when transfers disappear.
+    if (!hashes.length || hashes.every(hash => !current[hash])) {
+      sources.delete(source);
+      removed.push(source);
+    }
+  }
+  return removed;
+}
+
 export class SearchView {
   readonly button: SearchButton;
   options: SearchOptions | null = null;
@@ -401,23 +422,11 @@ export class SearchView {
   }
 
   markAdded(source: string, torrents: Record<string, Torrent> = {}): void {
-    const keys = new Set(searchResultKeys({ magnet: source }));
-    const hashes = Object.entries(torrents).filter(([key, torrent]) => {
-      const hash = (torrent.InfoHash || key).toLowerCase();
-      return keys.has(`hash:urn:btih:${hash}`) || keys.has(`hash:urn:btmh:1220${hash}`);
-    }).map(([hash]) => hash);
-    this.addedSources.set(source, hashes); this.renderResults();
+    this.addedSources.set(source, sourceTransferHashes(source, torrents)); this.renderResults();
   }
 
   updateTransfers(previous: Record<string, Torrent>, current: Record<string, Torrent>): void {
-    const removed = new Set(Object.keys(previous).filter(hash => !current[hash]));
-    if (!removed.size || !this.addedSources.size) return;
-    let changed = false;
-    for (const [source, hashes] of this.addedSources) {
-      // URL additions lack identity; unlock them conservatively when transfers disappear.
-      if (!hashes.length || hashes.every(hash => !current[hash])) { this.addedSources.delete(source); changed = true; }
-    }
-    if (changed) this.renderResults();
+    if (forgetRemovedSources(this.addedSources, previous, current).length) this.renderResults();
   }
 
   renderResults(): void {

@@ -168,11 +168,39 @@ test('Chinese interface switch persists, preserves filenames and protects unsave
   await expect(page.locator('#config-directory')).toHaveValue('./other-downloads');
   await expect(page.locator('#notice')).toContainText('请先保存或放弃');
   await expect(page.getByRole('radio', { name: '中文', exact: true })).toBeChecked();
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await expect(page.locator('#settings-dialog')).toBeHidden();
+  await page.getByRole('radio', { name: 'English', exact: true }).click();
+  await expect(page.locator('#settings-dialog')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('#config-directory')).toHaveValue('./other-downloads');
+  await expect(page.locator('#notice')).toContainText('请先保存或放弃');
   await page.getByRole('button', { name: '放弃修改', exact: true }).click();
   await page.getByRole('radio', { name: 'English', exact: true }).check();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('#connection')).toHaveText('Connected');
   expect(await page.evaluate(() => localStorage.getItem('cloud-torrent.language'))).toBe('en');
+  expect(f.errors).toEqual([]);
+});
+
+test('language changes wait for an in-flight settings save even without a dirty draft', async ({ page }) => {
+  let release;
+  const f = await fixture(page, { mutation: async (route, url) => {
+    if (url.pathname === '/api/configure') await new Promise(resolve => { release = resolve; });
+    return route.fulfill({ body: 'OK' });
+  } });
+  await page.locator('#settings-button').click();
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect.poll(() => !!release).toBe(true);
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await page.getByRole('radio', { name: '中文', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.locator('#settings-dialog')).toBeVisible();
+  await expect(page.locator('#notice')).toContainText('Wait for settings to finish saving');
+  release();
+  await expect(page.getByRole('button', { name: 'Save settings', exact: true })).toBeEnabled();
+  await page.getByRole('radio', { name: '中文', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   expect(f.errors).toEqual([]);
 });
 
@@ -710,6 +738,33 @@ function reviewFixture(count) {
     Size: 1048576, Percent: 0, Selected: true, Ready: false,
   })) } };
 }
+test('native checkboxes show token-based keyboard focus across task screens', async ({ page }) => {
+  const f = await fixture(page, reviewFixture(2));
+  const checkFocus = async control => {
+    await control.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+    expect(await control.evaluate(node => node.matches(':focus-visible'))).toBe(true);
+    await expect(control).toHaveCSS('outline-style', 'solid');
+    await expect(control).toHaveCSS('outline-width', '2px');
+    await expect(control).toHaveCSS('outline-offset', '3px');
+  };
+  await checkFocus(page.locator('#add-review'));
+  await checkFocus(page.locator('.review-file-checkbox').first());
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-providers summary').click();
+  await checkFocus(page.locator('#search-providers input[type="checkbox"]').first());
+  await page.locator('#settings-button').click();
+  const toggle = page.locator('.switch-control input').first();
+  await toggle.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(toggle).toBeFocused();
+  await expect(toggle.locator('+ .switch-track')).toHaveCSS('outline-style', 'solid');
+  expect(f.errors).toEqual([]);
+});
+
 test.describe('UI task clarity', () => {
   for (const width of [1440, 390, 320]) test(`file review controls and selected size remain reachable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1897,6 +1952,51 @@ test('Browse pending downloads stay disabled across dialog reopen and report err
   expect(attempts).toBe(1);
   expect(f.errors).toEqual([]);
 });
+for (const mode of ['review', 'download']) test(`Browse can re-add a removed ${mode} without unlocking another release`, async ({ page }) => {
+  const hashes = ['1'.repeat(40), '2'.repeat(40)];
+  const f = await fixture(page, {
+    movies: { movies: browseReleases(1), updatedAt: new Date().toISOString() },
+    catalogDownloads: { downloads: hashes.map((hash, index) => ({ name: `Release ${index}`, magnet: `magnet:?xt=urn:btih:${hash}` })) },
+    mutation: (route, url, state) => {
+      if (url.pathname === '/api/acquisitions') {
+        const { source, review } = JSON.parse(route.request().postData());
+        const hash = hashes.find(hash => source.includes(hash));
+        state.Torrents[hash] = { InfoHash: hash, Name: `Release ${hashes.indexOf(hash)}`, Review: review, Loaded: true, Files: [] };
+      } else if (url.pathname === '/api/torrent') {
+        delete state.Torrents[route.request().postData().slice('delete:'.length)];
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  const open = async () => {
+    await page.locator('.main-nav [data-view="movies"]').click();
+    await page.locator('.movie-card-open').click();
+  };
+  const rows = page.locator('.movie-download-row');
+  await open();
+  await rows.nth(1).getByRole('button', { name: 'Download', exact: true }).click();
+  await expect(rows.nth(1).getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await rows.nth(0).getByRole('button', { name: mode === 'review' ? 'Choose files' : 'Download', exact: true }).click();
+  if (mode === 'download') {
+    await expect(rows.nth(0).getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.locator('.main-nav [data-view="overview"]').click();
+  }
+  const transfer = page.locator(`#torrents article[data-key="${hashes[0]}"]`);
+  await transfer.getByRole('button', { name: mode === 'review' ? 'Cancel review' : 'Remove', exact: true }).first().click();
+  await page.locator('#confirm-delete').click();
+  await expect(transfer).toHaveCount(0);
+  await open();
+  await expect(rows.nth(0).getByRole('button', { name: 'Download', exact: true })).toBeEnabled();
+  await expect(rows.nth(0).getByRole('button', { name: 'Choose files', exact: true })).toBeEnabled();
+  await expect(rows.nth(1).getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  await expect(page.locator('.movie-detail-message')).toBeHidden();
+  await rows.nth(0).getByRole('button', { name: 'Download', exact: true }).click();
+  await expect(rows.nth(0).getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
+  expect(f.calls.filter(call => call.path === '/api/acquisitions')).toHaveLength(3);
+  expect(f.errors).toEqual([]);
+});
+
 test('Browse isolates TV episode choices and download-response races between dialogs', async ({ page }) => {
   let release;
   const episodes = [1, 2].map(episode => ({
@@ -2805,6 +2905,85 @@ test('media library ignores stale filters and locks actions during slow mutation
   await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
   expect(f.errors).toEqual([]);
 });
+for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reconciles a stalled ${action} without replaying it`, async ({ page }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = milliseconds => timeout(milliseconds === 60000 ? 600 : milliseconds);
+  });
+  let releaseMutation, releaseList, mutated = false;
+  let items = [{
+    id: 'stalled', fileName: 'film.mp4', contentState: 'ready', previewState: 'error',
+    decision: 'undecided', deleteState: 'active',
+  }];
+  const f = await fixture(page, { url: '/?view=media', mediaLibrary: async (route, url) => {
+    if (url.pathname === '/api/media-library') {
+      if (mutated && !releaseList) await new Promise(resolve => { releaseList = resolve; });
+      return route.fulfill({ json: { items } });
+    }
+    if (route.request().method() !== 'GET') {
+      mutated = true;
+      if (action === 'keep') items[0].decision = 'kept';
+      else if (action === 'retry') items[0].previewState = 'running';
+      else items = [];
+      await new Promise(resolve => { releaseMutation = resolve; });
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { status: items[0]?.previewState || 'ready', error: 'Preview generation failed', images: [] } });
+  } });
+  await page.locator(`[data-media-action="${action}"]`).click();
+  if (action === 'delete') await page.locator('[data-media-action="delete"]').click();
+  await expect.poll(() => !!releaseMutation).toBe(true);
+  await expect(page.locator('#notice')).toContainText('request timed out');
+  await expect.poll(() => !!releaseList).toBe(true);
+  await expect(page.locator('[data-media-filter="all"]')).toBeDisabled();
+  releaseList();
+  await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
+  if (action === 'keep') await expect(page.locator('[data-media-action="keep"]')).toHaveText('✓ Kept');
+  if (action === 'retry') await expect(page.locator('[data-media-action="retry"]')).toHaveCount(0);
+  if (action === 'delete') await expect(page.locator('.media-list-card')).toHaveCount(0);
+  expect(f.calls.filter(call => call.path.startsWith('/api/media-library/') && call.method !== 'GET')).toHaveLength(1);
+  releaseMutation();
+  expect(f.errors).toEqual([]);
+});
+
+test('Videos keeps mutations disabled when reconciliation fails but allows explicit recovery', async ({ page }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = milliseconds => timeout(milliseconds === 60000 ? 600 : milliseconds);
+  });
+  let release, releaseRecovery, failList = false, recovering = false;
+  const item = { id: 'film', fileName: 'film.mp4', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
+  const f = await fixture(page, { url: '/?view=media', mediaLibrary: async (route, url) => {
+    if (url.pathname === '/api/media-library') {
+      if (recovering && !releaseRecovery) await new Promise(resolve => { releaseRecovery = resolve; });
+      return route.fulfill(failList ?
+        { status: 503, body: 'Storage unavailable' } : { json: { items: [item] } });
+    }
+    if (url.pathname.endsWith('/decision')) {
+      failList = true;
+      item.decision = 'kept';
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { status: 'ready', images: [] } });
+  } });
+  await page.locator('[data-media-action="keep"]').click();
+  await expect(page.locator('#media-status')).toContainText('Storage unavailable');
+  await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
+  await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="delete"]')).toBeDisabled();
+  failList = false;
+  recovering = true;
+  await page.locator('#media-retry').click();
+  await expect.poll(() => !!releaseRecovery).toBe(true);
+  await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
+  releaseRecovery();
+  await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
+  await expect(page.locator('[data-media-action="keep"]')).toHaveText('✓ Kept');
+  release();
+  expect(f.errors).toEqual([]);
+});
+
 for (const kind of ['base32', 'v2', 'hybrid', 'url']) test(`search can re-add a removed ${kind} torrent without unlocking unrelated magnets`, async ({ page }) => {
   const v1 = '1111111111111111111111111111111111111111', v2 = '2'.repeat(64);
   const hash = kind === 'v2' ? v2 : v1, otherHash = '3333333333333333333333333333333333333333';
@@ -3786,6 +3965,44 @@ test('folder navigation cancels slow requests and deep links load only the targe
   await expect(page.locator('[data-key="A/nested/file.txt"]')).toHaveCount(0);
   expect(f.errors).toEqual([]);
 });
+test('partial audio readiness refreshes loaded pages without cancelling slow scans or moving rows', async ({ page }) => {
+  let verified = false, release;
+  let scans = 0;
+  const f = await fixture(page, { url: '/?view=library&path=Album',
+    state: { Capabilities: { Library: true }, Downloads: null,
+      Torrents: { abc: { InfoHash: 'abc', Loaded: true, Ready: false, SelectedReady: false, Status: 'downloading' } } },
+    library: async (route, url) => {
+      scans++;
+      const more = !!url.searchParams.get('cursor');
+      if (verified && !more && !release) await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: { items: [{ Name: more ? 'track.mp3' : 'notes.txt', Path: `Album/${more ? 'track.mp3' : 'notes.txt'}`, Ready: more ? verified : true }],
+        total: 2, nextCursor: more ? '' : 'second-page' } });
+    },
+  });
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Details for track.mp3', exact: true })).toBeVisible();
+  await page.locator('[data-key="Album/track.mp3"]').evaluate(row => { window.audioRow = row; window.audioScroll = scrollY; });
+  verified = true;
+  await expect.poll(() => !!release, { timeout: 10000 }).toBe(true);
+  const before = scans;
+  const polls = f.polls();
+  await expect.poll(f.polls, { timeout: 10000 }).toBeGreaterThan(polls + 2);
+  expect(scans).toBe(before);
+  await expect(page.locator('#library .library-entry')).toHaveCount(2);
+  release();
+  await expect(page.getByRole('button', { name: 'Play track.mp3', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => ({
+    same: window.audioRow === document.querySelector('[data-key="Album/track.mp3"]'),
+    scroll: scrollY - window.audioScroll,
+  }))).toEqual({ same: true, scroll: 0 });
+  await expect(page.locator('#library-count')).toHaveText('2 / 2');
+  await page.locator('.main-nav [data-view="movies"]').click();
+  const finished = scans, after = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(after + 1);
+  expect(scans).toBe(finished);
+  expect(f.errors).toEqual([]);
+});
+
 test('file readiness refreshes on verification and changing storage resets navigation', async ({ page }) => {
   let verified = false, moved = false;
   const f = await fixture(page, { url: '/?view=library&path=films',

@@ -2,7 +2,8 @@ import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode
 import { t, language } from './i18n.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { ActionData, Release, ReleaseKind } from './types.js';
+import type { ActionData, Release, ReleaseKind, Torrent } from './types.js';
+import { sourceTransferHashes, forgetRemovedSources } from './search.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 
 const REFRESH_INTERVAL = 5 * 60 * 1000;
@@ -112,7 +113,7 @@ export class MovieView {
   updated = new Map<ReleaseKind, string>();
   errors = new Map<ReleaseKind, string>();
   downloads = new Map<string, DownloadState>();
-  addedSources = new Set<string>();
+  addedSources = new Map<string, string[]>();
   pendingSources = new Set<string>();
   messages = new Map<string, { text: string; error: boolean }>();
   failedPosters = new Set<string>();
@@ -337,9 +338,20 @@ export class MovieView {
     this.renderDetails();
   }
 
-  markAdded(source: string, id: string, kind: ReleaseKind): void {
-    this.addedSources.add(source);
+  markAdded(source: string, id: string, kind: ReleaseKind, torrents: Record<string, Torrent>): void {
+    this.addedSources.set(source, sourceTransferHashes(source, torrents));
     this.messages.set(`${kind}:${id}`, { text: t('Added to Downloads. You can keep browsing.'), error: false });
+    this.renderDetails();
+  }
+
+  updateTransfers(previous: Record<string, Torrent>, current: Record<string, Torrent>): void {
+    const removed = forgetRemovedSources(this.addedSources, previous, current);
+    if (!removed.length) return;
+    for (const [key, state] of this.downloads) {
+      if (state.items.some(option => removed.includes(option.magnet || option.torrent || '')) && !this.messages.get(key)?.error) {
+        this.messages.delete(key);
+      }
+    }
     this.renderDetails();
   }
 
