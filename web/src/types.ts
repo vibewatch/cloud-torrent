@@ -1,4 +1,11 @@
 export type ReleaseKind = 'movie' | 'series';
+export interface AcquisitionTitleStatus {
+  catalogId: string;
+  kind: ReleaseKind;
+  state: 'downloading' | 'library' | 'deleting' | 'other-directory';
+  itemId?: string;
+  infoHash?: string;
+}
 export interface Release {
   id: string;
   kind: ReleaseKind;

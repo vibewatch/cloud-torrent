@@ -25,7 +25,7 @@ func testReconciledAcquisition(t *testing.T) (*Server, *mediaLibraryManager, str
 		t.Fatal(err)
 	}
 	hash := meta.HashInfoBytes().HexString()
-	if err := m.recordAcquisition(mediaAcquisition{ID: "acquisition", InfoHash: hash}, func() error {
+	if err := m.recordAcquisition(mediaAcquisition{ID: "acquisition", InfoHash: hash}, false, func() error {
 		if w := request(s, "POST", "/api/torrentfile", string(data)); w.Code != 200 {
 			return errors.New(w.Body.String())
 		}
@@ -158,7 +158,7 @@ func TestMediaReconcileRetriesFailedSaveWithoutAnotherChange(t *testing.T) {
 func TestMediaReconcileMetadataPendingDoesNotRewrite(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	hash := strings.Repeat("b", 40)
-	if err := m.recordAcquisition(mediaAcquisition{ID: "pending", InfoHash: hash}, func() error {
+	if err := m.recordAcquisition(mediaAcquisition{ID: "pending", InfoHash: hash}, false, func() error {
 		return s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash)
 	}); err != nil {
 		t.Fatal(err)

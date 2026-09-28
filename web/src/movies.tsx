@@ -2,7 +2,7 @@ import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode
 import { t, language } from './i18n.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { ActionData, Release, ReleaseKind, Torrent } from './types.js';
+import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { CatalogRefresh } from './catalog-refresh';
@@ -77,6 +77,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function validTitleStatus(value: unknown): value is AcquisitionTitleStatus {
+  return isRecord(value) && typeof value.catalogId === 'string' && !!value.catalogId &&
+    (value.kind === 'movie' || value.kind === 'series') &&
+    (value.state === 'library' && typeof value.itemId === 'string' && !!value.itemId ||
+      value.state === 'downloading' && typeof value.infoHash === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.infoHash) ||
+      value.state === 'deleting' || value.state === 'other-directory') &&
+    (value.itemId === undefined || typeof value.itemId === 'string') &&
+    (value.infoHash === undefined || typeof value.infoHash === 'string');
+}
+
+function titleStatusLabel(status: AcquisitionTitleStatus): string {
+  return status.state === 'library' ? t('Already in library') : status.state === 'deleting' ? t('Deleting…') :
+    status.state === 'other-directory' ? t('In another library directory') : t('Downloading');
+}
+
 function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
   return isRecord(movie) && typeof movie.id === 'string' && typeof movie.name === 'string' &&
     Number.isInteger(movie.year) && typeof movie.published === 'string' &&
@@ -117,6 +132,11 @@ export class MovieView {
   addedSources = new Map<string, string[]>();
   pendingSources = new Set<string>();
   messages = new Map<string, { text: string; error: boolean }>();
+  titles = new Map<string, AcquisitionTitleStatus>();
+  titlesLoaded = false;
+  titlesError = '';
+  titlesTask?: Promise<void>;
+  anotherVersions = new Set<string>();
   failedPosters = new Set<string>();
   storageWarning = '';
   status = requiredElement('movies-status');
@@ -196,6 +216,9 @@ export class MovieView {
     window.setInterval(() => {
       if (!document.hidden && !requiredElement('movies-view').hidden) void this.load(true);
     }, REFRESH_INTERVAL);
+    window.setInterval(() => {
+      if (!document.hidden && !requiredElement('movies-view').hidden) void this.refreshTitles();
+    }, 5000);
     this.syncFilters();
     this.render();
   }
@@ -228,6 +251,7 @@ export class MovieView {
   }
 
   load(refresh = false): Promise<void> {
+    void this.refreshTitles();
     void this.catalogRefresh.check();
     const kind = this.kind, existing = this.tasks.get(kind);
     if (existing) return existing;
@@ -276,6 +300,43 @@ export class MovieView {
     this.tasks.set(kind, task);
     this.render();
     return task;
+  }
+
+  refreshTitles(): Promise<void> {
+    if (this.titlesTask) return this.titlesTask;
+    this.titlesTask = (async () => {
+      try {
+        const response = await request('/api/acquisitions', { cache: 'no-store', signal: AbortSignal.timeout(12000) });
+        const data: unknown = await response.json();
+        if (!isRecord(data) || !Array.isArray(data.titles) || !data.titles.every(validTitleStatus)) {
+          throw new Error(t('Invalid title availability response.'));
+        }
+        const next = new Map(data.titles.map(status => [`${status.kind}:${status.catalogId}`, status]));
+        for (const key of this.titles.keys()) if (!next.has(key)) {
+          for (const option of this.downloads.get(key)?.items || []) this.addedSources.delete(option.magnet || option.torrent || '');
+          this.messages.delete(key);
+          this.anotherVersions.delete(key);
+        }
+        const changed = !this.titlesLoaded || !!this.titlesError || JSON.stringify([...next]) !== JSON.stringify([...this.titles]);
+        this.titles = next;
+        this.titlesLoaded = true;
+        this.titlesError = '';
+        if (changed) { this.render(); this.renderDetails(); }
+      } catch (error) {
+        this.titlesError = t`Title availability unavailable: ${errorMessage(error)}`;
+        this.render();
+        this.renderDetails();
+      } finally {
+        this.titlesTask = undefined;
+      }
+    })();
+    return this.titlesTask;
+  }
+
+  allowAnotherVersion(id: string, kind: ReleaseKind): void {
+    this.anotherVersions.add(`${kind}:${id}`);
+    this.renderDetails();
+    void this.loadDownloads(id, kind);
   }
 
   async refreshCatalog(): Promise<void> {
@@ -334,6 +395,7 @@ export class MovieView {
     this.dialog.close();
     this.selected = null;
     this.season = null;
+    this.anotherVersions.clear();
     document.documentElement.classList.remove('movie-dialog-open');
     document.documentElement.style.removeProperty('--movie-scrollbar-width');
     if (restore && this.anchor?.isConnected) this.anchor.focus({ preventScroll: true });
@@ -368,6 +430,7 @@ export class MovieView {
   }
 
   markAdded(source: string, id: string, kind: ReleaseKind, torrents: Record<string, Torrent>): void {
+    this.anotherVersions.delete(`${kind}:${id}`);
     this.addedSources.set(source, sourceTransferHashes(source, torrents));
     this.messages.set(`${kind}:${id}`, { text: t('Added to Downloads. You can keep browsing.'), error: false });
     this.renderDetails();
@@ -401,6 +464,12 @@ export class MovieView {
   }
 
   downloadPanel(movie: Release): ReactNode {
+    const status = this.titles.get(releaseKey(movie));
+    if (!this.titlesLoaded || this.titlesError) return <p role={this.titlesError ? 'alert' : 'status'}>
+      {this.titlesError || t('Checking title availability…')}
+      {this.titlesError && this.button(t('Retry'), 'catalog-status', {}, 'small secondary')}
+    </p>;
+    if (status && !this.anotherVersions.has(releaseKey(movie))) return null;
     const state = this.downloads.get(releaseKey(movie));
     return <div className="movie-downloads">
       {!state || state.loading ? <p className="muted" role="status">{t('Loading direct download options…')}</p> :
@@ -419,8 +488,8 @@ export class MovieView {
               <div className="movie-download-copy"><strong>{option.name || t('Torrent release')}</strong><span>{metadata.join(' · ')}</span></div>
               <div className="movie-download-actions">
                 {this.button(added ? t('Added') : pending ? t('Adding…') : t('Download'), 'catalog-add',
-                  { source, id: movie.id, kind: movie.kind }, 'small primary', { disabled: added || pending })}
-                {this.button(t('Choose files'), 'catalog-review', { source, id: movie.id, kind: movie.kind },
+                  { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) }, 'small primary', { disabled: added || pending })}
+                {this.button(t('Choose files'), 'catalog-review', { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) },
                   'small secondary', { disabled: added || pending })}
               </div>
             </div>;
@@ -439,11 +508,16 @@ export class MovieView {
     if (movie.runtime && movie.runtime > 0) facts.push(t`${movie.runtime} min`);
     facts.push(...(movie.genres || []).map(name => t(name)));
     const message = this.messages.get(releaseKey(movie));
+    const titleStatus = this.titles.get(releaseKey(movie));
+    const anotherVersion = this.anotherVersions.has(releaseKey(movie));
     renderInto(this.detailBody, <>
       {this.season && movie.kind === 'series' && <div className="movie-season-selector" data-key="episodes" key="episodes">
         <h3>{seasonLabel(this.season)}</h3>
         <div className="movie-episode-picker" role="group" aria-label={t('Episodes')}>
-          {this.season.episodes.map(episode => <EpisodeButton key={episode.id} button={this.button} episode={episode} selected={movie.id} />)}
+          {this.season.episodes.map(episode => <span key={episode.id}>
+            <EpisodeButton button={this.button} episode={episode} selected={movie.id} />
+            {this.titles.get(releaseKey(episode)) && <small>{titleStatusLabel(this.titles.get(releaseKey(episode))!)}</small>}
+          </span>)}
         </div>
       </div>}
       <div className="movie-detail-layout" data-key={releaseKey(movie)} key={releaseKey(movie)}>
@@ -467,10 +541,18 @@ export class MovieView {
         </div>
       </div>
       <div className="movie-detail-downloads" data-key="downloads" key="downloads">
+        {titleStatus && <div className="movie-detail-actions">
+          <strong role="status">{titleStatusLabel(titleStatus)}</strong>
+          {this.button(titleStatus.state === 'library' ? t('Open in library') : t('View download'), 'catalog-existing',
+            { id: movie.id, kind: movie.kind }, 'primary', { disabled: !['library', 'downloading'].includes(titleStatus.state) })}
+          {titleStatus.state === 'other-directory' && <p>{t('Restore the original download directory to open this title.')}</p>}
+          {!anotherVersion && this.button(t('Download another version'), 'catalog-another',
+            { id: movie.id, kind: movie.kind }, 'secondary', { disabled: titleStatus.state === 'deleting' })}
+        </div>}
         <div className="movie-detail-actions"><h3>{t('Download options')}</h3>
-          {this.button(t('Search all providers'), 'catalog-search', {
-            query: movie.searchQuery, category: movie.kind === 'series' ? 5000 : 2000, id: movie.id, kind: movie.kind,
-          }, 'secondary')}
+          {(!titleStatus || anotherVersion) && this.button(t('Search all providers'), 'catalog-search', {
+            query: movie.searchQuery, category: movie.kind === 'series' ? 5000 : 2000, id: movie.id, kind: movie.kind, 'another-version': anotherVersion,
+          }, 'secondary', { disabled: !this.titlesLoaded || !!this.titlesError })}
         </div>
         <p className="movie-detail-message" role={message?.error ? 'alert' : 'status'} hidden={!message}>{message?.text || ''}</p>
         {this.downloadPanel(movie)}
@@ -503,7 +585,7 @@ export class MovieView {
     const updated = this.updated.get(this.kind);
     requiredElement('movies-updated').textContent = updated ?
       t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : '';
-    this.status.textContent = [error || (refreshing ? t('Checking for new releases…') :
+    this.status.textContent = [this.titlesError, error || (refreshing ? t('Checking for new releases…') :
       refreshWarning ? `${refreshWarning}${nextAttempt ? ` ${t`Next check: ${nextAttempt}`}` : ''}` :
       !this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning].filter(Boolean).join(' ');
     this.status.hidden = !this.status.textContent;
@@ -527,8 +609,10 @@ export class MovieView {
       if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
       if (movie.runtime && movie.runtime > 0) facts.push(t`${movie.runtime}m`);
       const season = isSeason(movie) ? movie : undefined;
+      const titleStatus = !season ? this.titles.get(releaseKey(movie)) : undefined;
       const poster = this.poster(movie, true, <>
         <div className="movie-card-badges">
+          {titleStatus && <span className="movie-new">{titleStatusLabel(titleStatus)}</span>}
           {Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
           <span className="movie-published">{movieDate(movie.published)}</span>
         </div>
@@ -542,8 +626,9 @@ export class MovieView {
       </>);
       const label = `${movie.name}${movie.kind === 'series' ? ` ${seasonLabel(movie)}` : ` (${movie.year})`}`;
       return <article className="movie-card" data-key={releaseKey(movie)} key={releaseKey(movie)}>
-        {this.button(poster, movie.kind === 'series' ? 'catalog-season' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
-          { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : t('Details for')} ${label}`, 'aria-haspopup': 'dialog' })}
+        {this.button(poster, movie.kind === 'series' ? 'catalog-season' : titleStatus && ['library', 'downloading'].includes(titleStatus.state) ? 'catalog-existing' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
+          { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : titleStatus ? titleStatusLabel(titleStatus) : t('Details for')} ${label}`, 'aria-haspopup': titleStatus ? undefined : 'dialog' })}
+        {titleStatus && this.button(t('Download options'), 'catalog-details', { id: movie.id, kind: movie.kind }, 'small secondary')}
       </article>;
     }));
     loadChineseMetadata(filtered.slice(0, visible), this.metadataUpdated);

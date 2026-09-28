@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterReleases, groupSeasons } from '../../web/src/movies.tsx';
+import { filterReleases, groupSeasons, validTitleStatus } from '../../web/src/movies.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
@@ -11,6 +11,20 @@ const movies = [
   { id: 'd', kind: 'movie', name: 'Delta', genres: [], sources: [], published: '2026-03-01' },
 ];
 const filter = patch => filterReleases(movies, { ...defaults, ...patch }, now).map(movie => movie.id);
+
+test('title availability requires exact catalog identity and a safe navigation destination', () => {
+  const status = { catalogId: 'tt1:1:2', kind: 'series', state: 'downloading', infoHash: 'a'.repeat(40) };
+  assert.equal(validTitleStatus(status), true);
+  assert.equal(validTitleStatus({ ...status, infoHash: 'b'.repeat(64) }), true);
+  assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'library', itemId: 'item' }), true);
+  assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'deleting' }), true);
+  assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'other-directory' }), true);
+  for (const value of [null, [], {}, { ...status, catalogId: '' }, { ...status, kind: 'season' },
+    { ...status, state: 'ready' }, { ...status, infoHash: undefined }, { ...status, infoHash: 'magnet:?private' },
+    { ...status, state: 'library' }, { ...status, state: 'library', itemId: '' }]) {
+    assert.equal(validTitleStatus(value), false, JSON.stringify(value));
+  }
+});
 
 test('TV seasons group by series identity and season with ordered, unique episodes', () => {
   const episode = (id, season, number, published = '2026-09-01') => ({

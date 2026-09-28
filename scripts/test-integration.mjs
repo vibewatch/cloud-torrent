@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +124,24 @@ try {
     join(downloads, 'compatible movie.mkv')]);
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-t', '16',
     '-c:a', 'flac', '-threads', '1', join(downloads, 'music.flac')]);
+  const titleFile = 'duplicate title fixture.mp4', titleID = 'tt9999999';
+  const now = new Date().toISOString();
+  const title = { id: titleID, kind: 'movie', name: 'Title protection fixture', year: new Date().getUTCFullYear(),
+    searchQuery: 'Title protection fixture', published: now, metadata: true };
+  const titleHashes = [randomUUID(), randomUUID()].map(value => value.replaceAll('-', '') + '12345678');
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, titleFile));
+  await writeFile(join(work, 'media-catalog.json'), JSON.stringify({
+    version: 2, moviesUpdated: now, seriesUpdated: now, series: [],
+    movies: [{ release: title, downloads: [{ name: 'Another fixture version', magnet: `magnet:?xt=urn:btih:${titleHashes[0]}` }] }],
+  }), { mode: 0o600 });
+  await writeFile(join(work, 'media-library.json'), JSON.stringify({
+    version: 1, acquisitions: {}, items: { 'title-fixture': {
+      id: 'title-fixture', catalog: title, downloadDirectory: downloads, path: titleFile, deletePath: titleFile,
+      fileName: titleFile, size: (await stat(join(downloads, titleFile))).size, contentState: 'ready',
+      previewState: 'pending', decision: 'undecided', deleteState: 'active', createdAt: now, updatedAt: now,
+    } },
+  }), { mode: 0o600 });
+  environment.E2E_TITLE_FIXTURE = JSON.stringify({ id: titleID, itemId: 'title-fixture', hashes: titleHashes });
   const shelf = join(downloads, 'shelf # &');
   await mkdir(shelf);
   await Promise.all(Array.from({ length: 125 }, (_, index) => writeFile(join(shelf, `note ${String(index).padStart(3, '0')}.txt`), `Library fixture ${index}\n`)));

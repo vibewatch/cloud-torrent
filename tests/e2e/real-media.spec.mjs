@@ -36,6 +36,48 @@ test.describe('real integrated media server', () => {
     const start = await mediaTech(page).evaluate(video => video.currentTime);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
   }
+  test('title protection uses real persisted content, explicit versions and concurrent acquisitions', async ({ page, request }) => {
+    test.skip(!process.env.E2E_TITLE_FIXTURE, 'Requires the isolated title fixture created by test-integration.mjs.');
+    const fixture = JSON.parse(process.env.E2E_TITLE_FIXTURE);
+    const titles = async () => (await (await request.get(`${server}/api/acquisitions`)).json()).titles;
+    expect(await titles()).toContainEqual({ catalogId: fixture.id, kind: 'movie', state: 'library', itemId: fixture.itemId });
+    const posts = [];
+    page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/acquisitions')) posts.push(req.postDataJSON()); });
+    await page.locator('.main-nav [data-view="movies"]').click();
+    const card = page.locator(`.movie-card[data-key="movie:${fixture.id}"]`);
+    await expect(card).toContainText('Already in library');
+    await card.locator('.movie-card-open').click();
+    await expect(page.locator('#media-detail')).toContainText('Title protection fixture');
+    expect(posts).toHaveLength(0);
+    await page.locator('.main-nav [data-view="movies"]').click();
+    await card.locator('[data-action="catalog-details"]').click();
+    await expect(page.locator('[data-action="catalog-add"]')).toHaveCount(0);
+    await page.locator('[data-action="catalog-another"]').click();
+    await page.locator('[data-action="catalog-review"]').click();
+    await expect(page.locator('#overview-view')).toBeVisible();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ catalogId: fixture.id, anotherVersion: true, review: true });
+    const add = hash => request.post(`${server}/api/acquisitions`, { data: {
+      catalogId: fixture.id, kind: 'movie', source: `magnet:?xt=urn:btih:${hash}`, review: true,
+    } });
+    const duplicate = await add(fixture.hashes[1]);
+    expect(duplicate.status()).toBe(409);
+    expect((await duplicate.json()).existing.itemId).toBe(fixture.itemId);
+    // Remove only this test's pending transfer before deleting its separate video.
+    expect((await request.post(`${server}/api/torrent`, { data: `delete:${fixture.hashes[0]}` })).status()).toBe(200);
+    expect([202, 204]).toContain((await request.delete(`${server}/api/media-library/${fixture.itemId}/delete`)).status());
+    expect((await titles()).some(title => title.catalogId === fixture.id)).toBe(false);
+    const simultaneous = await Promise.all(fixture.hashes.map(add));
+    expect(simultaneous.map(response => response.status()).sort()).toEqual([200, 409]);
+    const status = (await titles()).find(title => title.catalogId === fixture.id);
+    expect(status.state).toBe('downloading');
+    expect(status.itemId).toBeUndefined();
+    await page.locator('.main-nav [data-view="movies"]').click();
+    await expect(card).toContainText('Downloading');
+    await card.locator('.movie-card-open').click();
+    await expect(page.locator('#overview-view')).toBeVisible();
+    expect((await request.post(`${server}/api/torrent`, { data: `delete:${status.infoHash}` })).status()).toBe(200);
+  });
   test('real diagnostics downloads report durable storage health without media names', async ({ page, request }) => {
     const response = await request.get(`${server}/api/diagnostics`);
     expect(response.status()).toBe(200);

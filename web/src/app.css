@@ -459,6 +459,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .movie-season-selector { padding-bottom: var(--space-7); }
 .movie-season-selector h3 { margin-bottom: var(--space-5); font-size: var(--text-body); color: var(--muted); }
 .movie-episode-picker { display: flex; flex-wrap: wrap; gap: var(--space-4); max-height: 144px; overflow-y: auto; padding: var(--space-2); }
+.movie-episode-picker > span { display: flex; flex-direction: column; gap: var(--space-1); align-items: center; }
 button.movie-episode-choice { min-width: var(--control-height); min-height: var(--control-height); font-variant-numeric: tabular-nums; background: var(--surface-soft); }
 button.movie-episode-choice[aria-pressed="true"] { background: var(--ink); color: var(--page); border-color: var(--ink); }
 button.movie-card-open { display: block; width: 100%; min-height: 0; border: 0; border-radius: var(--radius-control); padding: 0; background: transparent; text-align: left; white-space: normal; }

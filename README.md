@@ -634,7 +634,32 @@ The unmodified logo in `web/public/tmdb-logo.svg` is from TMDB's
 TMDB data and branding remain subject to its attribution and usage terms.
 
 Catalog downloads are recorded as durable acquisitions so their verified
-metadata remains associated with the downloaded media. After the selected
+metadata remains associated with the downloaded media. Browse marks titles as
+**Downloading** or **Already in library** and opens the existing transfer or video
+by default (including kept videos). In the title's **Download options**, choose
+**Download another version** explicitly to acquire a different release; the choice
+also follows **Search all providers** and **Choose files**. TV protection is per
+episode ID, not per show or season. Movie IDs and episode IDs come from the catalog;
+filenames, display names, and unassociated imported videos are never guessed.
+
+`GET /api/acquisitions` returns a non-cacheable `{ "titles": [...] }` status list
+with only `catalogId`, `kind`, `state`, and an optional opaque `itemId` or transfer
+`infoHash`; it exposes no magnets, source URLs, or filesystem paths. States are
+`downloading`, `library`, `deleting`, and `other-directory`. Only verified, existing
+owned files get a playable library destination. Other-directory items require
+restoring their original directory before opening; another version does not
+bypass torrent ownership or deletion safeguards.
+`POST /api/acquisitions` checks the title on the server under the same lock as
+durable recording and engine addition, so stale pages and concurrent clients
+cannot silently add different torrents for the same title. A conflict returns
+HTTP 409 with `code: "title_exists"` and the safe `existing` status. The optional
+`anotherVersion` field must be a JSON boolean (default `false`, never `null` or a
+string). `true` permits another release but does not bypass seed-level deduplication
+or pending deletion. Deleted/missing files and abandoned acquisitions without a
+retained transfer do not block reacquisition. Title associations survive reloads;
+readiness is checked against live transfers and owned files, not cached UI state.
+
+After the selected
 video completes and is verified, **My Library** automatically generates exactly
 12 evenly spaced WebP preview frames with a bounded background worker. Preview
 images appear progressively alongside the title, rating, runtime, and genres.

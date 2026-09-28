@@ -71,6 +71,9 @@ async function fixture(page, options = {}) {
     const req = route.request(), url = new URL(req.url());
     calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
     if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
+    if (url.pathname === '/api/acquisitions' && req.method() === 'GET') {
+      return options.acquisitions ? options.acquisitions(route, url) : route.fulfill({ json: { titles: [] } });
+    }
     if (url.pathname === '/api/torrent/files') {
       if (options.transferFilesRequest) return options.transferFilesRequest(route, url);
       const hash = url.searchParams.get('hash');
@@ -1825,8 +1828,8 @@ test('movie catalog shows metadata and searches torrent providers on demand', as
   await page.locator('#search-form button[type="submit"]').click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/search').length).toBe(2);
   await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
-  await expect.poll(() => f.calls.filter(call => call.path === '/api/acquisitions').length).toBe(2);
-  const acquisition = JSON.parse(f.calls.filter(call => call.path === '/api/acquisitions').at(-1).body);
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST').length).toBe(2);
+  const acquisition = JSON.parse(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST').at(-1).body);
   expect(acquisition.catalogId).toBe('tt1234567');
   expect(acquisition.kind).toBe('movie');
   const geometry = await page.evaluate(() => ({
@@ -1882,6 +1885,137 @@ function browseReleases(count = 120) {
     poster: `/api/movies/poster?id=tt${String(index + 1).padStart(7, '0')}&kind=movie`,
   }));
 }
+for (const language of ['en', 'zh-CN']) test(`title protection opens kept content and requires another-version intent (${language})`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const movie = browseReleases(1)[0], hash = 'a'.repeat(40);
+  const item = { id: 'kept-title', fileName: 'owned.mp4', contentState: 'ready', previewState: 'pending',
+    decision: 'kept', deleteState: 'active', catalog: movie };
+  const titles = [{ catalogId: movie.id, kind: 'movie', state: 'library', itemId: item.id }];
+  const f = await fixture(page, { language, url: '/?view=movies',
+    movies: { movies: [movie], updatedAt: new Date().toISOString() },
+    acquisitions: route => route.fulfill({ json: { titles } }),
+    catalogDownloads: { downloads: [{ name: 'Different release', magnet: `magnet:?xt=urn:btih:${hash}` }] },
+    mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+      { items: [item] } : { status: 'pending', images: [] } }),
+  });
+  await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'Already in library' : '媒体库中已有');
+  await page.locator('.movie-card-open').click();
+  await expect(page.locator('#media-view')).toBeVisible();
+  await expect(page.locator('#media-detail')).toContainText(movie.name);
+  expect(f.calls.some(call => call.path === '/api/media-library' && call.query.includes('decision=all'))).toBe(true);
+  expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')).toHaveLength(0);
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await page.locator('.movie-card [data-action="catalog-details"]').click();
+  await expect(page.locator('#movie-dialog [data-action="catalog-existing"]')).toBeVisible();
+  await expect(page.locator('#movie-dialog [data-action="catalog-add"]')).toHaveCount(0);
+  await page.locator('#movie-dialog [data-action="catalog-another"]').click();
+  await page.locator('#movie-dialog [data-action="catalog-review"]').click();
+  await expect(page.locator('#overview-view')).toBeVisible();
+  const posts = f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST');
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(posts[0].body)).toMatchObject({ catalogId: movie.id, kind: 'movie', anotherVersion: true, review: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+test('title protection routes stale-client conflicts to existing transfers without claiming an add', async ({ page }) => {
+  const movie = browseReleases(1)[0], hash = 'b'.repeat(40);
+  const f = await fixture(page, { url: '/?view=movies',
+    movies: { movies: [movie], updatedAt: new Date().toISOString() },
+    catalogDownloads: { downloads: [{ name: 'Stale choice', magnet: `magnet:?xt=urn:btih:${'c'.repeat(40)}` }] },
+    mutation: route => route.fulfill({ status: 409, json: {
+      code: 'title_exists', message: 'This title already has a download or library item.',
+      existing: { catalogId: movie.id, kind: 'movie', state: 'downloading', infoHash: hash },
+    } }),
+  });
+  await page.locator('.movie-card-open').click();
+  await page.locator('[data-action="catalog-add"]').click();
+  await expect(page.locator('#overview-view')).toBeVisible();
+  await expect(page.locator('#notice')).toContainText('Opened the existing title');
+  expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')).toHaveLength(1);
+  expect(JSON.parse(f.calls.find(call => call.method === 'POST').body).anotherVersion).toBe(false);
+  expect(f.errors).toEqual([]);
+});
+
+test('title protection never substitutes an unrelated video when the selected content disappears', async ({ page }) => {
+  const movie = browseReleases(1)[0];
+  const f = await fixture(page, { url: '/?view=movies',
+    movies: { movies: [movie], updatedAt: new Date().toISOString() },
+    acquisitions: route => route.fulfill({ json: { titles: [{
+      catalogId: movie.id, kind: 'movie', state: 'library', itemId: 'disappeared',
+    }] } }),
+    mediaLibrary: route => route.fulfill({ json: { items: [{
+      id: 'unrelated', fileName: 'Unrelated video.mp4', contentState: 'ready', previewState: 'pending',
+      decision: 'undecided', deleteState: 'active',
+    }] } }),
+  });
+  await expect(page.locator('.movie-card')).toContainText('Already in library');
+  await page.locator('.movie-card-open').click();
+  await expect(page.locator('#media-status')).toContainText('This title is no longer available');
+  await expect(page.locator('#media-detail')).toContainText('Title unavailable');
+  await expect(page.locator('[data-media-action="play"]')).toHaveCount(0);
+  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveCount(0);
+  await page.waitForTimeout(3300);
+  await expect(page.locator('#media-detail')).toContainText('Title unavailable');
+  await page.locator('.media-list-card').click();
+  await expect(page.locator('#media-detail')).toContainText('Unrelated video');
+  expect(f.errors).toEqual([]);
+});
+
+test('title protection keeps episode IDs separate and carries explicit intent through provider search', async ({ page }) => {
+  const episodes = [1, 2].map(episode => ({ ...browseReleases(1)[0], id: `tt1:1:${episode}`, kind: 'series',
+    name: 'Same Show', season: 1, episode, searchQuery: `Same Show S01E0${episode}` }));
+  const f = await fixture(page, { url: '/?view=movies',
+    series: { series: episodes, updatedAt: new Date().toISOString() },
+    acquisitions: route => route.fulfill({ json: { titles: [{
+      catalogId: episodes[0].id, kind: 'series', state: 'downloading', infoHash: 'a'.repeat(40),
+    }] } }),
+    catalogDownloads: { downloads: [{ name: 'Episode release', magnet: `magnet:?xt=urn:btih:${'b'.repeat(40)}` }] },
+  });
+  await page.locator('#movies-kind-series').click();
+  await page.locator('.movie-card-open').click();
+  await expect(page.locator('[data-action="catalog-add"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Episode 1', exact: true }).click();
+  await expect(page.locator('[data-action="catalog-add"]')).toHaveCount(0);
+  await expect(page.locator('#movie-dialog')).toContainText('Downloading');
+  await page.locator('[data-action="catalog-another"]').click();
+  await page.locator('[data-action="catalog-search"]').click();
+  await page.getByRole('button', { name: 'Download another version', exact: true }).click();
+  const acquisition = JSON.parse(f.calls.find(call => call.path === '/api/acquisitions' && call.method === 'POST').body);
+  expect(acquisition).toMatchObject({ catalogId: episodes[0].id, kind: 'series', anotherVersion: true });
+  expect(f.errors).toEqual([]);
+});
+
+test('title protection recovers availability errors and permits redownload after disappearance', async ({ page }) => {
+  const movie = browseReleases(1)[0], hash = 'a'.repeat(40);
+  let fail = true, titles = [];
+  const f = await fixture(page, { url: '/?view=movies',
+    movies: { movies: [movie], updatedAt: new Date().toISOString() },
+    acquisitions: route => route.fulfill(fail ? { status: 503, body: 'Availability offline' } : { json: { titles } }),
+    catalogDownloads: { downloads: [{ name: 'Release', magnet: `magnet:?xt=urn:btih:${hash}` }] },
+    mutation: route => {
+      titles = [{ catalogId: movie.id, kind: 'movie', state: 'downloading', infoHash: hash }];
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  await page.locator('.movie-card-open').click();
+  await expect(page.locator('[data-action="catalog-add"]')).toHaveCount(0);
+  await expect(page.locator('#movie-dialog')).toContainText('Availability offline');
+  fail = false;
+  await page.locator('[data-action="catalog-status"]').click();
+  await expect(page.locator('[data-action="catalog-add"]')).toBeEnabled({ timeout: 2000 });
+  await expect(page.locator('#notice')).not.toContainText('Catalog action is missing');
+  await page.locator('[data-action="catalog-add"]').click();
+  await expect(page.locator('[data-action="catalog-another"]')).toBeVisible();
+  titles = [];
+  await expect(page.locator('[data-action="catalog-add"]')).toBeEnabled({ timeout: 10000 });
+  await page.locator('[data-action="catalog-add"]').click();
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST').length).toBe(2);
+  expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')
+    .every(call => JSON.parse(call.body).anotherVersion === false)).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
 for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) test(`Browse compact header preserves filter disclosure at ${width}px in ${language}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
   const f = await fixture(page, { language, url: '/?view=movies', movies: { movies: browseReleases(4), updatedAt: new Date().toISOString() } });
@@ -2298,7 +2432,7 @@ for (const mode of ['review', 'download']) test(`Browse can re-add a removed ${m
   await expect(page.locator('.movie-detail-message')).toBeHidden();
   await rows.nth(0).getByRole('button', { name: 'Download', exact: true }).click();
   await expect(rows.nth(0).getByRole('button', { name: 'Added', exact: true })).toBeDisabled();
-  expect(f.calls.filter(call => call.path === '/api/acquisitions')).toHaveLength(3);
+  expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')).toHaveLength(3);
   expect(f.errors).toEqual([]);
 });
 
@@ -2331,7 +2465,7 @@ test('Browse isolates TV episode choices and download-response races between dia
   await page.locator('#movie-dialog').getByRole('button', { name: 'Choose files' }).click();
   await expect(page.locator('#movie-dialog')).toBeHidden();
   await expect(page.locator('#overview-view')).toBeVisible();
-  const acquisition = JSON.parse(f.calls.find(call => call.path === '/api/acquisitions').body);
+  const acquisition = JSON.parse(f.calls.find(call => call.path === '/api/acquisitions' && call.method === 'POST').body);
   expect(acquisition.catalogId).toBe('tt1234567:1:2');
   expect(acquisition.review).toBe(true);
   expect(f.errors).toEqual([]);

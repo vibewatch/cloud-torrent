@@ -289,9 +289,18 @@ func (m *mediaLibraryManager) run(ctx context.Context) {
 	}
 }
 
-func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, add func() error) error {
+func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, anotherVersion bool, add func() error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if key := catalogTitleKey(acquisition.Catalog); key != "" {
+		statuses, err := m.titleStatusesLocked(key)
+		if err != nil {
+			return err
+		}
+		if len(statuses) != 0 && (!anotherVersion || statuses[0].State == "deleting") {
+			return &titleExistsError{Existing: statuses[0]}
+		}
+	}
 	acquisition.DownloadDirectory = m.server.engine.Config().DownloadDirectory
 	previous, exists := m.acquisitions[acquisition.ID]
 	deleted := make(map[string]mediaLibraryItem)
@@ -301,6 +310,20 @@ func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, ad
 		}
 		if item.DeleteState == "deleting" {
 			return fmt.Errorf("%w: this title is being deleted", errDownloadBusy)
+		}
+		if item.DeleteState != "deleted" && item.DownloadDirectory != "" &&
+			(item.ContentState == "ready" || !item.CompletedAt.IsZero()) {
+			root, err := openDownloadRoot(item.DownloadDirectory, item.Path)
+			if root != nil {
+				root.Close()
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				deleted[id] = item
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("check previous acquisition file: %w", err)
+			}
 		}
 		if item.DeleteState != "deleted" && item.DownloadDirectory != "" && item.DownloadDirectory != acquisition.DownloadDirectory {
 			return fmt.Errorf("%w: this title belongs to another download directory", errDownloadBusy)
@@ -1079,27 +1102,43 @@ func (m *mediaLibraryManager) previewFile(id string, index int) (*os.File, error
 }
 
 func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		methodError(w, "POST")
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		methodError(w, "GET, POST")
 		return
 	}
 	if s.mediaLibrary == nil {
 		http.Error(w, "Media library is unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if r.Method == http.MethodGet {
+		s.serveAcquisitionStatuses(w)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	defer r.Body.Close()
 	var request struct {
-		Source    string `json:"source"`
-		CatalogID string `json:"catalogId"`
-		Kind      string `json:"kind"`
-		Review    bool   `json:"review"`
+		Source         string          `json:"source"`
+		CatalogID      string          `json:"catalogId"`
+		Kind           string          `json:"kind"`
+		Review         bool            `json:"review"`
+		AnotherVersion json.RawMessage `json:"anotherVersion"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "Invalid acquisition request", http.StatusBadRequest)
 		return
+	}
+	anotherVersion := false
+	if request.AnotherVersion != nil {
+		switch string(request.AnotherVersion) {
+		case "true":
+			anotherVersion = true
+		case "false":
+		default:
+			http.Error(w, "anotherVersion must be a boolean", http.StatusBadRequest)
+			return
+		}
 	}
 	release, ok := s.catalogRelease(request.CatalogID, request.Kind)
 	if !ok {
@@ -1142,7 +1181,7 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	var addErr error
-	err := s.mediaLibrary.recordAcquisition(acquisition, func() error {
+	err := s.mediaLibrary.recordAcquisition(acquisition, anotherVersion, func() error {
 		if spec != nil {
 			addErr = s.engine.NewTorrentWithOptions(spec, engine.AddOptions{Review: request.Review})
 		} else {
@@ -1151,6 +1190,17 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 		return addErr
 	})
 	if err != nil {
+		var duplicate *titleExistsError
+		if errors.As(err, &duplicate) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, struct {
+				Code     string                 `json:"code"`
+				Message  string                 `json:"message"`
+				Existing acquisitionTitleStatus `json:"existing"`
+			}{"title_exists", duplicate.Error(), duplicate.Existing})
+			return
+		}
 		status := http.StatusInternalServerError
 		if errors.Is(err, errDownloadBusy) {
 			status = http.StatusConflict

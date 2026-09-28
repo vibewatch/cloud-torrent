@@ -462,14 +462,14 @@ func TestMediaLibraryReacquisitionRestoresDeletedTitle(t *testing.T) {
 	manager.acquisitions[acquisition.ID] = acquisition
 	manager.items[id] = mediaLibraryItem{ID: id, InfoHash: hash, DeleteState: "deleted", ContentState: "deleted"}
 	addError := errors.New("engine add failed")
-	if err := manager.recordAcquisition(acquisition, func() error { return addError }); !errors.Is(err, addError) {
+	if err := manager.recordAcquisition(acquisition, false, func() error { return addError }); !errors.Is(err, addError) {
 		t.Fatalf("expected engine error, got %v", err)
 	}
 	reloaded, err := newMediaLibraryManager(s)
 	if err != nil || reloaded.items[id].DeleteState != "deleted" {
 		t.Fatalf("failed re-add must preserve tombstone: %v", err)
 	}
-	if err := manager.recordAcquisition(acquisition, func() error {
+	if err := manager.recordAcquisition(acquisition, false, func() error {
 		response := request(s, "POST", "/api/torrentfile", string(data))
 		if response.Code != 200 {
 			return errors.New(response.Body.String())
@@ -498,7 +498,7 @@ func TestMediaLibraryReacquisitionRestoresDeletedTitle(t *testing.T) {
 func TestMediaLibraryAcquisitionRejectsConcurrentDeletion(t *testing.T) {
 	_, manager := testMediaLibrary(t)
 	manager.items["deleting"] = mediaLibraryItem{ID: "deleting", InfoHash: "hash", DeleteState: "deleting"}
-	err := manager.recordAcquisition(mediaAcquisition{ID: "new", InfoHash: "hash"}, func() error {
+	err := manager.recordAcquisition(mediaAcquisition{ID: "new", InfoHash: "hash"}, false, func() error {
 		t.Fatal("engine add must not run while deletion is pending")
 		return nil
 	})
@@ -684,7 +684,7 @@ func TestFilesDeletionRetiresCatalogAcquisitionWithTorrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := meta.HashInfoBytes().HexString()
-	if err := manager.recordAcquisition(mediaAcquisition{ID: "acquisition", InfoHash: hash}, func() error {
+	if err := manager.recordAcquisition(mediaAcquisition{ID: "acquisition", InfoHash: hash}, false, func() error {
 		if w := request(s, "POST", "/api/torrentfile", string(data)); w.Code != 200 {
 			return errors.New(w.Body.String())
 		}

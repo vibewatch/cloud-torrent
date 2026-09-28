@@ -26,3 +26,18 @@ test('successful requests retain the original response and do not consume its bo
   assert.equal(response.bodyUsed, false);
   assert.deepEqual(await response.json(), { ready: true });
 });
+
+test('structured title conflicts retain their navigation payload and readable message', async t => {
+  const conflict = { code: 'title_exists', message: 'This title already has a download or library item.',
+    existing: { catalogId: 'tt1', kind: 'movie', state: 'library', itemId: 'item' } };
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(conflict), {
+    status: 409, headers: { 'Content-Type': 'application/json' },
+  }));
+  await assert.rejects(request('/api/acquisitions', { method: 'POST' }), error => {
+    assert.ok(error instanceof RequestError);
+    assert.equal(error.status, 409);
+    assert.equal(error.message, conflict.message);
+    assert.deepEqual(error.data, conflict);
+    return true;
+  });
+});

@@ -99,7 +99,7 @@ export function mediaStreamLabel(stream: MediaStream) {
   return codec ? `${name} · ${mediaCodecNames[codec] || codec.toUpperCase()}` : name;
 }
 export class RequestError extends Error {
-  constructor(message: string, public status: number, public requestID = '') {
+  constructor(message: string, public status: number, public requestID = '', public data?: unknown) {
     super(requestID ? `${message} (${t`Reference: ${requestID}`})` : message);
   }
 }
@@ -108,11 +108,16 @@ export async function request(url: string, { body, method = 'GET', ...options }:
   const response = await fetch(url, { method, body, credentials: 'same-origin', ...options });
   if (!response.ok) {
     const original = (await response.text()).trim().slice(0, 500);
-    const translated = t(original);
+    let data: unknown;
+    if (response.headers.get('Content-Type')?.includes('application/json')) {
+      try { data = JSON.parse(original); } catch { /* Non-JSON error bodies remain readable below. */ }
+    }
+    const message = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string' ? data.message : original;
+    const translated = t(message);
     const reference = response.headers.get('X-Request-ID') || '';
     const requestID = /^[0-9a-f]{32}$/.test(reference) ? reference : '';
-    const error = new RequestError(original ? uiLanguage() === 'zh-CN' && translated === original ?
-      t`Request failed (${response.status}): ${original}` : translated : t`Request failed (${response.status})`, response.status, requestID);
+    const error = new RequestError(message ? uiLanguage() === 'zh-CN' && translated === message ?
+      t`Request failed (${response.status}): ${message}` : translated : t`Request failed (${response.status})`, response.status, requestID, data);
     throw error;
   }
   return response;

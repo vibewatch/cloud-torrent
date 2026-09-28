@@ -78,6 +78,7 @@ export class MediaLibraryView {
   filter = 'pending';
   loadedFilter = 'pending';
   selected = '';
+  catalogSelection = '';
   armedDelete = '';
   loading = false;
   loadError = '';
@@ -101,10 +102,11 @@ export class MediaLibraryView {
     public confirmEmptyParent: (response: Response) => Promise<void>) {
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
-        if (this.filter === button.dataset.mediaFilter && !this.loadError) return;
+        if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) return;
         this.closePlayer();
         this.closePreview();
         this.filter = button.dataset.mediaFilter || 'pending';
+        this.catalogSelection = '';
         this.armedDelete = '';
         this.previewController?.abort();
         void this.load();
@@ -119,6 +121,8 @@ export class MediaLibraryView {
       if (!target || this.working) return;
       if (target.dataset.mediaId !== this.selected) this.closePlayer();
       this.selected = target.dataset.mediaId || '';
+      if (this.catalogSelection) this.showStatus('');
+      this.catalogSelection = '';
       this.armedDelete = '';
       this.render();
       void this.loadPreviews();
@@ -151,7 +155,10 @@ export class MediaLibraryView {
       if (controller.signal.aborted) return;
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
         data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
-      if (!data.items.some(item => item.id === this.selected)) {
+      if (this.catalogSelection) {
+        this.selected = this.catalogSelection;
+        if (data.items.some(item => item.id === this.catalogSelection)) this.catalogSelection = '';
+      } else if (!data.items.some(item => item.id === this.selected)) {
         const selectedIndex = this.items.findIndex(item => item.id === this.selected);
         const remaining = new Set(data.items.map(item => item.id));
         const neighbor = this.filter === this.loadedFilter && selectedIndex >= 0 ?
@@ -167,7 +174,9 @@ export class MediaLibraryView {
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
       requiredElement('media-count').textContent = String(this.items.length);
-      this.showStatus(data.warning ? t(data.warning) : '', !!data.warning);
+      const missingSelection = this.catalogSelection && !this.items.some(item => item.id === this.catalogSelection);
+      this.showStatus(missingSelection ? t('This title is no longer available. Return to Browse to choose a download.') :
+        data.warning ? t(data.warning) : '', !!missingSelection || !!data.warning);
       this.render();
       if (this.selected) void this.loadPreviews();
     } catch (error) {
@@ -183,13 +192,23 @@ export class MediaLibraryView {
         this.list.setAttribute('aria-busy', 'false');
         requiredElement<HTMLButtonElement>('media-retry').disabled = false;
         requiredElement('media-retry').hidden = !this.loadError;
-        if (!this.items.length || this.loadError) this.render();
+        if (!this.items.length || this.loadError || this.catalogSelection) this.render();
       }
     }
   }
 
   selectedItem(): LibraryItem | undefined {
     return this.items.find(item => item.id === this.selected);
+  }
+
+  selectFromCatalog(id: string): void {
+    this.closePlayer();
+    this.closePreview();
+    this.filter = 'all';
+    this.selected = id;
+    this.catalogSelection = id;
+    this.armedDelete = '';
+    this.previewController?.abort();
   }
 
   closePlayer(): void {
@@ -269,7 +288,7 @@ export class MediaLibraryView {
       }
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
-        <h3>{this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
+        <h3>{this.catalogSelection ? t('Title unavailable') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
         <p>{this.filter === 'pending' || this.filter === 'all' ?
           t('Videos in Library appear here automatically with twelve preview moments.') :
           t('Choose Keep on a video to find it here.')}</p>

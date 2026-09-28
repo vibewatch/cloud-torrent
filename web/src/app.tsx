@@ -7,10 +7,10 @@ import { LibraryTree } from './LibraryTree';
 import { renderInto } from './render';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
-import type { AppState, Torrent, TorrentFile, LibraryFile, Configuration } from './types';
+import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration } from './types';
 import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
-import { MovieView } from './movies.js';
+import { MovieView, validTitleStatus } from './movies.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, positionPopover } from './ui-controls.js';
 
@@ -621,6 +621,18 @@ async function mutate(url: string, body?: BodyInit, method = 'POST', onSuccess?:
   if (paginatedLibrary() && activeView === 'library') await reloadLibrary();
   return response;
 }
+function openExistingTitle(status: AcquisitionTitleStatus): void {
+  if (status.state === 'library' && status.itemId) {
+    mediaLibraryView.selectFromCatalog(status.itemId);
+    navigate('media');
+  } else if (status.state === 'downloading') {
+    navigate('overview');
+    const transfer = document.querySelector<HTMLElement>(`#torrents article[data-key="${CSS.escape(status.infoHash || '')}"]`);
+    transfer?.scrollIntoView({ block: 'nearest' });
+    transfer?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+  } else notice(status.state === 'other-directory' ?
+    t('Restore the original download directory to open this title.') : t('This title is being deleted. Please wait.'));
+}
 interface Confirmation {
   resolve: (result: boolean) => void; anchor: HTMLElement; neighbors: (string | undefined)[] | null;
   view: View; perform: () => Promise<unknown>; label: string; working: boolean;
@@ -759,7 +771,7 @@ document.addEventListener('click', async event => {
   const { action = '', hash = '', path = '', source = '' } = target.dataset;
   const catalogId = target.dataset.id;
   const catalogKind = target.dataset.kind === 'series' ? 'series' : 'movie';
-  if (action.startsWith('catalog-') && !catalogId) {
+  if (action.startsWith('catalog-') && action !== 'catalog-status' && !catalogId) {
     report(new Error('Catalog action is missing its release ID.'));
     return;
   }
@@ -809,10 +821,27 @@ document.addEventListener('click', async event => {
       await searchView.searchFor(target.dataset.query, target.dataset.category || '', {
         id: catalogId,
         kind: target.dataset.kind,
+        'another-version': target.dataset.anotherVersion === 'true',
       });
     } catch (error) {
       report(error);
     }
+    return;
+  }
+  if (action === 'catalog-status') {
+    await movieView.refreshTitles();
+    return;
+  }
+  if (action === 'catalog-another') {
+    movieView.allowAnotherVersion(catalogId!, catalogKind);
+    return;
+  }
+  if (action === 'catalog-existing') {
+    await movieView.refreshTitles();
+    if (movieView.titlesError) { report(new Error(movieView.titlesError)); return; }
+    const status = movieView.titles.get(`${catalogKind}:${catalogId}`);
+    if (status) openExistingTitle(status);
+    else movieView.openDetails(catalogId!, catalogKind, target);
     return;
   }
   if (action === 'catalog-downloads') {
@@ -916,24 +945,40 @@ document.addEventListener('click', async event => {
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: false,
+          anotherVersion: target.dataset.anotherVersion === 'true',
         }));
       } else await addSource(source, false);
       if (action === 'search-add') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
+      if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       notice(t('Torrent added to transfers.'));
     } else if (action === 'search-review' || action === 'catalog-review') {
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: true,
+          anotherVersion: target.dataset.anotherVersion === 'true',
         }));
       } else await addSource(source, true);
       if (action === 'search-review') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
+      if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       navigate('overview');
       notice(t('Torrent added. Choose files when the file list is ready.'));
     }
   } catch (error) {
-    if (action === 'catalog-add' || action === 'catalog-review') movieView.showError(error, catalogId!, catalogKind);
+    const conflict = error instanceof RequestError && error.status === 409 ? error.data : undefined;
+    if (conflict && typeof conflict === 'object' && 'code' in conflict && conflict.code === 'title_exists' &&
+      'existing' in conflict && validTitleStatus(conflict.existing)) {
+      const status = conflict.existing;
+      movieView.titles.set(`${status.kind}:${status.catalogId}`, status);
+      movieView.anotherVersions.delete(`${status.kind}:${status.catalogId}`);
+      movieView.render();
+      movieView.renderDetails();
+      openExistingTitle(status);
+      if (status.state === 'library' || status.state === 'downloading') {
+        notice(t('Opened the existing title. Use Download another version for a different release.'));
+      }
+    } else if (action === 'catalog-add' || action === 'catalog-review') movieView.showError(error, catalogId!, catalogKind);
     else report(error);
   }
   finally {
