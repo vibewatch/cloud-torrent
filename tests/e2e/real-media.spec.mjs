@@ -16,7 +16,7 @@ test.describe('real integrated media server', () => {
     });
     await page.goto(server);
     await expect(page.locator('#connection')).toHaveText('Connected');
-    await page.getByRole('button', { name: 'Library', exact: true }).click();
+    await page.getByRole('button', { name: 'File manager', exact: true }).click();
   });
   test.afterEach(async ({ page }) => {
     if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
@@ -417,7 +417,7 @@ test.describe('real integrated media server', () => {
   });
   test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
     test.setTimeout(120000);
-    await page.getByRole('button', { name: 'Videos', exact: true }).click();
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
     const card = page.locator('.media-list-card').filter({ hasText: 'native movie #1.mp4' });
     await expect(card).toBeVisible();
     await card.click();
@@ -482,7 +482,7 @@ test.describe('real integrated media server', () => {
     expect(kept.decision).toBe('kept');
     await page.reload();
     await page.locator('[data-media-filter="kept"]').click();
-    await expect(page.locator('.media-list-card')).toContainText('native movie #1.mp4');
+    await expect(page.locator(`.media-list-card[data-media-id="${id}"]`)).toContainText('native movie #1.mp4');
   });
   test('production library deletion keeps your position and loaded pages on desktop and mobile', async ({ page, request }) => {
     await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
@@ -516,5 +516,49 @@ test.describe('real integrated media server', () => {
     await page.locator('#library-refresh').click();
     await expect(shelf.locator('.library-entry')).toHaveCount(123);
     await expect(page.locator('#library-refresh')).toBeEnabled();
+  });
+  test('completed torrent enters the chosen library and reclaims staging without losing playback', async ({ page, request }) => {
+    test.setTimeout(120000);
+    test.skip(!process.env.E2E_ARCHIVE_FIXTURE, 'Requires isolated archive fixture');
+    const fixture = JSON.parse(process.env.E2E_ARCHIVE_FIXTURE);
+    const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+    expect(state.Config.MediaDirectories).toHaveLength(2);
+    const configured = await request.post(`${server}/api/configure`, { data: {
+      ...state.Config, AutoStart: true, DefaultMediaDirectory: fixture.secondLibrary,
+    } });
+    expect(configured.ok()).toBe(true);
+    const added = await request.post(`${server}/api/torrentfile`, {
+      data: Buffer.from(fixture.torrent, 'base64'), headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    expect(added.ok()).toBe(true);
+    let item;
+    await expect.poll(async () => {
+      const response = await request.get(`${server}/api/media-library`);
+      item = (await response.json()).items.find(entry => entry.fileName === fixture.name);
+      return item?.contentState;
+    }, { timeout: 70000, intervals: [1000] }).toBe('ready');
+    expect(item.location).toBe('Second library');
+    const content = await request.get(`${server}/api/media-library/${item.id}/content`, { headers: { Range: 'bytes=0-63' } });
+    expect(content.status()).toBe(206);
+    expect((await content.body()).length).toBe(64);
+    await expect.poll(async () => (await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`)).status(),
+      { timeout: 15000 }).toBe(404);
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator('.media-list-card').filter({ hasText: fixture.name }).click();
+    await page.locator('[data-media-action="play"]').click();
+    await playAndAdvance(page);
+    const converting = page.waitForRequest(request => request.url().endsWith('/api/media/prepare'));
+    await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
+    expect((await converting).postDataJSON().itemId).toBe(item.id);
+    await playAndAdvance(page);
+    expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
+    await page.locator('#player-close').click();
+    const removed = await request.delete(`${server}/api/media-library/${item.id}/delete`);
+    expect(removed.status()).toBe(204);
+    await expect.poll(async () => {
+      const data = await (await request.get(`${server}/api/media-library`)).json();
+      return data.items.some(entry => entry.id === item.id);
+    }).toBe(false);
+    expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
   });
 });

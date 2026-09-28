@@ -340,7 +340,7 @@ func TestReconfigurePreservesStateAndRollsBack(t *testing.T) {
 		t.Fatal("occupied port accepted")
 	}
 	snapshot := e.GetTorrents()[hash]
-	if e.Config() != c || snapshot == nil || !snapshot.Started {
+	if !e.Config().Equal(c) || snapshot == nil || !snapshot.Started {
 		t.Fatal("failed reconfiguration did not restore old client:", configErr)
 	}
 	bad = c
@@ -369,7 +369,7 @@ func TestChangingDirectoryRestoresItsOwnState(t *testing.T) {
 	if err := e.Configure(bad); err == nil {
 		t.Fatal("occupied destination port was accepted")
 	}
-	if e.Config() != original || len(e.GetTorrents()) != 0 {
+	if !e.Config().Equal(original) || len(e.GetTorrents()) != 0 {
 		t.Fatal("rollback restored destination torrents into the original directory")
 	}
 	requireOK(t, e.Configure(destination))

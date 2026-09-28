@@ -304,7 +304,7 @@ test('Chinese interface switch persists, preserves filenames and protects unsave
   await page.getByRole('radio', { name: '中文', exact: true }).check();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page.locator('#connection')).toHaveText('已连接');
-  await expect(page.locator('[data-view="movies"]')).toContainText('浏览');
+  await expect(page.locator('[data-view="movies"]')).toContainText('影视目录');
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#library')).toContainText('notes.txt');
   await expect(page.locator('#library')).toContainText('文档');
@@ -1462,7 +1462,7 @@ test('received but unverified files stay unplayable until verification completes
   f.state.Torrents.abc.Status = 'complete';
   f.state.Torrents.abc.Files[0].Ready = true;
   await expect(page.locator('#torrents article')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Play unfinished.mkv', exact: true })).toBeEnabled();
   expect(f.errors).toEqual([]);
@@ -1483,7 +1483,7 @@ test('large collapsed file lists stay out of the DOM and hidden views avoid reco
   await expect(page.locator('.torrent-file').first().getByRole('button', { name: 'Stop', exact: true })).toBeFocused();
   await page.locator('.torrent-files summary').click();
   await expect(page.locator('.torrent-file')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   const polls = f.polls();
   f.state.Torrents.abc.Downloaded = 800;
   await expect.poll(f.polls).toBeGreaterThan(polls);
@@ -1512,7 +1512,7 @@ test('capability-based transfer files load only while expanded', async ({ page }
   await page.locator('.torrent-file').first().getByRole('button', { name: 'Stop' }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/file').length).toBe(1);
   await expect.poll(() => f.calls.filter(call => call.path === '/api/torrent/files').length).toBeGreaterThanOrEqual(2);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   const hiddenCount = f.calls.filter(call => call.path === '/api/torrent/files').length;
   await page.waitForTimeout(2200);
   expect(f.calls.filter(call => call.path === '/api/torrent/files')).toHaveLength(hiddenCount);
@@ -1665,7 +1665,7 @@ test('magnet, URL, multiple files, torrent controls, and per-file controls use A
 });
 test('nested library, encoded links, incomplete playback, search and deletion conflict', async ({ page }) => {
   const f = await fixture(page);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('[data-key="films"] .library-icon-folder')).toBeVisible();
   await expect(page.locator('[data-key="song.mp3"] .library-icon-audio')).toBeVisible();
   await expect(page.locator('[data-key="notes.txt"] .library-icon-document')).toBeVisible();
@@ -1691,6 +1691,224 @@ test('nested library, encoded links, incomplete playback, search and deletion co
   await expect.poll(() => f.calls.some(call => call.path === '/api/url' && call.body === 'https://archive.org/movie.torrent')).toBeTruthy();
   expect(f.errors).toEqual([]);
 });
+const mediaConfig = () => ({
+  ...initialState().Config,
+  MediaDirectories: [{ Name: 'Films', Path: '/media/films' }, { Name: 'Series', Path: '/media/series' }],
+  DefaultMediaDirectory: '/media/films',
+});
+
+for (const language of ['en', 'zh-CN']) test(`archive-only downloads remain visible without restart controls and disappear after import in ${language}`, async ({ page }) => {
+  const completed = { Loaded: true, Ready: true, Status: 'seeding', Started: true, Active: true, Percent: 100, Downloaded: 100, Size: 100, Files: [{ Path: 'movie.mp4', Size: 100, Percent: 100, Ready: true, Started: true }] };
+  const f = await fixture(page, { language, state: { Torrents: {
+    pending: { ...completed, InfoHash: 'pending', Name: 'Pending movie', ArchiveState: 'pending' },
+    failed: { ...completed, InfoHash: 'failed', Name: 'Failed movie', Started: false, ArchiveState: 'error', ArchiveError: 'Media disk is full <img>' },
+    done: { ...completed, InfoHash: 'done', Name: 'Archived movie', Active: false },
+  } } });
+  await expect(page.locator('#torrents > article')).toHaveCount(2);
+  await expect(page.locator('#torrents')).not.toContainText('Archived movie');
+  await expect(page.locator('[data-key="pending"] .status-pill')).toHaveText(language === 'en' ? 'Waiting for library' : '等待导入媒体库');
+  await expect(page.locator('[data-key="failed"] .status-pill')).toHaveText(language === 'en' ? 'Library import failed' : '媒体库导入失败');
+  await expect(page.locator('[data-key="failed"] [role="alert"]')).toHaveText('Media disk is full <img>');
+  await expect(page.locator('#stat-active')).toHaveText('0');
+  await expect(page.locator('#resume-all')).toBeDisabled();
+  await expect(page.locator('#pause-all')).toBeDisabled();
+  for (const hash of ['pending', 'failed']) {
+    const row = page.locator(`#torrents article[data-key="${hash}"]`);
+    await row.locator('summary').click();
+    await expect(row.locator('[data-action="torrent-toggle"], [data-action="file-toggle"]')).toHaveCount(0);
+    await expect(row.locator('[data-action="torrent-delete"]')).toBeEnabled();
+  }
+  const before = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(before);
+  expect(f.calls.filter(call => call.method === 'POST')).toEqual([]);
+  delete f.state.Torrents.pending.ArchiveState;
+  delete f.state.Torrents.failed.ArchiveState;
+  delete f.state.Torrents.failed.ArchiveError;
+  await expect(page.locator('#torrents > article')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+
+test('archive-only downloads do not enable bulk actions, while unfinished transfers retain the bulk endpoint', async ({ page }) => {
+  const f = await fixture(page, { state: { Torrents: {
+    pending: { InfoHash: 'pending', Loaded: true, Ready: true, Status: 'seeding', Started: true, ArchiveState: 'pending' },
+    paused: { InfoHash: 'paused', Loaded: true, Ready: false, Status: 'paused', Started: false },
+  } }, mutation: (route, url, state) => {
+    expect(url.pathname).toBe('/api/torrents');
+    expect(url.searchParams.get('unfinished')).toBe('1');
+    const started = route.request().postData() === 'start';
+    Object.assign(state.Torrents.paused, { Started: started, Status: started ? 'downloading' : 'paused' });
+    return route.fulfill({ body: 'OK' });
+  } });
+  await expect(page.locator('#resume-all')).toBeEnabled();
+  await expect(page.locator('#pause-all')).toBeDisabled();
+  await page.locator('#resume-all').click();
+  await expect(page.locator('#pause-all')).toBeEnabled();
+  await expect(page.locator('#resume-all')).toBeDisabled();
+  await page.locator('#pause-all').click();
+  await expect(page.locator('#pause-all')).toBeDisabled();
+  expect(f.calls.filter(call => call.method === 'POST').map(call => [call.path, call.body])).toEqual([
+    ['/api/torrents', 'start'], ['/api/torrents', 'stop'],
+  ]);
+  await expect(page.locator('[data-key="pending"] .status-pill')).toHaveText('Waiting for library');
+  expect(f.errors).toEqual([]);
+});
+
+for (const language of ['en', 'zh-CN']) for (const width of [320, 390, 1440]) {
+  test(`media location settings save multiple paths and remove locations without deleting files at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const f = await fixture(page, { language, state: { Config: mediaConfig() }, url: '/?view=settings',
+      mutation: (route, url, state) => {
+        state.Config = JSON.parse(route.request().postData());
+        return route.fulfill({ body: 'OK' });
+      },
+    });
+    const rows = page.locator('.media-directory-row'), status = page.locator('#settings-save-status');
+    const save = page.locator('#settings-form [type="submit"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).getByRole('radio')).toBeChecked();
+    await expect(status).toHaveAttribute('data-dirty', 'false');
+    await rows.nth(0).locator('input[id^="media-name"]').fill('Cinema');
+    await rows.nth(1).getByRole('radio').check();
+    await page.locator('#add-media-directory').click();
+    await rows.nth(2).locator('input[id^="media-name"]').fill('Animation');
+    await rows.nth(2).locator('input[id^="media-path"]').fill('/media/animation');
+    await expect(status).toHaveAttribute('data-dirty', 'true');
+    await save.click();
+    await expect(status).toHaveText(language === 'en' ? 'Saved' : '已保存');
+    expect(f.state.Config).toMatchObject({
+      MediaDirectories: [{ Name: 'Cinema', Path: '/media/films' }, { Name: 'Series', Path: '/media/series' }, { Name: 'Animation', Path: '/media/animation' }],
+      DefaultMediaDirectory: '/media/series',
+    });
+    await rows.nth(1).getByRole('button').click();
+    await expect(rows.getByRole('radio', { checked: true })).toHaveCount(0);
+    await save.click();
+    expect(f.calls.filter(call => call.path === '/api/configure')).toHaveLength(1);
+    await rows.nth(1).getByRole('radio').check();
+    await save.click();
+    await expect(status).toHaveAttribute('data-dirty', 'false');
+    expect(f.state.Config.DefaultMediaDirectory).toBe('/media/animation');
+    await rows.nth(1).getByRole('button').click();
+    await rows.nth(0).getByRole('button').click();
+    await expect(page.locator('#add-media-directory')).toBeFocused();
+    await save.click();
+    await expect(status).toHaveAttribute('data-dirty', 'false');
+    expect(f.state.Config).toMatchObject({ MediaDirectories: [], DefaultMediaDirectory: '' });
+    expect(f.calls.filter(call => call.method !== 'GET').map(call => call.path)).toEqual(['/api/configure', '/api/configure', '/api/configure']);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+test('media location settings leave absent legacy fields untouched until edited', async ({ page }) => {
+  const f = await fixture(page, { url: '/?view=settings' });
+  await expect(page.locator('.media-directory-row')).toHaveCount(0);
+  await page.locator('#config-directory').fill('/new-downloads');
+  await page.locator('#settings-form [type="submit"]').click();
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'false');
+  const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
+  expect(config).not.toHaveProperty('MediaDirectories');
+  expect(config).not.toHaveProperty('DefaultMediaDirectory');
+});
+
+test('media location settings preserve a legacy null array when saving unrelated fields', async ({ page }) => {
+  const f = await fixture(page, { url: '/?view=settings', state: { Config: { ...initialState().Config, MediaDirectories: null } } });
+  await expect(page.locator('.media-directory-row')).toHaveCount(0);
+  await page.locator('#config-active-limit').fill('2');
+  await page.locator('#settings-form [type="submit"]').click();
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'false');
+  const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
+  expect(config.MediaDirectories).toBeNull();
+  expect(config).not.toHaveProperty('DefaultMediaDirectory');
+});
+
+test('media location settings require an explicit default when adding the first destination', async ({ page }) => {
+  const f = await fixture(page, { url: '/?view=settings' });
+  await page.locator('#add-media-directory').click();
+  await expect(page.locator('#media-name-0')).toBeFocused();
+  await page.locator('#media-name-0').fill('Movies');
+  await page.locator('#media-path-0').fill('/media/movies');
+  const radio = page.locator('.media-directory-row').getByRole('radio');
+  await expect(radio).not.toBeChecked();
+  await page.locator('#settings-form [type="submit"]').click();
+  expect(f.calls.filter(call => call.path === '/api/configure')).toHaveLength(0);
+  await radio.check();
+  await page.locator('#settings-form [type="submit"]').click();
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'false');
+  const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
+  expect(config).toMatchObject({ MediaDirectories: [{ Name: 'Movies', Path: '/media/movies' }], DefaultMediaDirectory: '/media/movies' });
+});
+
+test('media location settings show normalized saved paths and preserve concurrent unedited locations', async ({ page }) => {
+  const f = await fixture(page, { state: { Config: mediaConfig() }, url: '/?view=settings',
+    mutation: (route, url, state) => {
+      state.Config = JSON.parse(route.request().postData());
+      state.Config.MediaDirectories[0].Path = '/media/normalized';
+      state.Config.DefaultMediaDirectory = '/media/normalized';
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  f.state.Config.MediaDirectories[1].Name = 'Updated externally';
+  f.state.Config.UploadRateLimit = 4096;
+  await expect(page.locator('#rate-cap')).toHaveAttribute('data-tooltip', /Upload: 4 KiB\/s/);
+  await page.locator('#config-active-limit').fill('3');
+  await page.locator('#settings-form [type="submit"]').click();
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'false');
+  const config = JSON.parse(f.calls.find(call => call.path === '/api/configure').body);
+  expect(config.MediaDirectories[1].Name).toBe('Updated externally');
+  await expect(page.locator('#media-name-1')).toHaveValue('Updated externally');
+  await expect(page.locator('#media-path-0')).toHaveValue('/media/normalized');
+  await expect(page.locator('.media-directory-row').nth(0).getByRole('radio')).toBeChecked();
+});
+
+for (const reopen of [false, true]) test(`media location settings retain newer drafts after an in-flight save${reopen ? ' across reopening' : ''}`, async ({ page }) => {
+  let release;
+  const f = await fixture(page, { state: { Config: mediaConfig() }, url: '/?view=settings',
+    mutation: async (route, url, state) => {
+      await new Promise(resolve => { release = resolve; });
+      state.Config = JSON.parse(route.request().postData());
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  const name = page.locator('#media-name-0'), save = page.locator('#settings-form [type="submit"]');
+  await name.fill('Submitted');
+  await save.click();
+  await expect.poll(() => !!release).toBe(true);
+  if (reopen) {
+    await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
+    await page.locator('#settings-button').click();
+  }
+  await name.fill('Newer draft');
+  await page.locator('#media-path-0').fill('/media/newer');
+  release();
+  await expect(save).toBeEnabled();
+  await expect(name).toHaveValue('Newer draft');
+  await expect(page.locator('#media-path-0')).toHaveValue('/media/newer');
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'true');
+  expect(f.state.Config.MediaDirectories[0].Name).toBe('Submitted');
+  expect(f.errors).toEqual([]);
+});
+
+test('media location settings retain failed drafts, polling does not overwrite them, and discard restores saved locations', async ({ page }) => {
+  const f = await fixture(page, { state: { Config: mediaConfig() }, url: '/?view=settings',
+    mutation: route => route.fulfill({ status: 400, body: 'Media directories must not overlap' }),
+  });
+  await page.locator('#media-name-0').fill('Unsaved');
+  await page.locator('#media-path-0').fill('/media/series/nested');
+  await page.locator('#settings-form [type="submit"]').click();
+  await expect(page.locator('#settings-dialog .dialog-error')).toContainText('must not overlap');
+  await expect(page.locator('#media-name-0')).toHaveValue('Unsaved');
+  await expect(page.locator('#media-path-0')).toHaveValue('/media/series/nested');
+  const polls = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(polls);
+  await expect(page.locator('#media-name-0')).toHaveValue('Unsaved');
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'true');
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await page.locator('#settings-button').click();
+  await expect(page.locator('#media-name-0')).toHaveValue('Films');
+  await expect(page.locator('#settings-dialog .dialog-error')).toHaveCount(0);
+  expect(f.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+});
+
 test('settings are a draft, survive polling, and cancel does not mutate live configuration', async ({ page }) => {
   const f = await fixture(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -1799,7 +2017,7 @@ test('movie catalog shows metadata and searches torrent providers on demand', as
       searchQuery: 'New Film 2026',
     },
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   const card = page.locator('.movie-card');
   await expect(card).toContainText('New Film');
   await expect(card).toContainText('7.8');
@@ -1854,7 +2072,7 @@ test('release wall opens a TV season dialog with the latest episode selected', a
       updatedAt: new Date().toISOString(),
     },
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   const card = page.locator('.movie-card');
   await expect(card).toContainText('Example Show');
@@ -2244,7 +2462,7 @@ for (const width of [1440, 390, 320]) test(`Browse filters the entire catalog an
   const f = await fixture(page, { movies: { movies: browseReleases(), updatedAt: new Date().toISOString() } });
   await page.route('**/api/movies/poster?**', route => route.fulfill({ contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#39465c"/><circle cx="150" cy="180" r="100" fill="#677089"/></svg>' }));
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await expect(page.locator('#movie-count')).toHaveText('120');
   await expect(page.locator('.movie-card').first()).toContainText('Film 000');
   await expect(page.locator('#movies-view')).not.toContainText('rated 6+');
@@ -2291,7 +2509,7 @@ for (const width of [1440, 390]) test(`Browse details preserve scroll, trap focu
     catalogDownloads: route => ++attempts === 1 ? route.fulfill({ status: 503, body: 'Provider unavailable' }) :
       route.fulfill({ json: { downloads: [], searchQuery: 'Film 10' } }),
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   const target = page.locator('.movie-card-open').nth(10);
   await target.scrollIntoViewIfNeeded();
   const scroll = await page.evaluate(() => scrollY);
@@ -2328,7 +2546,7 @@ test('Browse keeps manual loading usable without IntersectionObserver and preser
     movies: route => fail ? route.fulfill({ status: 503, body: 'Catalog offline' }) :
       route.fulfill({ json: { movies: browseReleases(60), updatedAt: new Date().toISOString() } }),
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await expect(page.locator('.movie-card')).toHaveCount(24);
   await page.locator('#movies-show-more').click();
   await expect(page.locator('.movie-card')).toHaveCount(48);
@@ -2349,7 +2567,7 @@ test('Browse keeps filters by kind and ignores late movie responses while viewin
     },
     series: { series: [series], updatedAt: new Date().toISOString() },
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await expect.poll(() => !!release).toBe(true);
   await page.locator('#movies-filter-query').fill('Film 002');
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
@@ -2376,7 +2594,7 @@ test('Browse pending downloads stay disabled across dialog reopen and report err
       return route.fulfill({ status: 503, body: 'Disk is full' });
     },
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await page.locator('.movie-card-open').click();
   const dialog = page.locator('#movie-dialog');
   await dialog.getByRole('button', { name: 'Download', exact: true }).click();
@@ -2451,7 +2669,7 @@ test('Browse isolates TV episode choices and download-response races between dia
         magnet: `magnet:?xt=urn:btih:${id.endsWith(':1') ? '1'.repeat(40) : '2'.repeat(40)}` }] } });
     },
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   await expect(page.locator('.movie-card')).toHaveCount(1);
   await page.getByRole('button', { name: 'Episodes for Same Show Season 1' }).click();
@@ -2501,7 +2719,7 @@ for (const width of [1440, 390, 320]) test(`TV season dialog selects episodes an
   const f = await fixture(page, {
     series: route => route.fulfill({ json: { series: episodes, updatedAt: new Date().toISOString() } }),
   });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   await expect(page.locator('.movie-card')).toHaveCount(4);
   await expect(page.getByRole('button', { name: 'Episodes for Same Show Specials' })).toBeVisible();
@@ -2546,7 +2764,7 @@ test('TV season dialog keeps a large episode selector bounded and keyboard acces
     season: 1, episode: i + 1, searchQuery: `Daily Show S01E${i + 1}`,
   }));
   const f = await fixture(page, { series: { series: episodes, updatedAt: new Date().toISOString() } });
-  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog', exact: true }).click();
   await page.getByRole('button', { name: 'TV Series', exact: true }).click();
   await page.getByRole('button', { name: 'Episodes for Daily Show Season 1' }).click();
   const dialog = page.locator('#movie-dialog'), picker = dialog.locator('.movie-episode-picker');
@@ -2606,8 +2824,9 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('.media-state')).toHaveText(language === 'en' ? '12 previews ready' : '12 张预览图已就绪');
   await page.locator('[data-media-action="keep"]').click();
   expect(f.calls.some(call => call.path.endsWith('/decision') && call.body.includes('"kept"'))).toBe(true);
+  await expect(page.locator('[data-media-action="delete"]')).toHaveText(language === 'en' ? 'Delete media copy' : '删除媒体副本');
   await page.locator('[data-media-action="delete"]').click();
-  await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'Other files in this folder will be kept' : '文件夹中的其他文件将保留');
+  await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'archived folder, seeding copy and torrent task' : '归档文件夹、做种副本和种子任务');
   await page.locator('[data-media-action="cancel-delete"]').click();
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#library')).toContainText(language === 'en' ? 'Kept' : '已保留');
@@ -2637,6 +2856,120 @@ async function previewFixture(page, language = 'en', imageResponse) {
   await expect(page.locator('.preview-open')).toHaveCount(3);
   return { ...f, preview: state };
 }
+
+for (const language of ['en', 'zh-CN']) test(`media location filter is optional, local, and preserves selection across polling in ${language}`, async ({ page }) => {
+  const locations = [{ id: 'opaque-a', name: 'Cinema' }, { id: 'opaque-b', name: 'Series' }];
+  const item = { contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
+  let response = { locations: locations.slice(0, 1), items: [
+    { ...item, id: 'film-a', fileName: 'Film A', locationId: 'opaque-a', location: 'Cinema' },
+    { ...item, id: 'film-b', fileName: 'Film B', locationId: 'opaque-b', location: 'Series' },
+  ] };
+  let failed = false;
+  const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) => {
+    if (url.pathname === '/api/media-library') return route.fulfill(failed ? { status: 503, body: 'Location storage unavailable' } : { json: response });
+    return route.fulfill({ json: { status: 'ready', images: [] } });
+  } });
+  const field = page.locator('#media-location-field'), select = page.locator('#media-location');
+  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  await expect(field).toBeHidden();
+  response.locations = locations;
+  await expect(field).toBeVisible();
+  await expect(field.getByRole('combobox')).toHaveAccessibleName(language === 'en' ? 'Media location: All locations' : '媒体存储位置: 所有位置');
+  await select.selectOption('opaque-b');
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
+  await expect(page.locator('.media-list-card')).toHaveAttribute('data-media-id', 'film-b');
+  await expect(page.locator('#media-count')).toHaveText('1');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('Film B');
+  await select.selectOption('');
+  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
+  await select.selectOption('opaque-b');
+  const calls = () => f.calls.filter(call => call.path === '/api/media-library').length;
+  const before = calls();
+  response.locations = [{ ...locations[0] }, { ...locations[1], name: 'Renamed series' }];
+  await expect.poll(calls).toBeGreaterThan(before);
+  await expect(select).toHaveValue('opaque-b');
+  await expect(field.getByRole('combobox')).toContainText('Renamed series');
+  failed = true;
+  await expect(page.locator('#media-status')).toContainText('Location storage unavailable');
+  await expect(select).toHaveValue('opaque-b');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('Film B');
+  failed = false;
+  response.items = [response.items[0]];
+  await page.locator('#media-retry').click();
+  await expect(page.locator('#media-list')).toBeEmpty();
+  await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'No videos in this location' : '此位置暂无视频');
+  response.locations = locations.slice(0, 1);
+  await expect(field).toBeHidden();
+  await expect(select).toHaveValue('');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('Film A');
+  expect(f.calls.filter(call => call.path === '/api/media-library').every(call => !call.query.includes('location='))).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+for (const language of ['en', 'zh-CN']) test(`media location reset preserves saved review decisions and the active review filter in ${language}`, async ({ page }) => {
+  const items = [
+    { id: 'film-a', fileName: 'Film A', locationId: 'a', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' },
+    { id: 'film-b', fileName: 'Film B', locationId: 'b', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' },
+  ];
+  let locations = [{ id: 'a', name: 'Cinema' }, { id: 'b', name: 'Series' }];
+  const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) => {
+    if (url.pathname === '/api/media-library') {
+      const decision = url.searchParams.get('decision');
+      return route.fulfill({ json: { locations, items: items.filter(item => decision === 'all' || (decision === 'kept' ? item.decision === 'kept' : item.decision !== 'kept')) } });
+    }
+    if (url.pathname.endsWith('/decision')) {
+      items[1].decision = JSON.parse(route.request().postData()).decision;
+      return route.fulfill({ body: 'OK' });
+    }
+    return route.fulfill({ json: { status: 'ready', images: [] } });
+  } });
+  await expect(page.locator('#media-location-field')).toBeVisible();
+  await page.locator('[data-media-filter="all"]').click();
+  await page.locator('#media-location').selectOption('b');
+  await page.locator('[data-media-action="keep"]').click();
+  const kept = language === 'en' ? '✓ Kept' : '✓ 已保留';
+  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
+  await page.locator('#media-location').selectOption('');
+  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
+  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
+  await page.locator('[data-media-filter="kept"]').click();
+  await page.locator('#media-location').selectOption('b');
+  locations = locations.slice(1);
+  await expect(page.locator('#media-location-field')).toBeHidden();
+  await expect(page.locator('#media-location')).toHaveValue('');
+  await expect(page.locator('[data-media-filter="kept"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
+  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
+  expect(items[1].decision).toBe('kept');
+  expect(f.calls.filter(call => call.method === 'POST').map(call => call.body)).toEqual(['{"decision":"kept"}']);
+  expect(f.errors).toEqual([]);
+});
+
+test('media location changes ignore stale preview responses and preserve the chosen root across decision filters', async ({ page }) => {
+  const item = { contentState: 'ready', previewState: 'running', decision: 'undecided', deleteState: 'active' };
+  let release;
+  const f = await fixture(page, { url: '/?view=media', mediaLibrary: async (route, url) => {
+    if (url.pathname === '/api/media-library') return route.fulfill({ json: {
+      locations: [{ id: 'a', name: 'Cinema' }, { id: 'b', name: 'Series' }],
+      items: [{ ...item, id: 'a-film', fileName: 'Film A', locationId: 'a' }, { ...item, id: 'b-film', fileName: 'Film B', locationId: 'b' }],
+    } });
+    if (url.pathname === '/api/media-library/a-film/previews') {
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: { status: 'ready', images: [{ index: 1, url: '/old-preview.jpg' }] } });
+    }
+    return route.fulfill({ json: { status: 'running', images: [] } });
+  } });
+  await expect.poll(() => typeof release).toBe('function');
+  await page.locator('#media-location').selectOption('b');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('Film B');
+  release();
+  await expect(page.locator('#media-detail img[src="/old-preview.jpg"]')).toHaveCount(0);
+  await page.locator('[data-media-filter="kept"]').click();
+  await expect(page.locator('#media-location')).toHaveValue('b');
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
+  await expect(page.locator('.media-list-card')).toHaveAttribute('data-media-id', 'b-film');
+  expect(f.errors).toEqual([]);
+});
 
 for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
   test(`review toolbar and enlarged previews fit ${width}px in ${language}`, async ({ page }) => {
@@ -2818,10 +3151,10 @@ test('review selection, filters, removal and navigation never leave mismatched p
   await expect(page.locator('.media-list-card')).toHaveCount(1);
   await closed();
   await play();
-  await page.locator('.collection-tabs [data-view="library"]').click();
+  await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#player-dialog')).toBeHidden();
   await expect(page.locator('#library-view')).toBeVisible();
-  await page.locator('.collection-tabs [data-view="media"]').click();
+  await page.locator('.main-nav [data-view="media"]').click();
   await expect(page.locator('#media-preview-content')).toBeVisible();
   await play();
   await page.locator('[data-media-action="play"]').click();
@@ -3290,8 +3623,8 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
       return route.fulfill({ contentType: 'image/webp', body: '' });
     },
   });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.getByRole('button', { name: 'Videos', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
+  await page.getByRole('button', { name: 'Media library', exact: true }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media-library').length).toBeGreaterThan(0);
   await expect(page.locator('.media-list-card')).toContainText('New Film');
   await expect(page.locator('.preview-frame')).toHaveCount(12);
@@ -3319,8 +3652,8 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
   await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
   await expect(page.locator('.media-list-card')).toHaveCount(0);
   expect(f.calls.some(call => call.path.endsWith('/delete') && call.method === 'DELETE')).toBe(true);
-  await page.getByRole('button', { name: 'Browse titles', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Browse', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: 'Open catalog', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Catalog', exact: true })).toHaveAttribute('aria-current', 'page');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -3344,7 +3677,7 @@ test('media library ignores stale filters and locks actions during slow mutation
     }
     return route.fulfill({ json: { status: 'ready', images: [] } });
   } });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-view="media"]').click();
   await expect.poll(() => !!releaseList).toBe(true);
   await page.locator('[data-media-filter="kept"]').click();
@@ -4220,7 +4553,7 @@ for (const width of [1440, 390, 320]) test(`unified library navigates one direct
     },
   });
   expect(f.calls.filter(call => call.path === '/api/library')).toHaveLength(0);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('.main-nav [data-view="media"]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Files', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Series & films', exact: true }).click();
@@ -4493,7 +4826,7 @@ test('leaving files cancels an in-flight scan and returning resumes it', async (
   await page.locator('.main-nav').getByRole('button', { name: 'Downloads', exact: true }).click();
   release();
   await expect(page.locator('#library-view')).toBeHidden();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('[data-key="Shelf/file.txt"]')).toBeVisible();
   expect(calls).toBe(2);
   expect(f.errors).toEqual([]);
@@ -4539,7 +4872,7 @@ test('completed downloads disappear without deleting data and verification remai
   Object.assign(f.state.Torrents.checking, { Ready: true, SelectedReady: true, Status: 'complete' });
   await expect(page.locator('#torrents article')).toHaveCount(0);
   expect(f.calls.some(call => call.method === 'DELETE' || call.path === '/api/torrent')).toBe(false);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('#library')).toContainText('song.mp3');
   expect(f.errors).toEqual([]);
 });
@@ -4562,15 +4895,15 @@ test('settings is a standalone route and saving stays on the configuration page'
 test('custom selects and tooltips replace native browser controls accessibly', async ({ page }) => {
   const f = await fixture(page, { searchOptions: nativeSearchOptions() });
   await expect(page.locator('select:not(.custom-select-native)')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   const librarySort = page.locator('.library-sort-field').getByRole('combobox');
   await expect(librarySort).toBeVisible();
-  await expect(librarySort).toHaveAccessibleName('Sort library: Name');
+  await expect(librarySort).toHaveAccessibleName('Sort files: Name');
   await librarySort.click();
   await expect(page.getByRole('listbox')).toBeVisible();
   await page.getByRole('option', { name: 'Largest first', exact: true }).click();
   await expect(page.locator('#library-sort')).toHaveValue('size');
-  await expect(librarySort).toHaveAccessibleName('Sort library: Largest first');
+  await expect(librarySort).toHaveAccessibleName('Sort files: Largest first');
   await librarySort.press('Enter');
   await librarySort.press('Home');
   await librarySort.press('Enter');
@@ -4589,7 +4922,7 @@ test('custom selects and tooltips replace native browser controls accessibly', a
   await expect(page.getByRole('tooltip')).toHaveText('Settings');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('tooltip')).toBeHidden();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"] > .library-row .file-actions-toggle').click();
   const remove = page.locator('[data-key="song.mp3"]').getByRole('menuitem', { name: 'Delete', exact: true });
   await expect(remove).not.toHaveAttribute('title');
@@ -4636,7 +4969,7 @@ async function longLibrary(page) {
     }
     return route.fulfill({ status: 204 });
   });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'Shelf', exact: true }).click();
   await page.getByRole('button', { name: 'Actions for Shelf', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Open folder', exact: true }).click();
@@ -4644,16 +4977,76 @@ async function longLibrary(page) {
   await expect(page.locator('#library > .library-entry')).toHaveCount(140);
   return { ...f, failRefresh: value => { failRefresh = value; } };
 }
-for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
-  test(`Library view switch is right aligned and uses Videos at ${width}px in ${language}`, async ({ page }) => {
+for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 900, 768, 681, 680, 390, 320]) {
+  test(`Independent media library and file manager navigation at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await fixture(page, { language, url: '/?view=library' });
-    const tabs = page.locator('.collection-tabs');
-    await expect(tabs.getByRole('button', { name: language === 'en' ? 'Videos' : '视频', exact: true })).toBeVisible();
-    const heading = await page.locator('#collection-heading').boundingBox(), box = await tabs.boundingBox();
-    expect(Math.abs(box.x + box.width - heading.x - heading.width)).toBeLessThan(2);
-    expect(box.width).toBeLessThan(heading.width - 30);
+    const f = await fixture(page, { language, url: '/?view=library&path=films',
+      mediaLibrary: route => route.fulfill({ json: { items: [] } }) });
+    const nav = page.getByRole('navigation', { name: language === 'en' ? 'Main navigation' : '主导航' });
+    const labels = language === 'en' ? ['Media library', 'Catalog', 'Search', 'Downloads', 'File manager'] :
+      ['媒体库', '影视目录', '搜索', '下载', '文件管理器'];
+    await expect(nav.locator('button')).toHaveCount(5);
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = await nav.evaluate(node => {
+      const boxes = [...node.querySelectorAll('button')].map(button => {
+        const box = button.getBoundingClientRect();
+        const spans = [...button.children].filter(child => !child.classList.contains('nav-icon') && getComputedStyle(child).display !== 'none');
+        return { x: box.x, right: box.right, text: spans.map(span => {
+          const range = document.createRange();
+          range.selectNodeContents(span);
+          const text = range.getBoundingClientRect();
+          return { x: text.x, right: text.right };
+        }) };
+      });
+      const brand = document.querySelector('.brand').getBoundingClientRect();
+      const actions = document.querySelector('.header-actions').getBoundingClientRect();
+      const nav = node.getBoundingClientRect();
+      return { boxes, brandRight: brand.right, actionsLeft: actions.left,
+        navLeft: nav.left, navRight: nav.right, sameRow: nav.top < brand.bottom && nav.bottom > brand.top };
+    });
+    geometry.boxes.forEach((box, index) => {
+      for (const text of box.text) {
+        expect(text.x).toBeGreaterThanOrEqual(box.x);
+        expect(text.right).toBeLessThanOrEqual(box.right);
+      }
+      if (index) expect(box.x).toBeGreaterThanOrEqual(geometry.boxes[index - 1].right);
+    });
+    expect(geometry.brandRight).toBeLessThanOrEqual(geometry.actionsLeft);
+    if (geometry.sameRow) {
+      expect(geometry.brandRight).toBeLessThanOrEqual(geometry.navLeft);
+      expect(geometry.navRight).toBeLessThanOrEqual(geometry.actionsLeft);
+    }
+    for (let index = 0; index < labels.length; index++) {
+      const button = nav.locator('button').nth(index);
+      await expect(button).toHaveAccessibleName(labels[index]);
+      const bounds = await button.boundingBox();
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+      expect(await button.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })).toBe(true);
+    }
+    await expect(page.locator('.collection-tabs, #collection-heading')).toHaveCount(0);
+    await expect(nav.locator('[aria-current="page"]')).toHaveAttribute('data-view', 'library');
+    await expect(page).toHaveTitle(`${labels[4]} · Test cloud`);
+    await nav.getByRole('button', { name: labels[0], exact: true }).click();
+    await expect(page.locator('#media-view')).toBeVisible();
+    await expect(page.locator('#library-workspace')).toBeHidden();
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    await expect(nav.locator('[aria-current="page"]')).toHaveAttribute('data-view', 'media');
+    await expect(page).toHaveTitle(`${labels[0]} · Test cloud`);
+    await page.goBack();
+    await expect(page.locator('#library-view')).toBeVisible();
+    await expect(page).toHaveURL(/view=library.*path=films/);
+    await expect(page).toHaveTitle(`${labels[4]} · Test cloud`);
+    await page.goForward();
+    await expect(page.locator('#media-view')).toBeVisible();
+    await nav.getByRole('button', { name: labels[1], exact: true }).click();
+    await expect(page.locator('#movies-view')).toBeVisible();
+    await expect(page).toHaveTitle(`${labels[1]} · Test cloud`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
   });
 }
 
@@ -4768,7 +5161,7 @@ for (const mobile of [false, true]) test(`library deletion confirmation keeps yo
   const before = await page.evaluate(() => scrollY);
   const beforeBox = await row.boundingBox();
   await remove.click();
-  await expect(page.getByRole('dialog', { name: 'Delete from your library?' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Delete downloaded files?' })).toBeVisible();
   expect(Math.abs(await page.evaluate(() => scrollY) - before)).toBeLessThan(2);
   const afterBox = await row.boundingBox();
   expect(Math.abs(afterBox.width - beforeBox.width)).toBeLessThan(2);
@@ -4823,7 +5216,7 @@ for (const mobile of [false, true]) test(`library browsing controls stay reachab
 });
 test('library incomplete files explain readiness without offering broken actions', async ({ page }) => {
   const f = await fixture(page);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   const row = page.locator('[data-key="films/unfinished.mkv"]');
   await expect(row.getByRole('button', { name: 'Play unfinished.mkv', exact: true })).toHaveCount(0);
@@ -4910,7 +5303,7 @@ test('deleting a playing library file closes its player before requesting deleti
 });
 test('native audio player is compact and stable across polling without FFmpeg', async ({ page }) => {
   const f = await fixture(page);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   const playTarget = page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' });
   await playTarget.locator('.library-file-icon').click();
   await expect(page.locator('#player-dialog')).toBeVisible();
@@ -4939,7 +5332,7 @@ test('native audio player is compact and stable across polling without FFmpeg', 
 });
 test('native video keeps local captions available without exposing unavailable conversion', async ({ page }) => {
   const f = await fixture(page);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).locator('.row-title').click();
   await expect(page.locator('#player-dialog')).not.toHaveClass(/audio-only/);
@@ -4969,7 +5362,7 @@ test('playing a completed transfer file opens the library player workspace', asy
   const f = await fixture(page, { state });
   await page.locator('.torrent-files summary').click();
   await page.locator('.torrent-files').getByRole('button', { name: 'Play', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Library', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('button', { name: 'File manager', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#library-workspace')).toBeVisible();
   await expect(page.locator('#player-title')).toHaveText('unfinished.mkv');
   expect(f.errors).toEqual([]);
@@ -4978,7 +5371,7 @@ test('desktop player stays visible while browsing and switching distant library 
   const state = initialState();
   state.Downloads.Children = Array.from({ length: 45 }, (_, index) => ({ Name: `track-${String(index + 1).padStart(2, '0')}.mp3`, Size: 2000 }));
   const f = await fixture(page, { state });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="track-01.mp3"]').getByRole('button', { name: 'Play' }).click();
   const player = page.locator('#player-dialog');
   await page.locator('[data-key="track-30.mp3"]').scrollIntoViewIfNeeded();
@@ -4991,7 +5384,7 @@ test('desktop player stays visible while browsing and switching distant library 
 });
 test('conversion waits for readiness, supports track selection and releases jobs', async ({ page }) => {
   const f = await fixture(page, { media: true });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
@@ -5012,7 +5405,7 @@ test('a late prepare response after player close releases its orphaned job', asy
     await new Promise(resolve => { finish = resolve; });
     await route.fulfill({ json: { id: 'late', status: 'starting', url: '/media/late/index.m3u8' } });
   });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => !!finish).toBeTruthy();
   await page.getByLabel('Close player').click();
@@ -5027,11 +5420,11 @@ test('closing during media inspection focuses the active visible navigation', as
     await new Promise(resolve => { finish = resolve; });
     await route.fulfill({ json: { duration: 30, streams: [] } }).catch(() => {});
   });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => !!finish).toBeTruthy();
   await page.getByLabel('Close player').click();
-  await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'File manager', exact: true })).toBeFocused();
   finish();
 });
 test('mobile layout stays within viewport and navigation remains usable', async ({ page }) => {
@@ -5042,7 +5435,7 @@ test('mobile layout stays within viewport and navigation remains usable', async 
   f.state.Health = { Status: 'degraded', Warnings: ['Low disk space: delete unused files to continue downloading.'] };
   await expect(page.locator('#instance-title')).toHaveText(f.state.Stats.Title, { timeout: 5000 });
   await expect(page.locator('#connection')).toBeVisible();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('#add-dialog')).toBeHidden();
   expect(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth).map(node => `${node.tagName}.${node.className}: ${node.getBoundingClientRect().right}`))).toEqual([]);
   await page.screenshot({ path: test.info().outputPath('mobile.png'), fullPage: true });
@@ -5058,7 +5451,7 @@ test('long names wrap in deletion dialog and player without horizontal overflow'
   const state = initialState();
   state.Downloads.Children = [{ Name: longName, Size: 2000 }];
   await fixture(page, { state });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   const row = page.locator(`[data-key="${longName}"]`);
   await row.locator('.file-actions-toggle').click();
   await row.getByRole('menuitem', { name: 'Delete', exact: true }).click();
@@ -5108,7 +5501,7 @@ test('offline polling is single flight and retry reconnects without losing enter
 test('truncated download trees show an honest incomplete-listing hint', async ({ page }) => {
   const f = await fixture(page);
   f.state.Downloads.Truncated = true;
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('#library-truncated')).toBeVisible({ timeout: 5000 });
   await expect(page.locator('#library-truncated')).toContainText('legacy server listing');
 });
@@ -5119,7 +5512,7 @@ test('progress alone never enables playback before verification completes', asyn
   await page.locator('.torrent-files summary').click();
   await expect(page.locator('.torrent-files')).toContainText('100%', { timeout: 5000 });
   await expect(page.locator('.torrent-files').getByRole('button', { name: 'Not ready', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await expect(page.locator('[data-key="films/unfinished.mkv"]').getByRole('button', { name: 'Details for unfinished.mkv', exact: true })).toBeVisible();
   f.state.Torrents.abc.Files[0].Downloaded = 1000;
@@ -5136,7 +5529,7 @@ test('form API errors remain visible beside the inline form', async ({ page }) =
 });
 test('HLS fatal errors are explicit and never trigger a fallback loop', async ({ page }) => {
   const f = await fixture(page, { media: true });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
@@ -5155,7 +5548,7 @@ test('native audio actually plays, restores position, and keyboard controls work
   const wav = wavFixture();
   await page.route('**/download/song.mp3', route => fulfillRange(route, wav, 'audio/wav'));
   await page.evaluate(() => localStorage.setItem('cloud-torrent:resume:song.mp3', '2'));
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(8);
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(2.1);
@@ -5957,7 +6350,7 @@ test('unavailable local storage warns once without breaking the player', async (
   page.on('console', message => { if (message.type() === 'warning') warnings.push(message.text()); });
   await page.addInitScript(() => { Storage.prototype.getItem = () => { throw new Error('Storage disabled'); }; });
   const f = await fixture(page);
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   for (let i = 0; i < 2; i++) {
     await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
     await expect(page.locator('#player-dialog')).toBeVisible();
@@ -5972,7 +6365,7 @@ test('failed job release is visible and blocks additional conversion capacity un
   await page.route('**/api/media/jobs/job1', route => route.request().method() === 'DELETE'
     ? route.fulfill({ status: releasesFail ? 503 : 200, body: releasesFail ? 'Server offline' : 'OK' })
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
@@ -5993,7 +6386,7 @@ test('playlist stays in the current folder and reports blocked automatic playbac
   const wav = wavFixture(2);
   await page.route('**/download/**', route => fulfillRange(route, wav, 'audio/wav'));
   await page.evaluate(() => { HTMLMediaElement.prototype.play = () => Promise.reject(new Error('Autoplay denied')); });
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.getByRole('button', { name: 'films', exact: true }).click();
   await page.locator('[data-key="films/movie #1.mp4"]').getByRole('button', { name: 'Play' }).click();
   await mediaTech(page).evaluate(video => video.dispatchEvent(new Event('ended')));
@@ -6009,7 +6402,7 @@ test('an already expired conversion does not block compatible playback', async (
   await page.route('**/api/media/jobs/job1', route => route.request().method() === 'DELETE'
     ? route.fulfill({ status: 404, body: 'Job expired' })
     : route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } }));
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');

@@ -48,37 +48,41 @@ type mediaAcquisition struct {
 }
 
 type mediaLibraryItem struct {
-	Origin            string       `json:"origin,omitempty"`
-	FileModifiedAt    time.Time    `json:"-"`
-	DownloadDirectory string       `json:"-"`
-	ID                string       `json:"id"`
-	AcquisitionID     string       `json:"acquisitionId"`
-	InfoHash          string       `json:"infoHash"`
-	Catalog           movieRelease `json:"catalog,omitzero"`
-	PosterURL         string       `json:"-"`
-	FileName          string       `json:"fileName"`
-	Size              int64        `json:"size"`
-	ContentState      string       `json:"contentState"`
-	PreviewState      string       `json:"previewState"`
-	PreviewError      string       `json:"previewError,omitempty"`
-	Decision          string       `json:"decision"`
-	DeleteState       string       `json:"deleteState"`
-	CreatedAt         time.Time    `json:"createdAt"`
-	CompletedAt       time.Time    `json:"completedAt,omitempty"`
-	UpdatedAt         time.Time    `json:"updatedAt"`
-	PreviewCount      int          `json:"previewCount"`
-	PreviewThumbnail  string       `json:"previewThumbnail,omitempty"`
-	Path              string       `json:"-"`
-	DeletePath        string       `json:"-"`
+	Location          string        `json:"location,omitempty"`
+	LocationID        string        `json:"locationId,omitempty"`
+	Archive           *mediaArchive `json:"-"`
+	Origin            string        `json:"origin,omitempty"`
+	FileModifiedAt    time.Time     `json:"-"`
+	DownloadDirectory string        `json:"-"` // Storage root; the legacy snapshot key also covers media locations.
+	ID                string        `json:"id"`
+	AcquisitionID     string        `json:"acquisitionId"`
+	InfoHash          string        `json:"infoHash"`
+	Catalog           movieRelease  `json:"catalog,omitzero"`
+	PosterURL         string        `json:"-"`
+	FileName          string        `json:"fileName"`
+	Size              int64         `json:"size"`
+	ContentState      string        `json:"contentState"`
+	PreviewState      string        `json:"previewState"`
+	PreviewError      string        `json:"previewError,omitempty"`
+	Decision          string        `json:"decision"`
+	DeleteState       string        `json:"deleteState"`
+	CreatedAt         time.Time     `json:"createdAt"`
+	CompletedAt       time.Time     `json:"completedAt,omitempty"`
+	UpdatedAt         time.Time     `json:"updatedAt"`
+	PreviewCount      int           `json:"previewCount"`
+	PreviewThumbnail  string        `json:"previewThumbnail,omitempty"`
+	Path              string        `json:"-"`
+	DeletePath        string        `json:"-"`
 }
 
 type storedMediaLibraryItem struct {
 	mediaLibraryItem
-	DownloadDirectory string    `json:"downloadDirectory,omitempty"`
-	Path              string    `json:"path"`
-	DeletePath        string    `json:"deletePath"`
-	PosterURL         string    `json:"posterUrl,omitempty"`
-	FileModifiedAt    time.Time `json:"fileModifiedAt,omitempty"`
+	Archive           *mediaArchive `json:"archive,omitempty"`
+	DownloadDirectory string        `json:"downloadDirectory,omitempty"`
+	Path              string        `json:"path"`
+	DeletePath        string        `json:"deletePath"`
+	PosterURL         string        `json:"posterUrl,omitempty"`
+	FileModifiedAt    time.Time     `json:"fileModifiedAt,omitempty"`
 }
 
 type storedMediaAcquisition struct {
@@ -107,7 +111,10 @@ type mediaLibraryManager struct {
 	queue          chan string
 	queued         map[string]struct{}
 	jobs           map[string]*previewJob
+	archiveJobs    map[string]*previewJob
+	discoveryWake  chan struct{}
 	discoveryError string
+	archiveError   string
 	reviewRevision uint64
 	reconcileDirty bool
 }
@@ -119,6 +126,8 @@ func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
 		previewRoot:  filepath.Join(directory, mediaPreviewDirectory),
 		acquisitions: make(map[string]mediaAcquisition), items: make(map[string]mediaLibraryItem),
 		queue: make(chan string, 128), queued: make(map[string]struct{}), jobs: make(map[string]*previewJob),
+		archiveJobs:   make(map[string]*previewJob),
+		discoveryWake: make(chan struct{}, 1),
 	}
 	if err := os.MkdirAll(manager.previewRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create media preview directory: %w", err)
@@ -159,6 +168,7 @@ func (m *mediaLibraryManager) load() error {
 		item.DownloadDirectory = stored.DownloadDirectory
 		item.Path, item.DeletePath, item.PosterURL = stored.Path, stored.DeletePath, stored.PosterURL
 		item.FileModifiedAt = stored.FileModifiedAt
+		item.Archive = stored.Archive
 		if item.DownloadDirectory == "" && torrents[item.InfoHash] != nil {
 			files, err := m.server.engine.GetTorrentFiles(item.InfoHash)
 			if err != nil {
@@ -221,6 +231,7 @@ func (m *mediaLibraryManager) saveLocked() error {
 			mediaLibraryItem: item, Path: item.Path, DeletePath: item.DeletePath, PosterURL: item.PosterURL,
 			DownloadDirectory: item.DownloadDirectory,
 			FileModifiedAt:    item.FileModifiedAt,
+			Archive:           item.Archive,
 		}
 		stored.mediaLibraryItem.Path = ""
 		stored.mediaLibraryItem.DeletePath = ""
@@ -263,6 +274,12 @@ func writePrivateFileAtomic(target string, data []byte) error {
 }
 
 func (m *mediaLibraryManager) run(ctx context.Context) {
+	archiveDone := make(chan struct{})
+	go func() {
+		defer close(archiveDone)
+		m.archiveWorker(ctx)
+	}()
+	defer func() { <-archiveDone }()
 	discoveryDone := make(chan struct{})
 	go func() {
 		defer close(discoveryDone)
@@ -325,7 +342,8 @@ func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, an
 				return fmt.Errorf("check previous acquisition file: %w", err)
 			}
 		}
-		if item.DeleteState != "deleted" && item.DownloadDirectory != "" && item.DownloadDirectory != acquisition.DownloadDirectory {
+		if item.DeleteState != "deleted" && item.DownloadDirectory != "" && item.DownloadDirectory != acquisition.DownloadDirectory &&
+			!m.server.mediaDirectoryAvailable(item.DownloadDirectory) {
 			return fmt.Errorf("%w: this title belongs to another download directory", errDownloadBusy)
 		}
 		if item.DeleteState == "deleted" || item.DownloadDirectory == "" {
@@ -506,7 +524,7 @@ acquisitionsLoop:
 	m.mu.Lock()
 	var pending []string
 	for id, item := range m.items {
-		if previewPending(item) && item.DownloadDirectory == directory {
+		if previewPending(item) && m.visibleInLibrary(item) && m.server.mediaDirectoryAvailable(item.DownloadDirectory) {
 			pending = append(pending, id)
 		}
 	}
@@ -684,11 +702,11 @@ func (m *mediaLibraryManager) extractPreviews(ctx context.Context, item mediaLib
 		m.server.opMu.Unlock()
 		return err
 	}
-	if !m.server.downloadReady(item.Path) {
+	if !m.server.mediaFileReady(item.DownloadDirectory, item.Path) {
 		m.server.opMu.Unlock()
 		return errors.New("download is still being verified")
 	}
-	root, err := openDownloadRoot(m.server.engine.Config().DownloadDirectory, item.Path)
+	root, err := openDownloadRoot(item.DownloadDirectory, item.Path)
 	if err != nil {
 		m.server.opMu.Unlock()
 		return errors.New("download is no longer available")
@@ -711,7 +729,7 @@ func (m *mediaLibraryManager) extractPreviews(ctx context.Context, item mediaLib
 		m.server.opMu.Unlock()
 		return errors.New("file changed; waiting for library discovery")
 	}
-	sourceID, err := m.server.media.addSource(file, item.Path)
+	sourceID, err := m.server.media.addSource(file, m.server.mediaReference(item.DownloadDirectory, item.Path))
 	m.server.opMu.Unlock()
 	if err != nil {
 		file.Close()
@@ -846,17 +864,22 @@ func (m *mediaLibraryManager) item(id string) (mediaLibraryItem, bool) {
 }
 
 func (m *mediaLibraryManager) playbackPath(id string) (string, bool) {
+	item, ok := m.playbackItem(id)
+	return item.Path, ok
+}
+
+func (m *mediaLibraryManager) playbackItem(id string) (mediaLibraryItem, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, exists := m.items[id]
-	return item.Path, exists && item.ContentState == "ready" && item.DeleteState == "active" && m.checkDirectory(item) == nil
+	return item, exists && item.ContentState == "ready" && item.DeleteState == "active" && m.checkDirectory(item) == nil
 }
 
 func (m *mediaLibraryManager) checkDirectory(item mediaLibraryItem) error {
 	if item.DownloadDirectory == "" {
 		return fmt.Errorf("%w: media ownership is unknown; acquire this catalog title again to establish its download directory", errDownloadBusy)
 	}
-	if item.DownloadDirectory != m.server.engine.Config().DownloadDirectory {
+	if !m.server.mediaDirectoryAvailable(item.DownloadDirectory) {
 		return fmt.Errorf("%w: restore this title's original download directory first", errDownloadBusy)
 	}
 	return nil
@@ -885,6 +908,7 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 			return false, err
 		}
 		deletePath = item.DeletePath
+		directory = item.DownloadDirectory
 	}
 	for itemID, candidate := range m.items {
 		if candidate.DownloadDirectory != directory || candidate.DeleteState == "deleted" ||
@@ -908,6 +932,10 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 		m.items[itemID] = candidate
 		delete(m.queued, itemID)
 		if job := m.jobs[itemID]; job != nil {
+			job.cancel()
+			waits = append(waits, job.done)
+		}
+		if job := m.archiveJobs[itemID]; job != nil {
 			job.cancel()
 			waits = append(waits, job.done)
 		}
@@ -935,8 +963,23 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 	defer m.server.opMu.Unlock()
 	var pending bool
 	var err error
-	if directory != m.server.engine.Config().DownloadDirectory {
+	if !m.server.mediaDirectoryAvailable(directory) {
 		err = fmt.Errorf("%w: download directory changed during deletion; retry in the original directory", errDownloadBusy)
+	} else if directory != m.server.engine.Config().DownloadDirectory {
+		m.mu.Lock()
+		copies := make([]mediaLibraryItem, 0, len(ids))
+		for _, itemID := range ids {
+			copies = append(copies, m.items[itemID])
+		}
+		m.mu.Unlock()
+		for _, copy := range copies {
+			if err = m.cleanArchiveSource(copy, true); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			pending, err = m.server.deleteLibraryFile(directory, deletePath)
+		}
 	} else {
 		pending, err = m.server.deleteDownload(deletePath, removeTorrents)
 		if errors.Is(err, os.ErrNotExist) && len(ids) != 0 {
@@ -946,6 +989,7 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 				if err == nil && blocked {
 					err = errTorrentPending
 				}
+
 				if err == nil && m.server.media != nil {
 					m.server.media.releaseReferences(deletePath)
 				}
@@ -955,6 +999,25 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 		}
 	}
 
+	if err == nil {
+		m.mu.Lock()
+		var reservations []*mediaArchive
+		for _, itemID := range ids {
+			item := m.items[itemID]
+			if item.Archive != nil && item.DownloadDirectory == item.Archive.SourceDirectory {
+				reservations = append(reservations, item.Archive)
+			}
+		}
+		m.mu.Unlock()
+		for _, archive := range reservations {
+			var cleanupPending bool
+			cleanupPending, err = m.server.deleteLibraryFile(archive.Directory, path.Dir(archive.Path))
+			pending = pending || cleanupPending
+			if err != nil {
+				break
+			}
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
@@ -990,7 +1053,7 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 	query = strings.ToLower(strings.TrimSpace(query))
 	items := make([]mediaLibraryItem, 0, len(m.items))
 	for _, item := range m.items {
-		if item.DeleteState == "deleted" || decision == "pending" && item.Decision != "undecided" ||
+		if !m.visibleInLibrary(item) || item.DeleteState == "deleted" || decision == "pending" && item.Decision != "undecided" ||
 			decision == "kept" && item.Decision != "kept" {
 			continue
 		}
@@ -1000,8 +1063,15 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		items = append(items, item)
 	}
 	m.mu.Unlock()
+	locations := m.server.engine.Config().MediaDirectories
 	for index := range items {
 		item := &items[index]
+		for _, location := range locations {
+			if location.Path == item.DownloadDirectory {
+				item.Location, item.LocationID = location.Name, stableMediaItemID("location", location.Path)
+				break
+			}
+		}
 		available := m.availablePreviewIndices(item.ID)
 		item.PreviewCount = len(available)
 		item.PreviewThumbnail = ""
@@ -1248,10 +1318,29 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			http.Error(w, "Invalid media library decision filter", http.StatusBadRequest)
 			return
 		}
+		items := s.mediaLibrary.list(decision, r.URL.Query().Get("q"))
+		if location := r.URL.Query().Get("location"); location != "" {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			for _, item := range items {
+				if item.LocationID == location {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		type locationInfo struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		locations := []locationInfo{}
+		for _, location := range s.engine.Config().MediaDirectories {
+			locations = append(locations, locationInfo{stableMediaItemID("location", location.Path), location.Name})
+		}
 		writeJSON(w, struct {
-			Items   []mediaLibraryItem `json:"items"`
-			Warning string             `json:"warning,omitempty"`
-		}{s.mediaLibrary.list(decision, r.URL.Query().Get("q")), s.mediaLibrary.discoveryWarning()})
+			Items     []mediaLibraryItem `json:"items"`
+			Warning   string             `json:"warning,omitempty"`
+			Locations []locationInfo     `json:"locations"`
+		}{items, s.mediaLibrary.discoveryWarning(), locations})
 		return
 	}
 	parts := strings.Split(action, "/")
@@ -1260,6 +1349,10 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		return
 	}
 	id := parts[0]
+	if len(parts) == 2 && parts[1] == "empty-parent" {
+		s.serveMediaEmptyParent(w, r, id)
+		return
+	}
 	item, exists := s.mediaLibrary.item(id)
 	if !exists {
 		http.NotFound(w, r)
@@ -1305,7 +1398,7 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		}
 		pending, err := s.mediaLibrary.delete(id)
 		if err == nil {
-			s.emptyParentHeader(w, item.DeletePath, item.DownloadDirectory)
+			s.emptyParentHeader(w, item.DeletePath, item.DownloadDirectory, id)
 		}
 		switch {
 		case errors.Is(err, os.ErrNotExist):

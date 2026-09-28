@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"runtime/debug"
 	"strings"
 
@@ -15,6 +16,8 @@ type Config struct {
 	AutoStart               bool
 	DisableEncryption       bool
 	DownloadDirectory       string
+	MediaDirectories        []MediaDirectory `json:",omitzero"`
+	DefaultMediaDirectory   string
 	EnableUpload            bool
 	EnableSeeding           bool
 	IncomingPort            int
@@ -22,6 +25,26 @@ type Config struct {
 	UploadRateLimit         int64
 	MaxActiveDownloads      int
 	CompletedRetentionHours int
+}
+
+type MediaDirectory struct {
+	Name string
+	Path string
+}
+
+func (c Config) MediaRoots() []string {
+	if c.MediaDirectories == nil {
+		return nil
+	}
+	roots := make([]string, len(c.MediaDirectories))
+	for index, directory := range c.MediaDirectories {
+		roots[index] = directory.Path
+	}
+	return roots
+}
+
+func (c Config) Equal(other Config) bool {
+	return reflect.DeepEqual(c, other)
 }
 
 func (c Config) Validate() error {

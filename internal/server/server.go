@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ func (s *Server) Run(version string) error {
 			log.Printf("Save torrent state during shutdown: %v", err)
 		}
 	}()
-	c := engine.Config{DownloadDirectory: "./downloads", EnableUpload: true, AutoStart: true, IncomingPort: 50007}
+	c := engine.Config{DownloadDirectory: "./downloads", MediaDirectories: []engine.MediaDirectory{{Name: "Media", Path: filepath.Join(filepath.Dir(s.ConfigPath), "media")}}, EnableUpload: true, AutoStart: true, IncomingPort: 50007}
 	b, err := os.ReadFile(s.ConfigPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read configuration: %w", err)
@@ -203,6 +204,15 @@ func decodeConfiguration(data []byte, config *engine.Config) error {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return errors.New("expected one configuration object")
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return err
+	}
+	for key, value := range fields {
+		if strings.EqualFold(key, "MediaDirectories") && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return errors.New("MediaDirectories must be an array of paths")
+		}
+	}
 	return nil
 }
 
@@ -258,6 +268,9 @@ func (s *Server) reconfigure(c engine.Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	if err := normalizeMediaDirectories(&c); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
@@ -284,8 +297,14 @@ func (s *Server) reconfigure(c engine.Config) error {
 		}
 		return err
 	}
-	if s.media != nil && old.DownloadDirectory != c.DownloadDirectory {
+	if s.media != nil && (old.DownloadDirectory != c.DownloadDirectory || !slices.Equal(old.MediaRoots(), c.MediaRoots())) {
 		s.media.cancelAll()
+	}
+	if s.mediaLibrary != nil && !slices.Equal(old.MediaDirectories, c.MediaDirectories) {
+		select {
+		case s.mediaLibrary.discoveryWake <- struct{}{}:
+		default:
+		}
 	}
 	if err := cleanupQuarantinedDownloads(c.DownloadDirectory); err != nil {
 		log.Printf("Clean quarantined downloads: %v", err)

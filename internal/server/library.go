@@ -313,8 +313,15 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 		}
 	}
 	for _, item := range m.items {
-		file := byPath[item.Path]
-		if file == nil || item.DownloadDirectory != directory || item.DeleteState != "active" {
+		name, owner := item.Path, item.DownloadDirectory
+		if item.Archive != nil && item.Archive.SourceDirectory == directory {
+			name, owner = item.Archive.SourcePath, item.Archive.SourceDirectory
+		}
+		file := byPath[name]
+		if file == nil || owner != directory || item.DeleteState != "active" || !m.visibleInLibrary(item) {
+			continue
+		}
+		if item.Archive != nil && (file.Size != item.Size || !file.Modified.Equal(item.Archive.SourceModifiedAt)) {
 			continue
 		}
 		state := "preparing"

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { copyFile, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const work = join(root, 'tests', '.browser-work', `integration-${randomUUID()}`);
 const downloads = join(work, 'downloads');
+const library = join(work, 'library');
+const secondLibrary = join(work, 'second-library');
 const binary = join(work, 'cloud-torrent');
 const controller = new AbortController();
 const children = new Set();
@@ -125,18 +127,42 @@ try {
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-t', '16',
     '-c:a', 'flac', '-threads', '1', join(downloads, 'music.flac')]);
   const titleFile = 'duplicate title fixture.mp4', titleID = 'tt9999999';
+  await mkdir(library);
+  await mkdir(secondLibrary);
+  for (const name of ['native movie #1.mp4', 'compatible movie.mkv']) {
+    await copyFile(join(downloads, name), join(library, name));
+  }
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(secondLibrary, 'other library video.mp4'));
+  const archiveFile = 'archive feature.mp4';
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, archiveFile));
+  const archiveBytes = await readFile(join(downloads, archiveFile)), pieceLength = 65536, pieces = [];
+  for (let offset = 0; offset < archiveBytes.length; offset += pieceLength) {
+    pieces.push(createHash('sha1').update(archiveBytes.subarray(offset, offset + pieceLength)).digest());
+  }
+  const bstring = value => {
+    const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    return Buffer.concat([Buffer.from(`${bytes.length}:`), bytes]);
+  };
+  const info = Buffer.concat([Buffer.from(`d6:lengthi${archiveBytes.length}e4:name`), bstring(archiveFile),
+    Buffer.from(`12:piece lengthi${pieceLength}e6:pieces`), bstring(Buffer.concat(pieces)), Buffer.from('e')]);
+  const torrent = Buffer.concat([Buffer.from('d4:info'), info, Buffer.from('e')]);
+  environment.E2E_ARCHIVE_FIXTURE = JSON.stringify({
+    name: archiveFile, hash: createHash('sha1').update(info).digest('hex'), torrent: torrent.toString('base64'),
+    library, secondLibrary,
+  });
   const now = new Date().toISOString();
   const title = { id: titleID, kind: 'movie', name: 'Title protection fixture', year: new Date().getUTCFullYear(),
     searchQuery: 'Title protection fixture', published: now, metadata: true };
   const titleHashes = [randomUUID(), randomUUID()].map(value => value.replaceAll('-', '') + '12345678');
   await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, titleFile));
+  await copyFile(join(downloads, titleFile), join(library, titleFile));
   await writeFile(join(work, 'media-catalog.json'), JSON.stringify({
     version: 2, moviesUpdated: now, seriesUpdated: now, series: [],
     movies: [{ release: title, downloads: [{ name: 'Another fixture version', magnet: `magnet:?xt=urn:btih:${titleHashes[0]}` }] }],
   }), { mode: 0o600 });
   await writeFile(join(work, 'media-library.json'), JSON.stringify({
     version: 1, acquisitions: {}, items: { 'title-fixture': {
-      id: 'title-fixture', catalog: title, downloadDirectory: downloads, path: titleFile, deletePath: titleFile,
+      id: 'title-fixture', catalog: title, downloadDirectory: library, path: titleFile, deletePath: titleFile,
       fileName: titleFile, size: (await stat(join(downloads, titleFile))).size, contentState: 'ready',
       previewState: 'pending', decision: 'undecided', deleteState: 'active', createdAt: now, updatedAt: now,
     } },
@@ -151,6 +177,8 @@ try {
   const config = join(work, 'config.json');
   await writeFile(config, JSON.stringify({
     DownloadDirectory: downloads, IncomingPort: peerPort, AutoStart: false,
+    MediaDirectories: [{ Name: 'Main library', Path: library }, { Name: 'Second library', Path: secondLibrary }],
+    DefaultMediaDirectory: library,
     EnableUpload: false, EnableSeeding: false, DisableEncryption: false,
   }), { mode: 0o600 });
   await releasePorts();
@@ -166,7 +194,7 @@ try {
   environment.E2E_REAL_URL = url;
   environment.E2E_BASE_URL = url;
   await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs',
-    'tests/e2e/real-media.spec.mjs', ...process.argv.slice(2)], 240000);
+    'tests/e2e/real-media.spec.mjs', ...process.argv.slice(2)], 360000);
   server.kill('SIGTERM');
   const shutdown = await Promise.race([
     server.finished,

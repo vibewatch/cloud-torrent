@@ -54,7 +54,9 @@ go build -trimpath -o cloud-torrent ./cmd/cloud-torrent
 
 Open <http://127.0.0.1:3000>. The default download directory is `./downloads`;
 the default configuration file is `./cloud-torrent.json`. Change the download
-directory and transfer settings in the UI. Torrent metadata and file selections
+directory and transfer settings in the UI. The media library defaults to a
+separate `media/` directory beside the configuration file. Configure named media
+locations and an explicit default import location in Settings. Torrent metadata and file selections
 are stored in `downloads/.cloud-torrent/state.json`; preserve this hidden
 directory when moving or backing up downloads. Remove managed torrents before
 changing download directories; any saved session in the destination is restored.
@@ -222,14 +224,53 @@ an abrupt crash can lose increments since the last checkpoint. Rates use
 one-second-or-longer network-counter samples, not changes caused by disk
 verification.
 
-## Library browsing
+## Media library and file manager
 
-**Library** is the shared home for **Files** and **Videos**, with the view switch
-aligned to the right. Files shows all downloaded content, while Videos adds
-metadata, previews and keep/delete decisions for catalog acquisitions and
-existing videos.
+The top-level navigation separates **Media library**, **Catalog**, **Search**,
+**Downloads**, and **File manager**. Media library is the first destination and
+shows downloaded videos with metadata, previews and keep/delete decisions.
+File manager independently manages all downloaded files and folders; there is
+no shared Files/Videos tab bar. Catalog (formerly Browse) discovers current
+movie and TV releases and remains the default landing page.
 
-Videos uses a stable newest-added-first order. Videos added together are sorted
+On phones, the media library and file manager labels shorten to **Library**
+and **Files**; their accessible names and page titles retain the full names.
+Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
+work. Browser history preserves the selected destination and folder path.
+Downloads provides separate links to the media library and file manager.
+
+### Media storage and automatic import
+
+Settings stores `MediaDirectories` as an array of `{ "Name": "...", "Path": "..." }`
+objects and `DefaultMediaDirectory` as the destination path. Locations cannot
+overlap each other or the download directory, including through symlink aliases.
+All configured locations appear in one media library, with an optional location
+filter. Removing a location stops showing/scanning it without deleting its files;
+changing the default affects new imports, not existing videos. An empty location
+list disables automatic import.
+
+Completed, verified video torrents are imported automatically. A downloading
+video is not a library item; completed transfers remain visible as **Waiting for
+library** until all selected videos have been archived. Import failures retain
+source files, appear in Downloads and the library, and retry after a minute.
+Each imported video has a collision-safe owned folder. Matching external
+subtitles are preserved, and metadata, review decisions and preview IDs survive
+the transfer. Existing recorded download-directory reviews are migrated without
+changing their identities. Untracked files in File manager are not moved merely
+because their extensions look like video files.
+
+On Linux, same-filesystem imports use hard links; other filesystems/platforms
+use a complete, synced copy published without replacing existing files.
+Interrupted copies retry from persisted reservations and validate existing
+destination content before reuse. Only after durable library publication may
+the download copy be reclaimed. Active seeding retains it; disabling seeding or
+removing the torrent allows cleanup once all selected videos are archived.
+Deleting an archived title removes its owned folder and matching seeding copy,
+stops its associated torrent, and retains a deletion record so a leftover source
+cannot silently recreate the title. Unrelated files and other locations are
+not deleted. Removing a torrent alone never deletes the archived library copy.
+
+The media library uses a stable newest-added-first order. Videos added together are sorted
 by filename (case-insensitive), then by their persistent ID. Readiness, preview
 generation, metadata updates and keep decisions do not reorder the list.
 Removing the selected video selects its next surviving neighbor, or the previous
@@ -247,10 +288,10 @@ locking the screen indefinitely. The UI refreshes server state before enabling
 another mutation; failed reconciliation offers **Retry**, never an automatic
 repeat of the original action.
 
-In Videos, **Play** replaces the preview grid in the right-hand detail area,
+In the media library, **Play** replaces the preview grid in the right-hand detail area,
 leaving the title, keep/delete actions and video list available. **Previews** or
 closing the player restores the same images. Selecting another video, changing
-filters, or leaving Videos stops playback so it cannot refer to a different
+filters, or leaving the media library stops playback so it cannot refer to a different
 review item. Mobile uses the same flow in a single column.
 The player's **?** button or `?` key reveals keyboard help inside the player,
 including in fullscreen via the key. Shortcuts only apply while focus is inside
@@ -266,7 +307,7 @@ M toggles mute, 0–9 jumps by percentage, and F toggles
 fullscreen. Escape dismisses help/menus before exiting fullscreen or closing the
 player; focused controls retain their own keyboard behavior.
 
-Files defaults to an expandable directory tree. Click a folder to expand or
+File manager defaults to an expandable directory tree. Click a folder to expand or
 collapse it in place; parents and siblings remain available for management.
 For a focused view, choose **Open folder** from its menu, then use the path
 breadcrumbs, **Up**, or browser back/forward to return.
@@ -438,7 +479,8 @@ header (for example, `proxy_set_header Host $http_host;` in nginx) so same-origi
 write protection works correctly. Cloud Torrent is a single-user/trusted
 household application, not an isolated multi-tenant service.
 
-Only files inside the configured download directory are served. Hidden files,
+File manager serves only the download directory; media playback resolves item
+IDs against the configured library locations. Hidden files,
 symlinks, and filesystem traversal are rejected. Deleting library data also
 removes transfers that use those files and closes compatible playback; removing
 a torrent itself keeps the downloaded data. Incomplete files cannot be played or
@@ -476,7 +518,7 @@ that disappear from recent provider pages. Previous years are excluded even
 when serving an older snapshot. Provider coverage and bounded scans mean this
 is not a guarantee that every movie released worldwide will be present.
 
-Browse keeps its header to two rows: Movies/TV selection and count, then search
+Catalog keeps its header to two rows: Movies/TV selection and count, then search
 and a **Filters** disclosure. Genre, sorting, source, publication window, runtime,
 and the catalog update time appear only when Filters is expanded. Applied filter
 counts remain visible when collapsed; reset appears only when a search or filter
@@ -489,7 +531,7 @@ use self-hosted variable fonts; buttons, dropdowns and segmented choices share
 14px semibold text, while descriptions remain regular-weight. Font subsets load
 only when needed and do not contact third-party font services.
 
-Browse supports combined title/actor/director search, genre, discovery source,
+Catalog supports combined title/actor/director search, genre, discovery source,
 torrent publication window, and runtime filters, plus publication/release-date
 or alphabetical sorting. Movies and TV retain separate filter selections.
 Compact poster-only cards overlay the title, year, available rating, runtime,
@@ -531,7 +573,7 @@ startup and every 24 hours after a successful collection. `/api/movies` and `/ap
 local snapshot directly; their `updatedAt` value reports the last successful
 refresh for each catalog.
 
-The refresh icon in Browse now **checks providers for new releases**, rather
+The refresh icon in Catalog now **checks providers for new releases**, rather
 than only rereading the snapshot. Movies and TV run concurrently within a shared
 ten-minute deadline, using the existing per-provider limits. Work is owned by
 the server, so navigating away or closing the requesting browser does not
@@ -555,7 +597,7 @@ queued requests are process-local, not a persistent general-purpose job queue.
 Diagnostics exports include this same sanitized status. Cold reads no longer
 start competing movie collectors while a collection is already in progress.
 
-Browse monitors active jobs every five seconds and idle status every thirty
+Catalog monitors active jobs every five seconds and idle status every thirty
 seconds while visible, pausing when hidden or offscreen. Completion refreshes
 the visible feed, invalidates the other feed for its next visit, and drops stale
 download-option caches when a feed's update timestamp changes. Filters and loaded
@@ -570,7 +612,7 @@ snapshot but omitted from `/api/movies` and `/api/series`. Clicking a poster
 opens an accessible **details dialog** with the full introduction, credits,
 and lazily loaded download choices. A release can be downloaded directly or
 opened in file-review mode. Canceling its review or removing its transfer
-re-enables that release's download choices without reloading Browse; unrelated
+re-enables that release's download choices without reloading Catalog; unrelated
 identified transfers remain marked **Added**.
 **Search all providers** remains available even if
 direct options fail and opens Search with the verified title, year, or
@@ -634,7 +676,7 @@ The unmodified logo in `web/public/tmdb-logo.svg` is from TMDB's
 TMDB data and branding remain subject to its attribution and usage terms.
 
 Catalog downloads are recorded as durable acquisitions so their verified
-metadata remains associated with the downloaded media. Browse marks titles as
+metadata remains associated with the downloaded media. Catalog marks titles as
 **Downloading** or **Already in library** and opens the existing transfer or video
 by default (including kept videos). In the title's **Download options**, choose
 **Download another version** explicitly to acquire a different release; the choice
@@ -660,7 +702,7 @@ retained transfer do not block reacquisition. Title associations survive reloads
 readiness is checked against live transfers and owned files, not cached UI state.
 
 After the selected
-video completes and is verified, **My Library** automatically generates exactly
+video completes, is verified and archived, **Media library** automatically generates exactly
 12 evenly spaced WebP preview frames with a bounded background worker. Preview
 images appear progressively alongside the title, rating, runtime, and genres.
 Introduction, cast, and director are available in the compact **Details**
@@ -670,7 +712,7 @@ Escape closes the viewer and restores focus to the thumbnail. New frames arrivin
 in the background do not change the selected image.
 The review workspace provides item-ID-based
 playback plus **Keep** and inline two-step **Delete** actions. Deletion resolves
-paths on the server, removes the complete torrent ownership group, cancels
+paths on the server, removes the video's owned archive and associated seed copy, cancels
 preview work, and uses the same rooted quarantine cleanup as the file library.
 The acquisition store (`media-library.json`) and `media-previews/` cache live
 beside `media-catalog.json` and survive service restarts.
@@ -682,16 +724,18 @@ the download folder. Live download verification always takes precedence over
 persisted media state.
 Re-adding a deleted catalog title creates a fresh review item; failed additions
 restore the prior catalog acquisition state.
-Acquisitions and review items retain their original download directory privately.
-After switching directories, restore the original directory to play or delete
-those titles; same-named files in the new directory are never used instead.
+Acquisitions retain their download directory privately; archived review items
+also retain their library location and source identity. After removing a library
+location, restore it to access those items; same-named files in another location
+are never used instead.
 Legacy entries are associated automatically only when a retained torrent confirms
 ownership. Otherwise, acquire the catalog title again to establish its directory.
-Deleting a primary video or its folder through **Files** also retires its review
-entry and previews. Already-missing owned files can be cleaned up from Review.
+Deleting a staged download through **File manager** leaves its already archived
+library copy intact. Already-missing owned library files can be cleaned up from Review.
 
-Existing videos and standalone torrent downloads are also enrolled automatically:
-a background scan runs at startup and once per minute, skips hidden paths,
+Existing videos in configured library locations and completed standalone video
+torrents are enrolled automatically. A background scan runs at startup and once
+per minute, and is woken sooner for completed transfers. It skips hidden paths,
 symlinks, non-video and special files, and processes directories in bounded batches.
 New files enter **To review** as not ready. Two unchanged size/mtime observations
 and live torrent verification are required before the preview worker starts.

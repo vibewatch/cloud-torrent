@@ -57,6 +57,8 @@ export interface Torrent {
   SelectedDownloaded?: number;
   Status?: string;
   Error?: string;
+  ArchiveState?: 'pending' | 'error';
+  ArchiveError?: string;
   Review?: boolean;
   Ready?: boolean;
   SelectedReady?: boolean;
@@ -78,6 +80,8 @@ export interface LibraryFile {
 }
 export interface Configuration {
   DownloadDirectory?: string;
+  MediaDirectories?: { Name: string; Path: string }[] | null;
+  DefaultMediaDirectory?: string;
   DownloadRateLimit?: number;
   UploadRateLimit?: number;
   AutoStart?: boolean;
@@ -101,6 +105,8 @@ export interface AppState {
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
+  locationId?: string;
+  location?: string;
   previewThumbnail?: string;
   origin?: string;
   id: string;
@@ -113,6 +119,7 @@ export interface MediaItem {
   deleteState: string;
   catalog?: Release;
 }
+export interface MediaLocation { id: string; name: string }
 export interface MediaStream {
   index: number;
   type: string;

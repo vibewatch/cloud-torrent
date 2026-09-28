@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,8 @@ func (m *mediaLibraryManager) discoveryWorker(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
+		case <-m.discoveryWake:
+			timer.Stop()
 		}
 	}
 }
@@ -41,7 +44,7 @@ func (m *mediaLibraryManager) discoveryWorker(ctx context.Context) {
 func (m *mediaLibraryManager) discoveryWarning() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.discoveryError
+	return strings.TrimSpace(m.discoveryError + " " + m.archiveError)
 }
 
 func (m *mediaLibraryManager) reviewVersion() uint64 {
@@ -55,7 +58,21 @@ func (m *mediaLibraryManager) reviewVersion() uint64 {
 
 // Enumerate in batches outside opMu; mutations only wait for one small batch.
 func (m *mediaLibraryManager) discoverExisting(ctx context.Context) error {
-	directory := m.server.engine.Config().DownloadDirectory
+	config := m.server.engine.Config()
+	directories := append([]string{config.DownloadDirectory}, config.MediaRoots()...)
+	var failures []error
+	for _, directory := range directories {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := m.discoverDirectory(ctx, directory); err != nil {
+			failures = append(failures, fmt.Errorf("scan media directory: %w", err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (m *mediaLibraryManager) discoverDirectory(ctx context.Context, directory string) error {
 	folders := []string{"."}
 	seen := make(map[string]bool)
 	var batch []libraryItem
@@ -73,6 +90,9 @@ func (m *mediaLibraryManager) discoverExisting(ctx context.Context) error {
 			root, err = openDownloadRoot(directory, name)
 		}
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidDownload) {
+			if name == "." {
+				return err
+			}
 			continue
 		}
 		if err != nil {
@@ -139,18 +159,51 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if directory != m.server.engine.Config().DownloadDirectory {
+	if !m.server.mediaDirectoryAvailable(directory) {
 		return errors.New("download directory changed during media discovery")
 	}
 	names := make([]string, len(files))
 	for index, file := range files {
 		names[index] = file.Path
 	}
-	ready := m.server.engine.FilesReady(names)
+	ready := map[string]bool{}
+	var owned map[string]bool
+	if directory == m.server.engine.Config().DownloadDirectory {
+		ready = m.server.engine.FilesReady(names)
+		if m.server.engine.Config().MediaDirectories != nil {
+			owned = make(map[string]bool)
+			for hash, torrent := range m.server.engine.GetTorrentSummaries() {
+				if !torrent.Loaded {
+					continue
+				}
+				torrentFiles, err := m.server.engine.GetTorrentFiles(hash)
+				if err != nil {
+					return err
+				}
+				for _, file := range torrentFiles {
+					if file.Selected {
+						owned[file.Path] = true
+					}
+				}
+			}
+		}
+	} else {
+		for _, name := range names {
+			ready[name] = true
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	known := make(map[string]mediaLibraryItem)
 	for _, item := range m.items {
+		if item.Archive != nil {
+			if item.Archive.SourceDirectory == directory {
+				known[item.Archive.SourcePath] = item
+			}
+			if item.Archive.Directory == directory {
+				known[item.Archive.Path] = item
+			}
+		}
 		if item.DownloadDirectory == directory {
 			if previous, exists := known[item.Path]; !exists || previous.DeleteState == "deleted" {
 				known[item.Path] = item
@@ -173,6 +226,39 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	now := time.Now().UTC()
 	for _, file := range files {
 		old, exists := known[file.Path]
+		if owned != nil && !owned[file.Path] && !exists {
+			continue
+		}
+		if exists && old.Archive != nil && old.Archive.Directory == directory && old.Archive.Path == file.Path {
+			if old.DownloadDirectory != directory || old.DeleteState != "active" {
+				continue
+			}
+			current, info, err := openMediaFile(directory, file.Path)
+			if current != nil {
+				current.Close()
+			}
+			if err != nil {
+				return err
+			}
+			if info.Size() == old.Size && info.ModTime().Equal(old.FileModifiedAt) {
+				continue
+			}
+		}
+		if exists && old.Archive != nil && old.Archive.SourceDirectory == directory {
+			root, err := openDownloadRoot(directory, file.Path)
+			if err != nil {
+				return err
+			}
+			info, err := root.Stat(file.Path)
+			root.Close()
+			if err != nil {
+				return err
+			}
+			if info.Size() == old.Size && info.ModTime().Equal(old.Archive.SourceModifiedAt) {
+				continue
+			}
+			exists = false
+		}
 		if exists && (old.Origin != "library" || old.AcquisitionID != "" || old.DeleteState == "deleting") {
 			continue
 		}
@@ -263,7 +349,7 @@ func (m *mediaLibraryManager) markMissingExisting(ctx context.Context, directory
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if directory != m.server.engine.Config().DownloadDirectory {
+	if !m.server.mediaDirectoryAvailable(directory) {
 		return errors.New("download directory changed during media discovery")
 	}
 	m.mu.Lock()

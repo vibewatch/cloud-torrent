@@ -21,6 +21,7 @@ interface Elements {
   'settings-title': HTMLElementTagNameMap['h2'];
   'settings-save-status': HTMLElementTagNameMap['p'];
   'config-directory': HTMLElementTagNameMap['input'];
+  'media-directory-settings': HTMLElementTagNameMap['div'];
   'config-download-limit': HTMLElementTagNameMap['input'];
   'config-upload-limit': HTMLElementTagNameMap['input'];
   'config-active-limit': HTMLElementTagNameMap['input'];
@@ -53,7 +54,6 @@ interface Elements {
   'torrent-empty-title': HTMLElementTagNameMap['h3'];
   'torrent-empty-description': HTMLElementTagNameMap['p'];
   'empty-search': HTMLElementTagNameMap['button'];
-  'collection-heading': HTMLElementTagNameMap['section'];
   'library-workspace': HTMLElementTagNameMap['div'];
   'media-player-slot': HTMLElementTagNameMap['div'];
   'player-dialog': HTMLElementTagNameMap['section'];

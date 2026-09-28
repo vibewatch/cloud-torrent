@@ -113,7 +113,7 @@ func TestLiveLimitsAndReady(t *testing.T) {
 	}
 	bad = c
 	bad.UploadRateLimit = -2
-	if e.Configure(bad) == nil || e.Config() != c || download.Limit() != rate.Inf {
+	if e.Configure(bad) == nil || !e.Config().Equal(c) || download.Limit() != rate.Inf {
 		t.Fatal("invalid live update mutated configuration")
 	}
 	requireOK(t, e.Close())

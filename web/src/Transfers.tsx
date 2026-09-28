@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { t } from './i18n';
 import { actionIcon, type ActionIcon } from './icons';
-import { bytes, clamp, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, clamp, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
 import type { Configuration, Torrent, TorrentFile } from './types';
 
 interface Props {
@@ -23,9 +23,9 @@ function Action({ label, icon, action, hash, path, disabled, ready, primary = fa
     aria-label={label} disabled={disabled} data-action={action} data-key={`action:${action}`}
     data-hash={hash} data-path={path} data-ready={ready == null ? undefined : String(ready)}>{actionIcon(icon)}</button>;
 }
-const FileRow = memo(function FileRow({ hash, path, size, percent, started, ready, review, selected, disabled, playDisabled, onSelection }: {
+const FileRow = memo(function FileRow({ hash, path, size, percent, started, ready, review, archiveOnly, selected, disabled, playDisabled, onSelection }: {
   hash: string; path: string; size: number; percent?: number; started?: boolean;
-  ready: boolean; review: boolean; selected: boolean; disabled: boolean; playDisabled: boolean;
+  ready: boolean; review: boolean; archiveOnly: boolean; selected: boolean; disabled: boolean; playDisabled: boolean;
   onSelection: Props['onSelection'];
 }) {
   return <div className="torrent-file" data-key={`file:${path}`}>
@@ -35,7 +35,7 @@ const FileRow = memo(function FileRow({ hash, path, size, percent, started, read
       <span>{path}</span>
     </label> : <span>{path}</span>}
     <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
-      {!review && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
+      {!review && !archiveOnly && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
       {isMedia(path) && <Action label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
     </div>
   </div>;
@@ -51,6 +51,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
     const progress = unknownSize || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : selectedTarget ?
       clamp(Number(torrent.SelectedDownloaded) / Number(torrent.SelectedSize) * 100) : clamp(torrent.Percent);
     const status = torrentStatusCode(torrent, config);
+    const archiveOnly = awaitingArchive(torrent);
     const complete = ['complete', 'selected-complete', 'seeding'].includes(status);
     const retryable = !!torrent.Error || torrent.Status === 'error';
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? torrentFiles.length;
@@ -59,7 +60,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
       <button type="button" className={style} data-action={action} data-hash={hash} disabled={disabled || busy({ hash, action })}>{label}</button>;
     return <article key={hash} data-key={hash}>
       <div className="row">
-        <div className="row-icon" data-status={status} aria-hidden="true">{complete ? '✓' : status === 'error' ? '!' : status === 'paused' ? 'Ⅱ' : status === 'downloading' ? '↓' : '…'}</div>
+        <div className="row-icon" data-status={status} aria-hidden="true">{complete ? '✓' : status === 'error' || status === 'archive-error' ? '!' : status === 'paused' ? 'Ⅱ' : status === 'downloading' ? '↓' : '…'}</div>
         <div className="row-main">
           <span className="row-title">{torrent.Name || hash}</span>
           <div className="row-meta">
@@ -70,14 +71,16 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
             {torrent.UploadRate != null && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
             {torrent.Uploaded != null && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
             {(torrent.ActivePeers != null || torrent.TotalPeers != null) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
-            {(['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
+            {!archiveOnly && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
           </div>
           <progress max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />
           {torrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
+          {archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error &&
+            <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
         </div>
         <div className="row-actions">
-          {torrent.Review ? fileState?.error && <Action label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
-            <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary disabled={busy({ hash })} />}
+          {!archiveOnly && (torrent.Review ? fileState?.error && <Action label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
+            <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary disabled={busy({ hash })} />)}
           <Action label={torrent.Review ? t('Cancel review') : t('Remove')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>
@@ -92,7 +95,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
         </div>}
         {(expanded.has(hash) ? torrentFiles : []).map(file => <FileRow key={file.Path} hash={hash}
           path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
-          review={!!torrent.Review} selected={selection.has(file.Path)} disabled={busy({ hash })}
+          review={!!torrent.Review} archiveOnly={archiveOnly} selected={selection.has(file.Path)} disabled={busy({ hash })}
           playDisabled={busy({ action: 'play', path: file.Path })} onSelection={onSelection} />)}
       </details>
     </article>;

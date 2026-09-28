@@ -1,5 +1,5 @@
 import { t, language, initializeLanguage } from './i18n.js';
-import { bytes, clamp, fileURL, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
+import { awaitingArchive, bytes, clamp, fileURL, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
 import { Player } from './player.js';
 import { Fragment, type ReactNode } from 'react';
 import { Transfers } from './Transfers';
@@ -13,6 +13,7 @@ import { SearchView } from './search.js';
 import { MovieView, validTitleStatus } from './movies.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, positionPopover } from './ui-controls.js';
+import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
 
 initializeLanguage();
 const reviewToolbars = new Map<Element, number>();
@@ -41,6 +42,7 @@ let folder: string[] = [], pollTask: Promise<void> | null, pollTimer: ReturnType
 let settingsRevision = 0;
 let settingsSaving = false;
 let settingsSaved = false;
+let mediaDraft = mediaSettings({});
 let settingsReturn: { view: string; scroll: number } | undefined;
 type View = 'overview' | 'library' | 'media' | 'movies' | 'discover' | 'settings';
 let activeView: View = 'movies', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
@@ -135,14 +137,14 @@ function report(error: unknown, panel?: HTMLElement) {
   }
 }
 mediaLibraryView = new MediaLibraryView(player, notice, report, response =>
-  confirmEmptyParents([response], document.querySelector<HTMLElement>('.collection-tabs [data-view="media"]')!));
+  confirmEmptyParents([response], document.querySelector<HTMLElement>('.main-nav [data-view="media"]')!));
 function renderTorrents() {
   if (activeView !== 'overview') return;
   const entries = Object.entries(state.Torrents || {}).filter(([, torrent]) => !downloadFinished(torrent));
   const expanded = new Set([...$('torrents').children].filter(row => row.querySelector<HTMLDetailsElement>('.torrent-files')?.open).map(row => row.getAttribute('data-key')!));
   const bulkBusy = pending.has('bulk') || [...pending].some(key => key.startsWith('torrent:'));
-  $('resume-all').disabled = bulkBusy || !entries.some(([, torrent]) => !torrent.Review && (!torrent.Started || retryable(torrent)));
-  $('pause-all').disabled = bulkBusy || !entries.some(([, torrent]) => torrent.Started);
+  $('resume-all').disabled = bulkBusy || !entries.some(([, torrent]) => !awaitingArchive(torrent) && !torrent.Review && (!torrent.Started || retryable(torrent)));
+  $('pause-all').disabled = bulkBusy || !entries.some(([, torrent]) => !awaitingArchive(torrent) && torrent.Started);
   const query = $('torrent-filter').value.trim().toLowerCase();
   const filtered = entries.filter(([key, torrent]) => (torrent.Name || key).toLowerCase().includes(query));
   const shown = filtered.length;
@@ -451,7 +453,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   if (activeView === 'library') restoreFolderControls(path);
   folder = path ? path.split('/').filter(Boolean) : [];
   for (const nav of document.querySelectorAll<HTMLElement>('[data-view]')) {
-    const selected = nav.dataset.view === activeView || !!nav.closest('.main-nav') && nav.dataset.view === 'library' && activeView === 'media';
+    const selected = nav.dataset.view === activeView;
     nav.classList.toggle('active', selected);
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
   }
@@ -462,10 +464,9 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     $('settings-button').setAttribute('aria-current', 'page');
     if (!configDraft && stateLoaded) initializeSettings();
   } else $('settings-button').removeAttribute('aria-current');
-  $('collection-heading').hidden = activeView !== 'library' && activeView !== 'media';
   $('library-workspace').hidden = activeView !== 'library';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { overview: t('Downloads'), library: t('Library files'), media: t('Videos'), movies: t('Browse Movies and TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  text('page-title', { overview: t('Downloads'), library: t('File manager'), media: t('Media library'), movies: t('Catalog'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
   if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
@@ -504,8 +505,8 @@ function render() {
   if (activeView === 'settings' && !configDraft) initializeSettings();
   const torrents = Object.values(state.Torrents || {}), stats = state.Stats || {}, sys = stats.System || {};
   text('stat-speed', `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`);
-  text('stat-active', torrents.filter(torrent => torrent.Active === true ||
-    (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100))).length);
+  text('stat-active', torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
+    (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length);
   text('stat-total', t`${torrents.filter(torrent => !downloadFinished(torrent)).length} unfinished downloads`);
   text('stat-storage', '—');
   text('stat-disk', t('Statistics unavailable'));
@@ -721,19 +722,28 @@ async function performConfirmation() {
   }
 }
 async function confirmEmptyParents(responses: Response[], anchor: HTMLElement) {
-  const parents = new Set(responses.map(response => response.headers.get('X-Cloud-Torrent-Empty-Parent')).filter((value): value is string => !!value));
-  for (const encoded of parents) {
+  const parents = new Map<string, { encoded: string; item: string | null }>();
+  for (const response of responses) {
+    const encoded = response.headers.get('X-Cloud-Torrent-Empty-Parent');
+    if (!encoded) continue;
+    const item = response.headers.get('X-Cloud-Torrent-Empty-Parent-Item');
+    parents.set(`${item || ''}:${encoded}`, { encoded, item });
+  }
+  for (const { encoded, item } of parents.values()) {
     const parent = decodeURIComponent(encoded);
     await confirmAction(t('Delete empty folder?'), t`“${parent}” is now empty. Delete this folder too?`, t('Delete folder'), anchor, async () => {
       try {
-        await request(`${fileURL(parent)}?emptyOnly=1`, { method: 'DELETE', signal: AbortSignal.timeout(60000) });
+        await request(item ? `/api/media-library/${encodeURIComponent(item)}/empty-parent` : `${fileURL(parent)}?emptyOnly=1`,
+          { method: 'DELETE', signal: AbortSignal.timeout(60000) });
       } catch (error) {
         if (!(error instanceof RequestError && error.status === 404)) throw error;
       }
-      libraryOpenToken++; libraryRestoring = false;
-      library.cancel();
-      removeLibraryEntry(parent);
-      pruneLibraryPath(parent);
+      if (!item) {
+        libraryOpenToken++; libraryRestoring = false;
+        library.cancel();
+        removeLibraryEntry(parent);
+        pruneLibraryPath(parent);
+      }
       await poll(true);
       if (activeView === 'library') await reloadLibrary();
     });
@@ -776,6 +786,7 @@ document.addEventListener('click', async event => {
     return;
   }
   if (action === 'open-library') { navigate('library'); return; }
+  if (action === 'open-media-library') { navigate('media'); return; }
   if (action === 'file-review') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
     mediaLibraryView.filter = 'all';
@@ -913,17 +924,21 @@ document.addEventListener('click', async event => {
       reviewSelections.delete(hash);
       notice(t('Download started with the selected files.'));
     }
-    else if (action === 'torrent-toggle') await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
+    else if (action === 'torrent-toggle') {
+      if (awaitingArchive(state.Torrents[hash])) throw new Error(t('Library imports are retried automatically.'));
+      await mutate('/api/torrent', `${state.Torrents[hash]?.Started && !retryable(state.Torrents[hash]) ? 'stop' : 'start'}:${hash}`);
+    }
     else if (action === 'file-toggle') {
+      if (awaitingArchive(state.Torrents[hash])) throw new Error(t('Library imports are retried automatically.'));
       const file = torrentFiles(hash, state.Torrents[hash]).find(file => file.Path === path);
       let newerThan;
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
-      await confirmAction(t('Remove torrent?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in your library.'), t('Remove torrent'), target, () => mutate('/api/torrent', `delete:${hash}`));
+      await confirmAction(t('Remove torrent?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in the file manager.'), t('Remove torrent'), target, () => mutate('/api/torrent', `delete:${hash}`));
     } else if (action === 'download-delete') {
       const deleted: Response[] = [];
-      await confirmAction(t('Delete from your library?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
+      await confirmAction(t('Delete downloaded files?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
         await player.closeForDelete(path);
         try {
           const response = await mutate(`${fileURL(path)}?removeTorrents=1`, undefined, 'DELETE', () => {
@@ -1139,6 +1154,8 @@ function closeSettings() {
 function initializeSettings() {
   settingsSaved = false;
   configDraft = structuredClone({ DownloadRateLimit: 0, UploadRateLimit: 0, MaxActiveDownloads: 0, CompletedRetentionHours: 0, ...state.Config });
+  mediaDraft = mediaSettings(configDraft);
+  renderMediaSettings();
   for (const field of settingsFields()) if (field.name in configDraft) {
     showSetting(field, configDraft[field.name]);
   }
@@ -1147,12 +1164,25 @@ function initializeSettings() {
 }
 function settingsDirty(): boolean {
   const draft = configDraft;
-  return !!draft && settingsFields().some(field => {
+  return !!draft && (!sameMediaSettings(mediaDraft, draft) || settingsFields().some(field => {
     if (!(field.name in draft)) return false;
     const value = field.type === 'checkbox' ? field.checked : field.type === 'number' ?
       Number(field.value) * (field.name.endsWith('RateLimit') ? 1024 : 1) : field.value;
     return value !== draft[field.name];
-  });
+  }));
+}
+function renderMediaSettings() {
+  renderInto($('media-directory-settings'), <MediaDirectorySettings value={mediaDraft} onChange={(value, focus) => {
+    mediaDraft = value;
+    settingsRevision++;
+    renderMediaSettings();
+    renderSettingsStatus();
+    if (focus !== undefined) {
+      const field = document.getElementById(`media-name-${Math.min(focus, value.MediaDirectories.length - 1)}`) ||
+        document.getElementById('add-media-directory');
+      field?.focus();
+    }
+  }} />);
 }
 function renderSettingsStatus() {
   const status = $('settings-save-status');
@@ -1168,6 +1198,10 @@ $('settings-button').addEventListener('click', () => {
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (!configDraft) { report(new Error(t('Waiting for server')), $('settings-dialog')); return; }
+  if (mediaDraft.MediaDirectories.length && !mediaDraft.MediaDirectories.some(directory => directory.Path && directory.Path === mediaDraft.DefaultMediaDirectory)) {
+    report(new Error(t('Choose a default import destination.')), $('settings-dialog'));
+    return;
+  }
   const submit = $('settings-form').querySelector<HTMLButtonElement>('button[type="submit"]')!;
   if (settingsSaving) return;
   settingsSaving = true;
@@ -1176,6 +1210,8 @@ $('settings-form').addEventListener('submit', async event => {
   submit.disabled = true;
   const draft = configDraft, revision = settingsRevision;
   const config = { ...state.Config };
+  const submittedMedia = mediaDraft;
+  if (!sameMediaSettings(submittedMedia, draft)) Object.assign(config, mediaSettings(submittedMedia));
   const submittedFields = new Map<SettingsField, string | boolean>();
   for (const field of settingsFields()) {
     submittedFields.set(field, field.type === 'checkbox' ? field.checked : field.value);
@@ -1183,11 +1219,19 @@ $('settings-form').addEventListener('submit', async event => {
     if (value !== configDraft[field.name] || !(field.name in config)) Object.assign(config, { [field.name]: value });
   }
   try {
-    await mutate('/api/configure', JSON.stringify(config));
+    let stateAtSave = state;
+    await mutate('/api/configure', JSON.stringify(config), 'POST', () => { stateAtSave = state; });
+    if (state !== stateAtSave && state.Config.MediaDirectories !== undefined) {
+      Object.assign(config, mediaSettings(state.Config));
+    }
     const sameDraft = configDraft === draft;
     if (sameDraft) {
       for (const [field, value] of submittedFields) {
         if ((field.type === 'checkbox' ? field.checked : field.value) === value) showSetting(field, config[field.name]);
+      }
+      if (sameMediaSettings(mediaDraft, submittedMedia)) {
+        mediaDraft = mediaSettings(config);
+        renderMediaSettings();
       }
       configDraft = config;
       settingsSaved = true;

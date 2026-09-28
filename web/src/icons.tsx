@@ -14,6 +14,7 @@ const paths = {
 };
 
 const actionPaths = {
+  folder: paths.folder,
   browse: ['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
   library: ['M4 4v16M8 4v16M12 4v16', 'm16 4 4 16'],
   search: ['M15.5 15.5 21 21', 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0'],

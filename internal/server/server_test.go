@@ -562,7 +562,7 @@ func TestConfigurationWriteFailurePreservesEngine(t *testing.T) {
 	if err := s.reconfigure(after); err == nil {
 		t.Fatal("configuration write failure ignored")
 	}
-	if s.engine.Config() != before {
+	if !s.engine.Config().Equal(before) {
 		t.Fatal("failed configuration changed the live engine")
 	}
 }
@@ -585,7 +585,7 @@ func TestFailedReconfigureRestoresConfigurationFile(t *testing.T) {
 		t.Fatal("occupied incoming port was accepted")
 	}
 	current, err := os.ReadFile(s.ConfigPath)
-	if err != nil || !bytes.Equal(previous, current) || s.engine.Config() != before {
+	if err != nil || !bytes.Equal(previous, current) || !s.engine.Config().Equal(before) {
 		t.Fatal("failed reconfiguration changed the saved or running configuration")
 	}
 }

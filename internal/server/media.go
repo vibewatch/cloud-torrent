@@ -326,6 +326,10 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 func (m *mediaManager) start(parent context.Context, source string, info mediaInfo, options mediaOptions) (mediaJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	input := m.sources[source]
+	if input == nil {
+		return mediaJob{}, errors.New("media source is no longer available")
+	}
 	if len(m.jobs) >= maxMediaJobs {
 		return mediaJob{}, errors.New("compatible playback is busy; close another compatible player and try again")
 	}
@@ -341,7 +345,7 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 6*time.Hour)
 	job := &mediaJob{ID: id, Status: "starting", URL: "/media/" + id + "/index.m3u8",
-		name: options.Path, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{}}
+		name: input.name, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{}}
 	m.jobs[id] = job
 	go m.run(ctx, job, source, args)
 	return *job, nil
@@ -652,21 +656,23 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	s.opMu.Lock()
+	directory := s.engine.Config().DownloadDirectory
+	var expected *mediaLibraryItem
 	if options.ItemID != "" {
-		var ok bool
-		options.Path, ok = s.mediaLibrary.playbackPath(options.ItemID)
+		item, ok := s.mediaLibrary.playbackItem(options.ItemID)
 		if !ok {
 			s.opMu.Unlock()
 			http.Error(w, "Media is unavailable or belongs to another download directory", http.StatusConflict)
 			return
 		}
+		options.Path, directory = item.Path, item.DownloadDirectory
+		expected = &item
 	}
-	if !s.downloadReady(options.Path) {
+	if !s.mediaFileReady(directory, options.Path) {
 		s.opMu.Unlock()
 		http.Error(w, "Wait for the download to complete before playing", http.StatusConflict)
 		return
 	}
-	directory := s.engine.Config().DownloadDirectory
 	root, err := openDownloadRoot(directory, options.Path)
 	if err != nil {
 		s.opMu.Unlock()
@@ -687,7 +693,14 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "Not a regular media file", http.StatusBadRequest)
 		return
 	}
-	source, err := s.media.addSource(file, options.Path)
+	if expected != nil && !expected.FileModifiedAt.IsZero() &&
+		(stat.Size() != expected.Size || !stat.ModTime().Equal(expected.FileModifiedAt)) {
+		file.Close()
+		s.opMu.Unlock()
+		http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
+		return
+	}
+	source, err := s.media.addSource(file, s.mediaReference(directory, options.Path))
 	s.opMu.Unlock()
 	if err != nil {
 		file.Close()
@@ -710,7 +723,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	s.opMu.Lock()
-	if s.engine.Config().DownloadDirectory != directory || r.Context().Err() != nil || !s.media.hasSource(source) {
+	if !s.mediaDirectoryAvailable(directory) || r.Context().Err() != nil || !s.media.hasSource(source) {
 		s.opMu.Unlock()
 		http.Error(w, "The media request was cancelled, deleted, or its download directory changed", http.StatusConflict)
 		return

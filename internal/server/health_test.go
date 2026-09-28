@@ -135,7 +135,7 @@ func TestBandwidthConfigurationRoundTrip(t *testing.T) {
 	if w := request(s, "POST", "/api/configure", string(data)); w.Code != 200 {
 		t.Fatalf("bandwidth configuration: %d %s", w.Code, w.Body)
 	}
-	if s.engine.Config() != config {
+	if !s.engine.Config().Equal(config) {
 		t.Fatal("bandwidth limits were not applied")
 	}
 	if w := request(s, "POST", "/api/configure", `{"AutoStart":true}`); w.Code != 200 {

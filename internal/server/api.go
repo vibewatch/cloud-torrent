@@ -59,6 +59,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		} else {
 			torrents = s.engine.GetTorrents()
 		}
+		if s.mediaLibrary != nil {
+			s.mediaLibrary.annotateArchiveState(torrents)
+		}
 		writeJSON(w, struct {
 			Config       engine.Config
 			Downloads    *fsNode `json:",omitempty"`

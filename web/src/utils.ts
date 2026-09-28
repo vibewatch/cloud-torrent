@@ -48,8 +48,12 @@ export function fileReadiness(torrents: Record<string, Torrent>) {
   }
   return ready;
 }
-const torrentStatusLabels = { error: t('Error'), paused: t('Paused'), metadata: t('Fetching metadata'), 'review-metadata': t('Getting file list'), review: t('Choose files'), queued: t('Queued'), waiting: t('Waiting for peers'), downloading: t('Downloading'), checking: t('Verifying files'), seeding: t('Seeding'), complete: t('Complete'), 'selected-complete': t('Selected files complete') };
+const torrentStatusLabels = { 'archive-pending': t('Waiting for library'), 'archive-error': t('Library import failed'), error: t('Error'), paused: t('Paused'), metadata: t('Fetching metadata'), 'review-metadata': t('Getting file list'), review: t('Choose files'), queued: t('Queued'), waiting: t('Waiting for peers'), downloading: t('Downloading'), checking: t('Verifying files'), seeding: t('Seeding'), complete: t('Complete'), 'selected-complete': t('Selected files complete') };
+export function awaitingArchive(torrent: Torrent | undefined): boolean {
+  return torrent?.ArchiveState === 'pending' || torrent?.ArchiveState === 'error';
+}
 export function torrentStatusCode(torrent: Torrent, config: Configuration = {}): keyof typeof torrentStatusLabels {
+  if (awaitingArchive(torrent)) return torrent.ArchiveState === 'error' ? 'archive-error' : 'archive-pending';
   if (torrent.Error) return 'error';
   if (torrent.Status && Object.hasOwn(torrentStatusLabels, torrent.Status)) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'complete' : torrent.Status as keyof typeof torrentStatusLabels;
   if (!torrent.Loaded) return 'metadata';
@@ -62,7 +66,7 @@ export function torrentStatusCode(torrent: Torrent, config: Configuration = {}):
 }
 export const torrentStatus = (torrent: Torrent, config: Configuration = {}) => torrentStatusLabels[torrentStatusCode(torrent, config)];
 export function downloadFinished(torrent: Torrent) {
-  if (torrent.Review || torrent.Error || torrent.Status === 'checking') return false;
+  if (awaitingArchive(torrent) || torrent.Review || torrent.Error || torrent.Status === 'checking') return false;
   if (typeof torrent.Ready === 'boolean' || typeof torrent.SelectedReady === 'boolean') {
     return torrent.Ready === true || torrent.SelectedReady === true;
   }

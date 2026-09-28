@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,7 +46,9 @@ func New() *Engine {
 func (e *Engine) Config() Config {
 	e.mut.Lock()
 	defer e.mut.Unlock()
-	return e.config
+	config := e.config
+	config.MediaDirectories = slices.Clone(e.config.MediaDirectories)
+	return config
 }
 
 func (e *Engine) Ready() bool {
@@ -68,14 +71,17 @@ func (e *Engine) Configure(c Config) error {
 		return err
 	}
 	c.DownloadDirectory = filepath.Clean(root)
-	if e.client != nil && e.config == c {
+	c.MediaDirectories = slices.Clone(c.MediaDirectories)
+	if e.client != nil && e.config.Equal(c) {
 		return nil
 	}
 	withoutLimits := c
 	withoutLimits.DownloadRateLimit, withoutLimits.UploadRateLimit = e.config.DownloadRateLimit, e.config.UploadRateLimit
 	withoutLimits.MaxActiveDownloads = e.config.MaxActiveDownloads
 	withoutLimits.CompletedRetentionHours = e.config.CompletedRetentionHours
-	if e.client != nil && withoutLimits == e.config {
+	withoutLimits.MediaDirectories = e.config.MediaDirectories
+	withoutLimits.DefaultMediaDirectory = e.config.DefaultMediaDirectory
+	if e.client != nil && withoutLimits.Equal(e.config) {
 		previous := e.config
 		e.downloadLimiter.SetLimit(transferLimit(c.DownloadRateLimit))
 		e.uploadLimiter.SetLimit(transferLimit(c.UploadRateLimit))
@@ -732,6 +738,14 @@ func (e *Engine) DeleteTorrent(hash string) error {
 // DeleteTorrentsUsing removes loaded torrents whose files overlap path. A
 // pending torrent blocks deletion because its eventual file paths are unknown.
 func (e *Engine) DeleteTorrentsUsing(path string) (bool, error) {
+	return e.deleteTorrentsUsing(path, false)
+}
+
+func (e *Engine) ReleaseCompletedFiles(path string) (bool, error) {
+	return e.deleteTorrentsUsing(path, true)
+}
+
+func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, error) {
 	e.mut.Lock()
 	defer e.mut.Unlock()
 	if e.client == nil {
@@ -752,6 +766,18 @@ func (e *Engine) DeleteTorrentsUsing(path string) (bool, error) {
 		}
 	}
 	var removed []*Torrent
+	if completedOnly {
+		for _, t := range e.ts {
+			for _, file := range t.t.Files() {
+				if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
+					t.Update(t.t)
+					if t.Review || t.Error != "" || !(t.Ready || t.SelectedReady) {
+						return true, nil
+					}
+				}
+			}
+		}
+	}
 	for _, t := range e.ts {
 		for _, file := range t.t.Files() {
 			if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {

@@ -2,11 +2,13 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -53,7 +55,7 @@ func (s *Server) health() healthReport {
 	s.statsMu.RUnlock()
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
-	catalogKey := s.CatalogPath
+	catalogKey := s.CatalogPath + "\x00" + strings.Join(config.MediaRoots(), "\x00") + "\x00" + config.DefaultMediaDirectory
 	if s.mediaLibrary != nil {
 		catalogKey += "\x00" + s.mediaLibrary.path + "\x00" + s.mediaLibrary.previewRoot
 	}
@@ -90,6 +92,29 @@ func (s *Server) health() healthReport {
 					log.Printf("Readiness check %s: %v", check.name, err)
 					report.Ready = false
 					report.Warnings = append(report.Warnings, check.message)
+				}
+			}
+			for index, directory := range config.MediaDirectories {
+				var err error
+				if directory.Path == config.DefaultMediaDirectory {
+					err = probeWritableDirectory(directory.Path)
+				} else {
+					var file *os.File
+					file, err = os.Open(directory.Path)
+					if err == nil {
+						_, err = file.Readdirnames(1)
+						file.Close()
+						if errors.Is(err, io.EOF) {
+							err = nil
+						}
+					}
+				}
+				key := fmt.Sprintf("media-location-%d", index+1)
+				report.Checks[key] = err == nil
+				if err != nil {
+					report.Ready = false
+					report.Warnings = append(report.Warnings, fmt.Sprintf("Media location %q is unavailable. Downloads are retained until library import succeeds.", directory.Name))
+					log.Printf("Readiness check %s: %v", key, err)
 				}
 			}
 		}

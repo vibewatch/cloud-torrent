@@ -102,10 +102,10 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 			continue
 		}
 		present[id] = true
-		if item.DownloadDirectory != directory {
+		if !m.server.mediaDirectoryAvailable(item.DownloadDirectory) {
 			itemStates[id] = "other-directory"
 			put(item.Catalog, "other-directory", "", "")
-		} else if ready[item.Path] {
+		} else if m.visibleInLibrary(item) && (item.DownloadDirectory != directory || ready[item.Path]) {
 			itemStates[id] = "library"
 			put(item.Catalog, "library", id, "")
 		}

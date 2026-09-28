@@ -265,11 +265,11 @@ var (
 	errNotFolder      = errors.New("download is not a folder")
 )
 
-func (s *Server) emptyParentHeader(w http.ResponseWriter, name, directory string) {
+func (s *Server) emptyParentHeader(w http.ResponseWriter, name, directory string, itemIDs ...string) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	parent := path.Dir(name)
-	if !validDownloadPath(parent) || directory != s.engine.Config().DownloadDirectory {
+	if !validDownloadPath(parent) || !s.mediaDirectoryAvailable(directory) {
 		return
 	}
 	root, err := openDownloadRoot(directory, parent)
@@ -290,6 +290,9 @@ func (s *Server) emptyParentHeader(w http.ResponseWriter, name, directory string
 	entries, err := folder.ReadDir(1)
 	if len(entries) == 0 && errors.Is(err, io.EOF) {
 		w.Header().Set("X-Cloud-Torrent-Empty-Parent", url.PathEscape(parent))
+		if directory != s.engine.Config().DownloadDirectory && len(itemIDs) == 1 {
+			w.Header().Set("X-Cloud-Torrent-Empty-Parent-Item", itemIDs[0])
+		}
 	} else if err != nil && !errors.Is(err, io.EOF) {
 		log.Printf("Read download parent: %v", err)
 	}
@@ -430,6 +433,8 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, itemID string) {
 	s.opMu.Lock()
+	directory := s.engine.Config().DownloadDirectory
+	var expected *mediaLibraryItem
 	locked := true
 	defer func() {
 		if locked {
@@ -451,8 +456,10 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 			return
 		}
 		name = item.Path
+		directory = item.DownloadDirectory
+		expected = &item
 	}
-	root, err := openDownloadRoot(s.engine.Config().DownloadDirectory, name)
+	root, err := openDownloadRoot(directory, name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -470,7 +477,12 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 		return
 	}
 	defer file.Close()
-	if !s.downloadReady(name) {
+	if expected != nil && !expected.FileModifiedAt.IsZero() &&
+		(info.Size() != expected.Size || !info.ModTime().Equal(expected.FileModifiedAt)) {
+		http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
+		return
+	}
+	if !s.mediaFileReady(directory, name) {
 		http.Error(w, "This download is not complete yet", http.StatusConflict)
 		return
 	}

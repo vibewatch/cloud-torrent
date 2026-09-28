@@ -2,7 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { MediaItem, Release } from './types.js';
+import type { MediaItem, MediaLocation, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 
@@ -60,11 +60,18 @@ function validCatalog(value: unknown): value is Partial<Release> {
 
 function validItem(value: unknown): value is LibraryItem {
   return isRecord(value) &&
+    ['locationId', 'location'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.origin == null || typeof value.origin === 'string') &&
     (value.previewThumbnail == null || typeof value.previewThumbnail === 'string') &&
     ['id', 'fileName', 'contentState', 'previewState', 'decision', 'deleteState'].every(key => typeof value[key] === 'string') &&
     ['size', 'previewCount'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.catalog == null || validCatalog(value.catalog));
+}
+
+export function validMediaLocations(value: unknown): value is MediaLocation[] {
+  return Array.isArray(value) && value.every(location => isRecord(location) &&
+    typeof location.id === 'string' && !!location.id && typeof location.name === 'string' && !!location.name.trim()) &&
+    new Set(value.map(location => location.id)).size === value.length;
 }
 
 function validPreviews(value: unknown): value is PreviewResponse {
@@ -75,6 +82,10 @@ function validPreviews(value: unknown): value is PreviewResponse {
 
 export class MediaLibraryView {
   items: LibraryItem[] = [];
+  locations: MediaLocation[] = [];
+  locationFilter = '';
+  locationSignature = '';
+  location = requiredElement<HTMLSelectElement>('media-location');
   filter = 'pending';
   loadedFilter = 'pending';
   selected = '';
@@ -100,6 +111,22 @@ export class MediaLibraryView {
 
   constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void,
     public confirmEmptyParent: (response: Response) => Promise<void>) {
+    this.location.addEventListener('change', () => {
+      if (this.working) return;
+      this.locationFilter = this.location.value;
+      if (this.catalogSelection) this.showStatus('');
+      this.catalogSelection = '';
+      this.armedDelete = '';
+      const items = this.visibleItems();
+      if (!items.some(item => item.id === this.selected)) {
+        this.closePlayer();
+        this.closePreview();
+        this.previewController?.abort();
+        this.selected = items[0]?.id || '';
+      }
+      this.render();
+      if (this.selected) void this.loadPreviews();
+    });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) return;
@@ -154,17 +181,21 @@ export class MediaLibraryView {
       const data: unknown = await response.json();
       if (controller.signal.aborted) return;
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
+        data.locations != null && !validMediaLocations(data.locations) ||
         data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
+      this.locations = data.locations ?? [];
+      if (this.locations.length <= 1 || !this.locations.some(location => location.id === this.locationFilter)) this.locationFilter = '';
+      const visible = this.visibleItems(data.items);
       if (this.catalogSelection) {
         this.selected = this.catalogSelection;
         if (data.items.some(item => item.id === this.catalogSelection)) this.catalogSelection = '';
-      } else if (!data.items.some(item => item.id === this.selected)) {
+      } else if (!visible.some(item => item.id === this.selected)) {
         const selectedIndex = this.items.findIndex(item => item.id === this.selected);
-        const remaining = new Set(data.items.map(item => item.id));
+        const remaining = new Set(visible.map(item => item.id));
         const neighbor = this.filter === this.loadedFilter && selectedIndex >= 0 ?
           [...this.items.slice(selectedIndex + 1), ...this.items.slice(0, selectedIndex).reverse()]
             .find(item => remaining.has(item.id)) : undefined;
-        this.selected = neighbor?.id || data.items[0]?.id || '';
+        this.selected = neighbor?.id || visible[0]?.id || '';
       }
       this.items = data.items;
       this.mutationNeedsRefresh = false;
@@ -173,9 +204,9 @@ export class MediaLibraryView {
       this.retryFilter = undefined;
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
-      requiredElement('media-count').textContent = String(this.items.length);
+      requiredElement('media-count').textContent = String(visible.length);
       const missingSelection = this.catalogSelection && !this.items.some(item => item.id === this.catalogSelection);
-      this.showStatus(missingSelection ? t('This title is no longer available. Return to Browse to choose a download.') :
+      this.showStatus(missingSelection ? t('This title is no longer available. Open the catalog to choose a download.') :
         data.warning ? t(data.warning) : '', !!missingSelection || !!data.warning);
       this.render();
       if (this.selected) void this.loadPreviews();
@@ -192,19 +223,24 @@ export class MediaLibraryView {
         this.list.setAttribute('aria-busy', 'false');
         requiredElement<HTMLButtonElement>('media-retry').disabled = false;
         requiredElement('media-retry').hidden = !this.loadError;
-        if (!this.items.length || this.loadError || this.catalogSelection) this.render();
+        if (!this.visibleItems().length || this.loadError || this.catalogSelection) this.render();
       }
     }
   }
 
   selectedItem(): LibraryItem | undefined {
-    return this.items.find(item => item.id === this.selected);
+    return this.visibleItems().find(item => item.id === this.selected);
+  }
+
+  visibleItems(items = this.items): LibraryItem[] {
+    return this.locationFilter ? items.filter(item => item.locationId === this.locationFilter) : items;
   }
 
   selectFromCatalog(id: string): void {
     this.closePlayer();
     this.closePreview();
     this.filter = 'all';
+    this.locationFilter = '';
     this.selected = id;
     this.catalogSelection = id;
     this.armedDelete = '';
@@ -234,15 +270,32 @@ export class MediaLibraryView {
 
   render(): void {
     const switching = this.filter !== this.loadedFilter;
+    const locationField = requiredElement('media-location-field');
+    if (this.locations.length <= 1 && locationField.contains(document.activeElement)) {
+      document.querySelector<HTMLButtonElement>(`[data-media-filter="${this.filter}"]`)?.focus();
+    }
+    locationField.hidden = this.locations.length <= 1;
+    const locationSignature = JSON.stringify(this.locations);
+    if (locationSignature !== this.locationSignature) {
+      renderInto(this.location, <>
+        <option value="">{t('All locations')}</option>
+        {this.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+      </>);
+      this.locationSignature = locationSignature;
+    }
+    this.location.value = this.locationFilter;
+    this.location.disabled = this.working || switching;
+    this.location.dispatchEvent(new Event('custom-select-sync'));
     this.list.hidden = switching;
     this.detail.hidden = switching;
-    requiredElement('media-count').textContent = switching ? '—' : String(this.items.length);
+    const visible = this.visibleItems();
+    requiredElement('media-count').textContent = switching ? '—' : String(visible.length);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       const active = button.dataset.mediaFilter === this.filter;
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     }
-    const rows = this.items.map(original => {
+    const rows = visible.map(original => {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
       return {
         id: item.id, title: title(item), description: facts(item), poster: item.catalog?.poster, preview: item.previewThumbnail,
@@ -288,11 +341,11 @@ export class MediaLibraryView {
       }
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
-        <h3>{this.catalogSelection ? t('Title unavailable') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
-        <p>{this.filter === 'pending' || this.filter === 'all' ?
-          t('Videos in Library appear here automatically with twelve preview moments.') :
+        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No videos in this location') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
+        <p>{this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
+          t('Downloaded videos appear here automatically with twelve preview moments.') :
           t('Choose Keep on a video to find it here.')}</p>
-        <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Browse titles')}</button>
+        <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Open catalog')}</button>
       </div>);
       return;
     }
@@ -316,7 +369,7 @@ export class MediaLibraryView {
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             disabled={cannotMutate}>{item.decision === 'kept' ? t('✓ Kept') : t('Keep')}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete')}</button>
+            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : item.origin === 'library' ? t('Delete media copy') : t('Delete')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
@@ -335,8 +388,7 @@ export class MediaLibraryView {
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
       {this.armedDelete === item.id && <p className="inline-alert warning">
-        {item.origin === 'library' ? t('Permanently delete this video file? Other files in this folder will be kept.') :
-          t('Permanently delete this download and all files in its download folder? This cannot be undone. Other kept titles are protected.')}
+        {t('Permanently delete this video and any associated archived folder, seeding copy and torrent task? This cannot be undone.')}
       </p>}
     </Fragment>);
     renderInto(this.previewContent, <Fragment key={item.id}>
@@ -455,7 +507,7 @@ export class MediaLibraryView {
         const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/delete`, { method: 'DELETE', signal });
         this.armedDelete = '';
         this.notice(response.status === 202 ? t('Removed from your library. Disk cleanup will continue in the background.') :
-          t('Media and its owned download files were deleted.'));
+          t('Media and associated download files deleted.'));
         await this.confirmEmptyParent(response);
       }
     } catch (error) {

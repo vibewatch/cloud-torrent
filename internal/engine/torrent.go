@@ -33,6 +33,8 @@ type Torrent struct {
 	Ready              bool
 	SelectedReady      bool
 	Status             string
+	ArchiveState       string `json:",omitempty"`
+	ArchiveError       string `json:",omitempty"`
 	Error              string
 	t                  *torrent.Torrent
 	sampledAt          time.Time
