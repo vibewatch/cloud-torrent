@@ -239,36 +239,51 @@ Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
 work. Browser history preserves the selected destination and folder path.
 Downloads provides separate links to the media library and file manager.
 
-### Media storage and automatic import
+### Media storage and Keep-triggered import
 
 Settings stores `MediaDirectories` as an array of `{ "Name": "...", "Path": "..." }`
 objects and `DefaultMediaDirectory` as the destination path. Locations cannot
 overlap each other or the download directory, including through symlink aliases.
 All configured locations appear in one media library, with an optional location
 filter. Removing a location stops showing/scanning it without deleting its files;
-changing the default affects new imports, not existing videos. An empty location
-list disables automatic import.
+changing the default affects new imports, not existing media. Configure a default
+location before importing; an empty location list leaves media in downloads.
 
-Completed, verified video torrents are imported automatically. A downloading
-video is not a library item; completed transfers remain visible as **Waiting for
-library** until all selected videos have been archived. Import failures retain
-source files, appear in Downloads and the library, and retry after a minute.
-Each imported video has a collision-safe owned folder. Matching external
-subtitles are preserved, and metadata, review decisions and preview IDs survive
-the transfer. Existing recorded download-directory reviews are migrated without
-changing their identities. Untracked files in File manager are not moved merely
-because their extensions look like video files.
+Audio and video are reviewed in place in the download directory. Completion,
+preview generation and playback never move files: only an explicit **Keep**
+requests import. File manager manages the download directory; Media library
+provides **To review** and **Kept**, with a Downloads location for staged media.
+Completed downloads awaiting a decision do not remain in Downloads as pending
+imports. Only requested, unfinished imports show **Waiting for library**.
+
+Keep imports the media file's **direct parent folder**, preserving its name and
+internal media hierarchy. For example, `downloads/category/Film/movie.mkv`
+becomes `library/Film/movie.mkv`, not a synthetic per-file folder or the whole
+`category` directory. All eligible audio/video inside that parent subtree is
+kept together, with matching subtitle sidecars. Documents, images, archives,
+unrelated subtitles, hidden files and symlinks remain untouched in downloads.
+Only empty source folders are removed. Media directly in the download root is
+moved as a standalone file. Existing destination files/folders cause an explicit
+conflict, never an overwrite or implicit merge.
 
 On Linux, same-filesystem imports use hard links; other filesystems/platforms
 use a complete, synced copy published without replacing existing files.
 Interrupted copies retry from persisted reservations and validate existing
-destination content before reuse. Only after durable library publication may
-the download copy be reclaimed. Active seeding retains it; disabling seeding or
-removing the torrent allows cleanup once all selected videos are archived.
-Deleting an archived title removes its owned folder and matching seeding copy,
-stops its associated torrent, and retains a deletion record so a leftover source
-cannot silently recreate the title. Unrelated files and other locations are
-not deleted. Removing a torrent alone never deletes the archived library copy.
+destination content before reuse. Only after every selected media file in the
+group is durably published are source files removed and associated completed
+torrents stopped, including seeding. Incomplete media in the group blocks import.
+Failures retain sources, show an import error and retry after a minute.
+Metadata, item IDs and previews survive the move. Changing a stored Keep decision
+does not move the files back. Deletion targets the selected stored media and its
+matching sidecars, not unrelated sibling files or other locations.
+
+On upgrade from automatic importing, recorded automatic archives are restored
+to their original download paths before discovery or new imports run. A private
+`media-library.before-keep-import.json` backup and durable restoration checkpoints
+protect restart recovery. Conflicting original files are never overwritten.
+Restored media keeps its IDs and metadata and returns to **To review**, requiring
+a new explicit Keep. Existing independently configured library files are not
+moved by this migration.
 
 The media library uses a stable newest-added-first order. Videos added together are sorted
 by filename (case-insensitive), then by their persistent ID. Readiness, preview
@@ -702,7 +717,7 @@ retained transfer do not block reacquisition. Title associations survive reloads
 readiness is checked against live transfers and owned files, not cached UI state.
 
 After the selected
-video completes, is verified and archived, **Media library** automatically generates exactly
+video completes and is verified, **Media library** automatically generates exactly
 12 evenly spaced WebP preview frames with a bounded background worker. Preview
 images appear progressively alongside the title, rating, runtime, and genres.
 Introduction, cast, and director are available in the compact **Details**
@@ -712,7 +727,7 @@ Escape closes the viewer and restores focus to the thumbnail. New frames arrivin
 in the background do not change the selected image.
 The review workspace provides item-ID-based
 playback plus **Keep** and inline two-step **Delete** actions. Deletion resolves
-paths on the server, removes the video's owned archive and associated seed copy, cancels
+paths on the server, removes the selected media and associated owned files, cancels
 preview work, and uses the same rooted quarantine cleanup as the file library.
 The acquisition store (`media-library.json`) and `media-previews/` cache live
 beside `media-catalog.json` and survive service restarts.
@@ -733,14 +748,15 @@ ownership. Otherwise, acquire the catalog title again to establish its directory
 Deleting a staged download through **File manager** leaves its already archived
 library copy intact. Already-missing owned library files can be cleaned up from Review.
 
-Existing videos in configured library locations and completed standalone video
-torrents are enrolled automatically. A background scan runs at startup and once
+Existing audio/video in configured library locations and the download directory
+are enrolled for review without moving them. A background scan runs at startup and once
 per minute, and is woken sooner for completed transfers. It skips hidden paths,
-symlinks, non-video and special files, and processes directories in bounded batches.
+symlinks, non-media and special files, and processes directories in bounded batches.
 New files enter **To review** as not ready. Two unchanged size/mtime observations
 and live torrent verification are required before the preview worker starts.
 Review readiness is separate from download readiness: completed videos remain
-playable while their twelve previews are being prepared.
+playable while their twelve previews are being prepared. Audio is playable but
+does not enqueue video previews.
 
 Imported videos use their filenames without guessing film/episode metadata.
 **Files → Actions → Review video** opens the corresponding review; file rows show

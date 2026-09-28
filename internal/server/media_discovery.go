@@ -122,7 +122,17 @@ func (m *mediaLibraryManager) discoverDirectory(ctx context.Context, directory s
 						folders = append(folders, relative)
 						continue
 					}
-					if !entry.Type().IsRegular() || !isVideoPath(relative) {
+					if !entry.Type().IsRegular() || !isAudioVideoPath(relative) {
+						continue
+					}
+					candidate, err := archiveCandidate(directory, relative)
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					if !candidate {
 						continue
 					}
 					seen[relative] = true
@@ -167,26 +177,8 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 		names[index] = file.Path
 	}
 	ready := map[string]bool{}
-	var owned map[string]bool
 	if directory == m.server.engine.Config().DownloadDirectory {
 		ready = m.server.engine.FilesReady(names)
-		if m.server.engine.Config().MediaDirectories != nil {
-			owned = make(map[string]bool)
-			for hash, torrent := range m.server.engine.GetTorrentSummaries() {
-				if !torrent.Loaded {
-					continue
-				}
-				torrentFiles, err := m.server.engine.GetTorrentFiles(hash)
-				if err != nil {
-					return err
-				}
-				for _, file := range torrentFiles {
-					if file.Selected {
-						owned[file.Path] = true
-					}
-				}
-			}
-		}
 	} else {
 		for _, name := range names {
 			ready[name] = true
@@ -226,9 +218,6 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	now := time.Now().UTC()
 	for _, file := range files {
 		old, exists := known[file.Path]
-		if owned != nil && !owned[file.Path] && !exists {
-			continue
-		}
 		if exists && old.Archive != nil && old.Archive.Directory == directory && old.Archive.Path == file.Path {
 			if old.DownloadDirectory != directory || old.DeleteState != "active" {
 				continue
@@ -246,6 +235,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 		}
 		if exists && old.Archive != nil && old.Archive.SourceDirectory == directory {
 			root, err := openDownloadRoot(directory, file.Path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -278,6 +270,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 			continue
 		}
 		id := existingMediaID(directory, file.Path, info)
+		if exists && old.Size == info.Size() && old.FileModifiedAt.Equal(info.ModTime()) {
+			id = old.ID
+		}
 		item, same := m.items[id]
 		if same && item.DeleteState != "active" {
 			continue
@@ -303,6 +298,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 				Decision: "undecided", DeleteState: "active", CreatedAt: now, UpdatedAt: now,
 			}
 			created = append(created, id)
+		}
+		if !isVideoPath(item.Path) {
+			item.PreviewState = "not-applicable"
 		}
 		state := "checking"
 		if !ready[file.Path] {

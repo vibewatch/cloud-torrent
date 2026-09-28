@@ -133,6 +133,13 @@ try {
     await copyFile(join(downloads, name), join(library, name));
   }
   await copyFile(join(downloads, 'native movie #1.mp4'), join(secondLibrary, 'other library video.mp4'));
+  const keepSource = join(downloads, 'categories', 'keep folder #1');
+  await mkdir(keepSource, { recursive: true });
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(keepSource, 'feature.mp4'));
+  await copyFile(join(downloads, 'music.flac'), join(keepSource, 'soundtrack.flac'));
+  await copyFile(join(work, 'captions.srt'), join(keepSource, 'feature.en.srt'));
+  await writeFile(join(keepSource, 'notes.txt'), 'This document stays in downloads.');
+  environment.E2E_KEEP_FIXTURE = JSON.stringify({ source: keepSource, destination: join(secondLibrary, 'keep folder #1') });
   const archiveFile = 'archive feature.mp4';
   await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, archiveFile));
   const archiveBytes = await readFile(join(downloads, archiveFile)), pieceLength = 65536, pieces = [];

@@ -2,76 +2,43 @@ package server
 
 import (
 	"errors"
-	"github.com/jpillora/cloud-torrent/internal/engine"
 	"io"
 	"path"
 	"strings"
+
+	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 func (m *mediaLibraryManager) annotateArchiveState(torrents map[string]*engine.Torrent) {
-	config := m.server.engine.Config()
-	if len(config.MediaDirectories) == 0 {
-		return
-	}
 	m.mu.Lock()
-	archived := make(map[string]bool)
+	pending := make(map[string]string)
 	for _, item := range m.items {
-		if item.Archive != nil && item.Archive.SourceDirectory == config.DownloadDirectory &&
-			(item.DownloadDirectory == item.Archive.Directory || item.DeleteState == "deleted") {
-			archived[item.Archive.SourcePath] = true
+		if item.ImportRequested && item.Archive != nil && !item.Archive.SourceRemoved && item.DeleteState == "active" {
+			pending[item.Archive.SourcePath] = item.StorageError
 		}
 	}
-	warning := m.archiveError
 	m.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
 	for hash, current := range torrents {
 		if !(current.Ready || current.SelectedReady) || current.Review {
 			continue
 		}
 		files, err := m.server.engine.GetTorrentFiles(hash)
 		if err != nil {
-			current.ArchiveState, current.ArchiveError = "error", "Unable to inspect completed files for library import."
 			continue
 		}
 		for _, file := range files {
-			if !file.Selected || !isVideoPath(file.Path) || file.Size <= 0 || archived[file.Path] {
-				continue
-			}
-			candidate, err := archiveCandidate(config.DownloadDirectory, file.Path)
-			if err != nil {
-				current.ArchiveState, current.ArchiveError = "error", "Unable to inspect completed files for library import."
-				break
-			}
-			if !candidate {
-				continue
-			}
-			current.ArchiveState = "pending"
-			if warning != "" {
-				current.ArchiveState, current.ArchiveError = "error", warning
-			}
-			break
-		}
-	}
-}
-
-func (m *mediaLibraryManager) sourceAwaitingArchive(name string) bool {
-	torrents := m.server.engine.GetTorrentSummaries()
-	m.annotateArchiveState(torrents)
-	for hash, torrent := range torrents {
-		if torrent.ArchiveState == "" {
-			continue
-		}
-
-		files, err := m.server.engine.GetTorrentFiles(hash)
-		if err != nil {
-			return true
-		}
-		for _, file := range files {
-			if file.Path == name {
-				return true
+			if message, waiting := pending[file.Path]; waiting {
+				current.ArchiveState = "pending"
+				if message != "" {
+					current.ArchiveState, current.ArchiveError = "error", message
+					break
+				}
 			}
 		}
 	}
-	return false
 }
 
 func (m *mediaLibraryManager) sourceStillDownloading(name string) bool {
@@ -93,7 +60,7 @@ func (m *mediaLibraryManager) sourceStillDownloading(name string) bool {
 }
 
 func archiveCandidate(directory, name string) (bool, error) {
-	if !isVideoPath(name) {
+	if !isAudioVideoPath(name) {
 		return false, nil
 	}
 	switch strings.ToLower(path.Ext(name)) {

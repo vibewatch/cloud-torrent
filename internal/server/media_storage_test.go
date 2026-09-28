@@ -97,7 +97,7 @@ func TestMediaRootsIsolateIdenticalPathsAndRemoval(t *testing.T) {
 	writeMediaFixture(t, s.engine.Config().DownloadDirectory, "film/feature.mp4", "downloading copy")
 	discoverMedia(t, manager)
 	items := discoverMedia(t, manager)
-	if len(items) != 2 || items[0].ID == items[1].ID {
+	if len(items) != 3 || items[0].ID == items[1].ID {
 		t.Fatalf("roots not independently represented: %+v", items)
 	}
 	var first mediaLibraryItem
@@ -106,6 +106,8 @@ func TestMediaRootsIsolateIdenticalPathsAndRemoval(t *testing.T) {
 		want := "other root"
 		if item.DownloadDirectory == one {
 			first, want = item, "first root"
+		} else if item.DownloadDirectory == s.engine.Config().DownloadDirectory {
+			want = "downloading copy"
 		}
 		if response.Code != 200 || response.Body.String() != want {
 			t.Fatalf("wrong content for root: %d %s", response.Code, response.Body)
@@ -125,17 +127,19 @@ func TestMediaRootsIsolateIdenticalPathsAndRemoval(t *testing.T) {
 	}
 	var second mediaLibraryItem
 	for _, item := range manager.list("all", "") {
-		second = item
+		if item.DownloadDirectory == two {
+			second = item
+		}
 	}
 	configureMediaStorage(t, s, one)
-	if len(manager.list("all", "")) != 0 {
+	if len(manager.list("all", "")) != 1 {
 		t.Fatal("removed root remains listed")
 	}
 	if response := request(s, "GET", "/api/media-library/"+second.ID+"/content", ""); response.Code != 409 {
 		t.Fatalf("unconfigured root still serves files: %d", response.Code)
 	}
 	configureMediaStorage(t, s, one, two)
-	if len(manager.list("all", "")) != 1 {
+	if len(manager.list("all", "")) != 2 {
 		t.Fatal("restoring root lost its item identity")
 	}
 }
@@ -148,13 +152,20 @@ func TestCompletedArchivePreservesIdentityAndSubtitles(t *testing.T) {
 	writeMediaFixture(t, download, "film/unrelated.srt", "leave this alone")
 	discoverMedia(t, manager)
 	before := discoverMedia(t, manager)[0]
+	root := t.TempDir()
+	configureMediaStorage(t, s, root)
+	if err := manager.archiveCompleted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	staged, _ := manager.item(before.ID)
+	if staged.StorageState != "staged" || staged.Archive != nil {
+		t.Fatal("download moved before Keep")
+	}
 	if err := manager.setDecision(before.ID, "kept"); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	configureMediaStorage(t, s, root)
-	if len(manager.list("all", "")) != 0 {
-		t.Fatal("staged content should not be in the media library")
+	if len(manager.list("all", "")) != 1 {
+		t.Fatal("staged content missing from review")
 	}
 	if err := manager.archiveCompleted(context.Background()); err != nil {
 		t.Fatal(err)
@@ -210,6 +221,9 @@ func TestArchiveFailureRetryAndDestinationConflict(t *testing.T) {
 	item := discoverMedia(t, manager)[0]
 	root := t.TempDir()
 	configureMediaStorage(t, s, root)
+	if err := manager.setDecision(item.ID, "kept"); err != nil {
+		t.Fatal(err)
+	}
 	// A removed destination is a recoverable error, not permission to recreate a missing volume.
 	if err := os.Remove(root); err != nil {
 		t.Fatal(err)
@@ -293,12 +307,21 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 	torrents := s.engine.GetTorrentSummaries()
 	manager.annotateArchiveState(torrents)
 	for _, torrent := range torrents {
-		if torrent.ArchiveState != "pending" {
-			t.Fatalf("completed transfer disappeared before archive: %+v", torrent)
+		if torrent.ArchiveState != "" {
+			t.Fatalf("undecided transfer incorrectly waiting for import: %+v", torrent)
 		}
 	}
 	discoverMedia(t, manager)
-	discoverMedia(t, manager)
+	staged := discoverMedia(t, manager)
+	if err := manager.setDecision(staged[0].ID, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	manager.annotateArchiveState(torrents)
+	for _, torrent := range torrents {
+		if torrent.ArchiveState != "pending" {
+			t.Fatal("requested import missing transfer status")
+		}
+	}
 	if err := manager.archiveCompleted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -309,8 +332,8 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("missing archived torrent: %+v", items)
 	}
-	if _, err := os.Stat(filepath.Join(download, "sample/film.mp4")); err != nil || len(s.engine.GetTorrentSummaries()) != 1 {
-		t.Fatal("archiving interrupted seeding:", err)
+	if _, err := os.Stat(filepath.Join(download, "sample/film.mp4")); !errors.Is(err, os.ErrNotExist) || len(s.engine.GetTorrentSummaries()) != 0 {
+		t.Fatal("Keep did not move media and stop the associated seed:", err)
 	}
 	torrents = s.engine.GetTorrentSummaries()
 	manager.annotateArchiveState(torrents)
@@ -342,8 +365,8 @@ func TestConfiguredMediaDoesNotMoveUntrackedDownloads(t *testing.T) {
 	if err := manager.archiveCompleted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(manager.items) != 0 {
-		t.Fatal("arbitrary file-manager content enrolled as a completed torrent")
+	if items := manager.list("all", ""); len(items) != 1 || items[0].StorageState != "staged" || items[0].Archive != nil {
+		t.Fatal("untracked media must remain staged until explicitly kept")
 	}
 	if _, err := os.Stat(filepath.Join(s.engine.Config().DownloadDirectory, "untracked.mp4")); err != nil {
 		t.Fatal(err)

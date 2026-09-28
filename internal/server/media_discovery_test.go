@@ -49,14 +49,18 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 		Catalog: movieRelease{ID: "tt123", Kind: "movie", Name: "Verified title"},
 	}
 	items := discoverMedia(t, manager)
-	if len(items) != 3 {
-		t.Fatalf("expected two imported videos plus catalog title: %+v", items)
+	if len(items) != 4 {
+		t.Fatalf("expected two videos, audio and catalog title: %+v", items)
 	}
 	for _, item := range items {
 		if item.ID == "catalog" {
 			continue
 		}
-		if item.ContentState != "checking" || item.PreviewState != "pending" || item.Decision != "undecided" ||
+		previewState := "pending"
+		if item.MediaType == "audio" {
+			previewState = "not-applicable"
+		}
+		if item.ContentState != "checking" || item.PreviewState != previewState || item.Decision != "undecided" ||
 			item.Origin != "library" || item.Path != item.DeletePath || item.Catalog.ID != "" {
 			t.Fatalf("incorrect imported review: %+v", item)
 		}
@@ -79,7 +83,7 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 		t.Fatal(err)
 	}
 	again := discoverMedia(t, reloaded)
-	if len(again) != 3 {
+	if len(again) != 4 {
 		t.Fatalf("restart duplicated imports: %+v", again)
 	}
 	kept, ok := reloaded.item(items[0].ID)

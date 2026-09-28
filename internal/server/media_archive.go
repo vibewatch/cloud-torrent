@@ -18,14 +18,18 @@ import (
 )
 
 type mediaArchive struct {
-	SourceDirectory  string            `json:"sourceDirectory"`
-	SourcePath       string            `json:"sourcePath"`
-	SourceModifiedAt time.Time         `json:"sourceModifiedAt"`
-	Directory        string            `json:"directory"`
-	Path             string            `json:"path"`
-	Temporary        string            `json:"temporary"`
-	SourceRemoved    bool              `json:"sourceRemoved,omitempty"`
-	Subtitles        []archiveSubtitle `json:"subtitles,omitempty"`
+	Layout            string            `json:"layout,omitempty"`
+	Group             string            `json:"group,omitempty"`
+	Restoring         bool              `json:"restoring,omitempty"`
+	RestoreModifiedAt time.Time         `json:"restoreModifiedAt,omitempty"`
+	SourceDirectory   string            `json:"sourceDirectory"`
+	SourcePath        string            `json:"sourcePath"`
+	SourceModifiedAt  time.Time         `json:"sourceModifiedAt"`
+	Directory         string            `json:"directory"`
+	Path              string            `json:"path"`
+	Temporary         string            `json:"temporary"`
+	SourceRemoved     bool              `json:"sourceRemoved,omitempty"`
+	Subtitles         []archiveSubtitle `json:"subtitles,omitempty"`
 }
 
 type archiveSubtitle struct {
@@ -39,7 +43,8 @@ type archiveSubtitle struct {
 func (m *mediaLibraryManager) visibleInLibrary(item mediaLibraryItem) bool {
 	config := m.server.engine.Config()
 	// Legacy snapshots remain usable until dedicated storage is configured.
-	return config.MediaDirectories == nil || slices.Contains(config.MediaRoots(), item.DownloadDirectory)
+	return config.MediaDirectories == nil || item.DownloadDirectory == config.DownloadDirectory ||
+		slices.Contains(config.MediaRoots(), item.DownloadDirectory)
 }
 
 func (m *mediaLibraryManager) archiveWorker(ctx context.Context) {
@@ -51,7 +56,7 @@ func (m *mediaLibraryManager) archiveWorker(ctx context.Context) {
 		m.mu.Lock()
 		m.archiveError = ""
 		if err != nil {
-			m.archiveError = "Some completed videos could not be archived. Check the media directories and free space; archiving will retry."
+			m.archiveError = "Some kept media could not be moved. Check the destination and free space; library import will retry."
 			log.Printf("Archive completed media: %v", err)
 		}
 		m.mu.Unlock()
@@ -91,7 +96,7 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 	var aborted []string
 	for id, item := range m.items {
 		if item.DownloadDirectory == config.DownloadDirectory && item.DeleteState == "active" &&
-			item.ContentState == "ready" && item.Size > 0 {
+			item.ContentState == "ready" && item.Size > 0 && item.ImportRequested {
 			ids = append(ids, id)
 		}
 		if item.Archive != nil && !item.Archive.SourceRemoved && item.DownloadDirectory == item.Archive.Directory &&
@@ -112,6 +117,9 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 		}
 		if err := m.archiveItem(ctx, id); err != nil {
 			failures = append(failures, fmt.Errorf("item %s: %w", id, err))
+			m.setImportError(id, err)
+		} else {
+			m.setImportError(id, nil)
 		}
 	}
 	for _, item := range archived {
@@ -124,6 +132,7 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("clean archived source %s: %w", item.ID, err))
 		}
+		m.setImportError(item.ID, err)
 	}
 	for _, id := range aborted {
 		if err := m.cleanAbortedArchive(id); err != nil {
@@ -140,7 +149,8 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 	item, exists := m.items[id]
 	config := m.server.engine.Config()
 	if !exists || item.DeleteState != "active" || item.ContentState != "ready" ||
-		item.DownloadDirectory != config.DownloadDirectory || len(config.MediaDirectories) == 0 || m.sourceStillDownloading(item.Path) {
+		!item.ImportRequested || item.DownloadDirectory != config.DownloadDirectory ||
+		len(config.MediaDirectories) == 0 || m.sourceStillDownloading(item.Path) {
 		m.mu.Unlock()
 		m.server.opMu.Unlock()
 		return nil
@@ -157,23 +167,7 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 		err = errors.New("source changed or is not fully verified")
 	}
 	if err == nil && item.Archive == nil {
-		previous := item
-		item.Archive = &mediaArchive{
-			SourceDirectory: item.DownloadDirectory, SourcePath: item.Path, SourceModifiedAt: info.ModTime(),
-			Directory: config.DefaultMediaDirectory, Path: path.Join("Cloud Torrent", item.ID, item.FileName),
-			Temporary: path.Join("Cloud Torrent", item.ID, ".archive-"+randomID()),
-		}
-		item.Archive.Subtitles, err = m.archiveSubtitles(ctx, item.Archive)
-		if err != nil {
-			m.mu.Unlock()
-			m.server.opMu.Unlock()
-			file.Close()
-			return err
-		}
-		m.items[id] = item
-		if err = m.saveLocked(); err != nil {
-			m.items[id] = previous
-		}
+		err = errors.New("library import has no durable reservation")
 	}
 	if err == nil {
 		var cancel context.CancelFunc
@@ -246,7 +240,7 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 	}
 	archived.Close()
 	previous := current
-	current.DownloadDirectory, current.Path, current.DeletePath = plan.Directory, plan.Path, path.Dir(plan.Path)
+	current.DownloadDirectory, current.Path, current.DeletePath = plan.Directory, plan.Path, plan.Path
 	current.FileModifiedAt = archivedInfo.ModTime()
 	current.UpdatedAt = time.Now().UTC()
 	m.items[id] = current
@@ -289,7 +283,8 @@ func (r archiveReader) Read(buffer []byte) (int, error) {
 }
 
 func copyArchivedVideo(ctx context.Context, source *os.File, before os.FileInfo, directory, name, temp string) (err error) {
-	if !validDownloadPath(name) || !validDownloadPath(path.Dir(temp)) || path.Dir(temp) != path.Dir(name) {
+	if !validDownloadPath(name) || path.Dir(temp) != path.Dir(name) ||
+		(path.Dir(temp) != "." && !validDownloadPath(path.Dir(temp))) {
 		return errors.New("invalid archive destination")
 	}
 	capacity, err := disk.UsageWithContext(ctx, directory)
@@ -307,11 +302,13 @@ func copyArchivedVideo(ctx context.Context, source *os.File, before os.FileInfo,
 	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
 		return err
 	}
-	checked, err := openDownloadRoot(directory, path.Dir(name))
-	if err != nil {
-		return err
+	if path.Dir(name) != "." {
+		checked, err := openDownloadRoot(directory, path.Dir(name))
+		if err != nil {
+			return err
+		}
+		checked.Close()
 	}
-	checked.Close()
 	if err := root.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove interrupted archive temporary file: %w", err)
 	}
@@ -413,8 +410,7 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 		}
 		return nil
 	}
-	if !deleting && ((config.EnableSeeding && config.EnableUpload && m.server.engine.FileBusy(plan.SourcePath)) ||
-		m.server.media != nil && m.server.media.references(plan.SourcePath) || m.sourceAwaitingArchive(plan.SourcePath)) {
+	if !deleting && (!m.groupPublished(plan) || m.server.media != nil && m.server.media.references(plan.SourcePath)) {
 		return nil
 	}
 	source, info, err := openMediaFile(plan.SourceDirectory, plan.SourcePath)
@@ -476,6 +472,11 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 			return err
 		}
 	}
+	if plan.Layout == "original" {
+		if err := pruneEmptyMediaParents(plan.SourceDirectory, plan.SourcePath); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current, exists := m.items[item.ID]
@@ -485,12 +486,14 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 	updated := *plan
 	updated.SourceRemoved = true
 	current.Archive = &updated
+	current.StorageError = ""
 	m.items[item.ID] = current
 	if err := m.saveLocked(); err != nil {
 		current.Archive = plan
 		m.items[item.ID] = current
 		return err
 	}
+	m.reviewRevision++
 	return nil
 }
 
@@ -503,11 +506,13 @@ func publishArchivedVideo(ctx context.Context, source *os.File, info os.FileInfo
 	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
 		return err
 	}
-	checked, err := openDownloadRoot(directory, path.Dir(name))
-	if err != nil {
-		return err
+	if path.Dir(name) != "." {
+		checked, err := openDownloadRoot(directory, path.Dir(name))
+		if err != nil {
+			return err
+		}
+		checked.Close()
 	}
-	checked.Close()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -617,7 +622,7 @@ func (m *mediaLibraryManager) cleanAbortedArchive(id string) error {
 		item.DownloadDirectory != item.Archive.SourceDirectory || !m.server.mediaDirectoryAvailable(item.Archive.Directory) {
 		return nil
 	}
-	if _, err := m.server.deleteLibraryFile(item.Archive.Directory, path.Dir(item.Archive.Path)); err != nil {
+	if _, err := m.server.deleteArchivedFiles(item.Archive); err != nil {
 		return err
 	}
 	previous := item
@@ -630,4 +635,16 @@ func (m *mediaLibraryManager) cleanAbortedArchive(id string) error {
 		return err
 	}
 	return nil
+}
+
+func (s *Server) deleteArchivedFiles(plan *mediaArchive) (bool, error) {
+	var pending bool
+	for _, name := range append([]string{plan.Path}, restoredSubtitlePaths(plan.Subtitles)...) {
+		cleanup, err := s.deleteLibraryFile(plan.Directory, name)
+		pending = pending || cleanup
+		if err != nil {
+			return pending, err
+		}
+	}
+	return pending, pruneEmptyMediaParents(plan.Directory, plan.Path)
 }

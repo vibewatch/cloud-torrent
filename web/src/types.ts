@@ -105,6 +105,10 @@ export interface AppState {
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
+  mediaType?: 'audio' | 'video';
+  storageState?: 'staged' | 'importing' | 'stored' | 'error';
+  storageError?: string;
+  importGroupCount?: number;
   locationId?: string;
   location?: string;
   previewThumbnail?: string;

@@ -292,7 +292,7 @@ func TestPreviewFailureTraceAndState(t *testing.T) {
 	logger, output := observedServer()
 	s.eventLog = logger.eventLog
 	id := randomID()
-	m.items[id] = mediaLibraryItem{ID: id, DeleteState: "active", ContentState: "ready", PreviewState: "pending"}
+	m.items[id] = mediaLibraryItem{ID: id, Path: "missing.mp4", DeleteState: "active", ContentState: "ready", PreviewState: "pending"}
 	m.generatePreviews(context.Background(), id)
 	if m.items[id].PreviewState != "error" || !strings.Contains(output.String(), `"operation":"preview.generate"`) ||
 		!strings.Contains(output.String(), `"outcome":"error"`) || !strings.Contains(output.String(), `"item_id":"`+id+`"`) {

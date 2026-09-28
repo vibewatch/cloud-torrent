@@ -65,7 +65,8 @@ export function AppShell() {
         </div>
         <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
         <h3 id="media-storage-title">{t("Media locations")}</h3>
-        <p id="media-storage-help" className="muted">{t("Completed videos are archived automatically to the default location; failed imports are retried. Download copies are kept only when uploads and seeding are enabled and the torrent record is retained. Otherwise, they are removed after import.")}</p>
+        <p id="media-storage-help" className="muted">{t("Review audio and video in Downloads first. Keep moves the selected file's direct parent folder into the default library location, preserving its name and subtree. Only audio/video and matching subtitles move; other files stay in Downloads. Files directly in Downloads move as standalone files.")}</p>
+        <p className="muted">{t("After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.")}</p>
         <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
         <p id="media-storage-safety" className="muted">{t("Use separate folders outside the download directory, with no overlap between locations. Changing the default does not move existing videos. Removing a location does not delete files.")}</p>
         <details className="settings-advanced">
@@ -117,7 +118,7 @@ export function AppShell() {
         </div>
       </div>
       <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
-      <p className="transfer-filter-help">{t("Imported videos appear in the media library. The file manager shows remaining download files. ")}<button className="text-button" data-action="open-media-library">{t("Open media library")}</button>{' · '}<button className="text-button" data-action="open-library">{t("Open file manager")}</button></p>
+      <p className="transfer-filter-help">{t("Review downloaded audio and video in the media library. Choose Keep to import it; the file manager shows only Downloads. ")}<button className="text-button" data-action="open-media-library">{t("Open media library")}</button>{' · '}<button className="text-button" data-action="open-library">{t("Open file manager")}</button></p>
       <div id="torrents" className="rows"></div>
       <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button></div>
     </section>

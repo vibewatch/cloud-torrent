@@ -48,6 +48,11 @@ type mediaAcquisition struct {
 }
 
 type mediaLibraryItem struct {
+	MediaType         string        `json:"mediaType,omitempty"`
+	StorageState      string        `json:"storageState,omitempty"`
+	StorageError      string        `json:"storageError,omitempty"`
+	ImportGroupCount  int           `json:"importGroupCount,omitempty"`
+	ImportRequested   bool          `json:"-"`
 	Location          string        `json:"location,omitempty"`
 	LocationID        string        `json:"locationId,omitempty"`
 	Archive           *mediaArchive `json:"-"`
@@ -77,6 +82,7 @@ type mediaLibraryItem struct {
 
 type storedMediaLibraryItem struct {
 	mediaLibraryItem
+	ImportRequested   bool          `json:"importRequested,omitempty"`
 	Archive           *mediaArchive `json:"archive,omitempty"`
 	DownloadDirectory string        `json:"downloadDirectory,omitempty"`
 	Path              string        `json:"path"`
@@ -169,6 +175,7 @@ func (m *mediaLibraryManager) load() error {
 		item.Path, item.DeletePath, item.PosterURL = stored.Path, stored.DeletePath, stored.PosterURL
 		item.FileModifiedAt = stored.FileModifiedAt
 		item.Archive = stored.Archive
+		item.ImportRequested = stored.ImportRequested
 		if item.DownloadDirectory == "" && torrents[item.InfoHash] != nil {
 			files, err := m.server.engine.GetTorrentFiles(item.InfoHash)
 			if err != nil {
@@ -232,6 +239,7 @@ func (m *mediaLibraryManager) saveLocked() error {
 			DownloadDirectory: item.DownloadDirectory,
 			FileModifiedAt:    item.FileModifiedAt,
 			Archive:           item.Archive,
+			ImportRequested:   item.ImportRequested,
 		}
 		stored.mediaLibraryItem.Path = ""
 		stored.mediaLibraryItem.DeletePath = ""
@@ -242,7 +250,15 @@ func (m *mediaLibraryManager) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writePrivateFileAtomic(m.path, data)
+	if err := writePrivateFileAtomic(m.path, data); err != nil {
+		return err
+	}
+	directory, err := os.Open(filepath.Dir(m.path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }
 
 func writePrivateFileAtomic(target string, data []byte) error {
@@ -274,6 +290,21 @@ func writePrivateFileAtomic(target string, data []byte) error {
 }
 
 func (m *mediaLibraryManager) run(ctx context.Context) {
+	for {
+		if err := m.restoreLegacyArchives(ctx); err == nil {
+			break
+		} else {
+			log.Printf("Restore previous automatic imports: %v", err)
+			m.mu.Lock()
+			m.archiveError = "Previous automatic imports could not all be restored. Original files are protected; restoration will retry."
+			m.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
 	archiveDone := make(chan struct{})
 	go func() {
 		defer close(archiveDone)
@@ -572,6 +603,10 @@ func isVideoPath(name string) bool {
 	return strings.HasPrefix(mediaTypes[strings.ToLower(path.Ext(name))], "video/")
 }
 
+func isAudioVideoPath(name string) bool {
+	return mediaTypes[strings.ToLower(path.Ext(name))] != ""
+}
+
 func torrentDeletePath(torrentName, mediaPath string) string {
 	if slash := strings.IndexByte(mediaPath, '/'); slash > 0 {
 		return mediaPath[:slash]
@@ -588,7 +623,7 @@ func stableMediaItemID(infoHash, mediaPath string) string {
 }
 
 func previewPending(item mediaLibraryItem) bool {
-	return item.DeleteState == "active" && item.ContentState == "ready" && item.PreviewState == "pending"
+	return isVideoPath(item.Path) && item.DeleteState == "active" && item.ContentState == "ready" && item.PreviewState == "pending"
 }
 
 func (m *mediaLibraryManager) enqueue(id string) {
@@ -860,7 +895,7 @@ func (m *mediaLibraryManager) item(id string) (mediaLibraryItem, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, exists := m.items[id]
-	return item, exists && item.DeleteState != "deleted"
+	return m.describeStorage(item), exists && item.DeleteState != "deleted"
 }
 
 func (m *mediaLibraryManager) playbackPath(id string) (string, bool) {
@@ -907,6 +942,14 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 			unlock()
 			return false, err
 		}
+		if item.ImportRequested && item.Archive != nil && !item.Archive.SourceRemoved {
+			unlock()
+			return false, fmt.Errorf("%w: wait for library import to finish before deleting", errDownloadBusy)
+		}
+		if item.Archive != nil && item.Archive.Layout != "original" {
+			unlock()
+			return false, fmt.Errorf("%w: wait for previous imports to be restored before deleting", errDownloadBusy)
+		}
 		deletePath = item.DeletePath
 		directory = item.DownloadDirectory
 	}
@@ -918,6 +961,14 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 		if candidate.DeleteState == "deleting" || id != "" && itemID != id && candidate.Decision == "kept" {
 			unlock()
 			return false, fmt.Errorf("%w: another title in this download is kept or being deleted", errDownloadBusy)
+		}
+		if candidate.ImportRequested && candidate.Archive != nil && !candidate.Archive.SourceRemoved {
+			unlock()
+			return false, fmt.Errorf("%w: wait for library import to finish before deleting", errDownloadBusy)
+		}
+		if candidate.Archive != nil && candidate.Archive.Layout != "original" {
+			unlock()
+			return false, fmt.Errorf("%w: wait for previous imports to be restored before deleting", errDownloadBusy)
 		}
 	}
 	var ids []string
@@ -979,6 +1030,21 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 		}
 		if err == nil {
 			pending, err = m.server.deleteLibraryFile(directory, deletePath)
+			if err == nil {
+				for _, copy := range copies {
+					if copy.Archive == nil || copy.Archive.Layout != "original" {
+						continue
+					}
+					for _, subtitle := range copy.Archive.Subtitles {
+						if m.subtitleShared(directory, subtitle.Path) {
+							continue
+						}
+						if _, cleanupErr := m.server.deleteLibraryFile(directory, subtitle.Path); cleanupErr != nil {
+							err = errors.Join(err, cleanupErr)
+						}
+					}
+				}
+			}
 		}
 	} else {
 		pending, err = m.server.deleteDownload(deletePath, removeTorrents)
@@ -1011,7 +1077,7 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 		m.mu.Unlock()
 		for _, archive := range reservations {
 			var cleanupPending bool
-			cleanupPending, err = m.server.deleteLibraryFile(archive.Directory, path.Dir(archive.Path))
+			cleanupPending, err = m.server.deleteArchivedFiles(archive)
 			pending = pending || cleanupPending
 			if err != nil {
 				break
@@ -1052,6 +1118,16 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 	m.mu.Lock()
 	query = strings.ToLower(strings.TrimSpace(query))
 	items := make([]mediaLibraryItem, 0, len(m.items))
+	groupCounts := make(map[string]int)
+	download := m.server.engine.Config().DownloadDirectory
+	for _, item := range m.items {
+		if item.DownloadDirectory == download && item.DeleteState == "active" {
+			groupCounts[item.Path]++
+			for parent := path.Dir(item.Path); validDownloadPath(parent); parent = path.Dir(parent) {
+				groupCounts[parent]++
+			}
+		}
+	}
 	for _, item := range m.items {
 		if !m.visibleInLibrary(item) || item.DeleteState == "deleted" || decision == "pending" && item.Decision != "undecided" ||
 			decision == "kept" && item.Decision != "kept" {
@@ -1059,6 +1135,10 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		}
 		if query != "" && !strings.Contains(strings.ToLower(item.Catalog.Name+" "+item.FileName), query) {
 			continue
+		}
+		item = m.describeStorage(item)
+		if item.DownloadDirectory == download {
+			item.ImportGroupCount = groupCounts[importGroup(item.Path)]
 		}
 		items = append(items, item)
 	}
@@ -1093,11 +1173,25 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 }
 
 func (m *mediaLibraryManager) setDecision(id, decision string) error {
+	if decision == "kept" {
+		if item, exists := m.item(id); exists && item.DownloadDirectory == m.server.engine.Config().DownloadDirectory &&
+			m.server.engine.Config().MediaDirectories != nil {
+			return m.requestImport(id)
+		}
+	}
+	m.server.opMu.Lock()
+	defer m.server.opMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, exists := m.items[id]
 	if !exists || item.DeleteState != "active" {
 		return os.ErrNotExist
+	}
+	if item.Archive != nil && item.Archive.Layout != "original" {
+		return fmt.Errorf("%w: wait for previous imports to be restored", errDownloadBusy)
+	}
+	if item.ImportRequested && (item.Archive == nil || !item.Archive.SourceRemoved) {
+		return fmt.Errorf("%w: wait for library import to finish", errDownloadBusy)
 	}
 	previous := item
 	item.Decision, item.UpdatedAt = decision, time.Now().UTC()
@@ -1126,6 +1220,10 @@ func (m *mediaLibraryManager) retryPreview(id string) error {
 	if !exists || item.DeleteState != "active" {
 		m.mu.Unlock()
 		return os.ErrNotExist
+	}
+	if isAudioVideoPath(item.Path) && !isVideoPath(item.Path) {
+		m.mu.Unlock()
+		return errors.New("audio does not have video previews")
 	}
 	if err := m.checkDirectory(item); err != nil {
 		m.mu.Unlock()
@@ -1332,7 +1430,7 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		}
-		locations := []locationInfo{}
+		locations := []locationInfo{{ID: "downloads", Name: "Downloads"}}
 		for _, location := range s.engine.Config().MediaDirectories {
 			locations = append(locations, locationInfo{stableMediaItemID("location", location.Path), location.Name})
 		}
@@ -1385,7 +1483,8 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			return
 		}
 		if err := s.mediaLibrary.setDecision(id, request.Decision); err != nil {
-			http.Error(w, "Unable to save decision", http.StatusInternalServerError)
+			log.Printf("Save media decision: %v", err)
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
 		writeJSON(w, struct {

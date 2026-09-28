@@ -46,7 +46,7 @@ export function MediaDirectorySettings({ value, onChange }: {
           }, index)}>{t('Remove')}</button>
       </div>)}
     </div>
-    {!value.MediaDirectories.length && <p className="muted">{t('No media locations. Library scanning and automatic archiving are disabled.')}</p>}
+    {!value.MediaDirectories.length && <p className="muted">{t('No media locations. Add a location to import kept media; downloads remain available for review.')}</p>}
     <button id="add-media-directory" type="button" className="small" onClick={() => onChange({
       ...value, MediaDirectories: [...value.MediaDirectories, { Name: '', Path: '' }],
     }, value.MediaDirectories.length)}>{t('Add location')}</button>

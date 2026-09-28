@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
-import { bytes, errorMessage, request } from './utils.js';
+import { bytes, errorMessage, fileKind, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { MediaItem, MediaLocation, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
@@ -10,7 +10,7 @@ const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
   itemId: string | null;
   close(restoreFocus?: boolean): void;
-  openItem(id: string, title: string, force: boolean, anchor?: HTMLElement, fileName?: string): Promise<void>;
+  openItem(id: string, title: string, force: boolean, anchor?: HTMLElement, fileName?: string, mediaType?: 'audio' | 'video'): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
@@ -58,14 +58,37 @@ function validCatalog(value: unknown): value is Partial<Release> {
       Array.isArray(value[key]) && value[key].every((entry: unknown) => typeof entry === 'string'));
 }
 
-function validItem(value: unknown): value is LibraryItem {
+export function validItem(value: unknown): value is LibraryItem {
   return isRecord(value) &&
+    (value.mediaType == null || value.mediaType === 'audio' || value.mediaType === 'video') &&
+    (value.storageState == null || typeof value.storageState === 'string' && ['staged', 'importing', 'stored', 'error'].includes(value.storageState)) &&
+    (value.storageError == null || typeof value.storageError === 'string') &&
+    (value.importGroupCount == null || typeof value.importGroupCount === 'number' && Number.isSafeInteger(value.importGroupCount) && value.importGroupCount >= 0) &&
     ['locationId', 'location'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.origin == null || typeof value.origin === 'string') &&
     (value.previewThumbnail == null || typeof value.previewThumbnail === 'string') &&
     ['id', 'fileName', 'contentState', 'previewState', 'decision', 'deleteState'].every(key => typeof value[key] === 'string') &&
     ['size', 'previewCount'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.catalog == null || validCatalog(value.catalog));
+}
+
+export function mediaIsAudio(item: LibraryItem): boolean {
+  return item.mediaType ? item.mediaType === 'audio' : item.previewState === 'not-applicable' || fileKind(item.fileName) === 'audio';
+}
+
+export function mediaImportPending(item: LibraryItem): boolean {
+  return item.storageState === 'importing' ||
+    item.decision === 'kept' && item.storageState === 'error';
+}
+
+export function mediaStorageStatus(item: LibraryItem): string {
+  switch (item.storageState) {
+    case 'staged': return t('In Downloads');
+    case 'importing': return t('Importing to library');
+    case 'stored': return t('Stored in library');
+    case 'error': return t('Library import failed');
+    default: return '';
+  }
 }
 
 export function validMediaLocations(value: unknown): value is MediaLocation[] {
@@ -223,6 +246,8 @@ export class MediaLibraryView {
         this.list.setAttribute('aria-busy', 'false');
         requiredElement<HTMLButtonElement>('media-retry').disabled = false;
         requiredElement('media-retry').hidden = !this.loadError;
+        this.location.disabled = this.working;
+        this.location.dispatchEvent(new Event('custom-select-sync'));
         if (!this.visibleItems().length || this.loadError || this.catalogSelection) this.render();
       }
     }
@@ -254,7 +279,8 @@ export class MediaLibraryView {
   syncPlayback(): void {
     const playing = this.player.itemId === this.selected && !!this.selected;
     requiredElement('media-player-slot').hidden = !playing;
-    this.previewContent.hidden = playing;
+    const selected = this.selectedItem();
+    this.previewContent.hidden = playing || !!selected && mediaIsAudio(selected);
     this.detail.classList.toggle('playing', playing);
   }
 
@@ -279,7 +305,7 @@ export class MediaLibraryView {
     if (locationSignature !== this.locationSignature) {
       renderInto(this.location, <>
         <option value="">{t('All locations')}</option>
-        {this.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+        {this.locations.map(location => <option key={location.id} value={location.id}>{location.id === 'downloads' ? t('Downloads') : location.name}</option>)}
       </>);
       this.locationSignature = locationSignature;
     }
@@ -298,10 +324,13 @@ export class MediaLibraryView {
     const rows = visible.map(original => {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
       return {
-        id: item.id, title: title(item), description: facts(item), poster: item.catalog?.poster, preview: item.previewThumbnail,
+        id: item.id, title: title(item), description: facts(item), poster: item.catalog?.poster,
+        preview: mediaIsAudio(item) ? undefined : item.previewThumbnail,
         previewState: item.previewState,
+        storageState: item.storageState, storageStatus: mediaStorageStatus(item),
         status: item.contentState === 'missing' ? t('File unavailable') :
           item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
+          mediaIsAudio(item) ? t('Audio ready') :
           item.previewState === 'ready' ? t('12 previews ready') :
             item.previewState === 'error' ? t('Preview failed') : t`Review not ready · ${item.previewCount || 0}/12 previews`,
       };
@@ -316,6 +345,7 @@ export class MediaLibraryView {
           <strong>{row.title}</strong>
           {row.description && <small>{row.description}</small>}
           <span className={`media-state ${row.previewState}`}>{row.status}</span>
+          {row.storageStatus && <span className="media-storage-state" data-state={row.storageState}>{row.storageStatus}</span>}
         </span>
       </button>));
       this.listSignature = signature;
@@ -334,17 +364,17 @@ export class MediaLibraryView {
       renderInto(this.previewContent, null);
       if (this.loading || this.loadError) {
         renderInto(this.content, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
-          <h3>{this.loading ? t('Loading your library…') : t('Could not load videos')}</h3>
-          {!this.loading && <p>{t('Retry to load your videos. Nothing has been changed.')}</p>}
+          <h3>{this.loading ? t('Loading your library…') : t('Could not load media')}</h3>
+          {!this.loading && <p>{t('Retry to load your media. Nothing has been changed.')}</p>}
         </div>);
         return;
       }
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
-        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No videos in this location') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
+        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
         <p>{this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
-          t('Downloaded videos appear here automatically with twelve preview moments.') :
-          t('Choose Keep on a video to find it here.')}</p>
+          t('Review downloaded audio and video here. Only Keep imports media into the library.') :
+          t('Choose Keep on audio or video to import it into the library.')}</p>
         <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Open catalog')}</button>
       </div>);
       return;
@@ -354,25 +384,42 @@ export class MediaLibraryView {
     const genres = (item.catalog?.genres || []).map(name => t(name)).join(' · ');
     const previews = this.previews.get(item.id);
     const playing = this.player.itemId === item.id;
+    const audio = mediaIsAudio(item);
+    const storageStatus = mediaStorageStatus(item);
+    const importing = mediaImportPending(item);
+    const groupImport = item.storageState !== undefined && item.storageState !== 'stored' && Number(item.importGroupCount) > 1;
     renderInto(this.content, <Fragment key={item.id}>
       <header className="media-detail-header">
         <div>
-          <p className="eyebrow sr-only">{item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
+          <p className="eyebrow sr-only">{audio ? t('Audio') : item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
           <h2>{title(item)}</h2>
           <p className="media-detail-facts">{facts(item)}</p>
           {genres && <p className="media-detail-genres">{genres}</p>}
         </div>
         <div className="media-detail-actions">
           <button type="button" className="primary" data-media-action="play"
-            aria-label={playing ? t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
-            disabled={unavailable || item.contentState !== 'ready'}>{playing ? t('Previews') : t('▶ Play')}</button>
+            aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
+            disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
-            disabled={cannotMutate}>{item.decision === 'kept' ? t('✓ Kept') : t('Keep')}</button>
+            aria-describedby={item.storageState ? `media-storage-description${item.storageState === 'stored' ? '' : ' media-storage-move-help'}` : undefined}
+            disabled={cannotMutate || importing}>{importing ? t('Import pending') : item.decision === 'kept' && item.storageState !== 'staged' ? t('✓ Kept') : t('Keep')}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
             disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : item.origin === 'library' ? t('Delete media copy') : t('Delete')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
+      {storageStatus && <div className="media-storage-details">
+        <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>
+        {item.location && <p className="muted">{item.locationId === 'downloads' ? t('Downloads') : item.location}</p>}
+        <p id="media-storage-description" className="muted">
+          {item.storageState === 'stored' ? t('Changing the review decision does not move stored files back to Downloads.') :
+            groupImport ? t("Keep moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in Downloads.", item.importGroupCount) :
+              importing ? t('Keep saved. Files remain available while the library import is pending.') :
+                t('Keep moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in Downloads move as standalone files; other files stay in Downloads.')}
+        </p>
+        {item.storageState !== 'stored' && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
+        {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
+      </div>}
       {(item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description">
         <summary>{t('Details')}</summary>
         {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
@@ -388,10 +435,10 @@ export class MediaLibraryView {
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
       {this.armedDelete === item.id && <p className="inline-alert warning">
-        {t('Permanently delete this video and any associated archived folder, seeding copy and torrent task? This cannot be undone.')}
+        {t('Permanently delete this media and any associated archived folder, seeding copy and torrent task? This cannot be undone.')}
       </p>}
     </Fragment>);
-    renderInto(this.previewContent, <Fragment key={item.id}>
+    renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">
         <h3>{t('Preview moments')}</h3>
         <span data-preview-status="" data-signature={previews ? JSON.stringify([previews.status, previews.error, previews.images.length]) : undefined}>
@@ -419,7 +466,10 @@ export class MediaLibraryView {
 
   async loadPreviews(force = false): Promise<void> {
     const item = this.selectedItem();
-    if (!item || item.contentState !== 'ready') return;
+    if (!item || mediaIsAudio(item) || item.contentState !== 'ready') {
+      this.previewController?.abort();
+      return;
+    }
     if (!force && this.previewLoading === item.id && !this.previewController?.signal.aborted) return;
     this.previewController?.abort();
     const controller = new AbortController();
@@ -430,7 +480,8 @@ export class MediaLibraryView {
         cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       });
       const data: unknown = await response.json();
-      if (controller.signal.aborted || item.id !== this.selected) return;
+      const current = this.selectedItem();
+      if (controller.signal.aborted || !current || item.id !== current.id || mediaIsAudio(current)) return;
       if (!validPreviews(data)) throw new Error(t('Invalid media library response.'));
       const recovered = this.previewErrors.delete(item.id), previous = this.previews.get(item.id);
       const signature = JSON.stringify(data);
@@ -465,11 +516,12 @@ export class MediaLibraryView {
     }
     const item = this.selectedItem();
     if (!item) return;
+    if (action === 'keep' && mediaImportPending(item)) return;
     if (action === 'play') {
       if (this.player.itemId === item.id) this.player.close();
       else {
         this.closePreview();
-        try { await this.player.openItem(item.id, title(item), true, control, item.fileName); }
+        try { await this.player.openItem(item.id, title(item), true, control, item.fileName, mediaIsAudio(item) ? 'audio' : 'video'); }
         catch (error) { this.report(error); }
       }
       return;
@@ -492,13 +544,16 @@ export class MediaLibraryView {
     const signal = AbortSignal.timeout(60000);
     try {
       if (action === 'keep') {
-        const decision = item.decision === 'kept' ? 'undecided' : 'kept';
+        const decision = item.decision === 'kept' && item.storageState !== 'staged' ? 'undecided' : 'kept';
         await request(`/api/media-library/${encodeURIComponent(item.id)}/decision`, {
           method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ decision }),
         });
         item.decision = decision;
-        this.notice(decision === 'kept' ? t('Kept in your library.') : t('Moved back to review.'));
+        if (decision === 'kept' && item.storageState && item.storageState !== 'stored') {
+          this.notice(t('Keep saved.'));
+        } else this.notice(decision === 'kept' ? t('Kept in your library.') :
+          item.storageState === 'stored' ? t('Moved back to review. Stored files remain in the library.') : t('Moved back to review.'));
       } else if (action === 'retry') {
         await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST', signal });
         this.notice(t('Preview generation restarted.'));

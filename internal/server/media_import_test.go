@@ -1,0 +1,197 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
+	configureMediaStorage(t, s, library)
+	for name, content := range map[string]string{
+		"category/Film/movie.mp4":            "video",
+		"category/Film/music.flac":           "audio",
+		"category/Film/extras/interview.mp4": "interview",
+		"category/Film/movie.en.srt":         "subtitle",
+		"category/Film/readme.txt":           "document",
+		"category/Film/poster.jpg":           "image",
+		"category/Film/unrelated.srt":        "unrelated subtitle",
+		"category/Other/other.mp4":           "other movie",
+	} {
+		writeMediaFixture(t, download, name, content)
+	}
+	discoverMedia(t, m)
+	items := discoverMedia(t, m)
+	var selected mediaLibraryItem
+	for _, item := range items {
+		if item.FileName == "movie.mp4" {
+			selected = item
+		}
+	}
+	if selected.ImportGroupCount != 3 {
+		t.Fatalf("wrong direct-parent subtree count: %+v", selected)
+	}
+	if err := m.archiveCompleted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(library); err != nil || len(entries) != 0 {
+		t.Fatal("undecided media moved")
+	}
+	if err := m.setDecision(selected.ID, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.setDecision(selected.ID, "kept"); err != nil {
+		t.Fatal("repeated Keep must be idempotent:", err)
+	}
+	if _, err := m.delete(selected.ID); !errors.Is(err, errDownloadBusy) {
+		t.Fatal("unfinished import was deletable:", err)
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, relative := range []string{"movie.mp4", "music.flac", "extras/interview.mp4", "movie.en.srt"} {
+		if _, err := os.Stat(filepath.Join(library, "Film", relative)); err != nil {
+			t.Fatalf("parent folder not preserved for %s: %v", relative, err)
+		}
+		if _, err := os.Stat(filepath.Join(download, "category/Film", relative)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("source was not moved: %s: %v", relative, err)
+		}
+	}
+	for _, relative := range []string{"Film/readme.txt", "Film/poster.jpg", "Film/unrelated.srt", "Other/other.mp4"} {
+		if _, err := os.Stat(filepath.Join(download, "category", relative)); err != nil {
+			t.Fatalf("unrelated source touched: %s: %v", relative, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(library, "category")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("import moved ancestor category instead of direct parent")
+	}
+	for _, item := range m.list("all", "") {
+		if item.FileName == "other.mp4" {
+			if item.StorageState != "staged" {
+				t.Fatal("sibling folder imported")
+			}
+			continue
+		}
+		if item.StorageState != "stored" || item.Decision != "kept" {
+			t.Fatalf("group was not kept: %+v", item)
+		}
+		if item.MediaType == "audio" && (item.PreviewState != "not-applicable" || previewPending(item)) {
+			t.Fatal("audio incorrectly queued for video previews")
+		}
+	}
+	reloaded, err := newMediaLibraryManager(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := discoverMedia(t, reloaded); len(found) != 4 {
+		t.Fatalf("relocated group duplicated on discovery: %+v", found)
+	}
+}
+
+func TestKeepStandaloneAudioAndRejectFolderCollision(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
+	configureMediaStorage(t, s, library)
+	writeMediaFixture(t, download, "song.flac", "standalone audio")
+	writeMediaFixture(t, download, "category/Album/song.flac", "album audio")
+	writeMediaFixture(t, library, "Album/note.txt", "existing folder")
+	discoverMedia(t, m)
+	for _, item := range discoverMedia(t, m) {
+		if item.DownloadDirectory != download {
+			continue
+		}
+		err := m.setDecision(item.ID, "kept")
+		if item.Path != "song.flac" {
+			if err == nil || m.items[item.ID].ImportRequested {
+				t.Fatal("existing folder accepted or failed reservation persisted")
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(library, "song.flac")); err != nil || string(data) != "standalone audio" {
+		t.Fatal("standalone audio not imported:", err)
+	}
+	if _, err := os.Stat(filepath.Join(download, "song.flac")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("standalone audio was copied, not moved")
+	}
+}
+
+func TestKeepGroupRetainsSourcesUntilEveryMediaPublished(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
+	configureMediaStorage(t, s, library)
+	writeMediaFixture(t, download, "Film/a.mp4", "first")
+	writeMediaFixture(t, download, "Film/b.flac", "second")
+	discoverMedia(t, m)
+	items := discoverMedia(t, m)
+	if err := m.setDecision(items[0].ID, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	writeMediaFixture(t, library, "Film/b.flac", "conflicting destination")
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err == nil {
+			t.Fatal("publication conflict not reported")
+		}
+	}
+	for _, name := range []string{"Film/a.mp4", "Film/b.flac"} {
+		if _, err := os.Stat(filepath.Join(download, name)); err != nil {
+			t.Fatal("group partially reclaimed before publication:", err)
+		}
+	}
+	if err := os.Remove(filepath.Join(library, "Film/b.flac")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(download, "Film")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("empty original media parent was not moved")
+	}
+}
+
+func TestStoredDeletionPreservesSiblingAndSharedSubtitle(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
+	configureMediaStorage(t, s, library)
+	writeMediaFixture(t, download, "Film/movie.mp4", "first format")
+	writeMediaFixture(t, download, "Film/movie.mkv", "second format")
+	writeMediaFixture(t, download, "Film/movie.en.srt", "shared subtitle")
+	discoverMedia(t, m)
+	items := discoverMedia(t, m)
+	if err := m.setDecision(items[0].ID, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.delete(items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{items[1].Path, "Film/movie.en.srt"} {
+		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
+			t.Fatal("deleting one format removed sibling/subtitle:", err)
+		}
+	}
+	if _, err := m.delete(items[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(library, "Film/movie.en.srt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unused subtitle retained:", err)
+	}
+}

@@ -841,7 +841,7 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .media-review-layout:has(.media-list:empty) { grid-template-columns: minmax(0, 1fr); }
 #media-player-slot { min-width: 0; margin-top: var(--space-5); }
 #media-player-slot .player-panel { margin: 0; }
-#media-player-slot #video.vjs-fluid:not(.vjs-fullscreen) { height: auto; min-height: 260px; aspect-ratio: 16 / 9; padding-top: 0; }
+#media-player-slot .player-panel:not(.audio-only) #video.vjs-fluid:not(.vjs-fullscreen) { height: auto; min-height: 260px; aspect-ratio: 16 / 9; padding-top: 0; }
 #media-preview-content { margin-top: var(--space-5); }
 .media-list:empty { display: none; }
 .media-list { display: grid; max-height: calc(100vh - 190px); overflow-y: auto; gap: var(--space-2); padding-right: var(--space-2); }
@@ -856,8 +856,12 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .media-list-copy strong, .media-list-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-list-copy small { color: var(--muted); font-size: var(--text-caption); }
 .media-state { color: var(--orange); font-size: var(--text-caption); }
-.media-state.ready { color: var(--green); }
+.media-state.ready, .media-state.not-applicable { color: var(--green); }
 .media-state.error { color: var(--red); }
+.media-storage-state { color: var(--muted); font: var(--type-caption); }
+.media-storage-state[data-state="error"] { color: var(--red); }
+.media-storage-state[data-state="importing"] { color: var(--orange); }
+.media-storage-details { display: grid; gap: var(--space-3); margin-top: var(--space-5); font-size: var(--text-meta); overflow-wrap: anywhere; }
 .media-detail { min-width: 0; border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); padding: var(--space-6); background: radial-gradient(circle at 85% 0, var(--detail-glow) 0, var(--surface) 38%, var(--surface) 70%); }
 .media-detail-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); }
 .media-detail-header > div:first-child { min-width: 0; }

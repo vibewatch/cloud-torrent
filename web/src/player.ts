@@ -39,11 +39,14 @@ const missingTools = t('Install ffmpeg and ffprobe on the server for compatible 
 const convertingStatus = t('Converting… You can seek within the ready portion.');
 type CaptionElement = ReturnType<VideoJSPlayer['addRemoteTextTrack']> & { track: TextTrack };
 interface Caption { label: string; url: string; element: CaptionElement | null }
-interface PlaybackItem { itemId: string; title: string; contentURL: string; fileName?: string }
+interface PlaybackItem { itemId: string; title: string; contentURL: string; fileName?: string; mediaType?: 'audio' | 'video' }
 interface Preparation { path?: string; itemId?: string; mode: 'auto' | 'transcode'; audio?: number; subtitle?: number }
-const nativeVideoTypes: Record<string, string> = {
+const nativeMediaTypes: Record<string, string> = {
   mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg',
   mov: 'video/quicktime', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', mp2: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac',
+  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac',
+  weba: 'audio/webm', mka: 'audio/x-matroska', aiff: 'audio/aiff', aif: 'audio/aiff',
 };
 
 function componentElement(component: Component): HTMLElement {
@@ -531,7 +534,8 @@ export class Player {
     this.path = path; this.playlist = playlist; this.itemId = item?.itemId || null;
     const displayName = item?.title || path.split('/').pop() || path;
     const sourceURL = item?.contentURL || fileURL(path);
-    const kind = fileKind(item ? `${displayName}.mp4` : path), conversionAvailable = this.getState().Media?.Available === true;
+    const kind = item?.mediaType || fileKind(item?.fileName || (item ? `${displayName}.mp4` : path));
+    const conversionAvailable = this.getState().Media?.Available === true;
     this.media.audioOnlyMode(kind === 'audio'); this.panel.classList.toggle('audio-only', kind === 'audio');
     $('audio-option').hidden = true; $('subtitle-option').hidden = true;
     $('caption-upload-option').hidden = kind !== 'video'; $('compatible').hidden = !conversionAvailable;
@@ -549,7 +553,7 @@ export class Player {
     componentElement(this.media).focus({ preventScroll: true });
     this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : '');
     // Item-ID URLs have no extension for Video.js's source-handler detection.
-    const sourceType = item?.fileName ? nativeVideoTypes[extension(item.fileName)] : undefined;
+    const sourceType = item?.fileName ? nativeMediaTypes[extension(item.fileName)] : undefined;
     this.media.src(sourceType ? { src: sourceURL, type: sourceType } : sourceURL); this.media.load();
     // Native playback remains usable without FFmpeg or a successful probe.
     if (this.getState().Media?.Available) {
@@ -575,9 +579,9 @@ export class Player {
     }
   }
 
-  async openItem(itemId: string, title: string, autoplay = false, opener = this.opener, fileName?: string): Promise<void> {
+  async openItem(itemId: string, title: string, autoplay = false, opener = this.opener, fileName?: string, mediaType?: 'audio' | 'video'): Promise<void> {
     const key = `item:${itemId}`;
-    await this.open(key, [key], autoplay, opener, { itemId, title, fileName, contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content` });
+    await this.open(key, [key], autoplay, opener, { itemId, title, fileName, mediaType, contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content` });
   }
 
   navigate(direction: number, autoplay = !this.media.paused()): void {

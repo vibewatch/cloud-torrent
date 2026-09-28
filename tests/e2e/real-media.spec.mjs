@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const server = process.env.E2E_REAL_URL;
 const mediaTech = page => page.locator('#video .vjs-tech');
@@ -418,7 +420,10 @@ test.describe('real integrated media server', () => {
   test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
     test.setTimeout(120000);
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    const card = page.locator('.media-list-card').filter({ hasText: 'native movie #1.mp4' });
+    const listed = await (await request.get(`${server}/api/media-library`)).json();
+    const stored = listed.items.find(item => item.fileName === 'native movie #1.mp4' && item.location === 'Main library');
+    expect(stored).toBeTruthy();
+    const card = page.locator(`.media-list-card[data-media-id="${stored.id}"]`);
     await expect(card).toBeVisible();
     await card.click();
     await expect(page.locator('.media-detail-header h2')).toHaveText('native movie #1.mp4');
@@ -517,7 +522,7 @@ test.describe('real integrated media server', () => {
     await expect(shelf.locator('.library-entry')).toHaveCount(123);
     await expect(page.locator('#library-refresh')).toBeEnabled();
   });
-  test('completed torrent enters the chosen library and reclaims staging without losing playback', async ({ page, request }) => {
+  test('completed torrent stays staged until Keep moves it into the chosen library without losing playback', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_ARCHIVE_FIXTURE, 'Requires isolated archive fixture');
     const fixture = JSON.parse(process.env.E2E_ARCHIVE_FIXTURE);
@@ -537,6 +542,18 @@ test.describe('real integrated media server', () => {
       item = (await response.json()).items.find(entry => entry.fileName === fixture.name);
       return item?.contentState;
     }, { timeout: 70000, intervals: [1000] }).toBe('ready');
+    expect(item.locationId).toBe('downloads');
+    expect(item.storageState).toBe('staged');
+    expect(item.decision).toBe('undecided');
+    expect((await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`)).status()).toBe(200);
+    const id = item.id;
+    const kept = await request.post(`${server}/api/media-library/${id}/decision`, { data: { decision: 'kept' } });
+    expect(kept.ok()).toBe(true);
+    await expect.poll(async () => {
+      const response = await request.get(`${server}/api/media-library`);
+      item = (await response.json()).items.find(entry => entry.id === id);
+      return item?.storageState;
+    }, { timeout: 70000, intervals: [1000] }).toBe('stored');
     expect(item.location).toBe('Second library');
     const content = await request.get(`${server}/api/media-library/${item.id}/content`, { headers: { Range: 'bytes=0-63' } });
     expect(content.status()).toBe(206);
@@ -544,7 +561,8 @@ test.describe('real integrated media server', () => {
     await expect.poll(async () => (await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`)).status(),
       { timeout: 15000 }).toBe(404);
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    await page.locator('.media-list-card').filter({ hasText: fixture.name }).click();
+    await page.locator('[data-media-filter="kept"]').click();
+    await page.locator(`.media-list-card[data-media-id="${item.id}"]`).click();
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
     const converting = page.waitForRequest(request => request.url().endsWith('/api/media/prepare'));
@@ -560,5 +578,37 @@ test.describe('real integrated media server', () => {
       return data.items.some(entry => entry.id === item.id);
     }).toBe(false);
     expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
+  });
+  test('Keep moves the direct parent media group, plays audio, and leaves documents in downloads', async ({ page, request }) => {
+    test.setTimeout(120000);
+    test.skip(!process.env.E2E_KEEP_FIXTURE, 'Requires isolated parent-folder fixtures');
+    const fixture = JSON.parse(process.env.E2E_KEEP_FIXTURE);
+    const listed = await (await request.get(`${server}/api/media-library`)).json();
+    const video = listed.items.find(item => item.fileName === 'feature.mp4');
+    const audio = listed.items.find(item => item.fileName === 'soundtrack.flac');
+    expect(video).toMatchObject({ storageState: 'staged', importGroupCount: 2 });
+    expect(audio).toMatchObject({ mediaType: 'audio', previewState: 'not-applicable', storageState: 'staged' });
+    await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator(`.media-list-card[data-media-id="${audio.id}"]`).click();
+    await page.locator('[data-media-action="play"]').click();
+    await playAndAdvance(page);
+    await page.locator('#player-close').click();
+    const kept = await request.post(`${server}/api/media-library/${video.id}/decision`, { data: { decision: 'kept' } });
+    expect(kept.ok()).toBe(true);
+    await expect.poll(async () => {
+      const list = (await (await request.get(`${server}/api/media-library`)).json()).items;
+      return [video, audio].every(previous => list.some(item => item.id === previous.id &&
+        item.storageState === 'stored' && item.decision === 'kept'));
+    }, { timeout: 70000, intervals: [1000] }).toBe(true);
+    for (const name of ['feature.mp4', 'soundtrack.flac', 'feature.en.srt']) {
+      expect((await stat(join(fixture.destination, name))).size).toBeGreaterThan(0);
+      await expect(stat(join(fixture.source, name))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
+    await expect(stat(join(fixture.destination, 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const content = await request.get(`${server}/api/media-library/${audio.id}/content`);
+    expect(content.ok()).toBe(true);
+    expect(content.headers()['content-type']).toContain('audio/flac');
   });
 });

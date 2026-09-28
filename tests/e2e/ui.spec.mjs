@@ -2857,6 +2857,186 @@ async function previewFixture(page, language = 'en', imageResponse) {
   return { ...f, preview: state };
 }
 
+async function stagedMediaFixture(page, { language = 'en', audio = false, group = 1, mutation } = {}) {
+  const item = {
+    id: 'staged-media', fileName: audio ? 'Album/disc/track.wav' : 'category/Film/movie.mkv',
+    mediaType: audio ? 'audio' : 'video', origin: 'library',
+    contentState: 'ready', previewState: audio ? 'not-applicable' : 'ready', previewCount: audio ? 0 : 12,
+    storageState: 'staged', storageError: '', decision: 'undecided', deleteState: 'active',
+    locationId: 'downloads', location: 'Downloads', importGroupCount: group,
+  };
+  const f = await fixture(page, { language, url: '/?view=media',
+    state: { Torrents: { completed: { InfoHash: 'completed', Ready: true, Status: 'complete' } } },
+    mediaLibrary: async (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill({ json: {
+        locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'library-root', name: 'My library' }],
+        items: [item],
+      } });
+      if (url.pathname.endsWith('/decision')) {
+        if (mutation) return mutation(route, item);
+        item.decision = JSON.parse(route.request().postData()).decision;
+        if (item.decision === 'kept' && item.storageState !== 'stored') item.storageState = 'importing';
+        return route.fulfill({ body: 'OK' });
+      }
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: { status: 'ready', images: [] } });
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+  await expect(page.locator('.media-detail-header h2')).toHaveText(item.fileName);
+  return { ...f, item };
+}
+
+for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
+  test(`Keep explicitly imports grouped staged media from the direct parent and locks repeated decisions at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    let release;
+    const f = await stagedMediaFixture(page, { language, group: 3, mutation: async (route, item) => {
+      await new Promise(resolve => { release = resolve; });
+      item.decision = JSON.parse(route.request().postData()).decision;
+      item.storageState = 'importing';
+      return route.fulfill({ body: 'OK' });
+    } });
+    const keep = page.locator('[data-media-action="keep"]'), status = page.locator('#media-detail-content .media-storage-state');
+    await expect(status).toHaveText(language === 'en' ? 'In Downloads' : '位于下载目录');
+    await expect(keep).toBeEnabled();
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'all 3 audio/video files' : '全部 3 个音视频文件');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'other files stay in Downloads' : '其他文件仍留在下载目录');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'direct parent folder and its subtree' : '直接父文件夹及其子目录');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'preserving the parent name and subfolders' : '保留父文件夹名称及子目录结构');
+    await expect(page.locator('#media-storage-description')).not.toContainText(language === 'en' ? 'top-level' : '顶层');
+    await expect(page.locator('.media-storage-details')).toContainText(language === 'en' ? 'associated seeding stops' : '停止关联的做种');
+    await expect(page.locator('.media-storage-details')).toContainText(language === 'en' ? 'Only empty download folders' : '仅清理下载目录中的空文件夹');
+    await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
+    await expect(page.locator('.preview-frame')).toHaveCount(12);
+    await page.locator('#media-location-field').getByRole('combobox').click();
+    await expect(page.getByRole('option', { name: language === 'en' ? 'Downloads' : '下载', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(0);
+    await keep.click();
+    await expect.poll(() => typeof release).toBe('function');
+    await expect(keep).toBeDisabled();
+    release();
+    await expect(status).toHaveText(language === 'en' ? 'Importing to library' : '正在导入媒体库');
+    await expect(keep).toBeDisabled();
+    await expect(keep).toHaveText(language === 'en' ? 'Import pending' : '等待导入');
+    await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
+    await keep.dispatchEvent('click');
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before);
+    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}']);
+    Object.assign(f.item, { storageState: 'stored', locationId: 'library-root', location: 'My library' });
+    await expect(status).toHaveText(language === 'en' ? 'Stored in library' : '已存入媒体库');
+    await expect(keep).toBeEnabled();
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'does not move stored files back' : '不会将已入库的文件移回');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`staged audio plays without video previews or preview requests at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const f = await stagedMediaFixture(page, { language, audio: true });
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'with its direct parent folder' : '连同直接父文件夹一起移动');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Files directly in Downloads move as standalone files' : '下载根目录中的文件单独移动');
+    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Audio ready' : '音频可播放');
+    await expect(page.locator('#media-preview-content')).toBeHidden();
+    await expect(page.locator('.preview-frame, .preview-heading, .preview-error')).toHaveCount(0);
+    await page.route('**/api/media-library/staged-media/content*', route => fulfillRange(route, wavFixture(30), 'audio/wav'));
+    await page.locator('[data-media-action="play"]').click();
+    await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
+    await expect.poll(() => mediaTech(page).evaluate(media => media.readyState)).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => mediaTech(page).evaluate(media => media.currentTime)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().type)).toBe('audio/wav');
+    expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(116);
+    await expect(page.locator('#player-caption-upload-option')).toBeHidden();
+    await expect(page.locator('[data-media-action="play"]')).toHaveText(language === 'en' ? 'Close player' : '关闭播放器');
+    await mediaTech(page).evaluate(media => { media.dataset.identity = 'staged-audio'; });
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before);
+    await expect(mediaTech(page)).toHaveAttribute('data-identity', 'staged-audio');
+    await page.locator('[data-media-action="play"]').click();
+    await expect(page.locator('#player-dialog')).toBeHidden();
+    await expect(page.locator('.preview-heading, .preview-frame')).toHaveCount(0);
+    expect(f.calls.filter(call => call.path.endsWith('/previews') || call.path === '/api/media/prepare')).toHaveLength(0);
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(0);
+    await page.locator('.main-nav [data-view="overview"]').click();
+    await expect(page.locator('#torrents > article')).toHaveCount(0);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const language of ['en', 'zh-CN']) {
+  test(`Keep import failures stay explicit and stored undo does not migrate files in ${language}`, async ({ page }) => {
+    const f = await stagedMediaFixture(page, { language, audio: true });
+    const keep = page.locator('[data-media-action="keep"]'), status = page.locator('#media-detail-content .media-storage-state');
+    await keep.click();
+    await expect(keep).toBeDisabled();
+    Object.assign(f.item, { storageState: 'error', storageError: 'Destination unavailable <img>' });
+    await expect(status).toHaveText(language === 'en' ? 'Library import failed' : '媒体库导入失败');
+    await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Destination unavailable <img>');
+    await expect(keep).toBeDisabled();
+    await keep.dispatchEvent('click');
+    expect(f.calls.filter(call => call.path.endsWith('/decision'))).toHaveLength(1);
+    Object.assign(f.item, { storageState: 'stored', storageError: '', locationId: 'library-root', location: 'My library' });
+    await expect(status).toHaveText(language === 'en' ? 'Stored in library' : '已存入媒体库');
+    await keep.click();
+    await expect(keep).toHaveText(language === 'en' ? 'Keep' : '保留');
+    await expect(page.locator('#notice')).toContainText(language === 'en' ? 'Stored files remain in the library' : '已入库的文件仍保留在媒体库中');
+    expect(f.item.storageState).toBe('stored');
+    expect(f.item.locationId).toBe('library-root');
+    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}', '{"decision":"undecided"}']);
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`failed Keep requests preserve staged review and can be retried in ${language}`, async ({ page }) => {
+    let fail = true;
+    const f = await stagedMediaFixture(page, { language, mutation: (route, item) => {
+      if (fail) return route.fulfill({ status: 503, body: 'Keep could not be saved' });
+      Object.assign(item, { decision: 'kept', storageState: 'importing' });
+      return route.fulfill({ body: 'OK' });
+    } });
+    const keep = page.locator('[data-media-action="keep"]');
+    await keep.click();
+    await expect(page.locator('#notice')).toContainText('Keep could not be saved');
+    await expect(keep).toBeEnabled();
+    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'In Downloads' : '位于下载目录');
+    fail = false;
+    await keep.click();
+    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'Importing to library' : '正在导入媒体库');
+    await expect(keep).toBeDisabled();
+    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}', '{"decision":"kept"}']);
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`Keep-triggered storage help and empty review describe downloads without auto import in ${language}`, async ({ page }) => {
+    const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: route => route.fulfill({ json: {
+      items: [], locations: [{ id: 'downloads', name: 'Downloads' }],
+    } }) });
+    await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'Only Keep imports media' : '只有选择“保留”才会导入媒体库');
+    await page.locator('#settings-button').click();
+    await expect(page.locator('#media-storage-help')).toContainText(language === 'en' ? "selected file's direct parent folder" : '所选文件的直接父文件夹');
+    await expect(page.locator('#media-storage-help')).toContainText(language === 'en' ? 'Files directly in Downloads move as standalone files' : '下载根目录中的文件单独移动');
+    await expect(page.locator('#media-directory-settings')).toContainText(language === 'en' ? 'downloads remain available for review' : '下载文件仍可审核');
+    await expect(page.locator('#settings-form')).toContainText(language === 'en' ? 'associated seeding stops' : '停止关联的做种');
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`legacy staged kept decisions wait for an explicit Keep move in ${language}`, async ({ page }) => {
+    const f = await stagedMediaFixture(page, { language, audio: true });
+    f.item.decision = 'kept';
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before + 1);
+    const keep = page.locator('[data-media-action="keep"]');
+    await expect(keep).toHaveText(language === 'en' ? 'Keep' : '保留');
+    await expect(keep).toBeEnabled();
+    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'In Downloads' : '位于下载目录');
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(0);
+    await keep.click();
+    await expect(keep).toBeDisabled();
+    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}']);
+    expect(f.errors).toEqual([]);
+  });
+}
+
 for (const language of ['en', 'zh-CN']) test(`media location filter is optional, local, and preserves selection across polling in ${language}`, async ({ page }) => {
   const locations = [{ id: 'opaque-a', name: 'Cinema' }, { id: 'opaque-b', name: 'Series' }];
   const item = { contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
@@ -2897,7 +3077,7 @@ for (const language of ['en', 'zh-CN']) test(`media location filter is optional,
   response.items = [response.items[0]];
   await page.locator('#media-retry').click();
   await expect(page.locator('#media-list')).toBeEmpty();
-  await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'No videos in this location' : '此位置暂无视频');
+  await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'No media in this location' : '此位置暂无媒体');
   response.locations = locations.slice(0, 1);
   await expect(field).toBeHidden();
   await expect(select).toHaveValue('');
@@ -3269,7 +3449,7 @@ test('initial video load failures never claim that review is complete', async ({
   await expect.poll(() => typeof release).toBe('function');
   release();
   await expect(page.locator('#media-status')).toHaveAttribute('role', 'alert');
-  await expect(page.locator('#media-detail')).toContainText('Could not load videos');
+  await expect(page.locator('#media-detail')).toContainText('Could not load media');
   await expect(page.locator('#media-detail')).not.toContainText('You are all caught up');
   fail = false;
   await page.locator('#media-retry').click();

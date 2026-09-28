@@ -314,6 +314,7 @@ func TestMediaLibraryResumesRetainedPreviewsWithoutRetryingFailures(t *testing.T
 	manager.items["deleted"] = mediaLibraryItem{ID: "deleted", ContentState: "deleted", DeleteState: "deleted", PreviewState: "deleted"}
 	for id, item := range manager.items {
 		item.DownloadDirectory = s.engine.Config().DownloadDirectory
+		item.Path = id + ".mp4"
 		manager.items[id] = item
 	}
 	if err := manager.saveLocked(); err != nil {
@@ -337,7 +338,7 @@ func TestMediaLibraryResumesRetainedPreviewsWithoutRetryingFailures(t *testing.T
 func TestMediaLibraryCancelledQueueCannotRestartDeletedPreview(t *testing.T) {
 	_, manager := testMediaLibrary(t)
 	manager.items["deleted"] = mediaLibraryItem{ID: "deleted", DeleteState: "deleted", ContentState: "ready", PreviewState: "pending"}
-	manager.items["next"] = mediaLibraryItem{ID: "next", DeleteState: "active", ContentState: "ready", PreviewState: "pending"}
+	manager.items["next"] = mediaLibraryItem{ID: "next", Path: "missing.mp4", DeleteState: "active", ContentState: "ready", PreviewState: "pending"}
 	manager.queue <- "deleted"
 	manager.queue <- "next"
 	ctx, cancel := context.WithCancel(context.Background())

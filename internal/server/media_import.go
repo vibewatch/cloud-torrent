@@ -1,0 +1,261 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func importGroup(name string) string {
+	if parent := path.Dir(name); parent != "." {
+		return parent
+	}
+	return name
+}
+
+func (m *mediaLibraryManager) requestImport(id string) error {
+	m.server.opMu.Lock()
+	defer m.server.opMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, exists := m.items[id]
+	if !exists || item.DeleteState != "active" {
+		return os.ErrNotExist
+	}
+	for _, previous := range m.items {
+		if previous.Archive != nil && previous.Archive.Layout != "original" && previous.DeleteState != "deleted" {
+			return errors.New("wait for previous automatic imports to be restored before keeping media")
+		}
+	}
+	if item.ImportRequested {
+		return nil
+	}
+	config := m.server.engine.Config()
+	if item.DownloadDirectory != config.DownloadDirectory || item.ContentState != "ready" {
+		return errors.New("wait for the media download to complete before keeping it")
+	}
+	if !slices.Contains(config.MediaRoots(), config.DefaultMediaDirectory) {
+		return errors.New("choose a default media location in Settings before keeping media")
+	}
+	root, err := openDownloadRoot(config.DownloadDirectory, item.Path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	group := importGroup(item.Path)
+	destination, err := os.OpenRoot(config.DefaultMediaDirectory)
+	if err != nil {
+		return err
+	}
+	defer destination.Close()
+	if _, err := destination.Lstat(path.Base(group)); err == nil {
+		return errors.New("the media destination already contains this file or folder; choose another location or resolve the conflict first")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, other := range m.items {
+		if other.Archive != nil && other.Archive.Directory == config.DefaultMediaDirectory &&
+			strings.SplitN(other.Archive.Path, "/", 2)[0] == path.Base(group) && other.DeleteState != "deleted" {
+			return fmt.Errorf("%w: this media folder already has a pending import", errDownloadBusy)
+		}
+	}
+	byPath := make(map[string]mediaLibraryItem)
+	for _, existing := range m.items {
+		if existing.DownloadDirectory == config.DownloadDirectory && existing.DeleteState != "deleted" {
+			byPath[existing.Path] = existing
+		}
+	}
+	reserved := make(map[string]mediaLibraryItem)
+	now := time.Now().UTC()
+	err = fs.WalkDir(root.FS(), group, func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !validDownloadPath(name) || entry.Type()&os.ModeSymlink != 0 {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		candidate, err := archiveCandidate(config.DownloadDirectory, name)
+		if err != nil || !candidate {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() <= 0 || !m.server.downloadReady(name) || m.sourceStillDownloading(name) {
+			return errors.New("wait for all audio and video in this folder to finish downloading and verifying")
+		}
+		current, known := byPath[name]
+		if known && (current.DeleteState != "active" || current.ImportRequested) {
+			return fmt.Errorf("%w: media in this folder is already being changed", errDownloadBusy)
+		}
+		if !known {
+			current = mediaLibraryItem{
+				ID: existingMediaID(config.DownloadDirectory, name, info), Origin: "library",
+				DownloadDirectory: config.DownloadDirectory, Path: name, DeletePath: name, FileName: path.Base(name),
+				Size: info.Size(), FileModifiedAt: info.ModTime(), CreatedAt: now, CompletedAt: now,
+				DeleteState: "active", ContentState: "ready", PreviewState: "pending",
+			}
+		} else if current.Size != info.Size() || !current.FileModifiedAt.IsZero() && !current.FileModifiedAt.Equal(info.ModTime()) {
+			return errors.New("media changed; refresh the library before keeping it")
+		}
+		if !isVideoPath(name) {
+			current.PreviewState = "not-applicable"
+		}
+		target := path.Base(group)
+		if name != group {
+			target = path.Join(target, strings.TrimPrefix(name, group+"/"))
+		}
+		plan := &mediaArchive{
+			Layout: "original", Group: group, SourceDirectory: config.DownloadDirectory, SourcePath: name,
+			SourceModifiedAt: info.ModTime(), Directory: config.DefaultMediaDirectory, Path: target,
+			Temporary: path.Join(path.Dir(target), ".archive-"+randomID()),
+		}
+		plan.Subtitles, err = m.archiveSubtitles(context.Background(), plan)
+		if err != nil {
+			return err
+		}
+		current.Archive, current.ImportRequested, current.Decision = plan, true, "kept"
+		current.StorageError, current.UpdatedAt = "", now
+		reserved[current.ID] = current
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if _, exists := reserved[id]; !exists {
+		return errors.New("selected file is not eligible audio or video")
+	}
+	previous := make(map[string]mediaLibraryItem)
+	for key, current := range reserved {
+		if old, exists := m.items[key]; exists {
+			previous[key] = old
+		}
+		m.items[key] = current
+	}
+	if err := m.saveLocked(); err != nil {
+		for key := range reserved {
+			if old, exists := previous[key]; exists {
+				m.items[key] = old
+			} else {
+				delete(m.items, key)
+			}
+		}
+		return err
+	}
+	m.reviewRevision++
+	return nil
+}
+
+func (m *mediaLibraryManager) setImportError(id string, failure error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, exists := m.items[id]
+	if !exists {
+		return
+	}
+	message := ""
+	if failure != nil {
+		message = "Unable to move kept media. Check the destination, conflicts and free space; import will retry."
+	}
+	if item.StorageError == message {
+		return
+	}
+	item.StorageError = message
+	m.items[id] = item
+	m.reconcileDirty = true
+	m.reviewRevision++
+}
+
+func (m *mediaLibraryManager) groupPublished(plan *mediaArchive) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range m.items {
+		other := item.Archive
+		if other != nil && other.SourceDirectory == plan.SourceDirectory && other.Group == plan.Group &&
+			other.Directory == plan.Directory && item.DeleteState != "deleted" &&
+			(item.DownloadDirectory != other.Directory || item.Path != other.Path) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *mediaLibraryManager) subtitleShared(directory, name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range m.items {
+		if item.DownloadDirectory != directory || item.DeleteState != "active" || item.Archive == nil {
+			continue
+		}
+		for _, subtitle := range item.Archive.Subtitles {
+			if subtitle.Path == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pruneEmptyMediaParents(directory, name string) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for parent := path.Dir(name); validDownloadPath(parent); parent = path.Dir(parent) {
+		info, err := root.Lstat(parent)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("media parent is no longer a regular directory")
+		}
+		if err := root.Remove(parent); err != nil {
+			if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *mediaLibraryManager) describeStorage(item mediaLibraryItem) mediaLibraryItem {
+	item.MediaType = "video"
+	if isAudioVideoPath(item.Path) && !isVideoPath(item.Path) {
+		item.MediaType, item.PreviewState = "audio", "not-applicable"
+	}
+	if item.DownloadDirectory == m.server.engine.Config().DownloadDirectory {
+		item.StorageState = "staged"
+		item.Location, item.LocationID = "Downloads", "downloads"
+		if item.ImportRequested {
+			item.StorageState = "importing"
+		}
+	} else {
+		item.StorageState = "stored"
+		if item.ImportRequested && item.Archive != nil && !item.Archive.SourceRemoved {
+			item.StorageState = "importing"
+		}
+	}
+	if item.StorageError != "" {
+		item.StorageState = "error"
+	}
+	return item
+}
