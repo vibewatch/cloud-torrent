@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
@@ -16,6 +16,17 @@ interface LibraryPlayer {
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
 interface PreviewState extends PreviewResponse { frames: PreviewImage[] }
 interface LibraryItem extends Omit<MediaItem, 'catalog'> { catalog?: Partial<Release> }
+
+function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string }) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const source = [poster, preview].find(url => url && !failed.includes(url));
+  return <span className={`media-list-poster${source && source !== poster ? ' media-list-preview' : ''}`}>
+    {source ? <img key={source} src={source} alt="" loading="lazy"
+      onError={() => setFailed(previous => [...previous, source])} /> :
+      <span className="media-list-placeholder" aria-hidden="true"
+        title={failed.length ? t('Preview unavailable') : undefined}>▶</span>}
+  </span>;
+}
 
 function title(item: LibraryItem): string {
   return localizedRelease(item.catalog)?.name || item.fileName || t('Untitled media');
@@ -50,6 +61,7 @@ function validCatalog(value: unknown): value is Partial<Release> {
 function validItem(value: unknown): value is LibraryItem {
   return isRecord(value) &&
     (value.origin == null || typeof value.origin === 'string') &&
+    (value.previewThumbnail == null || typeof value.previewThumbnail === 'string') &&
     ['id', 'fileName', 'contentState', 'previewState', 'decision', 'deleteState'].every(key => typeof value[key] === 'string') &&
     ['size', 'previewCount'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.catalog == null || validCatalog(value.catalog));
@@ -137,11 +149,18 @@ export class MediaLibraryView {
       if (controller.signal.aborted) return;
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
         data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
+      if (!data.items.some(item => item.id === this.selected)) {
+        const selectedIndex = this.items.findIndex(item => item.id === this.selected);
+        const remaining = new Set(data.items.map(item => item.id));
+        const neighbor = this.filter === this.loadedFilter && selectedIndex >= 0 ?
+          [...this.items.slice(selectedIndex + 1), ...this.items.slice(0, selectedIndex).reverse()]
+            .find(item => remaining.has(item.id)) : undefined;
+        this.selected = neighbor?.id || data.items[0]?.id || '';
+      }
       this.items = data.items;
       this.loadedFilter = this.filter;
       this.loadError = '';
       this.retryFilter = undefined;
-      if (!this.items.some(item => item.id === this.selected)) this.selected = this.items[0]?.id || '';
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
       requiredElement('media-count').textContent = String(this.items.length);
@@ -207,9 +226,7 @@ export class MediaLibraryView {
       return <button type="button" className={`media-list-card${item.id === this.selected ? ' active' : ''}`}
         data-media-id={item.id} data-key={item.id} key={item.id} disabled={this.working}
         aria-pressed={item.id === this.selected} aria-controls="media-detail">
-        <span className="media-list-poster">{item.catalog?.poster ?
-          <img src={item.catalog.poster} alt="" loading="lazy" /> :
-          <span className="media-list-placeholder" aria-hidden="true">▶</span>}</span>
+        <LibraryArtwork poster={item.catalog?.poster} preview={item.previewThumbnail} />
         <span className="media-list-copy">
           <strong>{title(item)}</strong>
           {description && <small>{description}</small>}

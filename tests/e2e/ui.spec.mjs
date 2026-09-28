@@ -2554,6 +2554,143 @@ test('error notifications last longer without dismissing inline errors or health
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [1440, 390]) test(`video review preserves order and advances to neighbors after deletion at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  let items = Array.from({ length: 24 }, (_, index) => ({
+    id: `video-${index}`, fileName: `Video ${String(index).padStart(2, '0')}.mp4`,
+    contentState: 'ready', previewState: 'pending', previewCount: 0,
+    decision: 'undecided', deleteState: 'active',
+  }));
+  const f = await fixture(page, { url: '/?view=media', mediaLibrary: (route, url) => {
+    if (url.pathname === '/api/media-library') return route.fulfill({ json: {
+      items: items.filter(item => url.searchParams.get('decision') !== 'pending' || item.decision === 'undecided'),
+    } });
+    const id = url.pathname.split('/')[3];
+    if (url.pathname.endsWith('/delete')) {
+      items = items.filter(item => item.id !== id);
+      return route.fulfill({ status: 204 });
+    }
+    if (url.pathname.endsWith('/decision')) {
+      items.find(item => item.id === id).decision = 'kept';
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { status: 'pending', images: [] } });
+  } });
+  const cards = page.locator('.media-list-card');
+  const order = () => cards.evaluateAll(nodes => nodes.map(node => node.dataset.mediaId));
+  await expect(cards).toHaveCount(24);
+  await page.locator('[data-media-id="video-18"]').click();
+  await page.locator('#media-list').evaluate(list => {
+    window.listScroll = { top: list.scrollTop, left: list.scrollLeft };
+    window.selectedCard = list.querySelector('[data-media-id="video-18"]');
+  });
+  items[0].previewState = 'ready';
+  const libraryPolls = () => f.calls.filter(call => call.path === '/api/media-library').length;
+  const before = libraryPolls();
+  await expect.poll(libraryPolls, { timeout: 10000 }).toBeGreaterThan(before + 1);
+  expect(await order()).toEqual(items.map(item => item.id));
+  expect(await page.locator('#media-list').evaluate(list => ({
+    same: window.selectedCard === list.querySelector('[data-media-id="video-18"]'),
+    scroll: Math.abs(list.scrollTop - window.listScroll.top) + Math.abs(list.scrollLeft - window.listScroll.left),
+  }))).toEqual({ same: true, scroll: 0 });
+  const remove = async expected => {
+    await page.locator('[data-media-action="delete"]').click();
+    await page.locator('[data-media-action="delete"]').click();
+    await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', expected);
+    expect(await order()).toEqual(items.filter(item => item.decision === 'undecided').map(item => item.id));
+  };
+  await remove('video-19');
+  await remove('video-20');
+  await page.locator('[data-media-action="keep"]').click();
+  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'video-21');
+  await page.locator('[data-media-id="video-23"]').click();
+  await remove('video-22');
+  await page.locator('[data-media-id="video-0"]').click();
+  await remove('video-1');
+  await page.reload();
+  await expect(cards).toHaveCount(items.filter(item => item.decision === 'undecided').length);
+  expect(await order()).toEqual(items.filter(item => item.decision === 'undecided').map(item => item.id));
+  expect(f.errors).toEqual([]);
+});
+
+for (const width of [1440, 390]) test(`video list artwork falls back without shifting rows during wheel scrolling at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  const image = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/></svg>';
+  let releasePoster;
+  const posterGate = new Promise(resolve => { releasePoster = resolve; });
+  let brokenPosterRequests = 0;
+  const items = Array.from({ length: 24 }, (_, index) => ({
+    id: `art-${index}`, fileName: `Video ${index}.mp4`, contentState: 'ready',
+    previewState: 'running', previewCount: index < 3 ? 1 : 0, decision: 'undecided', deleteState: 'active',
+    previewThumbnail: index < 3 ? `/api/media-library/art-${index}/previews/4` : undefined,
+    catalog: index < 2 ? { poster: `/api/movies/poster?id=${index === 0 ? 'film' : 'broken'}&kind=movie` } : undefined,
+  }));
+  let listPolls = 0;
+  const f = await fixture(page, { url: '/?view=library', mediaLibrary: (route, url) => {
+    if (url.pathname === '/api/media-library') {
+      listPolls++;
+      return route.fulfill({ json: { items } });
+    }
+    if (url.pathname.includes('/previews/')) return url.pathname.includes('/art-4/') ?
+      route.fulfill({ status: 404 }) : route.fulfill({ contentType: 'image/svg+xml', body: image });
+    return route.fulfill({ json: { status: 'running', images: [] } });
+  } });
+  await page.route('**/api/movies/poster?*', async route => {
+    if (route.request().url().includes('id=broken')) {
+      brokenPosterRequests++;
+      return route.fulfill({ status: 404 });
+    }
+    await posterGate;
+    return route.fulfill({ contentType: 'image/svg+xml', body: image });
+  });
+  await page.locator('[data-view="media"]').click();
+  const cards = page.locator('.media-list-card');
+  await expect(cards).toHaveCount(24);
+  const rowSizes = () => cards.evaluateAll(nodes => nodes.map(node => ({
+    id: node.dataset.mediaId, width: node.offsetWidth, height: node.offsetHeight,
+  })));
+  const before = await rowSizes();
+  releasePoster();
+  for (let index = 0; index < 3; index++) {
+    const card = cards.nth(index);
+    await card.scrollIntoViewIfNeeded();
+    const artwork = card.locator('img');
+    await expect(artwork).toHaveAttribute('src', index === 0 ? items[0].catalog.poster : items[index].previewThumbnail);
+    await expect.poll(() => artwork.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+  }
+  expect(await rowSizes()).toEqual(before);
+  await expect(cards.nth(3).locator('.media-list-placeholder')).toBeVisible();
+  // A later polling response adds a preview without remounting or resizing the row.
+  items[3].previewThumbnail = '/api/media-library/art-3/previews/7';
+  items[4].previewThumbnail = '/api/media-library/art-4/previews/1';
+  await cards.nth(3).scrollIntoViewIfNeeded();
+  await expect(cards.nth(3).locator('img')).toHaveAttribute('src', items[3].previewThumbnail);
+  await expect.poll(() => cards.nth(3).locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+  await cards.nth(4).scrollIntoViewIfNeeded();
+  await expect(cards.nth(4).locator('.media-list-placeholder')).toHaveAttribute('data-tooltip', 'Preview unavailable');
+  await cards.nth(12).click();
+  await cards.nth(12).hover();
+  const scrollPosition = () => page.locator('#media-list').evaluate(list => list.scrollTop + list.scrollLeft);
+  const scrollBefore = await scrollPosition();
+  await page.mouse.wheel(width > 900 ? 0 : 300, width > 900 ? 300 : 0);
+  await expect.poll(scrollPosition).toBeGreaterThanOrEqual(scrollBefore + 299);
+  const pollsBefore = listPolls;
+  await page.locator('#media-list').evaluate(list => {
+    window.artScroll = { top: list.scrollTop, left: list.scrollLeft };
+    window.artCard = list.querySelector('[data-media-id="art-12"]');
+  });
+  await expect.poll(() => listPolls, { timeout: 10000 }).toBeGreaterThan(pollsBefore + 1);
+  expect(await rowSizes()).toEqual(before);
+  expect(await page.locator('#media-list').evaluate(list => ({
+    same: window.artCard === list.querySelector('[data-media-id="art-12"]'),
+    scroll: Math.abs(list.scrollTop - window.artScroll.top) + Math.abs(list.scrollLeft - window.artScroll.left),
+  }))).toEqual({ same: true, scroll: 0 });
+  await expect(cards.nth(12)).toHaveAttribute('aria-pressed', 'true');
+  expect(brokenPosterRequests).toBe(1);
+  expect(f.calls.some(call => call.path === '/api/media-library/art-0/previews/4')).toBe(false);
+  expect(f.errors).toEqual([]);
+});
+
 for (const mobile of [false, true]) test(`media library progressively reviews, plays, keeps and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
   if (mobile) await page.setViewportSize({ width: 390, height: 844 });
   const item = {

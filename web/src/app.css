@@ -842,6 +842,7 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .media-list-card.active { box-shadow: var(--selection-row-shadow); }
 .media-list-poster { width: 48px; aspect-ratio: 2 / 3; flex: 0 0 48px; overflow: hidden; border-radius: var(--radius-small); background: var(--surface-soft); }
 .media-list-poster img { width: 100%; height: 100%; object-fit: cover; }
+.media-list-preview img { object-fit: contain; }
 .media-list-placeholder { display: grid; width: 100%; height: 100%; place-items: center; color: var(--muted); }
 .media-list-copy { display: grid; min-width: 0; gap: var(--space-1); }
 .media-list-copy strong, .media-list-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

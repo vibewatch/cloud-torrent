@@ -94,6 +94,7 @@ export interface AppState {
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
+  previewThumbnail?: string;
   origin?: string;
   id: string;
   fileName: string;

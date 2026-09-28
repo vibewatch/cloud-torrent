@@ -210,6 +210,15 @@ aligned to the right. Files shows all downloaded content, while Videos adds
 metadata, previews and keep/delete decisions for catalog acquisitions and
 existing videos.
 
+Videos uses a stable newest-added-first order. Videos added together are sorted
+by filename (case-insensitive), then by their persistent ID. Readiness, preview
+generation, metadata updates and keep decisions do not reorder the list.
+Removing the selected video selects its next surviving neighbor, or the previous
+one at the end, rather than jumping back to the first video.
+List artwork prefers the linked movie/series poster and falls back to the first
+available preview image if no poster exists or it fails to load. Artwork is
+lazy-loaded in a fixed-size area, so scrolling and image loads do not move rows.
+
 Video filters update their selected state immediately while loading. Failed
 switches restore the last loaded view and provide **Retry** without discarding
 its videos. Preview-list failures keep existing images and show an inline retry;

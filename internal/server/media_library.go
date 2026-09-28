@@ -66,6 +66,7 @@ type mediaLibraryItem struct {
 	CompletedAt       time.Time    `json:"completedAt,omitempty"`
 	UpdatedAt         time.Time    `json:"updatedAt"`
 	PreviewCount      int          `json:"previewCount"`
+	PreviewThumbnail  string       `json:"previewThumbnail,omitempty"`
 	Path              string       `json:"-"`
 	DeletePath        string       `json:"-"`
 }
@@ -727,14 +728,18 @@ func (m *mediaLibraryManager) extractPreviews(ctx context.Context, item mediaLib
 }
 
 func (m *mediaLibraryManager) availablePreviewCount(id string) int {
-	count := 0
+	return len(m.availablePreviewIndices(id))
+}
+
+func (m *mediaLibraryManager) availablePreviewIndices(id string) []int {
+	var available []int
 	for index := 1; index <= mediaPreviewCount; index++ {
 		info, err := os.Stat(filepath.Join(m.previewRoot, id, fmt.Sprintf("%02d.webp", index)))
 		if err == nil && info.Mode().IsRegular() {
-			count++
+			available = append(available, index)
 		}
 	}
-	return count
+	return available
 }
 
 func (m *mediaLibraryManager) cancelAll() {
@@ -913,14 +918,23 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		if query != "" && !strings.Contains(strings.ToLower(item.Catalog.Name+" "+item.FileName), query) {
 			continue
 		}
-		item.PreviewCount = m.availablePreviewCount(item.ID)
+		available := m.availablePreviewIndices(item.ID)
+		item.PreviewCount = len(available)
+		item.PreviewThumbnail = ""
+		if len(available) > 0 {
+			item.PreviewThumbnail = "/api/media-library/" + item.ID + "/previews/" + strconv.Itoa(available[0])
+		}
 		items = append(items, item)
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if !items[i].CompletedAt.Equal(items[j].CompletedAt) {
-			return items[i].CompletedAt.After(items[j].CompletedAt)
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.After(items[j].CreatedAt)
 		}
-		return items[i].CreatedAt.After(items[j].CreatedAt)
+		left, right := strings.ToLower(items[i].FileName), strings.ToLower(items[j].FileName)
+		if left != right {
+			return left < right
+		}
+		return items[i].ID < items[j].ID
 	})
 	return items
 }
@@ -948,13 +962,7 @@ func (m *mediaLibraryManager) previewStatus(id string) (mediaLibraryItem, []int,
 	if !exists {
 		return mediaLibraryItem{}, nil, false
 	}
-	var available []int
-	for index := 1; index <= mediaPreviewCount; index++ {
-		info, err := os.Stat(filepath.Join(m.previewRoot, id, fmt.Sprintf("%02d.webp", index)))
-		if err == nil && info.Mode().IsRegular() {
-			available = append(available, index)
-		}
-	}
+	available := m.availablePreviewIndices(id)
 	item.PreviewCount = len(available)
 	return item, available, true
 }

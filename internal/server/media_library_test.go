@@ -47,6 +47,110 @@ func TestPrimaryMediaFilePrefersFeatureOverExtras(t *testing.T) {
 	}
 }
 
+func TestMediaLibraryListOrderStableAcrossUpdatesAndReload(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	now := time.Now().UTC()
+	for _, item := range []mediaLibraryItem{
+		{ID: "z", FileName: "B.mp4", CreatedAt: now},
+		{ID: "b", FileName: "a.mp4", CreatedAt: now},
+		{ID: "a", FileName: "A.mp4", CreatedAt: now},
+		{ID: "old", FileName: "first.mp4", CreatedAt: now.Add(-time.Hour), CompletedAt: now.Add(time.Hour)},
+		{ID: "new", FileName: "last.mp4", CreatedAt: now.Add(time.Hour)},
+	} {
+		item.Decision, item.DeleteState = "undecided", "active"
+		manager.items[item.ID] = item
+	}
+	check := func(manager *mediaLibraryManager, filter, want string) {
+		t.Helper()
+		for range 100 {
+			var ids []string
+			for _, item := range manager.list(filter, "") {
+				ids = append(ids, item.ID)
+			}
+			if got := strings.Join(ids, ","); got != want {
+				t.Fatalf("order for %s: got %s, want %s", filter, got, want)
+			}
+		}
+	}
+	check(manager, "all", "new,a,b,z,old")
+	item := manager.items["z"]
+	item.CompletedAt, item.UpdatedAt = now.Add(2*time.Hour), now.Add(3*time.Hour)
+	item.ContentState, item.PreviewState, item.Decision = "ready", "ready", "kept"
+	item.Catalog.Name = "A newly fetched localized title"
+	manager.items[item.ID] = item
+	check(manager, "all", "new,a,b,z,old")
+	check(manager, "pending", "new,a,b,old")
+	check(manager, "kept", "z")
+	item = manager.items["a"]
+	item.DeleteState = "deleted"
+	manager.items[item.ID] = item
+	check(manager, "all", "new,b,z,old")
+	manager.mu.Lock()
+	err := manager.saveLocked()
+	manager.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newMediaLibraryManager(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded, "all", "new,b,z,old")
+}
+
+func TestMediaLibraryListThumbnailUsesAvailablePreview(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	manager.items["item"] = mediaLibraryItem{
+		ID: "item", FileName: "movie.mp4", DeleteState: "active",
+		Catalog: movieRelease{Poster: "/api/movies/poster?id=movie&kind=movie"},
+	}
+	check := func(want string, count int) {
+		t.Helper()
+		response := request(s, "GET", "/api/media-library", "")
+		var payload struct {
+			Items []mediaLibraryItem `json:"items"`
+		}
+		if response.Code != 200 {
+			t.Fatalf("list: %d %s", response.Code, response.Body)
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Items) != 1 {
+			t.Fatalf("items: %+v", payload.Items)
+		}
+		item := payload.Items[0]
+		if item.PreviewThumbnail != want || item.PreviewCount != count || item.Catalog.Poster == "" {
+			t.Fatalf("thumbnail: %+v, want %q (%d previews)", item, want, count)
+		}
+		if want != "" && request(s, "GET", want, "").Code != 200 {
+			t.Fatal("thumbnail URL does not serve the available preview")
+		}
+	}
+	check("", 0)
+	directory := filepath.Join(manager.previewRoot, "item")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Partial generation can have gaps; never advertise a missing first frame.
+	if err := os.WriteFile(filepath.Join(directory, "04.webp"), []byte("webp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("/api/media-library/item/previews/4", 1)
+	if err := os.WriteFile(filepath.Join(directory, "01.webp"), []byte("webp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("/api/media-library/item/previews/1", 2)
+	if err := os.Remove(filepath.Join(directory, "01.webp")); err != nil {
+		t.Fatal(err)
+	}
+	check("/api/media-library/item/previews/4", 1)
+	if err := os.Remove(filepath.Join(directory, "04.webp")); err != nil {
+		t.Fatal(err)
+	}
+	check("", 0)
+}
+
 func TestMediaLibraryPersistsPrivatePathsAndExposesTwelvePreviewSlots(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	now := time.Now().UTC()
