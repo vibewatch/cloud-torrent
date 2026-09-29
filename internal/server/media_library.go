@@ -458,7 +458,12 @@ acquisitionsLoop:
 		now := time.Now().UTC()
 		m.mu.Lock()
 		if acquisition.ItemID != "" {
-			itemID = acquisition.ItemID
+			previous, ok := m.items[acquisition.ItemID]
+			if ok && (previous.Path == primary.Path && previous.DownloadDirectory == acquisition.DownloadDirectory ||
+				previous.Archive != nil && previous.Archive.SourcePath == primary.Path &&
+					previous.Archive.SourceDirectory == acquisition.DownloadDirectory) {
+				itemID = acquisition.ItemID
+			}
 		}
 		item, exists := m.items[itemID]
 		adopted := false

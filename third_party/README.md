@@ -34,6 +34,12 @@ The upstream MPL-2.0 license and source notices are retained. Local changes:
   registrations owned by the closing torrent.
 - `t.go`: atomically release a duplicate hybrid handle and retain the survivor's
   hash registrations. This does not delete downloaded files.
+- `tracker/http/client.go`: verify HTTPS tracker certificates and hostnames.
+  Untrusted certificates are rejected instead of silently disabling TLS
+  authentication. `internal/engine/outbound_test.go` covers the rejection.
+- `sources.go`: bound HTTP metainfo sources to 8 MiB and 30 seconds, including
+  the decoder's declared-string allocation limit. Regression coverage lives
+  in `sources_limits_test.go`.
 
 Regression coverage is in `internal/engine/v2_test.go`: pure-v2 and hybrid
 metadata, metadata exchange from v2-only magnets, file selections, verified

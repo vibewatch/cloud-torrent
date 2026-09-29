@@ -3,6 +3,7 @@ package torrent
 import (
 	"context"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -72,6 +73,9 @@ func (t *Torrent) trySource(source string) (retry g.Option[time.Duration], err e
 }
 
 func getTorrentSource(ctx context.Context, source string, hc *http.Client) (mi metainfo.MetaInfo, err error) {
+	const maxSourceBytes = 8 << 20
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var req *http.Request
 	if req, err = http.NewRequestWithContext(ctx, http.MethodGet, source, nil); err != nil {
 		return
@@ -85,6 +89,11 @@ func getTorrentSource(ctx context.Context, source string, hc *http.Client) (mi m
 		err = fmt.Errorf("unexpected response status code: %v", resp.StatusCode)
 		return
 	}
-	err = bencode.NewDecoder(resp.Body).Decode(&mi)
+	if resp.ContentLength > maxSourceBytes {
+		return mi, fmt.Errorf("metainfo source exceeds %d bytes", maxSourceBytes)
+	}
+	decoder := bencode.NewDecoder(io.LimitReader(resp.Body, maxSourceBytes))
+	decoder.MaxStrLen = maxSourceBytes
+	err = decoder.Decode(&mi)
 	return
 }

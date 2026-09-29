@@ -209,6 +209,10 @@ func validateInfo(data []byte) error {
 	if err := bencode.Unmarshal(data, &info); err != nil {
 		return fmt.Errorf("invalid torrent metadata: %w", err)
 	}
+	return validateInfoPaths(&info)
+}
+
+func validateInfoPaths(info *metainfo.Info) error {
 	validComponent := func(component string) bool {
 		return component != "" && component != "." && component != ".." &&
 			!strings.ContainsAny(component, "/\\:\x00") &&

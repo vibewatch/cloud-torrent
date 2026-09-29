@@ -23,6 +23,7 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/jpillora/cloud-torrent/internal/engine"
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 )
 
 func testServer(t *testing.T) *Server {
@@ -514,11 +515,11 @@ func TestConfigurationDecodeIsStrictAndPreservesMissingFields(t *testing.T) {
 
 func TestPublicRemoteAddresses(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "fc00::1", "100.100.100.200", "198.18.0.1", "64:ff9b::7f00:1", "2002:7f00:1::"} {
-		if publicIP(netip.MustParseAddr(ip)) {
+		if netpolicy.PublicIP(netip.MustParseAddr(ip)) {
 			t.Errorf("private/reserved address allowed: %s", ip)
 		}
 	}
-	if !publicIP(netip.MustParseAddr("8.8.8.8")) || !publicIP(netip.MustParseAddr("2606:4700:4700::1111")) {
+	if !netpolicy.PublicIP(netip.MustParseAddr("8.8.8.8")) || !netpolicy.PublicIP(netip.MustParseAddr("2606:4700:4700::1111")) {
 		t.Fatal("public addresses rejected")
 	}
 	s := &Server{remote: remoteClient()}

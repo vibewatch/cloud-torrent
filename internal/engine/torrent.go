@@ -48,6 +48,7 @@ type Torrent struct {
 	magnet             string
 	verified           bool
 	metadataReady      bool
+	metadataErr        error
 }
 
 type File struct {

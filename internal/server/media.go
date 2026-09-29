@@ -612,8 +612,6 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			methodError(w, "POST")
 			return
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		defer r.Body.Close()
 		decoder := json.NewDecoder(r.Body)

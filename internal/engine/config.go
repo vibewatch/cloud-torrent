@@ -3,12 +3,15 @@ package engine
 import (
 	"fmt"
 	"math"
+	"net/http"
 	"reflect"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/mse"
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 	"golang.org/x/time/rate"
 )
 
@@ -74,6 +77,13 @@ func (c Config) clientConfig() *torrent.ClientConfig {
 	config.NoUpload = !c.EnableUpload
 	config.Seed = c.EnableSeeding && c.EnableUpload
 	config.ListenPort = c.IncomingPort
+	config.HTTPDialContext = netpolicy.DialContext
+	config.TrackerDialContext = netpolicy.DialContext
+	config.WebTransport = &http.Transport{
+		DialContext: netpolicy.DialContext, MaxConnsPerHost: 10,
+		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout: 30 * time.Second,
+	}
 	// Keep non-nil limiters even when unlimited so existing peers support live
 	// changes. One MiB accommodates upstream peer chunks and HTTP/2 reads.
 	config.DownloadRateLimiter = rate.NewLimiter(transferLimit(c.DownloadRateLimit), 1<<20)

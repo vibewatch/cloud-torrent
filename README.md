@@ -956,6 +956,30 @@ the `PORT` environment variable. If you change the internal port using CLI flags
 bind only a non-loopback address, or enable direct TLS, override Docker's
 `--health-cmd` to match. Host-side port mappings do not require any change.
 
+### Network trust boundaries
+
+Torrent paths, including asynchronously received magnet metadata, are validated
+before storage initialization can create files. Reserved application-state
+paths cannot be used as torrent destinations.
+
+Provider requests and torrent-embedded HTTP metadata, webseed, and HTTP/WebSocket
+tracker connections resolve DNS once and connect only to the validated public
+addresses. Private, loopback, link-local, and reserved destinations, including
+mixed public/private DNS answers, are rejected. Private HTTP services are not
+supported as torrent sources or trackers; ordinary BitTorrent LAN peer
+connections are unaffected. This policy does not cover UDP trackers or peer
+traffic; use host/network egress controls when stronger isolation is required.
+
+HTTPS trackers verify server certificates and hostnames; self-signed or
+otherwise untrusted tracker certificates are rejected. HTTP metadata sources
+are limited to 8 MiB and 30 seconds, with bounded decoder string allocations.
+Webseed connections bound TLS handshakes and response headers without imposing
+a whole-download timeout.
+
+CI checks frontend dependency advisories and reachable Go vulnerabilities.
+Scanner results supplement regression coverage; they are not a guarantee that
+the application or its vendored dependencies contain no vulnerabilities.
+
 ### Diagnostics and tracing
 
 Settings → **Diagnostics → Download diagnostics** exports a small JSON report
@@ -994,7 +1018,7 @@ paths or tool output: share the sanitized report, not unreviewed raw logs.
 
 Unexpected HTTP panics return a generic, non-cacheable 500 before headers are
 committed; if streaming has started, the connection/stream is aborted instead
-of appending an error to media bytes. Mutation body reads have a 30-second
+of appending an error to media bytes. Request body reads have a 30-second
 deadline; long media responses retain their existing streaming behavior.
 On shutdown the server drains HTTP requests, cancels and joins catalog,
 statistics, discovery, and preview workers, then closes playback and the engine.

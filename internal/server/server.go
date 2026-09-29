@@ -335,7 +335,7 @@ func (s *Server) writeConfiguration(data []byte) error {
 }
 
 func (s *Server) handler() http.Handler {
-	return s.observeHTTP(s.routes())
+	return s.observeHTTP(withRequestBodyDeadline(s.routes(), 30*time.Second))
 }
 
 func (s *Server) routes() http.Handler {

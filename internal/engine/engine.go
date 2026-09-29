@@ -28,7 +28,7 @@ type Engine struct {
 	maintenance     sync.WaitGroup
 	cacheDir        string
 	client          *torrent.Client
-	storage         storage.ClientImplCloser
+	storage         *validatedStorage
 	config          Config
 	ts              map[string]*Torrent
 	cancel          chan struct{}
@@ -169,10 +169,10 @@ func (e *Engine) Configure(c Config) error {
 
 func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) error {
 	// Keep stable paths for partial downloads, file ownership and media access.
-	data := storage.NewFileOpts(storage.NewFileClientOpts{
+	data := &validatedStorage{ClientImplCloser: storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: c.DownloadDirectory,
 		UsePartFiles:  generics.Some(false),
-	})
+	})}
 	clientConfig := c.clientConfig()
 	clientConfig.DefaultStorage = data
 	client, err := torrent.NewClient(clientConfig)
@@ -387,23 +387,33 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 func (e *Engine) watchLocked(t *Torrent) {
 	cancel := e.cancel
 	underlying := t.t
+	storage := e.storage
+	hash := underlying.InfoHash()
+	rejected := storage.rejection(hash)
 	e.workers.Add(1)
 	go func() {
 		defer e.workers.Done()
+		defer storage.forgetRejection(hash, rejected)
+		var metadataErr error
 		select {
 		case <-cancel:
 			return
 		case <-underlying.Closed():
 			return
 		case <-underlying.GotInfo():
+		case metadataErr = <-rejected:
 		}
 		e.mut.Lock()
 		defer e.mut.Unlock()
 		if e.closed || e.cancel != cancel || e.ts[t.InfoHash] != t {
 			return
 		}
-		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
-			t.Error = err.Error()
+		if metadataErr == nil {
+			metadataErr = validateInfo(t.t.Metainfo().InfoBytes)
+		}
+		if metadataErr != nil {
+			t.metadataErr = metadataErr
+			t.Error = metadataErr.Error()
 			t.Started = false
 			e.scheduleLocked(true)
 			return
@@ -543,6 +553,9 @@ func (e *Engine) changeSelection(hash string, change func(*Torrent) error) error
 		return err
 	}
 	t.Update(t.t)
+	if t.metadataErr != nil {
+		return t.metadataErr
+	}
 	if t.Loaded {
 		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
 			return err
@@ -671,6 +684,9 @@ func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 	for _, t := range entries {
 		if start && t.Review {
 			continue
+		}
+		if start && t.metadataErr != nil {
+			return t.metadataErr
 		}
 		if start && t.t.Info() != nil {
 			if _, err := entryMetadataSpec(t); err != nil {

@@ -1,6 +1,6 @@
 module github.com/jpillora/cloud-torrent
 
-go 1.26.5
+go 1.26.7
 
 require (
 	github.com/anacrolix/generics v0.2.0

@@ -587,7 +587,9 @@ test('skip navigation focuses content and browser titles retain the current page
   const before = f.polls();
   await expect.poll(f.polls).toBeGreaterThan(before);
   await expect(page).toHaveTitle('Search torrents · Test cloud');
-  await expect(page.locator('.main-nav .nav-icon svg')).toHaveCount(4);
+  await expect(page.locator('.main-nav .nav-icon svg')).toHaveCount(5);
+  await expect(page.getByRole('button', { name: 'Media library', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'File manager', exact: true })).toBeVisible();
   await expect(page.locator('#settings-button')).toHaveAccessibleName('Settings');
   expect(f.errors).toEqual([]);
 });
@@ -4721,7 +4723,7 @@ test('file explorer collapses columns inside a narrow desktop pane', async ({ pa
   expect(await page.locator('#library-view').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
-for (const width of [1440, 390, 320]) test(`unified library navigates one directory at a time at ${width}px`, async ({ page }) => {
+for (const width of [1440, 390, 320]) test(`file manager navigates one directory at a time at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 });
   const f = await fixture(page, {
     state: { Capabilities: { Library: true }, Downloads: null },
@@ -4734,8 +4736,9 @@ for (const width of [1440, 390, 320]) test(`unified library navigates one direct
   });
   expect(f.calls.filter(call => call.path === '/api/library')).toHaveLength(0);
   await page.getByRole('button', { name: 'File manager', exact: true }).click();
-  await expect(page.locator('.main-nav [data-view="media"]')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Media library', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'File manager', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('#media-view')).toBeHidden();
   await page.getByRole('button', { name: 'Series & films', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Series & films', exact: true })).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: 'Actions for Series & films', exact: true }).click();

@@ -39,20 +39,29 @@ splitting packages solely to reduce file length.
 | --- | --- | --- |
 | `internal/engine` | Torrent identities, selected files, verified bytes, transfer scheduling and persisted torrent state | Review decisions, catalog inclusion, UI navigation |
 | `release_catalog.go`, `movies.go`, `series.go`, provider modules | Replaceable discovery snapshots, verified metadata and ranked download options | Whether files are downloaded or safe to delete |
-| `media_library.go`, `media_discovery.go` | Durable acquisition association, filesystem identity, review decisions, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames |
+| `media_library.go`, `media_discovery.go`, `media_import.go`, `media_archive.go`, `media_restore.go` | Durable acquisition association, filesystem identity, explicit Keep reservations, verified media moves, restoration, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames; imports inferred from completion alone |
 | `files.go`, `library.go` | Root-confined filesystem access, paginated listings and ownership-aware quarantine operations | Bypassing engine verification or kept-title protection |
 | `media.go` | Temporary probes/conversion jobs, bounded resources and source handles | Durable review state or long-term media ownership |
 | `server.go`, `api.go` | Composition, auth/origin checks, input validation, HTTP routing and mutation coordination | A second copy of domain state machines |
+| `internal/netpolicy` | DNS-validated, address-pinned public HTTP destinations shared by providers and torrent metadata/webseeds/trackers | Torrent peer connectivity, review decisions or provider selection |
 | `health.go`, `observability.go`, `diagnostics.go` | Storage health, request boundaries, local correlated events and allowlisted diagnostic summaries | Logging private transport payloads or serializing whole domain objects |
 | `web/src` | React presentation, user drafts, selection and recoverable server snapshots | Authoritative file readiness or mutation success after a timeout |
 
+Torrent metadata path validation must run at the engine's storage initialization
+boundary, not only in API parsing or a `GotInfo` watcher: asynchronous magnet
+metadata can initialize zero-length files before that watcher is notified.
+
 **Independent state axes.** Download/content readiness, preview readiness,
-review decision, and deletion state are not one status. An acquired/imported
+review decision, import/storage state, and deletion state are not one status. An acquired/imported
 item waits for content readiness before preview work; previews move
 `pending → running → ready/error`, with ready requiring exactly twelve files.
 Cancellation returns unfinished work to pending. A failed preview waits for
-explicit retry rather than looping indefinitely. Keeping a title changes its
-decision, not its download or preview status. Deletion moves
+explicit retry rather than looping indefinitely. Audio has `not-applicable`
+preview state and never enters the video worker. Keeping staged media durably
+reserves its direct-parent audio/video group for import; completion, previews,
+and an old kept decision never authorize moving files. All group members must
+be published before source cleanup. Matching subtitles follow media; non-media
+is not moved. Changing a stored decision does not move files back. Deletion moves
 `active → deleting → deleted`, or returns to active on failure, and must respect
 the entire ownership group and kept siblings. Persisted deleted entries can
 remain as tombstones; diagnostic item totals include them.
@@ -73,7 +82,7 @@ preview cancellation while holding locks needed by that worker. Work requiring
 network or FFmpeg waits runs outside the library-state lock. Diagnostic readers
 take one domain lock at a time, copy only aggregates, and release it before
 entering another domain. Startup owns long-lived workers; shutdown drains HTTP,
-cancels/joins catalog and stats as well as the library's discovery/preview
+cancels/joins catalog and stats as well as the library's discovery/preview/archive
 workers, then closes playback and engine resources. Compatible conversion jobs
 inherit trace labels through `context.WithoutCancel`, not the request deadline;
 their own timeout and explicit release still control cancellation.

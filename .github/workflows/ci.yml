@@ -33,6 +33,8 @@ jobs:
           npm run build
       - name: Test UI utilities
         run: npm test
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
       - name: Install browser test dependencies
         run: npx playwright install --with-deps chrome
       - name: Test browser UI and real media playback
@@ -57,8 +59,12 @@ jobs:
           fi
       - name: Test with race detector
         run: go test -race ./...
+      - name: Test vendored metadata source limits
+        run: go test -race github.com/anacrolix/torrent -run TestMetainfoSource
       - name: Vet
         run: go vet ./...
+      - name: Check reachable Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
   release_binaries:
     name: Release binaries

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"runtime"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/jpillora/cloud-torrent/internal/engine"
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 )
 
 const maxRequestBytes = 8 << 20
@@ -151,7 +151,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, "Request body is too large or unreadable", http.StatusRequestEntityTooLarge)
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			http.Error(w, "Request body timed out", http.StatusRequestTimeout)
+		} else {
+			http.Error(w, "Request body is too large or unreadable", http.StatusRequestEntityTooLarge)
+		}
 		return
 	}
 	review := false
@@ -310,48 +315,11 @@ func (s *Server) fetchRemote(ctx context.Context, address string, limit int64) (
 	return data, nil
 }
 
-func publicIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
-		return false
-	}
-	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2001:db8::/32", "2002::/16"} {
-		if netip.MustParsePrefix(prefix).Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 func remoteClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
 		MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			for _, ip := range ips {
-				if !publicIP(ip) {
-					return nil, errors.New("private or reserved destination is not allowed")
-				}
-			}
-			var last error = errors.New("no address found")
-			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-				last = err
-			}
-			return nil, last
-		},
+		DialContext: netpolicy.DialContext,
 	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {

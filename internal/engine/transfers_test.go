@@ -233,7 +233,9 @@ func TestBulkCannotResumeInvalidMetadata(t *testing.T) {
 	e.mut.Lock()
 	underlying := e.ts[hash].t
 	e.mut.Unlock()
-	requireOK(t, underlying.SetInfoBytes(data))
+	if err := underlying.SetInfoBytes(data); err == nil {
+		t.Fatal("invalid metadata reached storage initialization")
+	}
 	e.workers.Wait()
 	valid := testSpec(t)
 	requireOK(t, e.NewTorrent(valid))
@@ -250,10 +252,8 @@ func TestBulkCannotResumeInvalidMetadata(t *testing.T) {
 	if snapshot.Error == "" || snapshot.Status != "error" || snapshot.Started {
 		t.Fatal("bulk pause erased invalid metadata error")
 	}
-	for _, file := range underlying.Files() {
-		if file.Priority() != torrent.PiecePriorityNone {
-			t.Fatal("invalid metadata received transfer priority")
-		}
+	if underlying.Info() != nil {
+		t.Fatal("invalid metadata initialized files before rejection")
 	}
 }
 

@@ -187,19 +187,33 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	known := make(map[string]mediaLibraryItem)
+	register := func(name string, item mediaLibraryItem) {
+		priority := func(item mediaLibraryItem) int {
+			if item.DeleteState == "deleted" {
+				return 0
+			}
+			if item.DownloadDirectory == directory && item.Path == name {
+				return 2
+			}
+			return 1
+		}
+		previous, exists := known[name]
+		if !exists || priority(item) > priority(previous) ||
+			priority(item) == priority(previous) && item.CreatedAt.After(previous.CreatedAt) {
+			known[name] = item
+		}
+	}
 	for _, item := range m.items {
 		if item.Archive != nil {
 			if item.Archive.SourceDirectory == directory {
-				known[item.Archive.SourcePath] = item
+				register(item.Archive.SourcePath, item)
 			}
 			if item.Archive.Directory == directory {
-				known[item.Archive.Path] = item
+				register(item.Archive.Path, item)
 			}
 		}
 		if item.DownloadDirectory == directory {
-			if previous, exists := known[item.Path]; !exists || previous.DeleteState == "deleted" {
-				known[item.Path] = item
-			}
+			register(item.Path, item)
 		}
 	}
 	previous := make(map[string]mediaLibraryItem)
@@ -218,6 +232,7 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	now := time.Now().UTC()
 	for _, file := range files {
 		old, exists := known[file.Path]
+		replacedArchive := false
 		if exists && old.Archive != nil && old.Archive.Directory == directory && old.Archive.Path == file.Path {
 			if old.DownloadDirectory != directory || old.DeleteState != "active" {
 				continue
@@ -230,8 +245,14 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 				return err
 			}
 			if info.Size() == old.Size && info.ModTime().Equal(old.FileModifiedAt) {
+				if old.ContentState == "missing" {
+					previous[old.ID] = old
+					old.ContentState, old.UpdatedAt = "ready", now
+					m.items[old.ID] = old
+				}
 				continue
 			}
+			replacedArchive = true
 		}
 		if exists && old.Archive != nil && old.Archive.SourceDirectory == directory {
 			root, err := openDownloadRoot(directory, file.Path)
@@ -251,7 +272,7 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 			}
 			exists = false
 		}
-		if exists && (old.Origin != "library" || old.AcquisitionID != "" || old.DeleteState == "deleting") {
+		if exists && (old.DeleteState == "deleting" || !replacedArchive && (old.Origin != "library" || old.AcquisitionID != "")) {
 			continue
 		}
 		root, err := openDownloadRoot(directory, file.Path)
@@ -354,9 +375,23 @@ func (m *mediaLibraryManager) markMissingExisting(ctx context.Context, directory
 	defer m.mu.Unlock()
 	previous := make(map[string]mediaLibraryItem)
 	for id, item := range m.items {
-		if item.Origin != "library" || item.AcquisitionID != "" || item.DownloadDirectory != directory ||
+		archived := item.Archive != nil && item.Archive.Directory == directory
+		if !archived && (item.Origin != "library" || item.AcquisitionID != "") || item.DownloadDirectory != directory ||
 			item.DeleteState != "active" || seen[item.Path] || item.ContentState == "missing" {
 			continue
+		}
+		file, _, err := openMediaFile(directory, item.Path)
+		if file != nil {
+			file.Close()
+		}
+		if err == nil {
+			continue // A move or new file can be published after directory enumeration.
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidDownload) {
+			for id, original := range previous {
+				m.items[id] = original
+			}
+			return fmt.Errorf("check missing media: %w", err)
 		}
 		previous[id] = item
 		item.ContentState, item.UpdatedAt = "missing", time.Now().UTC()
