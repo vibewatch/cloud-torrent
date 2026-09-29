@@ -89,7 +89,7 @@ export function validTitleStatus(value: unknown): value is AcquisitionTitleStatu
 
 function titleStatusLabel(status: AcquisitionTitleStatus): string {
   return status.state === 'library' ? t('Already in library') : status.state === 'deleting' ? t('Deleting…') :
-    status.state === 'other-directory' ? t('In another library directory') : t('Downloading');
+    status.state === 'other-directory' ? t('Original folder is not enabled') : t('Downloading');
 }
 
 function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
@@ -472,15 +472,15 @@ export class MovieView {
     if (status && !this.anotherVersions.has(releaseKey(movie))) return null;
     const state = this.downloads.get(releaseKey(movie));
     return <div className="movie-downloads">
-      {!state || state.loading ? <p className="muted" role="status">{t('Loading direct download options…')}</p> :
+      {!state || state.loading ? <p className="muted" role="status">{t('Loading torrent options…')}</p> :
         state.error ? <>
-          <p className="inline-error" role="alert">{t`Direct options unavailable: ${state.error}`}</p>
-          {this.button(t('Retry downloads'), 'catalog-downloads', { id: movie.id, kind: movie.kind }, 'small secondary')}
+          <p className="inline-error" role="alert">{t`Torrent options unavailable: ${state.error}`}</p>
+          {this.button(t('Reload torrent options'), 'catalog-downloads', { id: movie.id, kind: movie.kind }, 'small secondary')}
         </> : !state.items.length ?
-          <p className="muted">{t('No saved direct release is available. Search all providers instead.')}</p> :
+          <p className="muted">{t('No torrent options are available for this title. Search torrent sites instead.')}</p> :
           state.items.map(option => {
             const source = option.magnet || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
-            const metadata = [option.provider || t('Catalog source')];
+            const metadata = [option.provider || t('Torrent source')];
             if (option.quality) metadata.push(option.quality);
             if (option.size && option.size > 0) metadata.push(bytes(option.size));
             if (Number.isInteger(option.seeders)) metadata.push(t`${option.seeders} seeders`);
@@ -531,7 +531,7 @@ export class MovieView {
             {!!movie.director?.length && <p><strong>{movie.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{movie.director.join(', ')}</p>}
             {!!movie.stars?.length && <p><strong>{t('Stars ')}</strong>{movie.stars.join(', ')}</p>}
           </div>
-          <p className="movie-source">{t`Discovery sources · ${(movie.sources || []).join(' + ') || t('Catalog')}`}</p>
+          <p className="movie-source">{t`Discovery sources · ${(movie.sources || []).join(' + ') || t('Movies & TV')}`}</p>
           <p className="movie-source">{t`Torrent published ${movieDate(movie.published)}${movie.variants ? t` · Seen in ${movie.variants} ${movie.variants === 1 ? 'release' : 'releases'}` : ''}`}</p>
           {/^https?:\/\//i.test(movie.sourceUrl || '') && <a href={movie.sourceUrl} target="_blank" rel="noopener noreferrer" className="movie-source">{t('View source')}</a>}
           {metadataNotice(movie, () => {
@@ -543,13 +543,13 @@ export class MovieView {
       <div className="movie-detail-downloads" data-key="downloads" key="downloads">
         {titleStatus && <div className="movie-detail-actions">
           <strong role="status">{titleStatusLabel(titleStatus)}</strong>
-          {this.button(titleStatus.state === 'library' ? t('Open in library') : t('View download'), 'catalog-existing',
+          {this.button(titleStatus.state === 'library' ? t('Open in media library') : t('View download'), 'catalog-existing',
             { id: movie.id, kind: movie.kind }, 'primary', { disabled: !['library', 'downloading'].includes(titleStatus.state) })}
-          {titleStatus.state === 'other-directory' && <p>{t('Restore the original download directory to open this title.')}</p>}
+          {titleStatus.state === 'other-directory' && <p>{t('Enable the original download or library folder in Settings to open this title.')}</p>}
           {!anotherVersion && this.button(t('Download another version'), 'catalog-another',
             { id: movie.id, kind: movie.kind }, 'secondary', { disabled: titleStatus.state === 'deleting' })}
         </div>}
-        <div className="movie-detail-actions"><h3>{t('Download options')}</h3>
+        <div className="movie-detail-actions"><h3>{t('Torrent options')}</h3>
           {(!titleStatus || anotherVersion) && this.button(t('Search all providers'), 'catalog-search', {
             query: movie.searchQuery, category: movie.kind === 'series' ? 5000 : 2000, id: movie.id, kind: movie.kind, 'another-version': anotherVersion,
           }, 'secondary', { disabled: !this.titlesLoaded || !!this.titlesError })}
@@ -628,7 +628,7 @@ export class MovieView {
       return <article className="movie-card" data-key={releaseKey(movie)} key={releaseKey(movie)}>
         {this.button(poster, movie.kind === 'series' ? 'catalog-season' : titleStatus && ['library', 'downloading'].includes(titleStatus.state) ? 'catalog-existing' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
           { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : titleStatus ? titleStatusLabel(titleStatus) : t('Details for')} ${label}`, 'aria-haspopup': titleStatus ? undefined : 'dialog' })}
-        {titleStatus && this.button(t('Download options'), 'catalog-details', { id: movie.id, kind: movie.kind }, 'small secondary')}
+        {titleStatus && this.button(t('Torrent options'), 'catalog-details', { id: movie.id, kind: movie.kind }, 'small secondary')}
       </article>;
     }));
     loadChineseMetadata(filtered.slice(0, visible), this.metadataUpdated);

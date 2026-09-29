@@ -310,7 +310,7 @@ function renderLibrary() {
     t('Filters names in this folder. This legacy server may provide only a partial listing.');
   $('library').setAttribute('aria-busy', String(paginated && loading));
   renderInto($('library-breadcrumbs'), <>
-    {button(t('Downloads'), 'folder-toggle', { path: '' }, 'text-button')}
+    {button(t('Download folder'), 'folder-toggle', { path: '' }, 'text-button')}
     {folder.length > 2 && <span aria-label={t('Earlier folders')}>/ …</span>}
     {folder.slice(-2).map((segment, offset) => {
       const index = Math.max(0, folder.length - 2) + offset;
@@ -466,7 +466,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   } else $('settings-button').removeAttribute('aria-current');
   $('library-workspace').hidden = activeView !== 'library';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { overview: t('Downloads'), library: t('File manager'), media: t('Media library'), movies: t('Catalog'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  text('page-title', { overview: t('Downloads'), library: t('File manager'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
   if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
@@ -497,7 +497,7 @@ function restoreNavigation() {
   navigate(params.get('view') || 'movies', params.get('path') || '', false);
 }
 function renderAdd() {
-  text('add-submit', $('add-review').checked ? t('Review files') :
+  text('add-submit', $('add-review').checked ? t('Choose files') :
     !stateLoaded ? t('Add torrent') : state.Config.AutoStart ? t('Start download') : t('Add paused'));
 }
 function render() {
@@ -812,7 +812,7 @@ document.addEventListener('click', async event => {
       <p>{path}</p>
       <p className="muted">{file.Directory ? t('Folder') : `${language() === 'en' ? fileKind(path) : t(fileKind(path).replace(/^./, character => character.toUpperCase()))} · ${bytes(file.Size)}`}</p>
       {!ready ? <p className="not-ready">{t('Downloading or verifying. Available when verification finishes.')}</p> :
-        <a className="button" href={`${fileURL(path)}?save=1`}>{file.Directory ? t('Download ZIP') : t('Download')}</a>}
+        <a className="button" href={`${fileURL(path)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
       {ready && !file.Directory && /\.(png|jpe?g|webp|gif|avif)$/i.test(path) &&
         <img src={fileURL(path)} alt={file.Name} className="file-image-preview" />}
     </>);
@@ -935,7 +935,7 @@ document.addEventListener('click', async event => {
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
-      await confirmAction(t('Remove torrent?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in the file manager.'), t('Remove torrent'), target, () => mutate('/api/torrent', `delete:${hash}`));
+      await confirmAction(t('Remove download task?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in the file manager.'), t('Remove download task'), target, () => mutate('/api/torrent', `delete:${hash}`));
     } else if (action === 'download-delete') {
       const deleted: Response[] = [];
       await confirmAction(t('Delete downloaded files?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
@@ -948,7 +948,7 @@ document.addEventListener('click', async event => {
             pruneLibraryPath(path);
           });
           deleted.push(response);
-          if (response.status === 202) notice(t('Removed from the library. The server will retry reclaiming its disk space.'));
+          if (response.status === 202) notice(t('Removed from the file list. Disk cleanup will retry automatically.'));
         }
         catch (error) {
           if (error instanceof RequestError && error.status === 409) throw new Error(t`${errorMessage(error)}. Wait for pending torrent metadata or close other players before retrying.`);

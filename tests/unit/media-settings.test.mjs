@@ -32,7 +32,7 @@ test('media storage controls require an explicit destination without choosing th
   assert.doesNotMatch(render(config), /checked=""/);
   const html = render({ ...config, DefaultMediaDirectory: '/media/tv' });
   assert.equal([...html.matchAll(/checked=""/g)].length, 1);
-  assert.match(html, /Default import destination: TV/);
+  assert.match(html, /Default library folder: TV/);
   assert.match(html, /Remove location Films/);
   assert.doesNotMatch(html, /<dialog/);
 });

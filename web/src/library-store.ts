@@ -110,11 +110,11 @@ export class LibraryStore {
         do {
           data = await this.fetchPage(params, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
           if (!current() || controller.signal.aborted) return;
-          if (!Array.isArray(data.items) || !Number.isInteger(data.total) || data.total < 0) throw new Error(t('Invalid library response. Try refreshing.'));
+          if (!Array.isArray(data.items) || !Number.isInteger(data.total) || data.total < 0) throw new Error(t('Invalid file list response. Try refreshing.'));
           for (const file of data.items) items.set(file.Path, file);
           pages++;
           if (!data.nextCursor || pages >= requestedPages) break;
-          if (cursors.has(data.nextCursor)) throw new Error(t('Library pagination did not advance. Try refreshing.'));
+          if (cursors.has(data.nextCursor)) throw new Error(t('File list pagination did not advance. Try refreshing.'));
           cursors.add(data.nextCursor);
           params.set('cursor', data.nextCursor);
         } while (pages < requestedPages);

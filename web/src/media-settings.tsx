@@ -26,7 +26,7 @@ export function MediaDirectorySettings({ value, onChange }: {
             ...value, MediaDirectories: value.MediaDirectories.map((item, i) => i === index ? { ...item, Name: event.target.value } : item),
           })} />
         </label>
-        <label htmlFor={`media-path-${index}`}>{t('Folder path')}
+        <label htmlFor={`media-path-${index}`}>{t('Server folder path')}
           <input id={`media-path-${index}`} value={directory.Path} required onChange={event => onChange({
             MediaDirectories: value.MediaDirectories.map((item, i) => i === index ? { ...item, Path: event.target.value } : item),
             DefaultMediaDirectory: directory.Path && directory.Path === value.DefaultMediaDirectory ? event.target.value : value.DefaultMediaDirectory,
@@ -36,8 +36,8 @@ export function MediaDirectorySettings({ value, onChange }: {
           <input type="radio" name="media-default" required disabled={!directory.Path}
             checked={!!directory.Path && directory.Path === value.DefaultMediaDirectory}
             onChange={() => onChange({ ...value, DefaultMediaDirectory: directory.Path })}
-            aria-label={t('Default import destination: {0}', directory.Name || t('Location {0}', index + 1))} />
-          {t('Default import destination')}
+            aria-label={t('Default library folder: {0}', directory.Name || t('Location {0}', index + 1))} />
+          {t('Default library folder')}
         </label>
         <button type="button" className="small secondary" aria-label={t('Remove location {0}', directory.Name || t('Location {0}', index + 1))}
           onClick={() => onChange({

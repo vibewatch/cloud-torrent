@@ -16,7 +16,7 @@ test('language follows saved preference then browser locale and preserves interp
       globalThis.window = { localStorage: { getItem: () => saved }, navigator: { language: browser } };
       const { t, language } = await import(`../../web/src/i18n.ts?case=${index}`);
       assert.equal(language(), expected);
-      assert.equal(t('Catalog'), expected === 'zh-CN' ? '影视目录' : 'Catalog');
+      assert.equal(t('Movies & TV'), expected === 'zh-CN' ? '影视发现' : 'Movies & TV');
       assert.equal(t`Episode ${12}`, expected === 'zh-CN' ? '第 12 集' : 'Episode 12');
       assert.equal(t('User file <img>.mkv'), 'User file <img>.mkv');
       const data = '{1}<img src=x>';
@@ -26,6 +26,16 @@ test('language follows saved preference then browser locale and preserves interp
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   }
+});
+
+test('UI terminology distinguishes discovery, storage, decisions and device downloads', () => {
+  for (const [key, value] of Object.entries({
+    'Movies & TV': '影视发现', 'Search torrents': '种子搜索', 'File manager': '文件管理器',
+    'Download folder': '下载文件夹', 'To review': '待整理', 'Kept': '已保留',
+    'Stored in library': '已入库', 'Keep & import': '保留并入库', 'Mark as kept': '标记为保留',
+    'Review again': '重新整理', 'Cancel': '取消', 'Remove download task': '移除下载任务',
+    'Delete files': '删除文件', 'Save to device': '下载到本机', 'Video snapshots': '视频截图',
+  })) assert.equal(chinese[key], value, key);
 });
 
 test('initial HTML interface text and accessibility labels have Chinese translations', async () => {

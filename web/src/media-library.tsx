@@ -83,12 +83,18 @@ export function mediaImportPending(item: LibraryItem): boolean {
 
 export function mediaStorageStatus(item: LibraryItem): string {
   switch (item.storageState) {
-    case 'staged': return t('In Downloads');
+    case 'staged': return t('In download folder');
     case 'importing': return t('Importing to library');
     case 'stored': return t('Stored in library');
     case 'error': return t('Library import failed');
     default: return '';
   }
+}
+
+export function mediaKeepLabel(item: LibraryItem): string {
+  if (mediaImportPending(item)) return item.storageState === 'error' ? t('Waiting to retry') : t('Importing…');
+  if (item.decision === 'kept' && item.storageState !== 'staged') return t('Review again');
+  return item.storageState && item.storageState !== 'stored' ? t('Keep & import') : t('Mark as kept');
 }
 
 export function validMediaLocations(value: unknown): value is MediaLocation[] {
@@ -229,7 +235,7 @@ export class MediaLibraryView {
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
       requiredElement('media-count').textContent = String(visible.length);
       const missingSelection = this.catalogSelection && !this.items.some(item => item.id === this.catalogSelection);
-      this.showStatus(missingSelection ? t('This title is no longer available. Open the catalog to choose a download.') :
+      this.showStatus(missingSelection ? t('This title is no longer available. Open Movies & TV to find another download.') :
         data.warning ? t(data.warning) : '', !!missingSelection || !!data.warning);
       this.render();
       if (this.selected) void this.loadPreviews();
@@ -305,7 +311,7 @@ export class MediaLibraryView {
     if (locationSignature !== this.locationSignature) {
       renderInto(this.location, <>
         <option value="">{t('All locations')}</option>
-        {this.locations.map(location => <option key={location.id} value={location.id}>{location.id === 'downloads' ? t('Downloads') : location.name}</option>)}
+        {this.locations.map(location => <option key={location.id} value={location.id}>{location.id === 'downloads' ? t('Download folder') : location.name}</option>)}
       </>);
       this.locationSignature = locationSignature;
     }
@@ -332,7 +338,7 @@ export class MediaLibraryView {
           item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
           mediaIsAudio(item) ? t('Audio ready') :
           item.previewState === 'ready' ? t('12 previews ready') :
-            item.previewState === 'error' ? t('Preview failed') : t`Review not ready · ${item.previewCount || 0}/12 previews`,
+            item.previewState === 'error' ? t('Preview failed') : t`Generating previews · ${item.previewCount || 0}/12 previews`,
       };
     });
     const signature = JSON.stringify([this.selected, this.working, rows]);
@@ -371,11 +377,11 @@ export class MediaLibraryView {
       }
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
-        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('You are all caught up') : t('No titles here yet')}</h3>
+        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
         <p>{this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
-          t('Review downloaded audio and video here. Only Keep imports media into the library.') :
-          t('Choose Keep on audio or video to import it into the library.')}</p>
-        <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Open catalog')}</button>
+          t('Review downloaded audio and video here. Only Keep & import moves files into a library folder.') :
+          t('Choose Keep & import on audio or video to move it into a library folder.')}</p>
+        <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Explore movies & TV')}</button>
       </div>);
       return;
     }
@@ -402,20 +408,20 @@ export class MediaLibraryView {
             disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             aria-describedby={item.storageState ? `media-storage-description${item.storageState === 'stored' ? '' : ' media-storage-move-help'}` : undefined}
-            disabled={cannotMutate || importing}>{importing ? t('Import pending') : item.decision === 'kept' && item.storageState !== 'staged' ? t('✓ Kept') : t('Keep')}</button>
+            disabled={cannotMutate || importing}>{mediaKeepLabel(item)}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : item.origin === 'library' ? t('Delete media copy') : t('Delete')}</button>
+            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete files')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
       {storageStatus && <div className="media-storage-details">
         <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>
-        {item.location && <p className="muted">{item.locationId === 'downloads' ? t('Downloads') : item.location}</p>}
+        {item.location && <p className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</p>}
         <p id="media-storage-description" className="muted">
-          {item.storageState === 'stored' ? t('Changing the review decision does not move stored files back to Downloads.') :
-            groupImport ? t("Keep moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in Downloads.", item.importGroupCount) :
-              importing ? t('Keep saved. Files remain available while the library import is pending.') :
-                t('Keep moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in Downloads move as standalone files; other files stay in Downloads.')}
+          {item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
+            groupImport ? t("Keep & import moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in the download folder.", item.importGroupCount) :
+              importing ? t('Import requested. Files remain available while they are moved to the library.') :
+                t('Keep & import moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in the download folder move as standalone files; other files stay in the download folder.')}
         </p>
         {item.storageState !== 'stored' && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
         {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
@@ -435,12 +441,12 @@ export class MediaLibraryView {
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
       {this.armedDelete === item.id && <p className="inline-alert warning">
-        {t('Permanently delete this media and any associated archived folder, seeding copy and torrent task? This cannot be undone.')}
+        {t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
       </p>}
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">
-        <h3>{t('Preview moments')}</h3>
+        <h3>{t('Video snapshots')}</h3>
         <span data-preview-status="" data-signature={previews ? JSON.stringify([previews.status, previews.error, previews.images.length]) : undefined}>
           {this.previewStatus(item, previews)}
         </span>
@@ -551,9 +557,9 @@ export class MediaLibraryView {
         });
         item.decision = decision;
         if (decision === 'kept' && item.storageState && item.storageState !== 'stored') {
-          this.notice(t('Keep saved.'));
-        } else this.notice(decision === 'kept' ? t('Kept in your library.') :
-          item.storageState === 'stored' ? t('Moved back to review. Stored files remain in the library.') : t('Moved back to review.'));
+          this.notice(t('Library import requested.'));
+        } else this.notice(decision === 'kept' ? t('Marked as kept.') :
+          item.storageState === 'stored' ? t('Marked for review again. Stored files have not moved.') : t('Marked for review again.'));
       } else if (action === 'retry') {
         await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST', signal });
         this.notice(t('Preview generation restarted.'));

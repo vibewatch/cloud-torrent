@@ -226,15 +226,15 @@ verification.
 
 ## Media library and file manager
 
-The top-level navigation separates **Media library**, **Catalog**, **Search**,
+The top-level navigation separates **Media library**, **Movies & TV**, **Search torrents**,
 **Downloads**, and **File manager**. Media library is the first destination and
 shows downloaded videos with metadata, previews and keep/delete decisions.
 File manager independently manages all downloaded files and folders; there is
-no shared Files/Videos tab bar. Catalog (formerly Browse) discovers current
+no shared Files/Videos tab bar. Movies & TV (formerly Catalog/Browse) discovers current
 movie and TV releases and remains the default landing page.
 
-On phones, the media library and file manager labels shorten to **Library**
-and **Files**; their accessible names and page titles retain the full names.
+On phones, navigation labels shorten to **Library**, **Discover**, **Search**,
+**Downloads**, and **Files**; accessible names and page titles retain the full names.
 Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
 work. Browser history preserves the selected destination and folder path.
 Downloads provides separate links to the media library and file manager.
@@ -250,13 +250,13 @@ changing the default affects new imports, not existing media. Configure a defaul
 location before importing; an empty location list leaves media in downloads.
 
 Audio and video are reviewed in place in the download directory. Completion,
-preview generation and playback never move files: only an explicit **Keep**
+preview generation and playback never move files: only an explicit **Keep & import**
 requests import. File manager manages the download directory; Media library
-provides **To review** and **Kept**, with a Downloads location for staged media.
+provides **To review** and **Kept**, with a **Download folder** location for staged media.
 Completed downloads awaiting a decision do not remain in Downloads as pending
 imports. Only requested, unfinished imports show **Waiting for library**.
 
-Keep imports the media file's **direct parent folder**, preserving its name and
+Keep & import moves the media file's **direct parent folder**, preserving its name and
 internal media hierarchy. For example, `downloads/category/Film/movie.mkv`
 becomes `library/Film/movie.mkv`, not a synthetic per-file folder or the whole
 `category` directory. All eligible audio/video inside that parent subtree is
@@ -273,8 +273,12 @@ destination content before reuse. Only after every selected media file in the
 group is durably published are source files removed and associated completed
 torrents stopped, including seeding. Incomplete media in the group blocks import.
 Failures retain sources, show an import error and retry after a minute.
-Metadata, item IDs and previews survive the move. Changing a stored Keep decision
-does not move the files back. Deletion targets the selected stored media and its
+Metadata, item IDs and previews survive the move. **Review again** marks stored
+media for another review without moving it back; **Mark as kept** preserves its
+location. **Kept** is a decision, not a guarantee that import has finished.
+**Save to device** downloads a copy to the browser, not another torrent task.
+**Remove download task** retains files; **Delete files** removes them.
+Deletion targets the selected stored media and its
 matching sidecars, not unrelated sibling files or other locations.
 
 On upgrade from automatic importing, recorded automatic archives are restored
@@ -533,7 +537,7 @@ that disappear from recent provider pages. Previous years are excluded even
 when serving an older snapshot. Provider coverage and bounded scans mean this
 is not a guarantee that every movie released worldwide will be present.
 
-Catalog keeps its header to two rows: Movies/TV selection and count, then search
+Movies & TV keeps its header to two rows: Movies/TV selection and count, then search
 and a **Filters** disclosure. Genre, sorting, source, publication window, runtime,
 and the catalog update time appear only when Filters is expanded. Applied filter
 counts remain visible when collapsed; reset appears only when a search or filter
@@ -546,7 +550,7 @@ use self-hosted variable fonts; buttons, dropdowns and segmented choices share
 14px semibold text, while descriptions remain regular-weight. Font subsets load
 only when needed and do not contact third-party font services.
 
-Catalog supports combined title/actor/director search, genre, discovery source,
+Movies & TV supports combined title/actor/director search, genre, discovery source,
 torrent publication window, and runtime filters, plus publication/release-date
 or alphabetical sorting. Movies and TV retain separate filter selections.
 Compact poster-only cards overlay the title, year, available rating, runtime,
@@ -588,7 +592,7 @@ startup and every 24 hours after a successful collection. `/api/movies` and `/ap
 local snapshot directly; their `updatedAt` value reports the last successful
 refresh for each catalog.
 
-The refresh icon in Catalog now **checks providers for new releases**, rather
+The refresh icon in Movies & TV **checks providers for new releases**, rather
 than only rereading the snapshot. Movies and TV run concurrently within a shared
 ten-minute deadline, using the existing per-provider limits. Work is owned by
 the server, so navigating away or closing the requesting browser does not
@@ -612,7 +616,7 @@ queued requests are process-local, not a persistent general-purpose job queue.
 Diagnostics exports include this same sanitized status. Cold reads no longer
 start competing movie collectors while a collection is already in progress.
 
-Catalog monitors active jobs every five seconds and idle status every thirty
+Movies & TV monitors active jobs every five seconds and idle status every thirty
 seconds while visible, pausing when hidden or offscreen. Completion refreshes
 the visible feed, invalidates the other feed for its next visit, and drops stale
 download-option caches when a feed's update timestamp changes. Filters and loaded
@@ -627,7 +631,7 @@ snapshot but omitted from `/api/movies` and `/api/series`. Clicking a poster
 opens an accessible **details dialog** with the full introduction, credits,
 and lazily loaded download choices. A release can be downloaded directly or
 opened in file-review mode. Canceling its review or removing its transfer
-re-enables that release's download choices without reloading Catalog; unrelated
+re-enables that release's download choices without reloading Movies & TV; unrelated
 identified transfers remain marked **Added**.
 **Search all providers** remains available even if
 direct options fail and opens Search with the verified title, year, or
@@ -726,7 +730,8 @@ Left/Right arrows, Home/End, or a horizontal touch swipe to browse available fra
 Escape closes the viewer and restores focus to the thumbnail. New frames arriving
 in the background do not change the selected image.
 The review workspace provides item-ID-based
-playback plus **Keep** and inline two-step **Delete** actions. Deletion resolves
+playback plus state-specific **Keep & import** / **Mark as kept** / **Review again**
+and inline two-step **Delete files** actions. Deletion resolves
 paths on the server, removes the selected media and associated owned files, cancels
 preview work, and uses the same rooted quarantine cleanup as the file library.
 The acquisition store (`media-library.json`) and `media-previews/` cache live

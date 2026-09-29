@@ -26,6 +26,20 @@ Use stable keys to preserve focus, disclosures, previews, and in-flight state.
 Shared popup positioning stays in `web/src/ui-controls.ts`; its small public
 module entry also allows browser tests to exercise viewport geometry directly.
 
+### UI wording
+
+Keep English and Chinese action names, accessible labels, hints, and notices
+consistent. Use Movies & TV / 影视发现 for title discovery, Search torrents /
+种子搜索 for torrent-site search, and File manager / 文件管理器 for the server's
+download folder. Never call the discovery catalog a filesystem directory.
+Downloads are server-side tasks; Save to device copies a file to the browser.
+Remove download task retains files; Delete files is destructive; Cancel never
+means Keep. Keep & import / 保留并入库 moves staged media, Mark as kept only changes
+the decision for stored media, and Review again / 重新整理 does not move it back.
+Kept and Stored in library are separate states. To review means 待整理, not
+moderation or approval. Video snapshots are automatically sampled, not selected
+highlights. Preserve internal route names and API state values when changing copy.
+
 ### Application boundaries and recovery contracts
 
 The application is a domain-organized monolith, not separate services.

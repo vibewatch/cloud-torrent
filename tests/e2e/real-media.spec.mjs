@@ -253,7 +253,7 @@ test.describe('real integrated media server', () => {
     await mediaTech(page).evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
-    const convert = page.getByRole('button', { name: 'Convert for browser', exact: true });
+    const convert = page.getByRole('button', { name: 'Compatible playback', exact: true });
     if (prepared.length === 0 && await convert.isEnabled()) await convert.click();
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(1);
     await playAndAdvance(page);
@@ -353,7 +353,7 @@ test.describe('real integrated media server', () => {
     ]));
     const nativeCategory = options.categories.find(category => category.provider && category.provider !== 'yts');
     expect(nativeCategory).toBeTruthy();
-    await page.locator('.main-nav').getByRole('button', { name: 'Search', exact: true }).click();
+    await page.locator('.main-nav').getByRole('button', { name: 'Search torrents', exact: true }).click();
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
     await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 22');
     await page.locator('#search-provider-summary').click();
@@ -522,7 +522,7 @@ test.describe('real integrated media server', () => {
     await expect(shelf.locator('.library-entry')).toHaveCount(123);
     await expect(page.locator('#library-refresh')).toBeEnabled();
   });
-  test('completed torrent stays staged until Keep moves it into the chosen library without losing playback', async ({ page, request }) => {
+  test('completed torrent stays staged until Keep & import moves it into the chosen library without losing playback', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_ARCHIVE_FIXTURE, 'Requires isolated archive fixture');
     const fixture = JSON.parse(process.env.E2E_ARCHIVE_FIXTURE);
@@ -566,7 +566,7 @@ test.describe('real integrated media server', () => {
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
     const converting = page.waitForRequest(request => request.url().endsWith('/api/media/prepare'));
-    await page.getByRole('button', { name: 'Convert for browser', exact: true }).click();
+    await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
     expect((await converting).postDataJSON().itemId).toBe(item.id);
     await playAndAdvance(page);
     expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
@@ -579,7 +579,7 @@ test.describe('real integrated media server', () => {
     }).toBe(false);
     expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
   });
-  test('Keep moves the direct parent media group, plays audio, and leaves documents in downloads', async ({ page, request }) => {
+  test('Keep & import moves the direct parent media group, plays audio, and leaves documents in downloads', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_KEEP_FIXTURE, 'Requires isolated parent-folder fixtures');
     const fixture = JSON.parse(process.env.E2E_KEEP_FIXTURE);

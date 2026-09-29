@@ -81,7 +81,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
         <div className="row-actions">
           {!archiveOnly && (torrent.Review ? fileState?.error && <Action label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
             <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary disabled={busy({ hash })} />)}
-          <Action label={torrent.Review ? t('Cancel review') : t('Remove')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
+          <Action label={torrent.Review ? t('Cancel download') : t('Remove download task')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>
       <details className="torrent-files" open={expanded.has(hash)}>
@@ -91,7 +91,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
         {torrent.Review && torrentFiles.length > 0 && <div className="review-actions" data-key="review-actions" aria-busy={busy({ hash })}>
           <span className="muted">{t`${selection.size} of ${torrentFiles.length} selected · ${bytes(selectedSize)}`}</span>
           <div className="review-selection-actions">{smallButton(t('Select all'), 'review-all')}{smallButton(t('Clear'), 'review-none')}</div>
-          <div className="review-submit-actions">{smallButton(t('Cancel review'), 'torrent-delete')}{smallButton(t('Download selected'), 'review-confirm', 'small primary', selection.size === 0)}</div>
+          <div className="review-submit-actions">{smallButton(t('Cancel download'), 'torrent-delete')}{smallButton(t('Download selected'), 'review-confirm', 'small primary', selection.size === 0)}</div>
         </div>}
         {(expanded.has(hash) ? torrentFiles : []).map(file => <FileRow key={file.Path} hash={hash}
           path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
