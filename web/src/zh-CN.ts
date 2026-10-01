@@ -1,4 +1,7 @@
 export default {
+  'Previews queued · {0}/12 previews': '等待生成截图 · {0}/12 张',
+  'Choose Keep & import for downloaded media, or Mark as kept for media already in a library folder.': '对下载文件选择“保留并入库”；对已在媒体库文件夹中的媒体选择“标记为保留”。',
+  'Keeping only changes the review status in this configuration. Files stay in the download folder. Configure library folders in Settings to enable importing.': '当前配置下，“标记为保留”只改变保留状态，文件仍在下载文件夹中。请在设置中配置媒体库文件夹以启用入库。',
   'Movies & TV': '影视发现',
   'Original folder is not enabled': '原文件夹未启用',
   'Enable the original download or library folder in Settings to open this title.': '请在设置中重新启用原下载文件夹或媒体库文件夹，再打开此作品。',

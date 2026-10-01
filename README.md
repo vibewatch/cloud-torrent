@@ -248,6 +248,10 @@ All configured locations appear in one media library, with an optional location
 filter. Removing a location stops showing/scanning it without deleting its files;
 changing the default affects new imports, not existing media. Configure a default
 location before importing; an empty location list leaves media in downloads.
+Legacy configurations without `MediaDirectories` retain decision-only Keep.
+The API exposes `keepImports` so these items show **Mark as kept** and **Review
+again**, without claiming that files moved. Configure library folders to enable
+explicit imports; an explicitly empty list requires a destination before import.
 
 Audio and video are reviewed in place in the download directory. Completion,
 preview generation and playback never move files: only an explicit **Keep & import**

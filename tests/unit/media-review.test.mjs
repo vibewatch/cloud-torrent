@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mediaIsAudio, mediaImportPending, mediaKeepLabel, mediaStorageStatus, validItem } from '../../web/src/media-library.tsx';
+import { mediaIsAudio, mediaImportPending, mediaKeepDecision, mediaKeepLabel, mediaStorageStatus, validItem } from '../../web/src/media-library.tsx';
 import { downloadFinished } from '../../web/src/utils.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -17,7 +17,7 @@ test('media review validates optional audio and Keep-import metadata without rej
   assert.equal(validItem({ ...item, mediaType: undefined, storageState: undefined, importGroupCount: undefined }), true);
   for (const override of [
     { mediaType: 'image' }, { storageState: 'auto-import' }, { storageState: {} },
-    { storageError: 1 }, { importGroupCount: -1 }, { importGroupCount: 1.5 },
+    { storageError: 1 }, { importGroupCount: -1 }, { importGroupCount: 1.5 }, { keepImports: 'false' },
   ]) assert.equal(validItem({ ...item, ...override }), false);
 });
 
@@ -61,6 +61,13 @@ test('Keep action names describe the next operation, not a completed storage sta
   assert.equal(mediaKeepLabel({ ...item, decision: 'kept', storageState: undefined }), 'Review again');
   assert.equal(mediaKeepLabel({ ...item, decision: 'kept', storageState: 'importing' }), 'Importing…');
   assert.equal(mediaKeepLabel({ ...item, decision: 'kept', storageState: 'error' }), 'Waiting to retry');
+  const legacy = { ...item, keepImports: false };
+  assert.equal(validItem(legacy), true);
+  assert.equal(mediaKeepLabel(legacy), 'Mark as kept');
+  assert.equal(mediaKeepDecision(legacy), 'kept');
+  assert.equal(mediaKeepLabel({ ...legacy, decision: 'kept' }), 'Review again');
+  assert.equal(mediaKeepDecision({ ...legacy, decision: 'kept' }), 'undecided');
+  assert.equal(mediaKeepDecision({ ...item, decision: 'kept' }), 'kept');
 });
 
 test('file-manager audio labels do not promise video previews or another torrent download', () => {

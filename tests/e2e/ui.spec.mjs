@@ -2888,6 +2888,41 @@ async function stagedMediaFixture(page, { language = 'en', audio = false, group 
   return { ...f, item };
 }
 
+for (const language of ['en', 'zh-CN']) {
+  test(`legacy Keep reports decision-only behavior and can be undone in ${language}`, async ({ page }) => {
+    const f = await stagedMediaFixture(page, { language, audio: true, mutation: (route, item) => {
+      item.decision = JSON.parse(route.request().postData()).decision;
+      return route.fulfill({ body: 'OK' });
+    } });
+    f.item.keepImports = false;
+    const keep = page.locator('[data-media-action="keep"]');
+    await expect(keep).toHaveText(language === 'en' ? 'Mark as kept' : '标记为保留');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Files stay in the download folder' : '文件仍在下载文件夹中');
+    await expect(page.locator('#media-storage-move-help')).toHaveCount(0);
+    await keep.click();
+    await expect(keep).toHaveText(language === 'en' ? 'Review again' : '重新整理');
+    await expect(page.locator('#notice')).toContainText(language === 'en' ? 'Marked as kept.' : '已标记为保留。');
+    await keep.click();
+    await expect(keep).toHaveText(language === 'en' ? 'Mark as kept' : '标记为保留');
+    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => JSON.parse(call.body).decision)).toEqual(['kept', 'undecided']);
+    expect(f.item.storageState).toBe('staged');
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`preview queue and empty Kept guidance describe actual states in ${language}`, async ({ page }) => {
+    const f = await stagedMediaFixture(page, { language });
+    f.item.previewState = 'pending';
+    f.item.previewCount = 0;
+    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Previews queued · 0/12 previews' : '等待生成截图 · 0/12 张');
+    f.item.previewState = 'running';
+    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Generating previews · 0/12 previews' : '正在生成截图 · 0/12 张');
+    await page.route('**/api/media-library?*', route => route.fulfill({ json: { items: [] } }));
+    await page.locator('[data-media-filter="kept"]').click();
+    await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'Mark as kept for media already in a library folder' : '已在媒体库文件夹中的媒体选择“标记为保留”');
+    expect(f.errors).toEqual([]);
+  });
+}
+
 for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
   test(`Keep explicitly imports grouped staged media from the direct parent and locks repeated decisions at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -2922,6 +2957,10 @@ for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
     await expect(status).toHaveText(language === 'en' ? 'Importing to library' : '正在入库');
     await expect(keep).toBeDisabled();
     await expect(keep).toHaveText(language === 'en' ? 'Importing…' : '正在入库…');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Import requested.' : '已提交入库请求');
+    f.item.keepImports = false;
+    await expect(page.locator('#media-storage-move-help')).toHaveCount(0);
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Import requested.' : '已提交入库请求');
     await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
     await keep.dispatchEvent('click');
     const before = f.polls();

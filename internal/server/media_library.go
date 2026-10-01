@@ -52,6 +52,7 @@ type mediaLibraryItem struct {
 	StorageState      string        `json:"storageState,omitempty"`
 	StorageError      string        `json:"storageError,omitempty"`
 	ImportGroupCount  int           `json:"importGroupCount,omitempty"`
+	KeepImports       bool          `json:"keepImports"`
 	ImportRequested   bool          `json:"-"`
 	Location          string        `json:"location,omitempty"`
 	LocationID        string        `json:"locationId,omitempty"`

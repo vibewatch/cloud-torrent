@@ -482,7 +482,12 @@ test.describe('real integrated media server', () => {
     await page.locator('#player-close').click();
     await expect(page.locator('#media-preview-content')).toBeVisible();
     await expect(page.locator('[data-media-action="play"]')).toBeFocused();
-    await page.locator('[data-media-action="keep"]').click();
+    const [decisionResponse] = await Promise.all([
+      page.waitForResponse(response => response.url() === `${server}/api/media-library/${id}/decision` &&
+        response.request().method() === 'POST'),
+      page.locator('[data-media-action="keep"]').click(),
+    ]);
+    expect(decisionResponse.ok()).toBe(true);
     const kept = await (await request.get(`${server}/api/media-library/${id}`)).json();
     expect(kept.decision).toBe('kept');
     await page.reload();

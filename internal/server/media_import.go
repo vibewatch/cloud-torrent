@@ -238,11 +238,13 @@ func pruneEmptyMediaParents(directory, name string) error {
 }
 
 func (m *mediaLibraryManager) describeStorage(item mediaLibraryItem) mediaLibraryItem {
+	config := m.server.engine.Config()
+	item.KeepImports = item.DownloadDirectory == config.DownloadDirectory && config.MediaDirectories != nil
 	item.MediaType = "video"
 	if isAudioVideoPath(item.Path) && !isVideoPath(item.Path) {
 		item.MediaType, item.PreviewState = "audio", "not-applicable"
 	}
-	if item.DownloadDirectory == m.server.engine.Config().DownloadDirectory {
+	if item.DownloadDirectory == config.DownloadDirectory {
 		item.StorageState = "staged"
 		item.Location, item.LocationID = "Downloads", "downloads"
 		if item.ImportRequested {

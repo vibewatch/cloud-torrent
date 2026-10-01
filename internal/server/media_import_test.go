@@ -2,11 +2,62 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestKeepImportCapabilityMatchesConfiguration(t *testing.T) {
+	for _, mode := range []string{"legacy", "empty", "configured"} {
+		t.Run(mode, func(t *testing.T) {
+			s, m := testMediaLibrary(t)
+			if mode == "empty" {
+				configureMediaStorage(t, s)
+			} else if mode == "configured" {
+				configureMediaStorage(t, s, t.TempDir())
+			}
+			writeExistingVideo(t, s, "movie.mp4")
+			discoverMedia(t, m)
+			item := discoverMedia(t, m)[0]
+			response := request(s, "GET", "/api/media-library?decision=all", "")
+			var payload struct {
+				Items []struct {
+					KeepImports *bool `json:"keepImports"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 200 || len(payload.Items) != 1 || payload.Items[0].KeepImports == nil ||
+				*payload.Items[0].KeepImports != (mode != "legacy") {
+				t.Fatalf("incorrect import capability: %s", response.Body)
+			}
+			err := m.setDecision(item.ID, "kept")
+			if mode == "empty" {
+				if err == nil || m.items[item.ID].Decision != "undecided" {
+					t.Fatal("missing destination must not claim successful Keep")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.items[item.ID].ImportRequested != (mode == "configured") {
+				t.Fatal("Keep action did not match its advertised effect")
+			}
+			if mode == "legacy" {
+				if err := m.setDecision(item.ID, "undecided"); err != nil {
+					t.Fatal(err)
+				}
+				if m.items[item.ID].Decision != "undecided" {
+					t.Fatal("legacy Keep could not be undone")
+				}
+			}
+		})
+	}
+}
 
 func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	s, m := testMediaLibrary(t)

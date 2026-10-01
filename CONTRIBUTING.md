@@ -39,6 +39,9 @@ the decision for stored media, and Review again / 重新整理 does not move it 
 Kept and Stored in library are separate states. To review means 待整理, not
 moderation or approval. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.
+Use the media item's `keepImports` capability to describe Keep: legacy configurations
+can save decisions without moving files. Keep labels, submitted decisions, help,
+and success notices must agree. Distinguish queued preview work from running work.
 
 ### Application boundaries and recovery contracts
 
