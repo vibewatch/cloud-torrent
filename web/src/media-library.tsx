@@ -420,9 +420,9 @@ export class MediaLibraryView {
             disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
-            disabled={cannotMutate || importing}>{mediaKeepLabel(item)}</button>
+            disabled={cannotMutate || importing || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={cannotMutate}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete files')}</button>
+            disabled={cannotMutate || importing}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete files')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
@@ -535,7 +535,7 @@ export class MediaLibraryView {
     }
     const item = this.selectedItem();
     if (!item) return;
-    if (action === 'keep' && mediaImportPending(item)) return;
+    if ((action === 'keep' || action === 'delete') && mediaImportPending(item)) return;
     if (action === 'play') {
       if (this.player.itemId === item.id) this.player.close();
       else {
@@ -549,9 +549,11 @@ export class MediaLibraryView {
       this.armedDelete = action === 'cancel-delete' ? '' : item.id;
       this.renderDetail();
       void this.loadPreviews();
-      this.detail.querySelector<HTMLElement>(`[data-media-action="${action === 'cancel-delete' ? 'delete' : 'cancel-delete'}"]`)?.focus();
+      const target = this.detail.querySelector<HTMLButtonElement>(`[data-media-action="${action === 'cancel-delete' ? 'delete' : 'cancel-delete'}"]`);
+      (target && !target.disabled ? target : this.list.querySelector<HTMLButtonElement>('.media-list-card.active'))?.focus({ preventScroll: true });
       return;
     }
+    const restoreFocus = document.activeElement === control;
     this.working = true;
     this.mutationNeedsRefresh = true;
     this.loadController?.abort();
@@ -591,6 +593,13 @@ export class MediaLibraryView {
       this.working = false;
       filters.forEach((control, index) => { if (control.isConnected) control.disabled = disabled[index]; });
       this.render();
+      if (restoreFocus && !requiredElement('media-view').hidden &&
+        (document.activeElement === document.body || document.activeElement === control)) {
+        const target = control.isConnected && !control.disabled ? control :
+          this.list.querySelector<HTMLButtonElement>('.media-list-card.active:not(:disabled)') ??
+          document.querySelector<HTMLButtonElement>(`[data-media-filter="${this.filter}"]:not(:disabled)`);
+        target?.focus({ preventScroll: true });
+      }
     }
   }
 }

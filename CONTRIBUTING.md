@@ -42,6 +42,10 @@ highlights. Preserve internal route names and API state values when changing cop
 Use the media item's `keepImports` capability to describe Keep: legacy configurations
 can save decisions without moving files. Keep labels, submitted decisions, help,
 and success notices must agree. Distinguish queued preview work from running work.
+Import requires ready media, and unfinished imports block both decisions and
+deletion. After a media action removes its item, preserve keyboard position on
+the next selected card (or the active filter if empty), without stealing focus
+from another control or view.
 
 ### Application boundaries and recovery contracts
 

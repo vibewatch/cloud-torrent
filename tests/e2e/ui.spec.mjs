@@ -2889,6 +2889,66 @@ async function stagedMediaFixture(page, { language = 'en', audio = false, group 
 }
 
 for (const language of ['en', 'zh-CN']) {
+  for (const action of ['keep', 'delete']) {
+    test(`media ${action} preserves keyboard position when the selected item leaves the list in ${language}`, async ({ page }) => {
+      const items = ['first', 'second'].map(id => ({
+        id, fileName: `${id}.mp4`, contentState: 'ready', previewState: 'ready',
+        storageState: 'stored', keepImports: false, decision: 'undecided', deleteState: 'active',
+      }));
+      const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) => {
+        if (url.pathname === '/api/media-library') return route.fulfill({ json: { items } });
+        if (url.pathname.endsWith('/decision') || url.pathname.endsWith('/delete')) {
+          items.splice(items.findIndex(item => url.pathname.includes(`/${item.id}/`)), 1);
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({ json: { status: 'ready', images: [] } });
+      } });
+      const control = page.locator(`[data-media-action="${action}"]`);
+      for (const remaining of [1, 0]) {
+        await control.focus();
+        await page.keyboard.press('Enter');
+        if (action === 'delete') {
+          await expect(page.locator('[data-media-action="cancel-delete"]')).toBeFocused();
+          await page.keyboard.press('Shift+Tab');
+          await expect(control).toBeFocused();
+          await page.keyboard.press('Enter');
+        }
+        await expect(page.locator('.media-list-card')).toHaveCount(remaining);
+        await expect(remaining ? page.locator('.media-list-card.active') : page.locator('[data-media-filter="pending"]')).toBeFocused();
+      }
+      expect(f.calls.filter(call => call.path.endsWith(action === 'keep' ? '/decision' : '/delete'))).toHaveLength(2);
+      expect(f.errors).toEqual([]);
+    });
+  }
+
+  test(`media actions respect download readiness and pending imports in ${language}`, async ({ page }) => {
+    const f = await stagedMediaFixture(page, { language, audio: true });
+    const keep = page.locator('[data-media-action="keep"]'), remove = page.locator('[data-media-action="delete"]');
+    f.item.contentState = 'checking';
+    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Checking file readiness' : '正在检查文件是否就绪');
+    await expect(keep).toBeDisabled();
+    await expect(remove).toBeEnabled();
+    f.item.keepImports = false;
+    await expect(keep).toBeEnabled();
+    f.item.keepImports = true;
+    f.item.contentState = 'ready';
+    await expect(keep).toBeEnabled();
+    await remove.click();
+    await expect(page.locator('[data-media-action="cancel-delete"]')).toBeVisible();
+    Object.assign(f.item, { decision: 'kept', storageState: 'importing' });
+    await expect(keep).toBeDisabled();
+    await expect(remove).toBeDisabled();
+    await page.locator('[data-media-action="cancel-delete"]').click();
+    await expect(page.locator('.media-list-card.active')).toBeFocused();
+    Object.assign(f.item, { storageState: 'error', storageError: 'Disk full' });
+    await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Disk full');
+    await expect(remove).toBeDisabled();
+    Object.assign(f.item, { storageState: 'stored', storageError: '', keepImports: false });
+    await expect(remove).toBeEnabled();
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+
   test(`legacy Keep reports decision-only behavior and can be undone in ${language}`, async ({ page }) => {
     const f = await stagedMediaFixture(page, { language, audio: true, mutation: (route, item) => {
       item.decision = JSON.parse(route.request().postData()).decision;
@@ -2919,6 +2979,41 @@ for (const language of ['en', 'zh-CN']) {
     await page.route('**/api/media-library?*', route => route.fulfill({ json: { items: [] } }));
     await page.locator('[data-media-filter="kept"]').click();
     await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'Mark as kept for media already in a library folder' : '已在媒体库文件夹中的媒体选择“标记为保留”');
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const outcome of ['error', 'importing', 'other-control', 'other-view']) {
+  test(`media mutation focus recovery respects ${outcome}`, async ({ page }) => {
+    let release;
+    const f = await stagedMediaFixture(page, { audio: true, mutation: async (route, item) => {
+      await new Promise(resolve => { release = resolve; });
+      if (outcome === 'error') return route.fulfill({ status: 409, body: 'Import destination is unavailable' });
+      Object.assign(item, { decision: 'kept', storageState: 'importing' });
+      return route.fulfill({ status: 204 });
+    } });
+    const keep = page.locator('[data-media-action="keep"]');
+    await keep.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => typeof release).toBe('function');
+    const navigation = page.getByRole('button', { name: 'File manager', exact: true });
+    if (outcome === 'other-control') await navigation.focus();
+    if (outcome === 'other-view') await navigation.click();
+    release();
+    await expect(page.locator('[data-media-filter="pending"]')).toBeEnabled();
+    if (outcome === 'error') {
+      await expect(keep).toBeEnabled();
+      await expect(keep).toBeFocused();
+      await expect(page.locator('#notice')).toContainText('Import destination is unavailable');
+    } else if (outcome === 'importing') {
+      await expect(keep).toBeDisabled();
+      await expect(page.locator('.media-list-card.active')).toBeFocused();
+    } else if (outcome === 'other-control') {
+      await expect(navigation).toBeFocused();
+    } else {
+      await expect(page.locator('#media-view')).toBeHidden();
+      expect(await page.locator('#media-view').evaluate(view => view.contains(document.activeElement))).toBe(false);
+    }
     expect(f.errors).toEqual([]);
   });
 }
