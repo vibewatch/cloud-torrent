@@ -624,7 +624,7 @@ async function mutate(url: string, body?: BodyInit, method = 'POST', onSuccess?:
 }
 function openExistingTitle(status: AcquisitionTitleStatus): void {
   if (status.state === 'library' && status.itemId) {
-    mediaLibraryView.selectFromCatalog(status.itemId);
+    mediaLibraryView.selectItem(status.itemId);
     navigate('media');
   } else if (status.state === 'downloading') {
     navigate('overview');
@@ -789,9 +789,7 @@ document.addEventListener('click', async event => {
   if (action === 'open-media-library') { navigate('media'); return; }
   if (action === 'file-review') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
-    mediaLibraryView.filter = 'all';
-    mediaLibraryView.selected = catalogId;
-    mediaLibraryView.armedDelete = '';
+    mediaLibraryView.selectItem(catalogId);
     navigate('media');
     return;
   }

@@ -143,6 +143,7 @@ export class MediaLibraryView {
   previewLoading = '';
   mutationNeedsRefresh = false;
   listSignature = '';
+  private revealedSelection = '';
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
   metadataUpdated = (): void => { if (!this.working) this.render(); };
@@ -275,12 +276,13 @@ export class MediaLibraryView {
     return this.locationFilter ? items.filter(item => item.locationId === this.locationFilter) : items;
   }
 
-  selectFromCatalog(id: string): void {
+  selectItem(id: string): void {
     this.closePlayer();
     this.closePreview();
     this.filter = 'all';
     this.locationFilter = '';
     this.selected = id;
+    this.revealedSelection = '';
     this.catalogSelection = id;
     this.armedDelete = '';
     this.previewController?.abort();
@@ -368,6 +370,21 @@ export class MediaLibraryView {
     }
     loadChineseMetadata(this.items.map(item => item.catalog), this.metadataUpdated);
     this.renderDetail();
+    this.revealSelection();
+  }
+
+  private revealSelection(): void {
+    if (this.selected === this.revealedSelection || !this.list.getClientRects().length) return;
+    const card = this.list.querySelector<HTMLElement>('.media-list-card.active');
+    if (!card) return;
+    const bounds = this.list.getBoundingClientRect(), selected = card.getBoundingClientRect();
+    const top = bounds.top + this.list.clientTop, left = bounds.left + this.list.clientLeft;
+    this.list.scrollBy({
+      top: Math.min(0, selected.top - top) || Math.max(0, selected.bottom - top - this.list.clientHeight),
+      left: Math.min(0, selected.left - left) || Math.max(0, selected.right - left - this.list.clientWidth),
+      behavior: 'instant',
+    });
+    this.revealedSelection = this.selected;
   }
 
   renderDetail(): void {

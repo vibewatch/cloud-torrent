@@ -2836,6 +2836,96 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (const source of ['files', 'catalog']) {
+  test(`opening existing media from ${source} reveals its card without resetting browsing at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const movie = browseReleases(1)[0];
+    const items = Array.from({ length: 60 }, (_, index) => ({
+      id: `existing-${index}`, fileName: `Film ${index}.mp4`, contentState: 'ready',
+      previewState: 'pending', decision: 'undecided', deleteState: 'active',
+    }));
+    const selected = items[48];
+    const f = await fixture(page, {
+      language, url: source === 'files' ? '/?view=library' : '/?view=movies',
+      state: { Capabilities: { Library: true } },
+      movies: { movies: [movie], updatedAt: new Date().toISOString() },
+      acquisitions: route => route.fulfill({ json: { titles: [{
+        catalogId: movie.id, kind: 'movie', state: 'library', itemId: selected.id,
+      }] } }),
+      library: route => route.fulfill({ json: { path: '', total: 1, items: [{
+        Name: selected.fileName, Path: selected.fileName, Ready: true,
+        Review: { ID: selected.id, State: 'preparing', Decision: selected.decision },
+      }] } }),
+      mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+        { items } : { status: 'pending', images: [] } }),
+    });
+    async function openSelected() {
+      if (source === 'files') {
+        await page.locator('.file-actions-toggle').click();
+        await page.locator('[data-action="file-review"]').click();
+      } else {
+        await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'Already in library' : '媒体库中已有');
+        await page.locator('.movie-card-open').click();
+      }
+      await expect(page.locator('.media-detail-header h2')).toHaveText(selected.fileName);
+      await expect.poll(() => page.locator('#media-list').evaluate(list => {
+        const card = list.querySelector('.media-list-card.active').getBoundingClientRect();
+        const bounds = list.getBoundingClientRect();
+        return card.top >= bounds.top - 1 && card.bottom <= bounds.bottom + 1 &&
+          card.left >= bounds.left - 1 && card.right <= bounds.right + 1;
+      })).toBe(true);
+      expect(await page.evaluate(() => scrollY)).toBe(0);
+    }
+    await openSelected();
+    await page.locator('#media-list').evaluate(list => list.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
+    const polls = () => f.calls.filter(call => call.path === '/api/media-library').length;
+    const before = polls();
+    await expect.poll(polls, { timeout: 10000 }).toBeGreaterThan(before + 1);
+    expect(await page.locator('#media-list').evaluate(list => list.scrollTop + list.scrollLeft)).toBe(0);
+    await page.locator(`.main-nav [data-view="${source === 'files' ? 'library' : 'movies'}"]`).click();
+    await openSelected();
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears stale location filters and never substitutes another file in ${language}`, async ({ page }) => {
+  const wanted = { id: 'wanted', fileName: 'Wanted.mp4', locationId: 'downloads',
+    contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active' };
+  const other = { ...wanted, id: 'other', fileName: 'Other.mp4', locationId: 'other-root' };
+  let items = [wanted, other];
+  const f = await fixture(page, { language, url: '/?view=media',
+    state: { Capabilities: { Library: true } },
+    library: route => route.fulfill({ json: { total: 1, items: [{
+      Name: wanted.fileName, Path: wanted.fileName, Ready: true,
+      Review: { ID: wanted.id, State: 'preparing', Decision: 'undecided' },
+    }] } }),
+    mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+      { items, locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'other-root', name: 'Other location' }] } :
+      { status: 'pending', images: [] } }),
+  });
+  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  await page.locator('#media-location').selectOption('other-root');
+  await expect(page.locator('.media-detail-header h2')).toHaveText(other.fileName);
+  async function openFromFiles() {
+    await page.locator('.main-nav [data-view="library"]').click();
+    await page.locator('.file-actions-toggle').click();
+    await page.locator('[data-action="file-review"]').click();
+  }
+  await openFromFiles();
+  await expect(page.locator('.media-detail-header h2')).toHaveText(wanted.fileName);
+  await expect(page.locator('#media-location')).toHaveValue('');
+  await page.locator('.main-nav [data-view="library"]').click();
+  items = [other];
+  await page.locator('.file-actions-toggle').click();
+  await page.locator('[data-action="file-review"]').click();
+  await expect(page.locator('#media-status')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('#media-detail')).toContainText(language === 'en' ? 'Title unavailable' : '作品不可用');
+  await expect(page.locator('.media-list-card.active')).toHaveCount(0);
+  await expect(page.locator('[data-media-action="play"]')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+
 async function previewFixture(page, language = 'en', imageResponse) {
   const item = {
     id: 'preview-film', fileName: 'film.mp4', contentState: 'ready', previewState: 'running',

@@ -46,6 +46,12 @@ Import requires ready media, and unfinished imports block both decisions and
 deletion. After a media action removes its item, preserve keyboard position on
 the next selected card (or the active filter if empty), without stealing focus
 from another control or view.
+Opening existing media from File manager or Movies & TV must reveal the selected
+card within the media list on both layouts. Scroll only the list, not the page;
+unchanged background refreshes must preserve the user's manual scroll position.
+File-manager and catalog links share explicit item selection: clear old location
+filters and show an unavailable state if the requested item disappears, rather
+than silently opening an unrelated item.
 
 ### Application boundaries and recovery contracts
 
