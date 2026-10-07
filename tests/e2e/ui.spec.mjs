@@ -4057,6 +4057,47 @@ for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reco
   expect(f.errors).toEqual([]);
 });
 
+for (const language of ['en', 'zh-CN']) test(`media retry keeps stale mutations locked until a valid snapshot arrives in ${language}`, async ({ page }) => {
+  const f = await previewFixture(page, language);
+  await page.route('**/api/media-library/preview-film/previews', route =>
+    route.fulfill({ json: { status: 'error', error: 'Preview generation failed', images: [] } }));
+  await expect(page.locator('[data-media-action="retry"]')).toBeVisible();
+  let recovering = false, release;
+  await page.route('**/api/media-library?*', async route => {
+    if (recovering) await new Promise(resolve => { release = resolve; });
+    return route.fulfill(recovering ? { json: { items: null } } : { status: 503, body: 'Library offline' });
+  });
+  const actions = ['keep', 'delete', 'retry'].map(action => page.locator(`[data-media-action="${action}"]`));
+  await expect(page.locator('#media-status')).toContainText('Library offline', { timeout: 10000 });
+  for (const action of actions) await expect(action).toBeDisabled();
+  recovering = true;
+  await page.locator('#media-retry').click();
+  await expect.poll(() => typeof release).toBe('function');
+  await expect(page.locator('#media-list')).toHaveAttribute('aria-busy', 'true');
+  for (const action of actions) {
+    await expect(action).toBeDisabled();
+    await action.dispatchEvent('click');
+  }
+  await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
+  await expect(page.locator('.preview-open')).toHaveCount(3);
+  release();
+  await expect(page.locator('#media-status')).toContainText(language === 'en' ? 'Invalid media library response.' : '媒体库响应无效。');
+  for (const action of actions) await expect(action).toBeDisabled();
+  let acceptSnapshot;
+  await page.route('**/api/media-library?*', async route => {
+    await new Promise(resolve => { acceptSnapshot = resolve; });
+    return route.fulfill({ json: { items: f.preview.items } });
+  });
+  await page.locator('#media-retry').click();
+  await expect.poll(() => typeof acceptSnapshot).toBe('function');
+  for (const action of actions) await expect(action).toBeDisabled();
+  acceptSnapshot();
+  await expect(page.locator('#media-status')).toBeHidden();
+  for (const action of actions) await expect(action).toBeEnabled();
+  expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
 test('Videos keeps mutations disabled when reconciliation fails but allows explicit recovery', async ({ page }) => {
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);

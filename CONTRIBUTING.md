@@ -68,6 +68,10 @@ splitting packages solely to reduce file length.
 | `health.go`, `observability.go`, `diagnostics.go` | Storage health, request boundaries, local correlated events and allowlisted diagnostic summaries | Logging private transport payloads or serializing whole domain objects |
 | `web/src` | React presentation, user drafts, selection and recoverable server snapshots | Authoritative file readiness or mutation success after a timeout |
 
+After a media-library refresh fails, cached items remain read-only until a valid
+snapshot is accepted. Starting a retry must not clear the failure guard or enable
+Keep, Delete, or preview regeneration; cached previews and playback remain usable.
+
 Torrent metadata path validation must run at the engine's storage initialization
 boundary, not only in API parsing or a `GotInfo` watcher: asynchronous magnet
 metadata can initialize zero-length files before that watcher is notified.

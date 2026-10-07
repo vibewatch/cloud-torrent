@@ -207,7 +207,6 @@ export class MediaLibraryView {
     requiredElement<HTMLButtonElement>('media-retry').disabled = true;
     this.list.setAttribute('aria-busy', 'true');
     if (!background) {
-      this.loadError = '';
       this.showStatus(this.items.length || this.filter !== this.loadedFilter ? t('Loading your library…') : '');
       this.render();
     }
