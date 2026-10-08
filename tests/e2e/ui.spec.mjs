@@ -80,7 +80,9 @@ async function fixture(page, options = {}) {
       return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
     }
     if (url.pathname === '/api/library' && options.library) return options.library(route, url);
-    if (url.pathname === '/api/media/info') return route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English' }] } });
+    if (url.pathname === '/api/media/info') return options.mediaInfo ? options.mediaInfo(route, url) : route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English', browserCaptions: true }] } });
+    if (url.pathname === '/api/media/subtitles') return options.subtitles ? options.subtitles(route, url) :
+      route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nEmbedded subtitle fixture\n' });
     if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/search/options') {
@@ -6246,10 +6248,13 @@ test('conversion waits for readiness, supports track selection and releases jobs
   await expect(page.locator('#player-status')).toContainText('Preparing compatible playback');
   await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
   expect(f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).audio === 2)).toBeTruthy();
+  const preparations = f.calls.filter(call => call.path === '/api/media/prepare').length;
   await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
-  await expect.poll(() => f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).subtitle === 3)).toBeTruthy();
+  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(preparations);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare').every(call => JSON.parse(call.body).subtitle === undefined)).toBe(true);
   await page.getByLabel('Close player').click();
-  await expect.poll(() => f.calls.filter(call => call.path === '/api/media/jobs/job1' && call.method === 'DELETE').length).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => f.calls.filter(call => call.path === '/api/media/jobs/job1' && call.method === 'DELETE').length).toBeGreaterThanOrEqual(1);
   expect(f.errors).toEqual([]);
 });
 test('a late prepare response after player close releases its orphaned job', async ({ page }) => {
@@ -6845,6 +6850,16 @@ test('one subtitle chooser switches local captions without conversion and preser
   await expect.poll(showing).toEqual(['Chinese.vtt']);
   await page.getByLabel('Subtitles', { exact: true }).selectOption('local:0');
   await expect.poll(showing).toEqual(['English.vtt']);
+  const source = await mediaTech(page).evaluate(video => video.currentSrc);
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect.poll(showing).toEqual([expect.stringMatching(/^English · SRT$/i)]);
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('Embedded subtitle fixture');
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('');
+  await expect.poll(showing).toEqual([]);
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect.poll(showing).toEqual([expect.stringMatching(/^English · SRT$/i)]);
+  expect(f.calls.filter(call => call.path === '/api/media/subtitles')).toHaveLength(1);
+  expect(await mediaTech(page).evaluate(video => video.currentSrc)).toBe(source);
   await page.getByLabel('Subtitles', { exact: true }).selectOption('');
   await expect.poll(showing).toEqual([]);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
@@ -6853,6 +6868,68 @@ test('one subtitle chooser switches local captions without conversion and preser
   await expect(page.getByLabel('Subtitles', { exact: true })).not.toContainText('.vtt');
   expect(f.errors).toEqual([]);
 });
+test('embedded subtitle failures preserve native playback and support retry without conversion', async ({ page }) => {
+  let failed = true;
+  const f = await keyboardPlayer(page, { media: true, subtitles: route => failed ?
+    route.fulfill({ status: 503, body: 'Subtitle extraction unavailable' }) :
+    route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nRecovered subtitles\n' }) });
+  await page.locator('#player-caption-upload').setInputFiles({
+    name: 'Previous.vtt', mimeType: 'text/vtt', buffer: Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nPrevious subtitles\n'),
+  });
+  const source = await mediaTech(page).evaluate(video => video.currentSrc);
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect(page.locator('#player-status')).toContainText('Subtitle extraction unavailable');
+  await expect(page.getByLabel('Subtitles', { exact: true })).toHaveValue('local:0');
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('Previous subtitles');
+  failed = false;
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('Recovered subtitles');
+  await expect(page.locator('#player-status')).not.toContainText('Subtitle extraction unavailable');
+  expect(await mediaTech(page).evaluate(video => video.currentSrc)).toBe(source);
+  expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(20, 0);
+  expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
+test('late embedded subtitle responses cannot override Off or restart a closed player', async ({ page }) => {
+  let release;
+  const f = await keyboardPlayer(page, { media: true, subtitles: async route => {
+    await new Promise(resolve => { release = resolve; });
+    return route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nStale subtitles\n' });
+  } });
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect(page.getByLabel('Subtitles', { exact: true })).toContainText('loading');
+  await expect.poll(() => typeof release).toBe('function');
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('');
+  release();
+  await expect(page.getByLabel('Subtitles', { exact: true })).not.toContainText('loading');
+  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(false);
+  release = undefined;
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect.poll(() => typeof release).toBe('function');
+  await page.getByLabel('Close player').click();
+  release();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(mediaTech(page)).not.toHaveAttribute('src');
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
+test('bitmap subtitle choices explain the browser limitation without automatic conversion', async ({ page }) => {
+  const f = await keyboardPlayer(page, { media: true, mediaInfo: route => route.fulfill({ json: {
+    duration: 60, streams: [{ index: 0, type: 'video', codec: 'h264' },
+      { index: 3, type: 'subtitle', codec: 'hdmv_pgs_subtitle', language: 'English', browserCaptions: false }],
+  } }) });
+  const option = page.locator('#player-subtitle option[value="3"]');
+  await expect(option).toHaveText(/not supported in browser/);
+  await expect(option).toBeDisabled();
+  await page.locator('#player-subtitle-option .custom-select-button').click();
+  await expect(page.locator('#custom-player-subtitle-list [role="option"]').last()).toHaveAttribute('aria-disabled', 'true');
+  expect(f.calls.filter(call => call.path === '/api/media/prepare' || call.path === '/api/media/subtitles')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
 for (const language of ['en', 'zh-CN']) test(`direct player controls fit desktop, mobile and fullscreen in ${language}`, async ({ page }) => {
   const f = await keyboardPlayer(page, { media: true, language });
   for (const width of [1440, 900, 480, 390, 320]) {

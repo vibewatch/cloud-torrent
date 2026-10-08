@@ -139,6 +139,10 @@ func TestMediaMissingTools(t *testing.T) {
 	if w.Code != 501 || !strings.Contains(w.Body.String(), "ffmpeg") {
 		t.Fatalf("missing FFmpeg: %d %s", w.Code, w.Body)
 	}
+	w = request(s, "GET", "/api/media/subtitles?path=movie.mkv&stream=3", "")
+	if w.Code != 501 || !strings.Contains(w.Body.String(), "SRT/VTT") {
+		t.Fatalf("missing subtitle extraction tools: %d %s", w.Code, w.Body)
+	}
 }
 
 func runFFmpeg(t *testing.T, args ...string) {
@@ -187,6 +191,59 @@ func TestMediaIntegration(t *testing.T) {
 	}
 	if !info.Transcoding || info.Duration < 8 || len(info.Streams) != 4 {
 		t.Fatalf("unexpected media info: %+v", info)
+	}
+	if info.Streams[3].BrowserCaptions == nil || !*info.Streams[3].BrowserCaptions {
+		t.Fatal("text subtitle browser capability was not reported")
+	}
+	subtitleURL := "/api/media/subtitles?path=sample%20%23%20%5Btest%5D.mkv&stream=3"
+	w = request(s, "GET", subtitleURL, "")
+	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), "WEBVTT") ||
+		!strings.Contains(w.Body.String(), "Cloud Torrent playback") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/vtt") {
+		t.Fatalf("text-only subtitles: %d %s", w.Code, w.Body)
+	}
+	manager.mu.Lock()
+	active := len(manager.jobs) + len(manager.sources)
+	manager.mu.Unlock()
+	if active != 0 {
+		t.Fatal("subtitle extraction created a conversion job or retained its source")
+	}
+	s.CatalogPath = filepath.Join(t.TempDir(), "catalog.json")
+	library, err := newMediaLibraryManager(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mediaLibrary = library
+	stat, err := os.Stat(filepath.Join(dir, filename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := mediaLibraryItem{ID: "caption-item", Path: filename, DownloadDirectory: dir,
+		Size: stat.Size(), FileModifiedAt: stat.ModTime(), ContentState: "ready", DeleteState: "active"}
+	library.items[item.ID] = item
+	itemResponse := request(s, "GET", "/api/media/subtitles?itemId=caption-item&stream=3", "")
+	if itemResponse.Code != 200 || itemResponse.Body.String() != w.Body.String() {
+		t.Fatal("item-ID subtitle extraction changed the content or source")
+	}
+	item.FileModifiedAt = stat.ModTime().Add(time.Second)
+	library.items[item.ID] = item
+	if response := request(s, "GET", "/api/media/subtitles?itemId=caption-item&stream=3", ""); response.Code != 409 {
+		t.Fatal("item-ID subtitle extraction accepted replacement content")
+	}
+	item.FileModifiedAt, item.ContentState = stat.ModTime(), "acquiring"
+	library.items[item.ID] = item
+	if response := request(s, "GET", "/api/media/subtitles?itemId=caption-item&stream=3", ""); response.Code != 404 {
+		t.Fatal("unfinished media exposed subtitles")
+	}
+	if response := request(s, "GET", subtitleURL+"&itemId=caption-item", ""); response.Code != 400 {
+		t.Fatal("subtitle extraction accepted mixed ownership inputs")
+	}
+	for _, query := range []string{"stream=0", "stream=-1", "stream=missing", "stream=99"} {
+		if response := request(s, "GET", "/api/media/subtitles?path=sample%20%23%20%5Btest%5D.mkv&"+query, ""); response.Code != 400 {
+			t.Fatalf("invalid subtitle %s accepted: %d", query, response.Code)
+		}
+	}
+	if response := request(s, "POST", subtitleURL, ""); response.Code != 405 {
+		t.Fatal("subtitle extraction accepted a mutation method")
 	}
 	audio, subtitle := 2, 3
 	body, _ := json.Marshal(mediaOptions{Path: filename, Audio: &audio, Subtitle: &subtitle, Mode: "transcode"})

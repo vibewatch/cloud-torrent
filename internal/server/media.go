@@ -31,12 +31,13 @@ const (
 )
 
 type mediaStream struct {
-	Index       int    `json:"index"`
-	Type        string `json:"type"`
-	Codec       string `json:"codec"`
-	Language    string `json:"language"`
-	Title       string `json:"title"`
-	PixelFormat string `json:"-"`
+	Index           int    `json:"index"`
+	Type            string `json:"type"`
+	Codec           string `json:"codec"`
+	Language        string `json:"language"`
+	Title           string `json:"title"`
+	PixelFormat     string `json:"-"`
+	BrowserCaptions *bool  `json:"browserCaptions,omitempty"`
 }
 
 type mediaInfo struct {
@@ -250,7 +251,13 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			continue
 		}
 		if stream.CodecType == "audio" || stream.CodecType == "video" || stream.CodecType == "subtitle" {
-			info.Streams = append(info.Streams, mediaStream{stream.Index, stream.CodecType, stream.CodecName, stream.Tags.Language, stream.Tags.Title, stream.PixelFormat})
+			item := mediaStream{Index: stream.Index, Type: stream.CodecType, Codec: stream.CodecName,
+				Language: stream.Tags.Language, Title: stream.Tags.Title, PixelFormat: stream.PixelFormat}
+			if stream.CodecType == "subtitle" {
+				supported := browserSubtitleCodec(stream.CodecName)
+				item.BrowserCaptions = &supported
+			}
+			info.Streams = append(info.Streams, item)
 		}
 	}
 	return info, nil
@@ -296,9 +303,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		} else {
 			filters := "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
 			if subtitle != nil {
-				switch subtitle.Codec {
-				case "subrip", "ass", "ssa", "webvtt", "mov_text", "text":
-				default:
+				if !browserSubtitleCodec(subtitle.Codec) {
 					return nil, errors.New("bitmap subtitles are not supported by compatible playback; upload an SRT/VTT subtitle or use an external player")
 				}
 				filters = "subtitles=filename='" + strings.ReplaceAll(source, ":", `\:`) + "':si=" + strconv.Itoa(subtitleOrdinal) + "," + filters
@@ -600,13 +605,21 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	options := mediaOptions{Mode: "auto"}
-	if action == "info" {
+	if action == "info" || action == "subtitles" {
 		if r.Method != http.MethodGet {
 			methodError(w, "GET")
 			return
 		}
 		options.Path = r.URL.Query().Get("path")
 		options.ItemID = r.URL.Query().Get("itemId")
+		if action == "subtitles" {
+			index, err := strconv.Atoi(r.URL.Query().Get("stream"))
+			if err != nil || index < 0 {
+				http.Error(w, "Specify a valid subtitle stream index", http.StatusBadRequest)
+				return
+			}
+			options.Subtitle = &index
+		}
 	} else if action == "prepare" {
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
@@ -648,6 +661,8 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	if !s.media.available {
 		if action == "info" {
 			writeJSON(w, mediaInfo{Streams: []mediaStream{}, Transcoding: false})
+		} else if action == "subtitles" {
+			http.Error(w, "Install ffmpeg and ffprobe to extract embedded subtitles, or add an SRT/VTT file", http.StatusNotImplemented)
 		} else {
 			http.Error(w, "Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC", http.StatusNotImplemented)
 		}
@@ -718,6 +733,22 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	}
 	if action == "info" {
 		writeJSON(w, info)
+		return
+	}
+	if action == "subtitles" {
+		args, err := subtitleArgs(s.media.baseURL+"/"+source, info, *options.Subtitle)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		content, err := s.media.subtitles(r.Context(), source, args)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Write(content)
 		return
 	}
 	s.opMu.Lock()

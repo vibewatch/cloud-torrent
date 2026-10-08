@@ -62,6 +62,10 @@ other pane. Preserve the horizontal list and page flow on mobile.
 Media playback sticks above the right-pane content and is bounded by the pane's
 available height, including controls and status messages. Opening or scrolling
 desktop playback must not scroll the page; closing preserves previews and focus.
+Subtitle selection is browser-rendered and must never call compatible preparation
+or send a burn-in subtitle index. Extract supported embedded text independently;
+cache it only for the current playback and preserve it across audio/HLS resets.
+Cancel stale subtitle loads and keep failures visible without disturbing video.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Version and runtime
 statistics live in the responsive header, not a separate page footer.

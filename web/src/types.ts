@@ -136,6 +136,7 @@ export interface MediaStream {
   codec?: string;
   language?: string;
   title?: string;
+  browserCaptions?: boolean;
 }
 export interface MediaInfo { duration?: number; streams?: MediaStream[] }
 export interface MediaJob { id: string; status: string; url?: string; error?: string }

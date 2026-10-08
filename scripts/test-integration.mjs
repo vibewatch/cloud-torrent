@@ -116,8 +116,9 @@ try {
   const ffmpeg = args => run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args]);
   const video = ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24'];
   await ffmpeg([...video, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-    '-t', '16', '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
-    '-threads', '1', '-c:a', 'aac', '-movflags', '+faststart', join(downloads, 'native movie #1.mp4')]);
+    '-i', join(work, 'captions.srt'), '-t', '16', '-map', '0:v', '-map', '1:a', '-map', '2:s',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-threads', '1', '-c:a', 'aac',
+    '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-movflags', '+faststart', join(downloads, 'native movie #1.mp4')]);
   await ffmpeg([...video, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
     '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000', '-i', join(work, 'captions.srt'),
     '-t', '16', '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s',

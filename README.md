@@ -437,8 +437,12 @@ audio playback and fullscreen. Audio tracks, embedded subtitles,
 **Add subtitles** (SRT/VTT), **Compatibility** for missing picture or sound, and
 the original-file download are direct buttons in the playback control bar,
 without an intermediate settings menu. Unavailable track choices are hidden.
-The single subtitle chooser includes both embedded tracks and uploaded files;
-local captions can be switched or turned off without starting a conversion.
+The single subtitle chooser includes both embedded tracks and uploaded files.
+Supported embedded text tracks are extracted separately as WebVTT, then rendered
+by the browser just like local SRT/VTT captions. Selecting, changing or disabling
+subtitles never starts video/audio conversion, changes the source, or resets the
+playback position. Extracted tracks are reused in the browser for the current
+playback session, including after audio changes and HLS fallback.
 On narrow players these actions form a second control row; wide players keep
 them on one row. Buttons have accessible labels and hover/focus hints, remain
 available after playback errors, and work in fullscreen. Single-item playback
@@ -471,10 +475,19 @@ HLS playlists are seekable too, without waiting for a 20-second live window or
 trying to seek to an infinite duration.
 Unlike live broadcasts, playback does not automatically jump to the conversion
 edge, and the seek window never advances past media that is actually ready.
-Switching audio tracks or embedded subtitles prepares a new compatible stream.
-Embedded text subtitles are burned into that stream; bitmap subtitles, DVD/Blu-ray
-menus, DRM, and every possible codec are not supported. Use an external player
-such as VLC for these cases, or upload an SRT/WebVTT caption file.
+Switching audio tracks prepares a new compatible stream; subtitle changes do not.
+Embedded SRT, ASS/SSA, WebVTT, timed-text and plain-text subtitles use a separate
+`GET /api/media/subtitles?path=…&stream=…` or `itemId=…` request with the absolute
+stream index reported by `/api/media/info`. FFmpeg only extracts/converts the
+selected text track, with video/audio disabled; it does not burn subtitles into
+the picture or create an HLS job. Extraction shares the two-process inspection
+limit, has a one-minute timeout and a 5 MiB output limit, and ends when cancelled.
+Uploaded SRT/VTT stays entirely in the browser and does not require FFmpeg.
+ASS/SSA-specific styling and effects may be simplified in WebVTT. Bitmap subtitles,
+DVD/Blu-ray menus, DRM, and unsupported text formats are not silently converted:
+unsupported tracks are labelled and disabled. Use an external player such as VLC
+or add an SRT/WebVTT caption file. Older explicit API `subtitle` burn-in requests
+retain their compatibility semantics; the web player never sends them.
 
 The server allows two compatible sessions at a time, uses two video encoder
 threads per session, and stops conversions that exceed an 8 GiB temporary-cache

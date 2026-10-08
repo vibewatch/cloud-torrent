@@ -38,9 +38,9 @@ const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => required
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 const convertingStatus = t('Converting… You can seek within the ready portion.');
 type CaptionElement = ReturnType<VideoJSPlayer['addRemoteTextTrack']> & { track: TextTrack };
-interface Caption { label: string; url: string; element: CaptionElement | null }
+interface Caption { value: string; label: string; url: string; element: CaptionElement | null }
 interface PlaybackItem { itemId: string; title: string; contentURL: string; fileName?: string; mediaType?: 'audio' | 'video' }
-interface Preparation { path?: string; itemId?: string; mode: 'auto' | 'transcode'; audio?: number; subtitle?: number }
+interface Preparation { path?: string; itemId?: string; mode: 'auto' | 'transcode'; audio?: number }
 const nativeMediaTypes: Record<string, string> = {
   mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg',
   mov: 'video/quicktime', mkv: 'video/x-matroska',
@@ -104,6 +104,11 @@ export class Player {
   generation = 0;
   captionURLs: string[] = [];
   captionTracks: Caption[] = [];
+  captionGeneration = 0;
+  captionController: AbortController | undefined;
+  captionLoading = '';
+  captionError = '';
+  nextLocalCaption = 0;
   subtitleStreams: MediaStream[] = [];
   selectedSubtitle = '';
   pendingReleases = new Set<string>();
@@ -204,7 +209,7 @@ export class Player {
     $('compatible').addEventListener('click', () => { void this.prepare('transcode'); });
     $('caption-upload-option').addEventListener('click', () => $('caption-upload').click());
     $('audio').addEventListener('change', () => { void this.prepare('auto'); });
-    $('subtitle').addEventListener('change', () => this.selectSubtitle($('subtitle').value));
+    $('subtitle').addEventListener('change', () => { void this.selectSubtitle($('subtitle').value); });
     $('caption-upload').addEventListener('change', () => { void this.addCaption($('caption-upload').files?.[0]); });
     this.media.on('loadedmetadata', () => { if (this.path) this.applyResume(); });
     this.media.on('durationchange', () => this.applyResume());
@@ -464,41 +469,111 @@ export class Player {
       caption.element = null;
     }
     if (!revoke) return;
+    this.captionController?.abort();
+    this.captionController = undefined;
+    this.captionLoading = '';
+    this.captionError = '';
+    ++this.captionGeneration;
     for (const url of this.captionURLs) URL.revokeObjectURL(url);
     this.captionURLs = []; this.captionTracks = []; $('caption-upload').value = '';
     this.selectedSubtitle = ''; this.subtitleStreams = [];
+    this.nextLocalCaption = 0;
   }
 
   attachCaptions(): void {
-    for (const [index, caption] of this.captionTracks.entries()) {
+    if (this.preparing) return;
+    // Video.js's declarations omit the standard numeric track-list access.
+    const tracks = this.media.textTracks() as ReturnType<VideoJSPlayer['textTracks']> & ArrayLike<TextTrack>;
+    for (let index = 0; index < tracks.length; index++) {
+      const track = tracks[index];
+      if (track && (track.kind === 'subtitles' || track.kind === 'captions')) track.mode = 'disabled';
+    }
+    for (const caption of this.captionTracks) {
       if (!caption.element) {
         // Video.js exposes .track at runtime, but its generated declaration omits it.
-        caption.element = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
-        caption.element.addEventListener('error', () => {
-          if (this.captionURLs.includes(caption.url)) this.status(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
+        const remote = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
+        caption.element = remote;
+        remote.addEventListener('error', () => {
+          if (caption.element !== remote || !this.captionTracks.includes(caption)) return;
+          this.media.removeRemoteTextTrack(remote);
+          URL.revokeObjectURL(caption.url);
+          this.captionURLs = this.captionURLs.filter(url => url !== caption.url);
+          this.captionTracks = this.captionTracks.filter(track => track !== caption);
+          if (this.selectedSubtitle === caption.value) this.selectedSubtitle = '';
+          this.syncSubtitles();
+          this.captionError = t('Subtitles could not be displayed. Try the track again or add an SRT/VTT file.');
+          this.status(this.captionError);
         });
       }
-      caption.element.track.mode = this.selectedSubtitle === `local:${index}` ? 'showing' : 'disabled';
+      caption.element.track.mode = this.selectedSubtitle === caption.value ? 'showing' : 'disabled';
     }
   }
 
   syncSubtitles(): void {
     const select = $('subtitle');
     select.replaceChildren(new Option(t('Off'), ''),
-      ...this.subtitleStreams.map(stream => new Option(mediaStreamLabel(stream), String(stream.index))),
-      ...this.captionTracks.map((caption, index) => new Option(caption.label, `local:${index}`)));
+      ...this.subtitleStreams.map(stream => {
+        const supported = stream.browserCaptions !== false;
+        const label = String(stream.index) === this.captionLoading ? t('{0} (loading…)', mediaStreamLabel(stream)) : mediaStreamLabel(stream);
+        const option = new Option(supported ? label : t('{0} (not supported in browser)', label), String(stream.index));
+        option.disabled = !supported;
+        return option;
+      }),
+      ...this.captionTracks.filter(caption => caption.value.startsWith('local:')).map(caption => new Option(caption.label, caption.value)));
     select.value = this.selectedSubtitle;
     select.disabled = select.options.length === 1;
     $('subtitle-option').hidden = this.panel.classList.contains('audio-only') || select.disabled;
     select.dispatchEvent(new Event('custom-select-sync'));
   }
 
-  selectSubtitle(value: string): void {
+  async selectSubtitle(value: string): Promise<void> {
+    if (!this.path) return;
+    const stream = this.subtitleStreams.find(stream => String(stream.index) === value);
+    if (value && !stream && !this.captionTracks.some(caption => caption.value === value) || stream?.browserCaptions === false) {
+      this.status(t('This subtitle track cannot be displayed in the browser. Add an SRT/VTT file instead.'));
+      this.syncSubtitles();
+      return;
+    }
     const previous = this.selectedSubtitle;
+    if (this.captionError && $('status').textContent === this.captionError) this.status('');
+    this.captionError = '';
+    const generation = ++this.captionGeneration;
+    this.captionController?.abort();
+    this.captionController = undefined;
+    this.captionLoading = stream && !this.captionTracks.some(caption => caption.value === value) ? value : '';
     this.selectedSubtitle = value;
     this.syncSubtitles();
     this.attachCaptions();
-    if (/^\d+$/.test(previous) || /^\d+$/.test(value)) void this.prepare('auto');
+    if (!stream || this.captionTracks.some(caption => caption.value === value)) return;
+    const controller = new AbortController();
+    this.captionController = controller;
+    try {
+      const query = new URLSearchParams(this.itemId ? { itemId: this.itemId } : { path: this.path });
+      query.set('stream', value);
+      const response = await request(`/api/media/subtitles?${query}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(100000)]),
+      });
+      const text = await response.text();
+      if (controller.signal.aborted || generation !== this.captionGeneration) return;
+      if (!text.trimStart().startsWith('WEBVTT') || new Blob([text]).size > 5 * 1024 * 1024) throw new Error(t('The server returned invalid or oversized subtitles.'));
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+      this.captionURLs.push(url);
+      this.captionTracks.push({ value, label: mediaStreamLabel(stream), url, element: null });
+      this.attachCaptions();
+    } catch (error) {
+      if (controller.signal.aborted || generation !== this.captionGeneration) return;
+      this.selectedSubtitle = this.captionTracks.some(caption => caption.value === previous) ? previous : '';
+      this.syncSubtitles();
+      this.attachCaptions();
+      this.captionError = t`Subtitles could not be loaded: ${errorMessage(error)}. Video playback has not changed.`;
+      this.status(this.captionError);
+    } finally {
+      if (this.captionController === controller) {
+        this.captionController = undefined;
+        this.captionLoading = '';
+        this.syncSubtitles();
+      }
+    }
   }
 
   clearMedia(preserveCaptions = false): void {
@@ -607,7 +682,6 @@ export class Player {
     this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload: Preparation = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
-    if (/^\d+$/.test(this.selectedSubtitle)) payload.subtitle = Number(this.selectedSubtitle);
     try {
       // Superseded requests can still own jobs until their response arrives.
       await previousPreparation;
@@ -671,19 +745,21 @@ export class Player {
 
   async addCaption(file?: File): Promise<void> {
     if (!file || !this.path) return;
-    const generation = this.generation;
+    let generation = this.captionGeneration;
     try {
       if (!/\.(srt|vtt)$/i.test(file.name)) throw new Error(t('Choose a .vtt or .srt subtitle file'));
       if (file.size > 5 * 1024 * 1024) throw new Error(t('Subtitle files must be smaller than 5 MB'));
       const content = await file.text();
-      if (generation !== this.generation) return;
+      if (generation !== this.captionGeneration) return;
       const url = URL.createObjectURL(new Blob([srtToVtt(content)], { type: 'text/vtt' }));
       this.captionURLs.push(url);
-      const caption: Caption = { label: file.name, url, element: null };
+      const caption: Caption = { value: `local:${this.nextLocalCaption++}`, label: file.name, url, element: null };
       this.captionTracks.push(caption);
-      this.selectSubtitle(`local:${this.captionTracks.length - 1}`);
-      if (!this.preparing) this.status(t`Local captions loaded: ${file.name}`);
-    } catch (error) { if (generation === this.generation) this.status(errorMessage(error)); }
+      const selection = this.selectSubtitle(caption.value);
+      generation = this.captionGeneration;
+      await selection;
+      if (generation === this.captionGeneration && !this.preparing && this.selectedSubtitle === caption.value) this.status(t`Local captions loaded: ${file.name}`);
+    } catch (error) { if (generation === this.captionGeneration) this.status(errorMessage(error)); }
     $('caption-upload').value = '';
   }
 }
