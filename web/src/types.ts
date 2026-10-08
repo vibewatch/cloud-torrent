@@ -93,6 +93,7 @@ export interface Configuration {
   CompletedRetentionHours?: number;
 }
 export interface AppState {
+  Storage?: { ConfigDirectory?: string };
   Torrents: Record<string, Torrent>;
   Downloads: LibraryFile | null;
   Config: Configuration;

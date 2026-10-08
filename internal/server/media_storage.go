@@ -39,13 +39,20 @@ func directoriesOverlap(left, right string) bool {
 		strings.HasPrefix(right, left+string(filepath.Separator)) || left == string(filepath.Separator) || right == string(filepath.Separator)
 }
 
-func normalizeMediaDirectories(config *engine.Config) error {
+func normalizeMediaDirectories(config *engine.Config, configurationDirectory string) error {
 	if len(config.MediaDirectories) > 32 {
 		return errors.New("at most 32 media directories are supported")
 	}
 	download, err := resolvedDirectory(config.DownloadDirectory)
 	if err != nil {
 		return fmt.Errorf("resolve download directory: %w", err)
+	}
+	configuration, err := resolvedDirectory(configurationDirectory)
+	if err != nil {
+		return fmt.Errorf("resolve configuration directory: %w", err)
+	}
+	if directoriesOverlap(configuration, download) {
+		return errors.New("configuration and download directories must be separate, not inside each other")
 	}
 	roots := config.MediaRoots()
 	for index, name := range roots {
@@ -58,6 +65,9 @@ func normalizeMediaDirectories(config *engine.Config) error {
 		}
 		if directoriesOverlap(root, download) {
 			return errors.New("media directories must be separate from the download directory, not inside it or its parents")
+		}
+		if directoriesOverlap(root, configuration) {
+			return errors.New("media directories must be separate from the configuration directory, not inside it or its parents")
 		}
 		for _, previous := range roots[:index] {
 			if directoriesOverlap(root, previous) {

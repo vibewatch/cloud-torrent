@@ -16,6 +16,7 @@ const initialState = () => ({
     { Name: 'song.mp3', Size: 2000 }, { Name: 'notes.txt', Size: 100 },
   ] },
   Stats: { Title: 'Test cloud', Version: '1.0', Runtime: 'go1.26', System: { set: true, cpu: 4.5, diskUsed: 1024, diskTotal: 4096, memoryUsed: 1024, memoryTotal: 4096, goMemory: 200, goRoutines: 12 } },
+  Storage: { ConfigDirectory: '/server/config' },
   Media: { Available: false },
 });
 const initialSearchOptions = () => ({
@@ -4258,7 +4259,7 @@ test('notifications expire, replace old timers, and pause while hovered or keybo
   await page.mouse.move(0, 0);
   await page.clock.runFor(10000);
   await expect(notice).toBeVisible();
-  await page.locator('.brand').focus();
+  await page.locator('#instance-title').focus();
   await page.clock.runFor(3800);
   await expect(notice).toBeVisible();
   await page.clock.runFor(200);
@@ -4267,7 +4268,7 @@ test('notifications expire, replace old timers, and pause while hovered or keybo
   await notice.locator('button').click();
   await expect(notice).toBeHidden();
   await page.mouse.move(0, 0);
-  await page.locator('.brand').focus();
+  await page.locator('#instance-title').focus();
   await notify('Fresh notification');
   await page.clock.runFor(5001);
   await expect(notice).toBeHidden();
@@ -5176,6 +5177,7 @@ test('rate limits convert KiB/s, reject negatives, cancel cleanly, and preserve 
   await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   f.state.Config.DownloadRateLimit = 1536;
   f.state.Config.UploadRateLimit = 2048;
+  await page.locator('#instance-status-toggle').click();
   await expect(page.locator('#rate-cap')).toBeVisible();
   await page.locator('#settings-button').click();
   await expect(down).toHaveValue('1.5');
@@ -5897,17 +5899,21 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
     const labels = language === 'en' ? ['Media library', 'Movies & TV', 'Search torrents', 'Downloads', 'File manager'] :
       ['媒体库', '影视发现', '种子搜索', '下载', '文件管理器'];
     await expect(nav.locator('button')).toHaveCount(5);
-    const status = page.locator('.app-header .header-status');
+    await expect(page.locator('.app-header #version, .app-header #connection, .header-status')).toHaveCount(0);
+    const status = page.locator('#instance-status');
+    await expect(status).toBeHidden();
+    await page.locator('#instance-status-toggle').click();
     await expect(status.locator('#version')).toHaveText('Cloud Torrent 1.0');
     await expect(status.locator('#system-details')).toContainText('go1.26');
     await expect(status.locator('#system-details')).toBeVisible();
     await expect(page.locator('main > footer')).toHaveCount(0);
     const statusBounds = await status.boundingBox();
-    const headerBounds = await page.locator('.app-header').boundingBox();
-    expect(statusBounds.y).toBeGreaterThanOrEqual(headerBounds.y);
-    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height);
+    expect(statusBounds.y).toBeGreaterThanOrEqual(0);
+    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(900);
     expect(statusBounds.x).toBeGreaterThanOrEqual(0);
     expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#instance-status-toggle')).toBeFocused();
     await page.evaluate(() => document.fonts.ready);
     const geometry = await nav.evaluate(node => {
       const boxes = [...node.querySelectorAll('button')].map(button => {
@@ -5973,12 +5979,20 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
 }
 
 for (const width of [1440, 980, 390, 320]) for (const language of ['en', 'zh-CN']) {
-  test(`header status wraps long versions and updates without moving navigation at ${width}px in ${language}`, async ({ page }) => {
+  test(`logo status popover wraps long versions and updates without moving navigation at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const state = initialState();
     state.Stats.Version = `dev-${'a'.repeat(40)}-local`;
     const f = await fixture(page, { language, state });
-    const version = page.locator('.app-header #version'), system = page.locator('.app-header #system-details');
+    const toggle = page.locator('#instance-status-toggle'), panel = page.locator('#instance-status');
+    await expect(panel).toBeHidden();
+    const navigation = await page.locator('.main-nav').boundingBox();
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('#instance-status-close')).toBeFocused();
+    const version = panel.locator('#version'), system = panel.locator('#system-details');
     await expect(version).toContainText(state.Stats.Version);
     await expect(system).toContainText('200 B');
     for (const target of [version, system]) {
@@ -5991,6 +6005,23 @@ for (const width of [1440, 980, 390, 320]) for (const language of ['en', 'zh-CN'
     state.Stats.System.goRoutines = 30;
     await expect(system).toContainText('2.0 KB', { timeout: 10000 });
     await expect(system).toContainText('30');
+    await expect(panel.locator('#stat-cpu')).toBeVisible();
+    await expect(panel.locator('#stat-memory')).toBeVisible();
+    await expect(panel.locator('#instance-download-speed')).toHaveText('1.0 KB/s');
+    await expect(panel.locator('#instance-free-space')).toHaveText('3.0 KB');
+    expect(await page.locator('.main-nav').boundingBox()).toEqual(navigation);
+    const bounds = await panel.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(7);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 7);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(893);
+    await page.locator('#instance-status-close').click();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await page.locator('#settings-button').click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#config-storage-directory')).toHaveValue('/server/config');
+    await expect(page.locator('#config-storage-directory')).toHaveAttribute('readonly', '');
     await expect(page.locator('#settings-button')).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(f.errors).toEqual([]);
@@ -6384,7 +6415,10 @@ test('mobile layout stays within viewport and navigation remains usable', async 
   f.state.Config.DownloadRateLimit = 1024;
   f.state.Health = { Status: 'degraded', Warnings: ['Low disk space: delete unused files to continue downloading.'] };
   await expect(page.locator('#instance-title')).toHaveText(f.state.Stats.Title, { timeout: 5000 });
+  await expect(page.locator('#instance-status')).toBeHidden();
+  await page.locator('#instance-status-toggle').click();
   await expect(page.locator('#connection')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('#add-dialog')).toBeHidden();
   expect(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth).map(node => `${node.tagName}.${node.className}: ${node.getBoundingClientRect().right}`))).toEqual([]);
@@ -6439,6 +6473,7 @@ test('offline polling is single flight and retry reconnects without losing enter
   });
   await page.getByRole('searchbox', { name: 'Filter torrents' }).fill('Open');
   await expect(page.locator('#connection')).toHaveText('Offline', { timeout: 5000 });
+  await page.locator('#instance-status-toggle').click();
   await expect(page.locator('#connection')).toBeVisible();
   await expect(page.locator('#connection')).not.toHaveCSS('font-size', '0px');
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();

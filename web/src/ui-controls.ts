@@ -6,15 +6,15 @@ const liveSelects = new Set<CustomSelect>();
 let openSelect: CustomSelect | null = null;
 
 export function positionPopover(panel: HTMLElement, anchor: Element, {
-  align = 'end', prefer = 'above', maxHeight = 420,
-}: { align?: 'start' | 'center' | 'end'; prefer?: 'above' | 'below'; maxHeight?: number } = {}): void {
+  align = 'end', prefer = 'above', maxHeight = 420, maxWidth = Infinity,
+}: { align?: 'start' | 'center' | 'end'; prefer?: 'above' | 'below'; maxHeight?: number; maxWidth?: number } = {}): void {
   const gap = 8, bounds = anchor.getBoundingClientRect(), viewport = window.visualViewport;
   const left = (viewport?.offsetLeft || 0) + gap, top = (viewport?.offsetTop || 0) + gap;
   const right = left + (viewport?.width || document.documentElement.clientWidth) - gap * 2;
   const bottom = top + (viewport?.height || innerHeight) - gap * 2;
   panel.style.width = 'max-content';
   panel.style.minWidth = '0';
-  panel.style.maxWidth = `${Math.max(0, right - left)}px`;
+  panel.style.maxWidth = `${Math.max(0, Math.min(maxWidth, right - left))}px`;
   const above = Math.max(0, Math.min(bottom, bounds.top - gap) - top);
   const below = Math.max(0, bottom - Math.max(top, bounds.bottom + gap));
   const desired = Math.min(maxHeight, panel.scrollHeight + panel.offsetHeight - panel.clientHeight);

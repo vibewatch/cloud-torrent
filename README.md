@@ -52,14 +52,38 @@ go build -trimpath -o cloud-torrent ./cmd/cloud-torrent
 ./cloud-torrent --host 127.0.0.1 --port 3000
 ```
 
-Open <http://127.0.0.1:3000>. The default download directory is `./downloads`;
-the default configuration file is `./cloud-torrent.json`. Change the download
-directory and transfer settings in the UI. The media library defaults to a
-separate `media/` directory beside the configuration file. Configure named media
+Open <http://127.0.0.1:3000>. New installations use three independent sibling
+directories: `config/`, `downloads/`, and `media/`. The default configuration file
+is `config/cloud-torrent.json`; download/media defaults are siblings of its
+configuration directory. Paths are resolved once at startup and saved/exposed as
+absolute paths, so subsequent restarts do not reinterpret saved storage paths.
+Configuration, download and media roots cannot contain one another, including
+through symlink aliases. Settings shows the read-only configuration directory,
+the download directory and named media locations.
+
+For example:
+```sh
+./cloud-torrent --config-path /data/cloud-torrent/config/cloud-torrent.json \
+  --download-directory /data/cloud-torrent/downloads \
+  --media-directory /data/cloud-torrent/media
+```
+The initial download/media flags (or `DOWNLOAD_DIRECTORY` / `MEDIA_DIRECTORY`)
+apply to new configurations; saved settings take precedence. Configure named media
 locations and an explicit default import location in Settings. Torrent metadata and file selections
 are stored in `downloads/.cloud-torrent/state.json`; preserve this hidden
 directory when moving or backing up downloads. Remove managed torrents before
 changing download directories; any saved session in the destination is restored.
+
+For a legacy installation, stop the server and move its settings, catalog
+snapshots, `media-library.json` and `media-previews/` into the configuration
+directory. Keep actual media and downloads outside it. If moving a media root,
+preserve its internal paths and timestamps, update `MediaDirectories` and
+`DefaultMediaDirectory`, and update the matching `downloadDirectory`,
+`sourceDirectory` and archive `directory` references in `media-library.json`.
+Do not regenerate item IDs or discard review decisions/previews. Existing
+relative settings normalize to the original working directory before being saved
+as absolute paths. Startup reports a legacy root-level configuration rather than
+silently replacing it. Changing a path in Settings never moves files.
 
 Production frontend assets are checked in, so running unmodified source requires
 only Go. After changing the frontend, use Node.js 22.12+ (or 24 LTS) and run
@@ -120,14 +144,17 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   -p 50007:50007/tcp -p 50007:50007/udp \
   -v cloud-torrent-downloads:/downloads \
   -v cloud-torrent-config:/config \
+  -v cloud-torrent-media:/media \
   cloud-torrent
 ```
 
 The image includes FFmpeg, ffprobe, fonts, and CA certificates, and runs as a
 non-root user. Named volumes are the simplest option. For host bind mounts,
-make `/downloads` and `/config` writable by the image's user. Keep both volumes
+make `/downloads`, `/config` and `/media` writable by the image's user. Keep all three volumes
 across container updates (the image uses UID/GID `10001:10001`). The published
 container targets are Linux amd64 and arm64.
+Older installations using `/config/media` must relocate that media to `/media`
+while stopped and update the persisted root references as described above.
 Multi-platform builds inherit BuildKit's target OS and architecture, so each
 image contains a native executable rather than a binary for the build host.
 
@@ -263,8 +290,12 @@ Previously completed media that goes missing remains visible with its unavailabl
 status. On desktop, the media list and detail pane fill the available screen
 height and scroll independently in a borderless layout; media rows keep their
 natural content height instead of shrinking into overlaps. Mobile keeps the
-horizontal media list. Version and runtime statistics appear in the header
-instead of occupying a separate footer.
+horizontal media list. The header stays focused on navigation, with no separate
+status row or page footer.
+Version, connection, resource usage and runtime details are available from the
+**Server status** popover opened by the top-left logo; they do not occupy the
+navigation header. Its values continue updating while open, and Escape or a
+click outside closes it without interrupting work.
 During playback, the player floats at the top of the right pane and fits its
 available height, keeping the picture and controls visible while details scroll
 underneath. Desktop leaves an action strip below it and accounts for the player
@@ -531,7 +562,9 @@ Fullscreen availability depends on the browser and device.
 --port, -p         HTTP port, default 3000 (PORT environment variable)
 --host, -h         Listening interface, default all interfaces
 --auth, -a         Basic authentication as user:password (AUTH environment variable)
---config-path, -c  JSON configuration file path
+--config-path, -c  JSON configuration file path (CONFIG_PATH environment variable)
+--download-directory  Initial download root (DOWNLOAD_DIRECTORY)
+--media-directory     Initial media root (MEDIA_DIRECTORY)
 --key-path, -k     TLS private key path
 --cert-path, -r    TLS certificate path
 --log, -l         Log request methods and paths, not query strings

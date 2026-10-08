@@ -12,7 +12,7 @@ import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 import { MovieView, validTitleStatus } from './movies.js';
 import { MediaLibraryView } from './media-library.js';
-import { enhanceUIControls, initializeActionMenus } from './ui-controls.js';
+import { enhanceUIControls, initializeActionMenus, positionPopover } from './ui-controls.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
 
 initializeLanguage();
@@ -37,6 +37,37 @@ const headerObserver = new ResizeObserver(entries => {
 headerObserver.observe(document.querySelector('.app-header')!);
 headerObserver.observe(document.querySelector('.library-heading')!);
 headerObserver.observe(document.querySelector('.settings-actions')!);
+const instanceStatus = $('instance-status'), instanceStatusToggle = $('instance-status-toggle');
+function positionInstanceStatus() {
+  if (instanceStatus.matches(':popover-open')) {
+    positionPopover(instanceStatus, instanceStatusToggle, { align: 'start', prefer: 'below', maxWidth: 360 });
+  }
+}
+function closeInstanceStatus() {
+  if (instanceStatus.matches(':popover-open')) instanceStatus.hidePopover();
+}
+instanceStatus.addEventListener('toggle', event => {
+  instanceStatusToggle.setAttribute('aria-expanded', String(event.newState === 'open'));
+  if (event.newState === 'open') {
+    positionInstanceStatus();
+    $('instance-status-close').focus({ preventScroll: true });
+  }
+});
+$('instance-status-close').addEventListener('click', () => {
+  closeInstanceStatus();
+  instanceStatusToggle.focus({ preventScroll: true });
+});
+instanceStatus.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  closeInstanceStatus();
+  instanceStatusToggle.focus({ preventScroll: true });
+});
+window.addEventListener('resize', positionInstanceStatus);
+document.addEventListener('scroll', positionInstanceStatus, { capture: true, passive: true });
+window.visualViewport?.addEventListener('resize', positionInstanceStatus);
+window.visualViewport?.addEventListener('scroll', positionInstanceStatus);
+new ResizeObserver(positionInstanceStatus).observe(instanceStatus);
 let state: AppState = { Torrents: {}, Downloads: { Name: '', Children: [] }, Config: {}, Stats: {}, Media: {} };
 let folder: string[] = [], pollTask: Promise<void> | null, pollTimer: ReturnType<typeof setTimeout> | undefined, configDraft: Configuration | undefined;
 let settingsRevision = 0;
@@ -406,6 +437,7 @@ function restoreFolderControls(path: string) {
   $('library-sort').dispatchEvent(new Event('custom-select-sync'));
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
+  closeInstanceStatus();
   if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
   mediaLibraryView.closePreview();
   mediaLibraryView.actionMenus.close();
@@ -471,17 +503,23 @@ function render() {
   renderAdd();
   if (activeView === 'settings' && !configDraft) initializeSettings();
   const torrents = Object.values(state.Torrents || {}), stats = state.Stats || {}, sys = stats.System || {};
-  text('stat-speed', `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`);
-  text('stat-active', torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
-    (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length);
+  const speed = `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`;
+  const active = torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
+    (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length;
+  text('stat-speed', speed);
+  text('instance-download-speed', speed);
+  text('stat-active', active);
+  text('instance-active-downloads', active);
   text('stat-total', t`${torrents.filter(torrent => !downloadFinished(torrent)).length} unfinished downloads`);
   text('stat-storage', '—');
+  text('instance-free-space', '—');
   text('stat-disk', t('Statistics unavailable'));
   text('stat-cpu', sys.set ? `${clamp(sys.cpu).toFixed(1)}% CPU` : '—');
   text('stat-memory', sys.set ? t`${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)} memory` : t('Statistics unavailable'));
   const diskFree = sys.diskFree ?? state.Health?.DiskFree ?? (sys.set ? Math.max(0, Number(sys.diskTotal) - Number(sys.diskUsed)) : null);
   if (diskFree != null) {
     text('stat-storage', bytes(diskFree));
+    text('instance-free-space', bytes(diskFree));
     text('stat-disk', sys.set ? t`of ${bytes(sys.diskTotal)}` : 'available');
   }
   const warnings = state.Health?.Warnings || [];
@@ -501,6 +539,8 @@ function render() {
   document.title = `${$('page-title').textContent} · ${stats.Title || t('Cloud Torrent')}`;
   text('instance-title', stats.Title || 'Cloud Torrent');
   $('instance-title').title = stats.Title || 'Cloud Torrent';
+  $('config-storage-directory').value = state.Storage?.ConfigDirectory || t('Set at startup with --config-path');
+  positionInstanceStatus();
   renderTorrents();
   if (activeView === 'library') {
     // Paginated rows are rendered by LibraryStore updates and navigation, not state polling.
@@ -572,6 +612,8 @@ function poll(fresh = false): Promise<void> {
         }
       }
       text('connection', t('Connected')); $('connection').classList.add('online'); $('retry').hidden = true;
+      $('connection').removeAttribute('title');
+      $('connection').removeAttribute('data-tooltip');
     } catch (error) {
       text('connection', t('Offline')); $('connection').classList.remove('online'); $('retry').hidden = false;
       $('connection').title = t`Retrying automatically. ${errorMessage(error)}`;

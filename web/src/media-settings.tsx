@@ -26,7 +26,7 @@ export function MediaDirectorySettings({ value, onChange }: {
             ...value, MediaDirectories: value.MediaDirectories.map((item, i) => i === index ? { ...item, Name: event.target.value } : item),
           })} />
         </label>
-        <label htmlFor={`media-path-${index}`}>{t('Server folder path')}
+        <label htmlFor={`media-path-${index}`}>{t('Absolute server folder path')}
           <input id={`media-path-${index}`} value={directory.Path} required onChange={event => onChange({
             MediaDirectories: value.MediaDirectories.map((item, i) => i === index ? { ...item, Path: event.target.value } : item),
             DefaultMediaDirectory: directory.Path && directory.Path === value.DefaultMediaDirectory ? event.target.value : value.DefaultMediaDirectory,

@@ -14,10 +14,13 @@ export function AppShell() {
   <a className="skip-link" href="#main">{t("Skip to content")}</a>
   <header className="app-header">
     <div className="header-inner">
-      <a className="brand" href="/" aria-label={t("Cloud Torrent home")}>
-        <span className="brand-mark" aria-hidden="true">☁</span>
-        <span id="instance-title" className="instance-title">{t("Cloud Torrent")}</span>
-      </a>
+      <div className="brand">
+        <button id="instance-status-toggle" type="button" className="brand-status-button" popoverTarget="instance-status"
+          aria-label={t("Server status")} aria-expanded="false" aria-controls="instance-status">
+          <span className="brand-mark" aria-hidden="true">☁</span>
+        </button>
+        <a id="instance-title" className="instance-title" href="/" aria-label={t("Cloud Torrent home")}>{t("Cloud Torrent")}</a>
+      </div>
       <nav className="main-nav" aria-label={t("Main navigation")}>
         <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
         <button className="nav active" data-view="movies" aria-current="page" aria-label={t("Movies & TV")}><span className="nav-icon">{actionIcon('browse')}</span><span className="nav-label">{t("Movies & TV")}</span><span className="nav-label-compact" aria-hidden="true">{t("Discover")}</span></button>
@@ -27,16 +30,30 @@ export function AppShell() {
       </nav>
       <div className="header-actions">
         <LanguageSwitch />
-        <span id="rate-cap" className="badge" hidden>{t("Speed limited")}</span>
-        <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
-        <button id="retry" className="small" hidden>{t("Retry")}</button>
         <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}<span className="settings-label">{t("Settings")}</span></button>
-      </div>
-      <div className="header-status">
-        <span id="version">{t("Cloud Torrent")}</span><span id="system-details"></span>
       </div>
     </div>
   </header>
+  <section id="instance-status" className="instance-status-panel" popover="auto" aria-labelledby="instance-status-title">
+    <div className="instance-status-heading">
+      <h2 id="instance-status-title">{t("Server status")}</h2>
+      <button id="instance-status-close" type="button" className="icon-button" aria-label={t("Close server status")}>×</button>
+    </div>
+    <div className="instance-connection">
+      <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
+      <button id="retry" className="small" hidden>{t("Retry")}</button>
+      <span id="rate-cap" className="badge" hidden>{t("Speed limited")}</span>
+    </div>
+    <dl>
+      <dt>{t("Version")}</dt><dd id="version">{t("Cloud Torrent")}</dd>
+      <dt>{t("Runtime environment")}</dt><dd id="system-details"></dd>
+      <dt>{t("CPU")}</dt><dd id="stat-cpu">—</dd>
+      <dt>{t("Memory")}</dt><dd id="stat-memory">—</dd>
+      <dt>{t("Download speed")}</dt><dd id="instance-download-speed">—</dd>
+      <dt>{t("Active downloads")}</dt><dd id="instance-active-downloads">—</dd>
+      <dt>{t("Free space")}</dt><dd id="instance-free-space">—</dd>
+    </dl>
+  </section>
 
   <main id="main" tabIndex={-1} aria-labelledby="page-title">
     <h1 id="page-title" className="sr-only">{t("Movies & TV")}</h1>
@@ -54,13 +71,16 @@ export function AppShell() {
       <form id="settings-form">
         <div className="panel-heading"><div><p className="eyebrow">{t("CONFIGURATION")}</p><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
         <h3>{t("Storage and downloads")}</h3>
+        <p className="muted">{t("Use absolute paths for three separate folders: configuration, downloads and media. Configuration files must not be inside download or media folders.")}</p>
         <div className="settings-grid">
+          <label htmlFor="config-storage-directory">{t("Configuration folder")}<input id="config-storage-directory" readOnly aria-describedby="config-storage-help" /></label>
           <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
           <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
           <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
           <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
           <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
         </div>
+        <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
         <div className="settings-checks">
           <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
           <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
@@ -71,7 +91,7 @@ export function AppShell() {
         <p id="media-storage-help" className="muted">{t("Review downloaded audio and video in the media library first. Keep folder & import moves the entire download folder's audio/video and matching subtitles into the default library location, preserving its name and subfolders. Other files stay in downloads. Files directly in the download folder move as standalone files.")}</p>
         <p className="muted">{t("After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.")}</p>
         <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
-        <p id="media-storage-safety" className="muted">{t("Use separate folders outside the download folder, with no overlap between library folders. Changing the default does not move existing media. Removing a location does not delete files.")}</p>
+        <p id="media-storage-safety" className="muted">{t("Use absolute library paths outside configuration and download folders, with no overlap between locations. Changing the default does not move existing media. Removing a location does not delete files.")}</p>
         <details className="settings-advanced">
           <summary>{t("Advanced connection settings")}</summary>
           <div className="settings-grid">
@@ -109,7 +129,6 @@ export function AppShell() {
       <div><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
       <div><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
     </section>
-    <span id="stat-cpu" hidden></span><span id="stat-memory" hidden></span>
 
     <section id="overview-view" className="panel">
       <div className="section-heading">

@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const work = join(root, 'tests', '.browser-work', `integration-${randomUUID()}`);
 const downloads = join(work, 'downloads');
+const configuration = join(work, 'config');
 const library = join(work, 'library');
 const secondLibrary = join(work, 'second-library');
 const binary = join(work, 'cloud-torrent');
@@ -110,6 +111,7 @@ async function waitForServer(url) {
 try {
   await mkdir(work, { recursive: true, mode: 0o700 });
   await mkdir(downloads, { mode: 0o700 });
+  await mkdir(configuration, { mode: 0o700 });
   await writeFile(join(work, 'captions.srt'), '1\n00:00:00,000 --> 00:00:15,900\nCloud Torrent playback integration\n', { mode: 0o600 });
   console.log('Generating local 16-second video/audio fixtures (requires ffmpeg and ffprobe)…');
   await run('ffprobe', ['-v', 'error', '-version'], 10000, { stdio: 'ignore' });
@@ -165,11 +167,11 @@ try {
   const titleHashes = [randomUUID(), randomUUID()].map(value => value.replaceAll('-', '') + '12345678');
   await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, titleFile));
   await copyFile(join(downloads, titleFile), join(library, titleFile));
-  await writeFile(join(work, 'media-catalog.json'), JSON.stringify({
+  await writeFile(join(configuration, 'media-catalog.json'), JSON.stringify({
     version: 2, moviesUpdated: now, seriesUpdated: now, series: [],
     movies: [{ release: title, downloads: [{ name: 'Another fixture version', magnet: `magnet:?xt=urn:btih:${titleHashes[0]}` }] }],
   }), { mode: 0o600 });
-  await writeFile(join(work, 'media-library.json'), JSON.stringify({
+  await writeFile(join(configuration, 'media-library.json'), JSON.stringify({
     version: 1, acquisitions: {}, items: { 'title-fixture': {
       id: 'title-fixture', catalog: title, downloadDirectory: library, path: titleFile, deletePath: titleFile,
       fileName: titleFile, size: (await stat(join(downloads, titleFile))).size, contentState: 'ready',
@@ -183,7 +185,7 @@ try {
   console.log('Building the current embedded application…');
   await run('go', ['build', '-o', binary, './cmd/cloud-torrent'], 300000);
   const port = await reservePort(), peerPort = await reservePort(true);
-  const config = join(work, 'config.json');
+  const config = join(configuration, 'cloud-torrent.json');
   await writeFile(config, JSON.stringify({
     DownloadDirectory: downloads, IncomingPort: peerPort, AutoStart: false,
     MediaDirectories: [{ Name: 'Main library', Path: library }, { Name: 'Second library', Path: secondLibrary }],

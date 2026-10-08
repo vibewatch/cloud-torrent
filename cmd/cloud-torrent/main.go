@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"path/filepath"
 
 	"github.com/jpillora/cloud-torrent/internal/server"
 	"github.com/jpillora/opts"
@@ -13,7 +14,7 @@ func main() {
 	s := server.Server{
 		Title:      "Cloud Torrent",
 		Port:       3000,
-		ConfigPath: "cloud-torrent.json",
+		ConfigPath: filepath.Join("config", "cloud-torrent.json"),
 	}
 
 	o := opts.New(&s)

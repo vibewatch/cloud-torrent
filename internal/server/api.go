@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -64,13 +65,14 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, struct {
 			Config       engine.Config
+			Storage      struct{ ConfigDirectory string }
 			Downloads    *fsNode `json:",omitempty"`
 			Torrents     map[string]*engine.Torrent
 			Stats        any
 			Media        any
 			Capabilities struct{ Library, TransferFiles bool }
 			Health       healthReport
-		}{config, files, torrents,
+		}{config, struct{ ConfigDirectory string }{filepath.Dir(s.ConfigPath)}, files, torrents,
 			struct {
 				Title, Version, Runtime string
 				Uptime                  time.Time

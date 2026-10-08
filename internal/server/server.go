@@ -32,16 +32,18 @@ import (
 )
 
 type Server struct {
-	Title       string `help:"Title of this instance" opts:"env=TITLE"`
-	Port        int    `help:"Listening port" opts:"env=PORT"`
-	Host        string `help:"Listening interface (default all)"`
-	Auth        string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
-	ConfigPath  string `help:"Configuration file path"`
-	CatalogPath string `help:"Local media catalog path (default config directory or user cache)"`
-	KeyPath     string `help:"TLS key file path"`
-	CertPath    string `help:"TLS certificate file path" opts:"short=r"`
-	Log         bool   `help:"Enable request logging"`
-	Open        bool   `help:"Open now with your default browser"`
+	Title             string `help:"Title of this instance" opts:"env=TITLE"`
+	Port              int    `help:"Listening port" opts:"env=PORT"`
+	Host              string `help:"Listening interface (default all)"`
+	Auth              string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
+	ConfigPath        string `help:"Configuration file path (stored as an absolute path)" opts:"env=CONFIG_PATH"`
+	DownloadDirectory string `help:"Initial download directory (saved settings take precedence)" opts:"env=DOWNLOAD_DIRECTORY"`
+	MediaDirectory    string `help:"Initial media directory (saved settings take precedence)" opts:"env=MEDIA_DIRECTORY"`
+	CatalogPath       string `help:"Local media catalog path (default config directory or user cache)"`
+	KeyPath           string `help:"TLS key file path"`
+	CertPath          string `help:"TLS certificate file path" opts:"short=r"`
+	Log               bool   `help:"Enable request logging"`
+	Open              bool   `help:"Open now with your default browser"`
 
 	engine                   *engine.Engine
 	static                   http.Handler
@@ -122,15 +124,9 @@ func (s *Server) Run(version string) error {
 			log.Printf("Save torrent state during shutdown: %v", err)
 		}
 	}()
-	c := engine.Config{DownloadDirectory: "./downloads", MediaDirectories: []engine.MediaDirectory{{Name: "Media", Path: filepath.Join(filepath.Dir(s.ConfigPath), "media")}}, EnableUpload: true, AutoStart: true, IncomingPort: 50007}
-	b, err := os.ReadFile(s.ConfigPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read configuration: %w", err)
-	}
-	if len(b) != 0 {
-		if err := decodeConfiguration(b, &c); err != nil {
-			return fmt.Errorf("decode configuration: %w", err)
-		}
+	c, err := s.initialConfiguration()
+	if err != nil {
+		return err
 	}
 	if err := s.reconfigure(c); err != nil {
 		return fmt.Errorf("initial configuration: %w", err)
@@ -268,7 +264,7 @@ func (s *Server) reconfigure(c engine.Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := normalizeMediaDirectories(&c); err != nil {
+	if err := normalizeMediaDirectories(&c, filepath.Dir(s.ConfigPath)); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(c, "", "  ")

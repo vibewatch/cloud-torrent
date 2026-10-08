@@ -1,7 +1,13 @@
 import { requiredElement } from './render';
 
 interface Elements {
-  'instance-title': HTMLElementTagNameMap['span'];
+  'instance-title': HTMLElementTagNameMap['a'];
+  'instance-status': HTMLElementTagNameMap['section'];
+  'instance-status-toggle': HTMLElementTagNameMap['button'];
+  'instance-status-close': HTMLElementTagNameMap['button'];
+  'instance-download-speed': HTMLElementTagNameMap['dd'];
+  'instance-active-downloads': HTMLElementTagNameMap['dd'];
+  'instance-free-space': HTMLElementTagNameMap['dd'];
   'rate-cap': HTMLElementTagNameMap['span'];
   'connection': HTMLElementTagNameMap['span'];
   'retry': HTMLElementTagNameMap['button'];
@@ -21,6 +27,7 @@ interface Elements {
   'settings-title': HTMLElementTagNameMap['h2'];
   'settings-save-status': HTMLElementTagNameMap['p'];
   'config-directory': HTMLElementTagNameMap['input'];
+  'config-storage-directory': HTMLElementTagNameMap['input'];
   'media-directory-settings': HTMLElementTagNameMap['div'];
   'config-download-limit': HTMLElementTagNameMap['input'];
   'config-upload-limit': HTMLElementTagNameMap['input'];
@@ -40,8 +47,8 @@ interface Elements {
   'stat-total': HTMLElementTagNameMap['small'];
   'stat-storage': HTMLElementTagNameMap['strong'];
   'stat-disk': HTMLElementTagNameMap['small'];
-  'stat-cpu': HTMLElementTagNameMap['span'];
-  'stat-memory': HTMLElementTagNameMap['span'];
+  'stat-cpu': HTMLElementTagNameMap['dd'];
+  'stat-memory': HTMLElementTagNameMap['dd'];
   'overview-view': HTMLElementTagNameMap['section'];
   'torrent-count': HTMLElementTagNameMap['span'];
   'torrent-filter': HTMLElementTagNameMap['input'];
@@ -148,8 +155,8 @@ interface Elements {
   'movies-empty-title': HTMLElementTagNameMap['h3'];
   'movies-empty-description': HTMLElementTagNameMap['p'];
   'movies-retry': HTMLElementTagNameMap['button'];
-  'version': HTMLElementTagNameMap['span'];
-  'system-details': HTMLElementTagNameMap['span'];
+  'version': HTMLElementTagNameMap['dd'];
+  'system-details': HTMLElementTagNameMap['dd'];
   'movie-dialog': HTMLElementTagNameMap['dialog'];
   'movie-detail-title': HTMLElementTagNameMap['h2'];
   'movie-detail-close': HTMLElementTagNameMap['button'];

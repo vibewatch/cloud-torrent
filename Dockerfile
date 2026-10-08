@@ -17,13 +17,13 @@ FROM alpine:3.24.1
 RUN apk add --no-cache ca-certificates ffmpeg libass font-dejavu \
     && addgroup -S -g 10001 cloud-torrent \
     && adduser -S -D -H -u 10001 -G cloud-torrent cloud-torrent \
-    && mkdir -p /downloads /config \
-    && chown cloud-torrent:cloud-torrent /downloads /config
+    && mkdir -p /downloads /config /media \
+    && chown cloud-torrent:cloud-torrent /downloads /config /media
 COPY --from=build /out/cloud-torrent /usr/local/bin/cloud-torrent
 WORKDIR /
 ENV XDG_CACHE_HOME=/config/.cache
 USER 10001:10001
-VOLUME ["/downloads", "/config"]
+VOLUME ["/downloads", "/config", "/media"]
 EXPOSE 3000/tcp 50007/tcp 50007/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-3000}/readyz" || exit 1

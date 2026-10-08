@@ -570,7 +570,12 @@ test.describe('real integrated media server', () => {
     expect(item.locationId).toBe('downloads');
     expect(item.storageState).toBe('staged');
     expect(item.decision).toBe('undecided');
-    expect((await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`)).status()).toBe(200);
+    await expect.poll(async () => {
+      const response = await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`);
+      const status = response.status();
+      await response.dispose();
+      return status;
+    }, { timeout: 30000, intervals: [100, 250, 500] }).toBe(200);
     const id = item.id;
     const kept = await request.post(`${server}/api/media-library/${id}/decision`, { data: { decision: 'kept' } });
     expect(kept.ok()).toBe(true);

@@ -67,8 +67,9 @@ or send a burn-in subtitle index. Extract supported embedded text independently;
 cache it only for the current playback and preserve it across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
 Media rows must not shrink below their artwork/text height, even with many
-items; use background/focus cues rather than card borders. Version and runtime
-statistics live in the responsive header, not a separate page footer.
+items; use background/focus cues rather than card borders. Status information
+lives in the logo-triggered native popover, not a header row or page footer.
+Keep it keyboard accessible and update its values without moving navigation.
 The grouped media view uses `grouped=1`: a top-level folder stays one unit across
 name/review filtering, and its members remain selectable by their immutable IDs.
 Use explicit `scope=group` for folder decisions/deletion and `scope=file` for
@@ -85,6 +86,13 @@ An overlapping folder import/deletion disables Keep with an explicit wait messag
 polling re-enables it after source cleanup. Never bypass the backend reservation.
 
 ### Application boundaries and recovery contracts
+
+Configuration, download and media roots must be separate absolute directories,
+including after resolving symlink aliases. New defaults are sibling `config`,
+`downloads` and `media` folders. Normalize legacy relative settings once before
+persisting them; never silently ignore an existing legacy configuration or move
+user files merely because a storage setting changes. Preserve media IDs, review
+decisions, timestamps and previews when explicitly relocating an existing root.
 
 The application is a domain-organized monolith, not separate services.
 `internal/server` and `web/src/app.tsx` remain composition/coordinator layers;
