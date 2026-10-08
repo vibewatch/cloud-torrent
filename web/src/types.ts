@@ -109,6 +109,7 @@ export interface MediaItem {
   storageState?: 'staged' | 'importing' | 'stored' | 'error';
   storageError?: string;
   importGroupCount?: number;
+  importBlocked?: boolean;
   keepImports?: boolean;
   locationId?: string;
   location?: string;

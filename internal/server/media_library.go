@@ -52,6 +52,7 @@ type mediaLibraryItem struct {
 	StorageState      string        `json:"storageState,omitempty"`
 	StorageError      string        `json:"storageError,omitempty"`
 	ImportGroupCount  int           `json:"importGroupCount,omitempty"`
+	ImportBlocked     bool          `json:"importBlocked,omitempty"`
 	KeepImports       bool          `json:"keepImports"`
 	ImportRequested   bool          `json:"-"`
 	Location          string        `json:"location,omitempty"`
@@ -1143,6 +1144,7 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 			continue
 		}
 		item = m.describeStorage(item)
+		item.ImportBlocked = item.KeepImports && m.importBlocked(item)
 		if item.DownloadDirectory == download {
 			item.ImportGroupCount = groupCounts[importGroup(item.Path)]
 		}

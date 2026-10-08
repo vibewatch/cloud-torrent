@@ -64,6 +64,7 @@ export function validItem(value: unknown): value is LibraryItem {
     (value.storageState == null || typeof value.storageState === 'string' && ['staged', 'importing', 'stored', 'error'].includes(value.storageState)) &&
     (value.storageError == null || typeof value.storageError === 'string') &&
     (value.keepImports == null || typeof value.keepImports === 'boolean') &&
+    (value.importBlocked == null || typeof value.importBlocked === 'boolean') &&
     (value.importGroupCount == null || typeof value.importGroupCount === 'number' && Number.isSafeInteger(value.importGroupCount) && value.importGroupCount >= 0) &&
     ['locationId', 'location'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.origin == null || typeof value.origin === 'string') &&
@@ -466,7 +467,7 @@ export class MediaLibraryView {
             disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
           <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
-            disabled={cannotMutate || importing || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>
+            disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
             disabled={cannotMutate || importing}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete files')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
@@ -476,7 +477,8 @@ export class MediaLibraryView {
         <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>
         {item.location && <p className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</p>}
         <p id="media-storage-description" className="muted">
-          {item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
+          {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.') :
+            item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
             importing ? t('Import requested. Files remain available while they are moved to the library.') :
             !keepImports ? t('Keeping only changes the review status in this configuration. Files stay in the download folder. Configure library folders in Settings to enable importing.') :
             groupImport ? t("Keep & import moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in the download folder.", item.importGroupCount) :

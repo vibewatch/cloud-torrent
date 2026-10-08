@@ -41,6 +41,9 @@ type archiveSubtitle struct {
 }
 
 func (m *mediaLibraryManager) visibleInLibrary(item mediaLibraryItem) bool {
+	if item.ContentState != "ready" && item.ContentState != "missing" {
+		return false
+	}
 	config := m.server.engine.Config()
 	// Legacy snapshots remain usable until dedicated storage is configured.
 	return config.MediaDirectories == nil || item.DownloadDirectory == config.DownloadDirectory ||

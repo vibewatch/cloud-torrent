@@ -20,6 +20,31 @@ func importGroup(name string) string {
 	return name
 }
 
+var errMediaImportBlocked = fmt.Errorf("%w: Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.", errDownloadBusy)
+
+// Caller holds m.mu. Published sources still belong to their import until cleanup.
+func (m *mediaLibraryManager) importBlocked(item mediaLibraryItem) bool {
+	if item.ImportRequested || item.DownloadDirectory != m.server.engine.Config().DownloadDirectory {
+		return false
+	}
+	group := importGroup(item.Path)
+	for _, other := range m.items {
+		if other.ID == item.ID {
+			continue
+		}
+		if other.DownloadDirectory == item.DownloadDirectory && other.DeleteState == "deleting" &&
+			(overlapsPath(other.Path, group) || overlapsPath(group, other.DeletePath)) {
+			return true
+		}
+		plan := other.Archive
+		if plan != nil && !plan.SourceRemoved && plan.SourceDirectory == item.DownloadDirectory &&
+			(overlapsPath(plan.SourcePath, group) || overlapsPath(group, plan.Group)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *mediaLibraryManager) requestImport(id string) error {
 	m.server.opMu.Lock()
 	defer m.server.opMu.Unlock()
@@ -43,6 +68,9 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 	}
 	if !slices.Contains(config.MediaRoots(), config.DefaultMediaDirectory) {
 		return errors.New("choose a default media location in Settings before keeping media")
+	}
+	if m.importBlocked(item) {
+		return errMediaImportBlocked
 	}
 	root, err := openDownloadRoot(config.DownloadDirectory, item.Path)
 	if err != nil {
@@ -100,7 +128,7 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 		}
 		current, known := byPath[name]
 		if known && (current.DeleteState != "active" || current.ImportRequested) {
-			return fmt.Errorf("%w: media in this folder is already being changed", errDownloadBusy)
+			return errMediaImportBlocked
 		}
 		if !known {
 			current = mediaLibraryItem{

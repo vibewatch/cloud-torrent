@@ -170,6 +170,8 @@ export default {
   'Chinese episode details unavailable; original episode information is retained.': '暂无本集中文资料，保留原始单集信息。',
   'Some Chinese metadata sources are unavailable; available fields are shown.': '部分中文资料源暂不可用，当前显示已获取的内容。',
   'Request failed ({0}): {1}': '请求失败（{0}），原始错误：{1}',
+  'Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.': '此文件夹或其子文件夹正在入库或删除。请等待该操作完成，再点击“保留并入库”；按钮会自动恢复。',
+  'download is in use: Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.': '此文件夹或其子文件夹正在入库或删除。请等待该操作完成，再点击“保留并入库”；按钮会自动恢复。',
   'Wikidata / Chinese Wikipedia': '维基数据／中文维基百科',
   'Series introduction': '剧集简介',
   'Showing cached Chinese metadata while the source is unavailable.': '资料来源暂不可用，当前显示缓存的中文资料。',

@@ -57,7 +57,7 @@ func TestMediaLibraryListOrderStableAcrossUpdatesAndReload(t *testing.T) {
 		{ID: "old", FileName: "first.mp4", CreatedAt: now.Add(-time.Hour), CompletedAt: now.Add(time.Hour)},
 		{ID: "new", FileName: "last.mp4", CreatedAt: now.Add(time.Hour)},
 	} {
-		item.Decision, item.DeleteState = "undecided", "active"
+		item.Decision, item.DeleteState, item.ContentState = "undecided", "active", "ready"
 		manager.items[item.ID] = item
 	}
 	check := func(manager *mediaLibraryManager, filter, want string) {
@@ -98,10 +98,63 @@ func TestMediaLibraryListOrderStableAcrossUpdatesAndReload(t *testing.T) {
 	check(reloaded, "all", "new,b,z,old")
 }
 
+func TestMediaLibraryHidesUnfinishedContentAcrossEntryPoints(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	directory := s.engine.Config().DownloadDirectory
+	for _, state := range []string{"acquiring", "checking", "ready", "missing"} {
+		manager.items[state] = mediaLibraryItem{
+			ID: state, FileName: state + ".mp4", Path: state + ".mp4",
+			DownloadDirectory: directory, ContentState: state, DeleteState: "active",
+			Decision: "undecided", PreviewState: "pending",
+		}
+	}
+	for _, decision := range []string{"undecided", "kept"} {
+		for id, item := range manager.items {
+			item.Decision = decision
+			manager.items[id] = item
+		}
+		filter := "pending"
+		if decision == "kept" {
+			filter = "kept"
+		}
+		for _, scope := range []string{"all", filter} {
+			response := request(s, "GET", "/api/media-library?decision="+scope, "")
+			var payload struct {
+				Items []mediaLibraryItem `json:"items"`
+			}
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
+				t.Fatalf("list failed: %s", response.Body)
+			}
+			if len(payload.Items) != 2 {
+				t.Fatalf("unexpected visible items: %+v", payload.Items)
+			}
+			for _, item := range payload.Items {
+				if item.ContentState != "ready" && item.ContentState != "missing" {
+					t.Fatalf("unfinished content visible: %+v", item)
+				}
+			}
+		}
+	}
+	files := []libraryItem{{Path: "acquiring.mp4"}, {Path: "checking.mp4"}, {Path: "ready.mp4", Ready: true}}
+	manager.annotateReviews(directory, files)
+	if files[0].Review != nil || files[1].Review != nil || files[2].Review == nil {
+		t.Fatalf("file-manager links disagree with library visibility: %+v", files)
+	}
+	item := manager.items["acquiring"]
+	item.ContentState, item.Decision = "ready", "undecided"
+	manager.items[item.ID] = item
+	if items := manager.list("pending", "acquiring"); len(items) != 1 || items[0].ID != item.ID {
+		t.Fatalf("completed file did not become reviewable: %+v", items)
+	}
+	if len(manager.items) != 4 {
+		t.Fatal("visibility filtering discarded tracked ownership")
+	}
+}
+
 func TestMediaLibraryListThumbnailUsesAvailablePreview(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	manager.items["item"] = mediaLibraryItem{
-		ID: "item", FileName: "movie.mp4", DeleteState: "active",
+		ID: "item", FileName: "movie.mp4", DeleteState: "active", ContentState: "ready",
 		Catalog: movieRelease{Poster: "/api/movies/poster?id=movie&kind=movie"},
 	}
 	check := func(want string, count int) {

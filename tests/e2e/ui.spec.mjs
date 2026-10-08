@@ -2881,6 +2881,114 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
+  test(`overlapping media imports explain the wait and recover automatically at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const item = { id: 'parent-film', fileName: 'movie.mp4', contentState: 'ready', previewState: 'pending',
+      decision: 'undecided', deleteState: 'active', storageState: 'staged', keepImports: true, importBlocked: true };
+    let decisions = 0, race = true;
+    const f = await fixture(page, {
+      language, url: '/?view=media',
+      mediaLibrary: (route, url) => {
+        if (url.pathname.endsWith('/decision')) {
+          decisions++;
+          if (race) {
+            item.importBlocked = true;
+            return route.fulfill({ status: 409, body: 'download is in use: Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.' });
+          }
+          item.decision = 'kept'; item.storageState = 'importing';
+          return route.fulfill({ json: { decision: 'kept' } });
+        }
+        return route.fulfill({ json: url.pathname === '/api/media-library' ?
+          { items: [item] } : { status: 'pending', images: [] } });
+      },
+    });
+    const keep = page.locator('[data-media-action="keep"]');
+    const explanation = language === 'en' ? 'Wait for it to finish' : '请等待该操作完成';
+    await expect(keep).toBeDisabled();
+    await expect(page.locator('#media-storage-description')).toContainText(explanation);
+    expect(decisions).toBe(0);
+    item.importBlocked = false;
+    await expect(keep).toBeEnabled({ timeout: 10000 });
+    await keep.click();
+    await expect(page.locator('#notice[role="alert"]')).toContainText(explanation);
+    await expect(page.locator('#media-storage-description')).toContainText(explanation);
+    await expect(keep).toBeDisabled();
+    expect(decisions).toBe(1);
+    race = false;
+    item.importBlocked = false;
+    await expect(keep).toBeEnabled({ timeout: 10000 });
+    await keep.click();
+    await expect(keep).toBeDisabled();
+    await expect(keep).toHaveText(language === 'en' ? 'Importing…' : '正在入库…');
+    expect(decisions).toBe(2);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const [width, height] of [[1440, 900], [1440, 600], [980, 800]]) for (const language of ['en', 'zh-CN']) {
+  test(`desktop media panes fill the available height and scroll independently at ${width}x${height} in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const items = Array.from({ length: 60 }, (_, index) => ({
+      id: `pane-${index}`, fileName: `Movie ${index}.mp4`, contentState: 'ready',
+      previewState: 'pending', decision: 'undecided', deleteState: 'active',
+      catalog: { name: `Movie ${index}`, summary: 'A long description with many details. '.repeat(300) },
+    }));
+    const f = await fixture(page, {
+      language, url: '/?view=media',
+      mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+        { items, warning: 'A temporary provider warning that must remain visible above both scroll panes.' } :
+        { status: 'pending', images: [] } }),
+    });
+    const list = page.locator('#media-list'), detail = page.locator('#media-detail');
+    await expect(list.locator('.media-list-card')).toHaveCount(60);
+    await detail.locator('.media-description summary').click();
+    const geometry = async () => page.evaluate(() => {
+      const list = document.querySelector('#media-list'), detail = document.querySelector('#media-detail');
+      const left = list.getBoundingClientRect(), right = detail.getBoundingClientRect();
+      const footer = document.querySelector('main > footer').getBoundingClientRect();
+      return { height: left.height, topGap: Math.abs(left.top - right.top),
+        bottomGap: Math.abs(left.bottom - right.bottom), footerGap: footer.top - left.bottom,
+        pageOverflow: document.documentElement.scrollHeight - innerHeight,
+        leftOverflow: list.scrollHeight - list.clientHeight, rightOverflow: detail.scrollHeight - detail.clientHeight };
+    });
+    const bounds = await geometry();
+    expect(bounds.height).toBeGreaterThan(height / 2);
+    expect(bounds.topGap).toBeLessThanOrEqual(1);
+    expect(bounds.bottomGap).toBeLessThanOrEqual(1);
+    expect(bounds.footerGap).toBeLessThanOrEqual(1);
+    expect(bounds.pageOverflow).toBeLessThanOrEqual(1);
+    expect(bounds.leftOverflow).toBeGreaterThan(100);
+    expect(bounds.rightOverflow).toBeGreaterThan(100);
+    await list.hover();
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => list.evaluate(node => node.scrollTop)).toBeGreaterThan(100);
+    expect(await detail.evaluate(node => node.scrollTop)).toBe(0);
+    const leftScroll = await list.evaluate(node => node.scrollTop);
+    await detail.focus();
+    await page.keyboard.press('PageDown');
+    await expect.poll(() => detail.evaluate(node => node.scrollTop)).toBeGreaterThan(100);
+    expect(await list.evaluate(node => node.scrollTop)).toBe(leftScroll);
+    for (const pane of [list, detail]) {
+      await pane.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      await pane.hover();
+      await page.mouse.wheel(0, 1000);
+    }
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    const scrolls = await page.evaluate(() => ['media-list', 'media-detail'].map(id => document.getElementById(id).scrollTop));
+    const polls = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(polls);
+    expect(await page.evaluate(() => ['media-list', 'media-detail'].map(id => document.getElementById(id).scrollTop))).toEqual(scrolls);
+    await page.setViewportSize({ width, height: height + 120 });
+    expect((await geometry()).height - bounds.height).toBeCloseTo(120, 0);
+    expect((await geometry()).pageOverflow).toBeLessThanOrEqual(1);
+    await page.locator('.main-nav [data-view="movies"]').click();
+    await expect(page.locator('#media-view')).toBeHidden();
+    expect(await page.locator('#root').evaluate(node => getComputedStyle(node).overflow)).not.toBe('hidden');
+    expect(f.errors).toEqual([]);
+  });
+}
+
 for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
   test(`media search finds names locally and preserves context at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

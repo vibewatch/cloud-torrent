@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -142,6 +143,114 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	}
 	if found := discoverMedia(t, reloaded); len(found) != 4 {
 		t.Fatalf("relocated group duplicated on discovery: %+v", found)
+	}
+}
+
+func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
+	configureMediaStorage(t, s, library)
+	for _, name := range []string{"Film/main.mp4", "Film/Extras/extra.mp4", "Other/other.mp4"} {
+		writeMediaFixture(t, download, name, "video")
+	}
+	items := discoverMedia(t, m)
+	var parent, child, unrelated mediaLibraryItem
+	for _, item := range items {
+		switch item.FileName {
+		case "main.mp4":
+			parent = item
+		case "extra.mp4":
+			child = item
+		case "other.mp4":
+			unrelated = item
+		}
+	}
+	blocked := func(id string) bool {
+		t.Helper()
+		response := request(s, "GET", "/api/media-library?decision=all", "")
+		var payload struct {
+			Items []mediaLibraryItem `json:"items"`
+		}
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
+			t.Fatalf("list: %s", response.Body)
+		}
+		for _, item := range payload.Items {
+			if item.ID == id {
+				return item.ImportBlocked
+			}
+		}
+		t.Fatal("missing item")
+		return false
+	}
+	if err := m.requestImport(child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !blocked(parent.ID) || blocked(child.ID) || blocked(unrelated.ID) {
+		t.Fatal("overlap hint must affect only the unreserved parent")
+	}
+	response := request(s, "POST", "/api/media-library/"+parent.ID+"/decision", `{"decision":"kept"}`)
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "Wait for it to finish") {
+		t.Fatalf("conflict must explain recovery: %d %s", response.Code, response.Body)
+	}
+	if m.items[parent.ID].ImportRequested || m.items[parent.ID].Decision != "undecided" {
+		t.Fatal("blocked Keep changed parent ownership")
+	}
+	if err := m.archiveItem(context.Background(), child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !blocked(parent.ID) {
+		t.Fatal("published child source lost protection before cleanup")
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if blocked(parent.ID) {
+		t.Fatal("parent stayed blocked after source cleanup")
+	}
+	if err := m.requestImport(parent.ID); err != nil {
+		t.Fatal("parent could not be imported after child finished:", err)
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"Film/main.mp4", "Extras/extra.mp4"} {
+		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
+			t.Fatal("imported media missing:", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(download, "Other/other.mp4")); err != nil {
+		t.Fatal("unrelated media changed:", err)
+	}
+}
+
+func TestKeepParentWaitsForNestedDeletion(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	configureMediaStorage(t, s, t.TempDir())
+	for _, name := range []string{"Film/main.mp4", "Film/Extras/extra.mp4"} {
+		writeExistingVideo(t, s, name)
+	}
+	items := discoverMedia(t, m)
+	var parent, child mediaLibraryItem
+	for _, item := range items {
+		if item.FileName == "main.mp4" {
+			parent = item
+		} else {
+			child = item
+		}
+	}
+	child.DeleteState = "deleting"
+	m.items[child.ID] = child
+	if err := m.requestImport(parent.ID); !errors.Is(err, errDownloadBusy) {
+		t.Fatalf("parent accepted concurrent child deletion: %v", err)
+	}
+	child.DeleteState = "active"
+	m.items[child.ID] = child
+	if err := m.requestImport(parent.ID); err != nil {
+		t.Fatal("restored child kept parent blocked:", err)
 	}
 }
 

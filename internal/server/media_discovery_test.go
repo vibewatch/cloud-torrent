@@ -25,8 +25,11 @@ func writeExistingVideo(t *testing.T, s *Server, name string) {
 
 func discoverMedia(t *testing.T, manager *mediaLibraryManager) []mediaLibraryItem {
 	t.Helper()
-	if err := manager.discoverExisting(context.Background()); err != nil {
-		t.Fatal(err)
+	// Existing files need two stable observations before becoming reviewable.
+	for range 2 {
+		if err := manager.discoverExisting(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return manager.list("all", "")
 }
@@ -45,19 +48,24 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 	}
 	manager.items["catalog"] = mediaLibraryItem{
 		ID: "catalog", DownloadDirectory: root, Path: "catalog.mp4",
-		DeleteState: "active", Decision: "kept",
+		DeleteState: "active", Decision: "kept", ContentState: "ready",
 		Catalog: movieRelease{ID: "tt123", Kind: "movie", Name: "Verified title"},
 	}
-	items := discoverMedia(t, manager)
-	if len(items) != 4 {
-		t.Fatalf("expected two videos, audio and catalog title: %+v", items)
+	if err := manager.discoverExisting(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	for _, item := range items {
+	if items := manager.list("all", ""); len(items) != 1 || items[0].ID != "catalog" {
+		t.Fatalf("unstable files entered the public library: %+v", items)
+	}
+	if len(manager.items) != 4 {
+		t.Fatalf("expected two videos, audio and catalog title: %+v", manager.items)
+	}
+	for _, item := range manager.items {
 		if item.ID == "catalog" {
 			continue
 		}
 		previewState := "pending"
-		if item.MediaType == "audio" {
+		if !isVideoPath(item.Path) {
 			previewState = "not-applicable"
 		}
 		if item.ContentState != "checking" || item.PreviewState != previewState || item.Decision != "undecided" ||
@@ -65,7 +73,7 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 			t.Fatalf("incorrect imported review: %+v", item)
 		}
 	}
-	items = discoverMedia(t, manager)
+	items := discoverMedia(t, manager)
 	manager.reconcile(context.Background())
 	if len(manager.queued) != 2 {
 		t.Fatalf("stable videos not queued: %+v", manager.queued)
@@ -120,10 +128,10 @@ func TestExistingMediaRespectsTorrentVerificationAndEmptyFiles(t *testing.T) {
 	}
 	discoverMedia(t, manager)
 	items := discoverMedia(t, manager)
-	if len(items) != 2 {
-		t.Fatalf("missing unfinished videos: %+v", items)
+	if len(items) != 0 || len(manager.items) != 2 {
+		t.Fatalf("unfinished videos must remain internal: visible=%+v tracked=%+v", items, manager.items)
 	}
-	for _, item := range items {
+	for _, item := range manager.items {
 		if item.ContentState == "ready" {
 			t.Fatalf("unfinished video became ready: %+v", item)
 		}

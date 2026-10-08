@@ -56,6 +56,13 @@ Media name search is local to the selected review view and storage location.
 Match both filenames and original/displayed titles; preserve the query across
 polling, and clear it for an explicit file/catalog item link.
 Preview navigation must not leave keyboard focus on a disabled boundary button.
+On desktop, the media list and detail/preview pane share the available viewport
+height but own independent scroll containers; neither may scroll the page or the
+other pane. Preserve the horizontal list and page flow on mobile.
+Downloading/checking records remain internal ownership state, not media-library
+entries or file-manager review links. Completed media need not wait for previews.
+An overlapping folder import/deletion disables Keep with an explicit wait message;
+polling re-enables it after source cleanup. Never bypass the backend reservation.
 
 ### Application boundaries and recovery contracts
 

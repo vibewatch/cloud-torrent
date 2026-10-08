@@ -257,6 +257,13 @@ Audio and video are reviewed in place in the download directory. Completion,
 preview generation and playback never move files: only an explicit **Keep & import**
 requests import. File manager manages the download directory; Media library
 provides **To review** and **Kept**, with a **Download folder** location for staged media.
+Downloading files and files still being checked stay out of the media library
+until they are complete and verified; manage their progress in **Downloads**.
+Previously completed media that goes missing remains visible with its unavailable
+status. On desktop, the media list and detail pane fill the available screen
+height and scroll independently; mobile keeps the horizontal media list.
+If an import or deletion is already using a nested folder, **Keep & import**
+explains the conflict and stays disabled until that operation finishes.
 Use **Search media** to filter filenames and original or displayed titles within
 the current view and location. Search runs locally, survives background refreshes,
 and can be cleared without changing the location. Opening an exact item from

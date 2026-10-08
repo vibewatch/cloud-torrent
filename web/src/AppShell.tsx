@@ -257,8 +257,8 @@ export function AppShell() {
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
       <div className="media-review-layout">
-        <div id="media-list" className="media-list" aria-label={t("Media library")}></div>
-        <article id="media-detail" className="media-detail">
+        <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
+        <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")}>
           <div id="media-detail-content"></div>
           <div id="media-player-slot" hidden></div>
           <div id="media-preview-content"></div>

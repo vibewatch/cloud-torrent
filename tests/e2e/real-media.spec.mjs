@@ -418,11 +418,15 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#library > .library-entry')).toHaveCount(100);
   });
   test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
-    test.setTimeout(120000);
+    test.setTimeout(180000);
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    const listed = await (await request.get(`${server}/api/media-library`)).json();
-    const stored = listed.items.find(item => item.fileName === 'native movie #1.mp4' && item.location === 'Main library');
-    expect(stored).toBeTruthy();
+    let stored;
+    await expect.poll(async () => {
+      const listed = await (await request.get(`${server}/api/media-library`)).json();
+      expect(listed.items.every(item => ['ready', 'missing'].includes(item.contentState))).toBe(true);
+      stored = listed.items.find(item => item.fileName === 'native movie #1.mp4' && item.location === 'Main library');
+      return stored?.contentState;
+    }, { timeout: 90000 }).toBe('ready');
     const card = page.locator(`.media-list-card[data-media-id="${stored.id}"]`);
     await expect(card).toBeVisible();
     await card.click();
