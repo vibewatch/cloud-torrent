@@ -156,7 +156,7 @@ func (m *mediaLibraryManager) discoverDirectory(ctx context.Context, directory s
 	if err := m.importExisting(ctx, directory, batch); err != nil {
 		return err
 	}
-	return m.markMissingExisting(ctx, directory, seen)
+	return m.removeMissingExisting(ctx, directory, seen)
 }
 
 func existingMediaID(directory, name string, info os.FileInfo) string {
@@ -295,6 +295,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 			id = old.ID
 		}
 		item, same := m.items[id]
+		if !same && m.jobs[id] != nil {
+			continue
+		}
 		if same && item.DeleteState != "active" {
 			continue
 		}
@@ -355,14 +358,12 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	m.reviewRevision++
 	for _, id := range retired {
 		delete(m.queued, id)
-		if err := os.RemoveAll(filepath.Join(m.previewRoot, id)); err != nil {
-			log.Printf("Remove replaced media previews: %v", err)
-		}
+		m.removePreviewCacheLocked(id)
 	}
 	return nil
 }
 
-func (m *mediaLibraryManager) markMissingExisting(ctx context.Context, directory string, seen map[string]bool) error {
+func (m *mediaLibraryManager) removeMissingExisting(ctx context.Context, directory string, seen map[string]bool) error {
 	m.server.opMu.Lock()
 	defer m.server.opMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -371,13 +372,30 @@ func (m *mediaLibraryManager) markMissingExisting(ctx context.Context, directory
 	if !m.server.mediaDirectoryAvailable(directory) {
 		return errors.New("download directory changed during media discovery")
 	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return fmt.Errorf("open media directory for cleanup: %w", err)
+	}
+	defer root.Close()
+	folder, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open media directory for cleanup: %w", err)
+	}
+	_, readErr := folder.ReadDir(1)
+	closeErr := folder.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil {
+		return fmt.Errorf("read media directory for cleanup: %w", errors.Join(readErr, closeErr))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous := make(map[string]mediaLibraryItem)
 	for id, item := range m.items {
-		archived := item.Archive != nil && item.Archive.Directory == directory
-		if !archived && (item.Origin != "library" || item.AcquisitionID != "") || item.DownloadDirectory != directory ||
-			item.DeleteState != "active" || seen[item.Path] || item.ContentState == "missing" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if item.DownloadDirectory != directory || item.DeleteState != "active" || seen[item.Path] ||
+			item.ContentState != "ready" && item.ContentState != "missing" && item.CompletedAt.IsZero() ||
+			m.archiveJobs[id] != nil {
 			continue
 		}
 		file, _, err := openMediaFile(directory, item.Path)
@@ -388,27 +406,61 @@ func (m *mediaLibraryManager) markMissingExisting(ctx context.Context, directory
 			continue // A move or new file can be published after directory enumeration.
 		}
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidDownload) {
-			for id, original := range previous {
-				m.items[id] = original
-			}
 			return fmt.Errorf("check missing media: %w", err)
 		}
 		previous[id] = item
-		item.ContentState, item.UpdatedAt = "missing", time.Now().UTC()
-		m.items[id] = item
-		if job := m.jobs[id]; job != nil {
-			job.cancel()
-		}
 	}
 	if len(previous) == 0 {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	originalRoot, err := root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("check scanned media directory: %w", err)
+	}
+	currentRoot, err := os.Stat(directory)
+	if err != nil {
+		return fmt.Errorf("check current media directory: %w", err)
+	}
+	if !os.SameFile(originalRoot, currentRoot) {
+		return errors.New("media directory changed during cleanup; discovery will retry")
+	}
+	previousAcquisitions := make(map[string]mediaAcquisition)
+	for id := range previous {
+		delete(m.items, id)
+	}
+	for id, acquisition := range m.acquisitions {
+		if _, removed := previous[acquisition.ItemID]; removed {
+			previousAcquisitions[id] = acquisition
+			acquisition.ItemID, acquisition.ContentState = "", "missing"
+			m.acquisitions[id] = acquisition
+		}
 	}
 	if err := m.saveLocked(); err != nil {
 		for id, item := range previous {
 			m.items[id] = item
 		}
-		return err
+		for id, acquisition := range previousAcquisitions {
+			m.acquisitions[id] = acquisition
+		}
+		return fmt.Errorf("save missing media cleanup: %w", err)
+	}
+	for id := range previous {
+		delete(m.queued, id)
+		if job := m.jobs[id]; job != nil {
+			job.cancel()
+		} else {
+			m.removePreviewCacheLocked(id)
+		}
 	}
 	m.reviewRevision++
 	return nil
+}
+
+func (m *mediaLibraryManager) removePreviewCacheLocked(id string) {
+	if err := os.RemoveAll(filepath.Join(m.previewRoot, id)); err != nil {
+		log.Printf("Remove media previews: %v", err)
+	}
 }

@@ -286,9 +286,10 @@ requests import. File manager manages the download directory; Media library
 provides **To review** and **Kept**, with a **Download folder** location for staged media.
 Downloading files and files still being checked stay out of the media library
 until they are complete and verified; manage their progress in **Downloads**.
-Previously completed media that goes missing remains visible with its unavailable
-status. On desktop, the media list and detail pane fill the available screen
-height and scroll independently in a borderless layout; media rows keep their
+A successful background scan automatically removes records and generated previews
+for files that no longer exist. Unavailable locations and failed scans retain their
+records and show a warning instead. On desktop, the media list and detail pane
+fill the available screen height and scroll independently in a borderless layout; media rows keep their
 natural content height instead of shrinking into overlaps. Mobile keeps the
 horizontal media list. The header stays focused on navigation, with no separate
 status row or page footer.
@@ -835,7 +836,8 @@ are never used instead.
 Legacy entries are associated automatically only when a retained torrent confirms
 ownership. Otherwise, acquire the catalog title again to establish its directory.
 Deleting a staged download through **File manager** leaves its already archived
-library copy intact. Already-missing owned library files can be cleaned up from Review.
+library copy intact. Missing media records are removed automatically after a
+successful scan.
 
 Existing audio/video in configured library locations and the download directory
 are enrolled for review without moving them. A background scan runs at startup and once
@@ -851,8 +853,13 @@ Imported videos use their filenames without guessing film/episode metadata.
 **Files → Actions → Review video** opens the corresponding review; file rows show
 preparing, ready-to-review, preview-failed, or kept status. Kept decisions survive
 rescans and restarts. Changed/replaced files receive fresh review IDs and previews,
-while missing files are marked unavailable. Deleting an imported video targets
-that file alone, preserving sibling files. Catalog acquisitions still review
+while missing files and their preview caches are removed from the library records,
+without deleting sibling files or subtitles. Cleanup applies to local discoveries
+and completed catalog acquisitions, including kept imports. Failed or cancelled
+scans and inaccessible or removed locations never trigger cleanup. A file that
+returns after its record was removed is enrolled for a fresh review.
+Deleting an imported video targets that file alone, preserving sibling files.
+Catalog acquisitions still review
 their primary video with verified metadata; other videos in packs are discovered
 individually without duplicating the primary review.
 

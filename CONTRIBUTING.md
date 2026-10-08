@@ -82,6 +82,10 @@ within a group. Progressive disclosure must not hide recovery errors or warnings
 Legacy API mutation scopes and in-flight import reservations remain compatible.
 Downloading/checking records remain internal ownership state, not media-library
 entries or file-manager review links. Completed media need not wait for previews.
+Successful discovery removes confirmed missing completed media records and their
+generated previews, never sibling files. Preserve records on failed/cancelled
+scans or inaccessible roots, and prevent retained torrents or stale preview jobs
+from recreating removed records. Roll back cleanup if snapshot persistence fails.
 An overlapping folder import/deletion disables Keep with an explicit wait message;
 polling re-enables it after source cleanup. Never bypass the backend reservation.
 

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const server = process.env.E2E_REAL_URL;
@@ -665,5 +665,46 @@ test.describe('real integrated media server', () => {
     expect(folderDeletion.ok()).toBe(true);
     await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
+  });
+  test('background synchronization removes externally deleted media and closes its player', async ({ page, request }) => {
+    test.setTimeout(180000);
+    test.skip(!process.env.E2E_SYNC_FIXTURE, 'Requires the isolated synchronization fixture.');
+    const fixture = JSON.parse(process.env.E2E_SYNC_FIXTURE);
+    const listed = async () => (await (await request.get(`${server}/api/media-library`)).json()).items;
+    await expect.poll(async () => {
+      const items = await listed();
+      return ['sync video.mp4', 'sync audio.flac', 'surviving audio.flac']
+        .every(name => items.some(item => item.fileName === name && item.contentState === 'ready'));
+    }, { timeout: 75000, intervals: [1000] }).toBe(true);
+    const items = await listed();
+    const video = items.find(item => item.fileName === 'sync video.mp4');
+    const audio = items.find(item => item.fileName === 'sync audio.flac');
+    const survivor = items.find(item => item.fileName === 'surviving audio.flac');
+    await expect.poll(async () => (await listed()).find(item => item.id === video.id)?.previewCount,
+      { timeout: 90000, intervals: [1000] }).toBe(12);
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator('.media-list-card').filter({ has: page.getByText('automatic sync fixture', { exact: true }) }).click();
+    await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
+    await page.locator('[data-media-action="play"]').click();
+    await playAndAdvance(page);
+    await unlink(join(fixture.folder, video.fileName));
+    await unlink(join(fixture.folder, audio.fileName));
+    await expect.poll(async () => {
+      const current = await listed();
+      return current.some(item => item.id === video.id || item.id === audio.id);
+    }, { timeout: 75000, intervals: [1000] }).toBe(false);
+    await expect(page.locator('#player-dialog')).toBeHidden();
+    await expect(page.locator('.media-detail-header h2')).toHaveText(survivor.fileName);
+    for (const item of [video, audio]) {
+      expect((await request.get(`${server}/api/media-library/${item.id}`)).status()).toBe(404);
+      expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
+      await expect(stat(join(fixture.configuration, 'media-previews', item.id))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    const snapshot = JSON.parse(await readFile(join(fixture.configuration, 'media-library.json'), 'utf8'));
+    expect(snapshot.items[video.id]).toBeUndefined();
+    expect(snapshot.items[audio.id]).toBeUndefined();
+    expect(snapshot.items[survivor.id]).toBeTruthy();
+    expect((await stat(join(fixture.folder, survivor.fileName))).size).toBe(survivor.size);
+    expect(await readFile(join(fixture.folder, 'notes.txt'), 'utf8')).toBe('Synchronization must preserve this document.');
   });
 });

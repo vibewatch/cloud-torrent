@@ -179,12 +179,16 @@ func TestExistingMediaReplacementGetsNewReviewAndCancelsOldWork(t *testing.T) {
 		t.Fatal("superseded item remained accessible")
 	}
 	discoverMedia(t, manager)
+	currentID := items[0].ID
 	if err := os.Remove(filepath.Join(s.engine.Config().DownloadDirectory, "video.mp4")); err != nil {
 		t.Fatal(err)
 	}
 	items = discoverMedia(t, manager)
-	if items[0].ContentState != "missing" {
-		t.Fatal("externally removed file was not marked unavailable")
+	if len(items) != 0 {
+		t.Fatal("externally removed file remained in the library")
+	}
+	if _, exists := manager.items[currentID]; exists {
+		t.Fatal("externally removed file retained its stored record")
 	}
 }
 

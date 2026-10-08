@@ -460,6 +460,18 @@ acquisitionsLoop:
 			changed = m.updateAcquisition(acquisition) || changed
 			continue
 		}
+		if primary.Ready || previousAcquisition.ContentState == "missing" {
+			file, _, err := openMediaFile(directory, primary.Path)
+			if file != nil {
+				file.Close()
+			}
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidDownload) {
+					log.Printf("Check acquired media: %v", err)
+				}
+				continue
+			}
+		}
 		itemID := stableMediaItemID(acquisition.InfoHash, primary.Path)
 		now := time.Now().UTC()
 		m.mu.Lock()
@@ -472,6 +484,10 @@ acquisitionsLoop:
 			}
 		}
 		item, exists := m.items[itemID]
+		if !exists && m.jobs[itemID] != nil {
+			m.mu.Unlock()
+			continue
+		}
 		adopted := false
 		if !exists {
 			for _, candidate := range m.items {
@@ -682,6 +698,9 @@ func (m *mediaLibraryManager) previewWorker(ctx context.Context) {
 			cancel()
 			m.mu.Lock()
 			delete(m.jobs, id)
+			if _, exists := m.items[id]; !exists {
+				m.removePreviewCacheLocked(id)
+			}
 			close(job.done)
 			m.mu.Unlock()
 		}

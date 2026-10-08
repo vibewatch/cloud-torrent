@@ -108,7 +108,7 @@ func TestMissingScanRechecksFilesPublishedAfterEnumeration(t *testing.T) {
 	writeExistingVideo(t, s, "film.mp4")
 	discoverMedia(t, m)
 	item := discoverMedia(t, m)[0]
-	if err := m.markMissingExisting(context.Background(), item.DownloadDirectory, map[string]bool{}); err != nil {
+	if err := m.removeMissingExisting(context.Background(), item.DownloadDirectory, map[string]bool{}); err != nil {
 		t.Fatal(err)
 	}
 	if m.items[item.ID].ContentState != "ready" {
@@ -116,7 +116,7 @@ func TestMissingScanRechecksFilesPublishedAfterEnumeration(t *testing.T) {
 	}
 }
 
-func TestArchivedCatalogMissingAndReappearancePreserveIdentity(t *testing.T) {
+func TestArchivedCatalogMissingIsRemovedAndReappearanceGetsFreshReview(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	library := t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -140,14 +140,15 @@ func TestArchivedCatalogMissingAndReappearancePreserveIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	discoverMedia(t, m)
-	if m.items[item.ID].ContentState != "missing" {
-		t.Fatal("missing archived catalog media still claims readiness")
+	if _, exists := m.items[item.ID]; exists {
+		t.Fatal("missing archived catalog media retained its record")
 	}
 	if err := os.Rename(temporary, original); err != nil {
 		t.Fatal(err)
 	}
 	items := discoverMedia(t, m)
-	if len(items) != 1 || items[0].ID != item.ID || items[0].ContentState != "ready" || items[0].Decision != "kept" {
-		t.Fatal("unchanged returning archive did not recover its state")
+	if len(items) != 1 || items[0].ID == item.ID || items[0].ContentState != "ready" ||
+		items[0].Decision != "undecided" || items[0].Catalog.ID != "" {
+		t.Fatal("returning file did not receive a fresh review")
 	}
 }

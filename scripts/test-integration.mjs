@@ -136,6 +136,13 @@ try {
     await copyFile(join(downloads, name), join(library, name));
   }
   await copyFile(join(downloads, 'native movie #1.mp4'), join(secondLibrary, 'other library video.mp4'));
+  const syncFolder = join(library, 'automatic sync fixture');
+  await mkdir(syncFolder);
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(syncFolder, 'sync video.mp4'));
+  await copyFile(join(downloads, 'music.flac'), join(syncFolder, 'sync audio.flac'));
+  await copyFile(join(downloads, 'music.flac'), join(syncFolder, 'surviving audio.flac'));
+  await writeFile(join(syncFolder, 'notes.txt'), 'Synchronization must preserve this document.');
+  environment.E2E_SYNC_FIXTURE = JSON.stringify({ folder: syncFolder, configuration });
   const keepSource = join(downloads, 'keep folder #1');
   await mkdir(join(keepSource, 'extras'), { recursive: true });
   await copyFile(join(downloads, 'native movie #1.mp4'), join(keepSource, 'feature.mp4'));
