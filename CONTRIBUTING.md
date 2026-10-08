@@ -62,6 +62,12 @@ other pane. Preserve the horizontal list and page flow on mobile.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Version and runtime
 statistics live in the responsive header, not a separate page footer.
+The grouped media view uses `grouped=1`: a top-level folder stays one unit across
+name/review filtering, and its members remain selectable by their immutable IDs.
+Use explicit `scope=group` for folder decisions/deletion and `scope=file` for
+member deletion. Folder deletion includes non-media and needs its own warning;
+member deletion must preserve siblings even if the torrent owns the whole folder.
+Legacy API mutation scopes and in-flight import reservations remain compatible.
 Downloading/checking records remain internal ownership state, not media-library
 entries or file-manager review links. Completed media need not wait for previews.
 An overlapping folder import/deletion disables Keep with an explicit wait message;
@@ -103,7 +109,7 @@ item waits for content readiness before preview work; previews move
 Cancellation returns unfinished work to pending. A failed preview waits for
 explicit retry rather than looping indefinitely. Audio has `not-applicable`
 preview state and never enters the video worker. Keeping staged media durably
-reserves its direct-parent audio/video group for import; completion, previews,
+reserves its download-folder audio/video group for import; completion, previews,
 and an old kept decision never authorize moving files. All group members must
 be published before source cleanup. Matching subtitles follow media; non-media
 is not moved. Changing a stored decision does not move files back. Deletion moves

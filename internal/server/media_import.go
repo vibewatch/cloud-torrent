@@ -24,10 +24,13 @@ var errMediaImportBlocked = fmt.Errorf("%w: Another import or deletion is using 
 
 // Caller holds m.mu. Published sources still belong to their import until cleanup.
 func (m *mediaLibraryManager) importBlocked(item mediaLibraryItem) bool {
+	return m.importBlockedFor(item, importGroup(item.Path))
+}
+
+func (m *mediaLibraryManager) importBlockedFor(item mediaLibraryItem, group string) bool {
 	if item.ImportRequested || item.DownloadDirectory != m.server.engine.Config().DownloadDirectory {
 		return false
 	}
-	group := importGroup(item.Path)
 	for _, other := range m.items {
 		if other.ID == item.ID {
 			continue
@@ -46,6 +49,10 @@ func (m *mediaLibraryManager) importBlocked(item mediaLibraryItem) bool {
 }
 
 func (m *mediaLibraryManager) requestImport(id string) error {
+	return m.requestImportUnit(id, false)
+}
+
+func (m *mediaLibraryManager) requestImportUnit(id string, wholeUnit bool) error {
 	m.server.opMu.Lock()
 	defer m.server.opMu.Unlock()
 	m.mu.Lock()
@@ -60,6 +67,9 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 		}
 	}
 	if item.ImportRequested {
+		if wholeUnit && item.Archive != nil && item.Archive.Group != mediaUnitPath(item) {
+			return errMediaImportBlocked
+		}
 		return nil
 	}
 	config := m.server.engine.Config()
@@ -69,7 +79,21 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 	if !slices.Contains(config.MediaRoots(), config.DefaultMediaDirectory) {
 		return errors.New("choose a default media location in Settings before keeping media")
 	}
-	if m.importBlocked(item) {
+	group := importGroup(item.Path)
+	if wholeUnit {
+		group = mediaUnitPath(item)
+	}
+	if !validDownloadPath(group) {
+		return errors.New("invalid media folder")
+	}
+	if wholeUnit {
+		for _, member := range m.items {
+			if mediaUnitID(member) == mediaUnitID(item) && member.DeleteState != "deleted" && member.ContentState != "ready" {
+				return errors.New("wait for all audio and video in this folder to finish downloading and verifying")
+			}
+		}
+	}
+	if m.importBlockedFor(item, group) {
 		return errMediaImportBlocked
 	}
 	root, err := openDownloadRoot(config.DownloadDirectory, item.Path)
@@ -77,7 +101,6 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 		return err
 	}
 	defer root.Close()
-	group := importGroup(item.Path)
 	destination, err := os.OpenRoot(config.DefaultMediaDirectory)
 	if err != nil {
 		return err

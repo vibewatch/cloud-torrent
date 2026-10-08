@@ -274,10 +274,16 @@ File manager or Movies & TV clears the search so the requested media stays visib
 Completed downloads awaiting a decision do not remain in Downloads as pending
 imports. Only requested, unfinished imports show **Waiting for library**.
 
-Keep & import moves the media file's **direct parent folder**, preserving its name and
-internal media hierarchy. For example, `downloads/category/Film/movie.mkv`
-becomes `library/Film/movie.mkv`, not a synthetic per-file folder or the whole
-`category` directory. All eligible audio/video inside that parent subtree is
+The left media list shows one entry per **top-level download folder**, or one entry
+per standalone media file in the download root. Selecting a folder shows all its
+audio/video members on the right, including subfolders. Select a member to play
+it or view its previews; **Delete this file** removes that member without deleting
+the other media. Name search and review filters retain the whole matching group.
+
+**Keep folder & import** moves the folder's media together, preserving its name and
+internal hierarchy. For example, `downloads/Film/extras/interview.mp4`
+becomes `library/Film/extras/interview.mp4`, together with `Film/movie.mkv`.
+All eligible audio/video inside that download folder's subtree is
 kept together, with matching subtitle sidecars. Documents, images, archives,
 unrelated subtitles, hidden files and symlinks remain untouched in downloads.
 Only empty source folders are removed. Media directly in the download root is
@@ -296,8 +302,13 @@ media for another review without moving it back; **Mark as kept** preserves its
 location. **Kept** is a decision, not a guarantee that import has finished.
 **Save to device** downloads a copy to the browser, not another torrent task.
 **Remove download task** retains files; **Delete files** removes them.
-Deletion targets the selected stored media and its
-matching sidecars, not unrelated sibling files or other locations.
+**Delete entire folder** explicitly deletes that folder and all its contents,
+including images and documents; its separate confirmation states the scope.
+**Delete this file** targets only the selected media and applicable stored
+sidecars, preserving sibling media. Both operations preserve other folders and
+locations. Pending import/deletion reservations cannot be bypassed.
+The grouped API uses `grouped=1` and explicit `scope=group` / `scope=file` for
+mutations; older API clients retain their existing operation semantics.
 
 On upgrade from automatic importing, recorded automatic archives are restored
 to their original download paths before discovery or new imports run. A private

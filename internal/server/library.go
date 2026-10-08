@@ -306,6 +306,7 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryItem) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	incomplete := m.incompleteMediaUnits()
 	byPath := make(map[string]*libraryItem, len(files))
 	for index := range files {
 		if !files[index].Directory {
@@ -318,7 +319,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 			name, owner = item.Archive.SourcePath, item.Archive.SourceDirectory
 		}
 		file := byPath[name]
-		if file == nil || owner != directory || item.DeleteState != "active" || !m.visibleInLibrary(item) {
+		if file == nil || owner != directory || item.DeleteState != "active" || !m.visibleInLibrary(item) || incomplete[mediaUnitID(item)] {
 			continue
 		}
 		if item.Archive != nil && (file.Size != item.Size || !file.Modified.Equal(item.Archive.SourceModifiedAt)) {

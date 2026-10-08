@@ -68,7 +68,7 @@ export function AppShell() {
         </div>
         <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
         <h3 id="media-storage-title">{t("Library folders")}</h3>
-        <p id="media-storage-help" className="muted">{t("Review downloaded audio and video in the media library first. Keep & import moves the selected file's direct parent folder into the default library location, preserving its name and subtree. Only audio/video and matching subtitles move; other files stay in the download folder. Files directly in the download folder move as standalone files.")}</p>
+        <p id="media-storage-help" className="muted">{t("Review downloaded audio and video in the media library first. Keep folder & import moves the entire download folder's audio/video and matching subtitles into the default library location, preserving its name and subfolders. Other files stay in downloads. Files directly in the download folder move as standalone files.")}</p>
         <p className="muted">{t("After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.")}</p>
         <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
         <p id="media-storage-safety" className="muted">{t("Use separate folders outside the download folder, with no overlap between library folders. Changing the default does not move existing media. Removing a location does not delete files.")}</p>

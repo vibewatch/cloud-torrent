@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MediaLibraryView, validMediaLocations } from '../../web/src/media-library.tsx';
+import { MediaLibraryView, validMediaLocations, mediaGroups } from '../../web/src/media-library.tsx';
 
 test('media locations require unique opaque IDs and named options', () => {
   assert.equal(validMediaLocations([]), true);
@@ -36,4 +36,21 @@ test('media name search matches titles and filenames within the selected locatio
   assert.deepEqual(visible('海边'), [items[2]]);
   assert.deepEqual(visible('quiet', 'stored'), []);
   assert.deepEqual(visible('missing'), []);
+});
+
+test('media groups retain all members when a folder or member matches local search', () => {
+  const items = [
+    { id: 'one', fileName: 'one.mp4', groupId: 'folder', groupName: 'Bundle', groupFolder: true },
+    { id: 'two', fileName: 'two.flac', groupId: 'folder', groupName: 'Bundle', groupFolder: true },
+    { id: 'single', fileName: 'single.mp4', groupId: 'standalone', groupName: 'single.mp4' },
+  ];
+  const groups = mediaGroups(items);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].name, 'Bundle');
+  assert.equal(groups[0].folder, true);
+  assert.deepEqual(groups[0].members, items.slice(0, 2));
+  assert.equal(groups[1].folder, false);
+  for (const query of ['bundle', 'two']) {
+    assert.deepEqual(MediaLibraryView.prototype.visibleItems.call({ items, query, locationFilter: '' }), items.slice(0, 2));
+  }
 });

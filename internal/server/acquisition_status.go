@@ -71,6 +71,7 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 		}
 	}
 	ready := m.server.engine.FilesReady(paths)
+	incomplete := m.incompleteMediaUnits()
 	itemStates := make(map[string]string)
 	present := make(map[string]bool)
 	for id, item := range m.items {
@@ -105,7 +106,7 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 		if !m.server.mediaDirectoryAvailable(item.DownloadDirectory) {
 			itemStates[id] = "other-directory"
 			put(item.Catalog, "other-directory", "", "")
-		} else if m.visibleInLibrary(item) && (item.DownloadDirectory != directory || ready[item.Path]) {
+		} else if m.visibleInLibrary(item) && !incomplete[mediaUnitID(item)] && (item.DownloadDirectory != directory || ready[item.Path]) {
 			itemStates[id] = "library"
 			put(item.Catalog, "library", id, "")
 		}

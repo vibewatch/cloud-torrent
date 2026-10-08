@@ -588,29 +588,34 @@ test.describe('real integrated media server', () => {
     }).toBe(false);
     expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
   });
-  test('Keep & import moves the direct parent media group, plays audio, and leaves documents in downloads', async ({ page, request }) => {
+  test('folder-based library imports all members, deletes individual files and then the whole folder', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_KEEP_FIXTURE, 'Requires isolated parent-folder fixtures');
     const fixture = JSON.parse(process.env.E2E_KEEP_FIXTURE);
     const listed = await (await request.get(`${server}/api/media-library`)).json();
     const video = listed.items.find(item => item.fileName === 'feature.mp4');
     const audio = listed.items.find(item => item.fileName === 'soundtrack.flac');
-    expect(video).toMatchObject({ storageState: 'staged', importGroupCount: 2 });
+    expect(video).toMatchObject({ storageState: 'staged', importGroupCount: 3 });
     expect(audio).toMatchObject({ mediaType: 'audio', previewState: 'not-applicable', storageState: 'staged' });
     await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    await page.locator(`.media-list-card[data-media-id="${audio.id}"]`).click();
+    await page.locator('.media-list-card').filter({ has: page.getByText('keep folder #1', { exact: true }) }).click();
+    await expect(page.locator('.media-members .media-member')).toHaveCount(3);
+    await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
     await page.locator('#player-close').click();
-    const kept = await request.post(`${server}/api/media-library/${video.id}/decision`, { data: { decision: 'kept' } });
+    const [kept] = await Promise.all([
+      page.waitForResponse(response => response.url().includes(`/api/media-library/${audio.id}/decision?scope=group`) && response.request().method() === 'POST'),
+      page.locator('[data-media-action="keep-group"]').click(),
+    ]);
     expect(kept.ok()).toBe(true);
     await expect.poll(async () => {
       const list = (await (await request.get(`${server}/api/media-library`)).json()).items;
       return [video, audio].every(previous => list.some(item => item.id === previous.id &&
         item.storageState === 'stored' && item.decision === 'kept'));
     }, { timeout: 70000, intervals: [1000] }).toBe(true);
-    for (const name of ['feature.mp4', 'soundtrack.flac', 'feature.en.srt']) {
+    for (const name of ['feature.mp4', 'soundtrack.flac', 'extras/interview.mp4', 'feature.en.srt']) {
       expect((await stat(join(fixture.destination, name))).size).toBeGreaterThan(0);
       await expect(stat(join(fixture.source, name))).rejects.toMatchObject({ code: 'ENOENT' });
     }
@@ -619,5 +624,22 @@ test.describe('real integrated media server', () => {
     const content = await request.get(`${server}/api/media-library/${audio.id}/content`);
     expect(content.ok()).toBe(true);
     expect(content.headers()['content-type']).toContain('audio/flac');
+    await page.locator('[data-media-filter="kept"]').click();
+    await page.locator('.media-list-card').filter({ has: page.getByText('keep folder #1', { exact: true }) }).click();
+    await page.locator(`[data-media-action="delete-member"][data-media-target="${audio.id}"]`).click();
+    await page.locator('[data-media-action="delete"]').click();
+    await expect(page.locator('.media-members .media-member')).toHaveCount(2);
+    await expect(stat(join(fixture.destination, 'soundtrack.flac'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await stat(join(fixture.destination, 'feature.mp4'))).size).toBeGreaterThan(0);
+    expect((await stat(join(fixture.destination, 'extras/interview.mp4'))).size).toBeGreaterThan(0);
+    await page.locator('[data-media-action="delete-group"]').click();
+    await expect(page.locator('#media-detail .inline-alert')).toContainText('images and documents');
+    const [folderDeletion] = await Promise.all([
+      page.waitForResponse(response => response.url().includes('/delete?scope=group') && response.request().method() === 'DELETE'),
+      page.locator('[data-media-action="delete-group"]').click(),
+    ]);
+    expect(folderDeletion.ok()).toBe(true);
+    await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
   });
 });

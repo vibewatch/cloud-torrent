@@ -110,6 +110,10 @@ export interface MediaItem {
   storageError?: string;
   importGroupCount?: number;
   importBlocked?: boolean;
+  groupId?: string;
+  groupName?: string;
+  groupMemberName?: string;
+  groupFolder?: boolean;
   keepImports?: boolean;
   locationId?: string;
   location?: string;

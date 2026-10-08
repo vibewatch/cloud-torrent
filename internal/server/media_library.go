@@ -53,6 +53,10 @@ type mediaLibraryItem struct {
 	StorageError      string        `json:"storageError,omitempty"`
 	ImportGroupCount  int           `json:"importGroupCount,omitempty"`
 	ImportBlocked     bool          `json:"importBlocked,omitempty"`
+	GroupID           string        `json:"groupId,omitempty"`
+	GroupName         string        `json:"groupName,omitempty"`
+	GroupMemberName   string        `json:"groupMemberName,omitempty"`
+	GroupFolder       bool          `json:"groupFolder,omitempty"`
 	KeepImports       bool          `json:"keepImports"`
 	ImportRequested   bool          `json:"-"`
 	Location          string        `json:"location,omitempty"`
@@ -932,6 +936,10 @@ func (m *mediaLibraryManager) delete(id string) (bool, error) {
 }
 
 func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool, id string) (bool, error) {
+	return m.deletePathScoped(deletePath, removeTorrents, id, "")
+}
+
+func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents bool, id, scope string) (bool, error) {
 	m.server.opMu.Lock()
 	m.mu.Lock()
 	unlock := func() {
@@ -958,14 +966,27 @@ func (m *mediaLibraryManager) deletePath(deletePath string, removeTorrents bool,
 			return false, fmt.Errorf("%w: wait for previous imports to be restored before deleting", errDownloadBusy)
 		}
 		deletePath = item.DeletePath
+		if scope == "file" {
+			deletePath = item.Path
+		} else if scope == "group" {
+			deletePath = mediaUnitPath(item)
+		}
+		if !validDownloadPath(deletePath) {
+			unlock()
+			return false, errInvalidDownload
+		}
 		directory = item.DownloadDirectory
 	}
 	for itemID, candidate := range m.items {
+		ownedPath := candidate.DeletePath
+		if scope != "" {
+			ownedPath = candidate.Path
+		}
 		if candidate.DownloadDirectory != directory || candidate.DeleteState == "deleted" ||
-			(!overlapsPath(candidate.DeletePath, deletePath) && !overlapsPath(deletePath, candidate.DeletePath)) {
+			(!overlapsPath(ownedPath, deletePath) && !overlapsPath(deletePath, ownedPath)) {
 			continue
 		}
-		if candidate.DeleteState == "deleting" || id != "" && itemID != id && candidate.Decision == "kept" {
+		if candidate.DeleteState == "deleting" || scope != "group" && id != "" && itemID != id && candidate.Decision == "kept" {
 			unlock()
 			return false, fmt.Errorf("%w: another title in this download is kept or being deleted", errDownloadBusy)
 		}
@@ -1424,7 +1445,12 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			http.Error(w, "Invalid media library decision filter", http.StatusBadRequest)
 			return
 		}
-		items := s.mediaLibrary.list(decision, r.URL.Query().Get("q"))
+		var items []mediaLibraryItem
+		if r.URL.Query().Get("grouped") == "1" {
+			items = s.mediaLibrary.listGrouped(decision, r.URL.Query().Get("q"))
+		} else {
+			items = s.mediaLibrary.list(decision, r.URL.Query().Get("q"))
+		}
 		if location := r.URL.Query().Get("location"); location != "" {
 			filtered := make([]mediaLibraryItem, 0, len(items))
 			for _, item := range items {
@@ -1490,7 +1516,16 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			http.Error(w, "Decision must be kept or undecided", http.StatusBadRequest)
 			return
 		}
-		if err := s.mediaLibrary.setDecision(id, request.Decision); err != nil {
+		var decisionErr error
+		if r.URL.Query().Get("scope") == "group" {
+			decisionErr = s.mediaLibrary.setGroupDecision(id, request.Decision)
+		} else if r.URL.Query().Get("scope") == "" {
+			decisionErr = s.mediaLibrary.setDecision(id, request.Decision)
+		} else {
+			http.Error(w, "Invalid media decision scope", http.StatusBadRequest)
+			return
+		}
+		if err := decisionErr; err != nil {
 			log.Printf("Save media decision: %v", err)
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -1503,9 +1538,20 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			methodError(w, "DELETE")
 			return
 		}
-		pending, err := s.mediaLibrary.delete(id)
+		scope := r.URL.Query().Get("scope")
+		if scope != "" && scope != "file" && scope != "group" {
+			http.Error(w, "Invalid media deletion scope", http.StatusBadRequest)
+			return
+		}
+		pending, err := s.mediaLibrary.deletePathScoped("", true, id, scope)
 		if err == nil {
-			s.emptyParentHeader(w, item.DeletePath, item.DownloadDirectory, id)
+			deletedPath := item.DeletePath
+			if scope == "file" {
+				deletedPath = item.Path
+			} else if scope == "group" {
+				deletedPath = mediaUnitPath(item)
+			}
+			s.emptyParentHeader(w, deletedPath, item.DownloadDirectory, id)
 		}
 		switch {
 		case errors.Is(err, os.ErrNotExist):

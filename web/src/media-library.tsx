@@ -17,6 +17,20 @@ interface PreviewResponse { status: string; error?: string; images: PreviewImage
 interface PreviewState extends PreviewResponse { frames: PreviewImage[]; signature: string }
 interface LibraryItem extends Omit<MediaItem, 'catalog'> { catalog?: Partial<Release> }
 
+export function mediaGroups(items: LibraryItem[]): { id: string; name: string; folder: boolean; members: LibraryItem[] }[] {
+  const groups = new Map<string, { id: string; name: string; folder: boolean; members: LibraryItem[] }>();
+  for (const item of items) {
+    const id = item.groupId || item.id;
+    let group = groups.get(id);
+    if (!group) {
+      group = { id, name: item.groupFolder ? item.groupName || item.fileName : title(item), folder: !!item.groupFolder, members: [] };
+      groups.set(id, group);
+    }
+    group.members.push(item);
+  }
+  return [...groups.values()];
+}
+
 function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string }) {
   const [failed, setFailed] = useState<string[]>([]);
   const source = [poster, preview].find(url => url && !failed.includes(url));
@@ -65,6 +79,9 @@ export function validItem(value: unknown): value is LibraryItem {
     (value.storageError == null || typeof value.storageError === 'string') &&
     (value.keepImports == null || typeof value.keepImports === 'boolean') &&
     (value.importBlocked == null || typeof value.importBlocked === 'boolean') &&
+    (value.groupFolder == null || typeof value.groupFolder === 'boolean') &&
+    (!value.groupFolder || typeof value.groupId === 'string' && !!value.groupId && typeof value.groupName === 'string' && !!value.groupName) &&
+    ['groupId', 'groupName', 'groupMemberName'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.importGroupCount == null || typeof value.importGroupCount === 'number' && Number.isSafeInteger(value.importGroupCount) && value.importGroupCount >= 0) &&
     ['locationId', 'location'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.origin == null || typeof value.origin === 'string') &&
@@ -132,6 +149,7 @@ export class MediaLibraryView {
   selected = '';
   catalogSelection = '';
   armedDelete = '';
+  armedGroupDelete = '';
   loading = false;
   loadError = '';
   retryFilter?: string;
@@ -176,6 +194,7 @@ export class MediaLibraryView {
         this.filter = button.dataset.mediaFilter || 'pending';
         this.catalogSelection = '';
         this.armedDelete = '';
+        this.armedGroupDelete = '';
         this.previewController?.abort();
         void this.load();
       });
@@ -192,6 +211,7 @@ export class MediaLibraryView {
       if (this.catalogSelection) this.showStatus('');
       this.catalogSelection = '';
       this.armedDelete = '';
+      this.armedGroupDelete = '';
       this.render();
       void this.loadPreviews();
     });
@@ -214,7 +234,7 @@ export class MediaLibraryView {
       this.render();
     }
     try {
-      const response = await request(`/api/media-library?decision=${encodeURIComponent(this.filter)}`, {
+      const response = await request(`/api/media-library?decision=${encodeURIComponent(this.filter)}&grouped=1`, {
         cache: 'no-store',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
@@ -231,11 +251,12 @@ export class MediaLibraryView {
         if (data.items.some(item => item.id === this.catalogSelection)) this.catalogSelection = '';
       } else if (!visible.some(item => item.id === this.selected)) {
         const selectedIndex = this.items.findIndex(item => item.id === this.selected);
+        const previousGroup = this.items[selectedIndex]?.groupId;
         const remaining = new Set(visible.map(item => item.id));
         const neighbor = this.filter === this.loadedFilter && selectedIndex >= 0 ?
           [...this.items.slice(selectedIndex + 1), ...this.items.slice(0, selectedIndex).reverse()]
             .find(item => remaining.has(item.id)) : undefined;
-        this.selected = neighbor?.id || visible[0]?.id || '';
+        this.selected = (previousGroup ? visible.find(item => item.groupId === previousGroup)?.id : undefined) || neighbor?.id || visible[0]?.id || '';
       }
       this.items = data.items;
       this.mutationNeedsRefresh = false;
@@ -276,15 +297,17 @@ export class MediaLibraryView {
 
   visibleItems(items = this.items): LibraryItem[] {
     if (!this.locationFilter && !this.query) return items;
-    return items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
-      (!this.query || [item.fileName, item.catalog?.name, localizedRelease(item.catalog)?.name]
-        .some(name => name?.toLowerCase().includes(this.query))));
+    const matches = new Set(items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
+      (!this.query || [item.groupName, item.groupMemberName, item.fileName, item.catalog?.name, localizedRelease(item.catalog)?.name]
+        .some(name => name?.toLowerCase().includes(this.query)))).map(item => item.groupId || item.id));
+    return items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) && matches.has(item.groupId || item.id));
   }
 
   private localFiltersChanged(): void {
     if (this.catalogSelection) this.showStatus('');
     this.catalogSelection = '';
     this.armedDelete = '';
+    this.armedGroupDelete = '';
     const items = this.visibleItems();
     if (!items.some(item => item.id === this.selected)) {
       this.closePlayer();
@@ -313,6 +336,7 @@ export class MediaLibraryView {
     this.revealedSelection = '';
     this.catalogSelection = id;
     this.armedDelete = '';
+    this.armedGroupDelete = '';
     this.previewController?.abort();
   }
 
@@ -362,16 +386,20 @@ export class MediaLibraryView {
     this.list.hidden = switching;
     this.detail.hidden = switching;
     const visible = this.visibleItems();
-    requiredElement('media-count').textContent = switching ? '—' : String(visible.length);
+    const groups = mediaGroups(visible);
+    requiredElement('media-count').textContent = switching ? '—' : String(groups.length);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       const active = button.dataset.mediaFilter === this.filter;
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     }
-    const rows = visible.map(original => {
+    const rows = groups.map(group => {
+      const original = group.members.find(member => member.id === this.selected) || group.members[0];
       const item = { ...original, catalog: localizedRelease(original.catalog) };
       return {
-        id: item.id, title: title(item), description: facts(item), poster: item.catalog?.poster,
+        key: group.id, active: group.members.some(member => member.id === this.selected),
+        id: item.id, title: group.folder ? group.name : title(item),
+        description: group.folder ? t('{0} media files', group.members.length) : facts(item), poster: item.catalog?.poster,
         preview: mediaIsAudio(item) ? undefined : item.previewThumbnail,
         previewState: item.previewState,
         storageState: item.storageState, storageStatus: mediaStorageStatus(item),
@@ -386,9 +414,9 @@ export class MediaLibraryView {
     });
     const signature = JSON.stringify([this.selected, this.working, rows]);
     if (signature !== this.listSignature) {
-      renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.id === this.selected ? ' active' : ''}`}
-        data-media-id={row.id} data-key={row.id} key={row.id} disabled={this.working}
-        aria-pressed={row.id === this.selected} aria-controls="media-detail">
+      renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.active ? ' active' : ''}`}
+        data-media-id={row.id} data-key={row.key} key={row.key} disabled={this.working}
+        aria-pressed={row.active} aria-controls="media-detail">
         <LibraryArtwork poster={row.poster} preview={row.preview} />
         <span className="media-list-copy">
           <strong>{row.title}</strong>
@@ -453,7 +481,40 @@ export class MediaLibraryView {
     const importing = mediaImportPending(item);
     const keepImports = mediaKeepImports(item);
     const groupImport = keepImports && Number(item.importGroupCount) > 1;
+    const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
+    const folder = !!group?.folder;
+    const groupPending = !!group?.members.some(mediaImportPending);
+    const groupBlocked = !!group?.members.some(member => member.importBlocked || member.deleteState !== 'active');
+    const groupKept = !!group?.members.every(member => mediaKeepDecision(member) === 'undecided');
+    const groupUnready = keepImports && !!group?.members.some(member => member.contentState !== 'ready');
+    const groupDeleteArmed = this.armedGroupDelete === group?.id;
     renderInto(this.content, <Fragment key={item.id}>
+      {folder && group && <section className="media-group" aria-label={t('Folder contents')}>
+        <header className="media-group-heading">
+          <div><h2>{group.name}</h2><p className="muted">{t('{0} media files', group.members.length)}</p></div>
+          <div className="media-detail-actions">
+            <button type="button" data-media-action="keep-group" className="secondary"
+              disabled={cannotMutate || groupPending || groupBlocked || groupUnready}>
+              {groupPending ? t('Importing…') : groupKept ? t('Review folder again') : keepImports ? t('Keep folder & import') : t('Mark folder as kept')}
+            </button>
+            <button type="button" data-media-action="delete-group" className="danger" disabled={cannotMutate || groupPending || groupBlocked}>
+              {groupDeleteArmed ? t('Delete folder permanently') : t('Delete entire folder')}
+            </button>
+            {groupDeleteArmed && <button type="button" data-media-action="cancel-group-delete" disabled={this.working}>{t('Cancel')}</button>}
+          </div>
+        </header>
+        {groupDeleteArmed && <p className="inline-alert warning">{t('Permanently delete this entire folder, including all media, subtitles, images and documents? Linked download tasks will also be removed. This cannot be undone.')}</p>}
+        {groupBlocked && !groupPending && <p className="inline-alert warning">{t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.')}</p>}
+        {groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
+        <div className="media-members">
+          {group.members.map(member => <div className="media-member" key={member.id}>
+            <button type="button" data-media-action="select-member" data-media-target={member.id}
+              aria-pressed={member.id === item.id} disabled={this.working}>{member.groupMemberName || member.fileName}</button>
+            <button type="button" className="danger small" data-media-action="delete-member" data-media-target={member.id}
+              aria-label={t('Delete file {0}', member.groupMemberName || member.fileName)} disabled={cannotMutate || groupPending}>{t('Delete this file')}</button>
+          </div>)}
+        </div>
+      </section>}
       <header className="media-detail-header">
         <div>
           <p className="eyebrow sr-only">{audio ? t('Audio') : item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
@@ -465,11 +526,11 @@ export class MediaLibraryView {
           <button type="button" className="primary" data-media-action="play"
             aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
             disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
-          <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
+          {!folder && <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
             aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
-            disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>
+            disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>}
           <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={cannotMutate || importing}>{this.armedDelete === item.id ? t('Delete permanently') : t('Delete files')}</button>
+            disabled={cannotMutate || importing || groupPending}>{this.armedDelete === item.id ? t('Delete permanently') : folder ? t('Delete this file') : t('Delete files')}</button>
           {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
         </div>
       </header>
@@ -481,6 +542,7 @@ export class MediaLibraryView {
             item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
             importing ? t('Import requested. Files remain available while they are moved to the library.') :
             !keepImports ? t('Keeping only changes the review status in this configuration. Files stay in the download folder. Configure library folders in Settings to enable importing.') :
+            folder ? t('Keep folder & import moves all audio/video and matching subtitles in this download folder, including subfolders. Images, documents and other files stay in downloads.') :
             groupImport ? t("Keep & import moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in the download folder.", item.importGroupCount) :
               t('Keep & import moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in the download folder move as standalone files; other files stay in the download folder.')}
         </p>
@@ -502,7 +564,8 @@ export class MediaLibraryView {
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
       {this.armedDelete === item.id && <p className="inline-alert warning">
-        {t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
+        {folder ? t('Permanently delete this file? Other media in this folder will stay. Linked download tasks will also be removed. This cannot be undone.') :
+          t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
       </p>}
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
@@ -585,8 +648,36 @@ export class MediaLibraryView {
       document.querySelector<HTMLElement>('[data-view="movies"]')?.click();
       return;
     }
+    if (action === 'select-member' || action === 'delete-member') {
+      const target = this.items.find(member => member.id === control.dataset.mediaTarget);
+      if (!target) return;
+      if (target.id !== this.selected) {
+        this.closePlayer();
+        this.closePreview();
+        this.previewController?.abort();
+      }
+      this.selected = target.id;
+      this.armedGroupDelete = '';
+      this.armedDelete = action === 'delete-member' ? target.id : '';
+      this.render();
+      void this.loadPreviews();
+      this.detail.querySelector<HTMLButtonElement>(action === 'delete-member' ?
+        '[data-media-action="cancel-delete"]' : `[data-media-action="select-member"][data-media-target="${CSS.escape(target.id)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
     const item = this.selectedItem();
     if (!item) return;
+    const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
+    if (action === 'keep-group' || action === 'delete-group') {
+      if (!group?.folder || group.members.some(member => mediaImportPending(member) || member.importBlocked || member.deleteState !== 'active')) return;
+    }
+    if (action === 'cancel-group-delete' || action === 'delete-group' && this.armedGroupDelete !== group?.id) {
+      this.armedGroupDelete = action === 'cancel-group-delete' ? '' : group?.id || '';
+      this.armedDelete = '';
+      this.renderDetail();
+      this.detail.querySelector<HTMLButtonElement>(`[data-media-action="${action === 'cancel-group-delete' ? 'delete-group' : 'cancel-group-delete'}"]`)?.focus({ preventScroll: true });
+      return;
+    }
     if ((action === 'keep' || action === 'delete') && mediaImportPending(item)) return;
     if (action === 'play') {
       if (this.player.itemId === item.id) this.player.close();
@@ -598,6 +689,7 @@ export class MediaLibraryView {
       return;
     }
     if (action === 'cancel-delete' || action === 'delete' && this.armedDelete !== item.id) {
+      this.armedGroupDelete = '';
       this.armedDelete = action === 'cancel-delete' ? '' : item.id;
       this.renderDetail();
       void this.loadPreviews();
@@ -616,9 +708,9 @@ export class MediaLibraryView {
     this.render();
     const signal = AbortSignal.timeout(60000);
     try {
-      if (action === 'keep') {
-        const decision = mediaKeepDecision(item);
-        await request(`/api/media-library/${encodeURIComponent(item.id)}/decision`, {
+      if (action === 'keep' || action === 'keep-group') {
+        const decision = action === 'keep-group' ? group?.members.every(member => mediaKeepDecision(member) === 'undecided') ? 'undecided' : 'kept' : mediaKeepDecision(item);
+        await request(`/api/media-library/${encodeURIComponent(item.id)}/decision${action === 'keep-group' ? '?scope=group' : ''}`, {
           method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ decision }),
         });
@@ -630,10 +722,12 @@ export class MediaLibraryView {
       } else if (action === 'retry') {
         await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST', signal });
         this.notice(t('Preview generation restarted.'));
-      } else if (action === 'delete') {
+      } else if (action === 'delete' || action === 'delete-group') {
         await this.player.closeForDelete(`item:${item.id}`);
-        const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/delete`, { method: 'DELETE', signal });
+        const scope = action === 'delete-group' ? '?scope=group' : item.groupId ? '?scope=file' : '';
+        const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/delete${scope}`, { method: 'DELETE', signal });
         this.armedDelete = '';
+        this.armedGroupDelete = '';
         this.notice(response.status === 202 ? t('Removed from your library. Disk cleanup will continue in the background.') :
           t('Media and associated download files deleted.'));
         await this.confirmEmptyParent(response);
