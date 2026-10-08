@@ -549,7 +549,10 @@ export class Player {
     $('compatible').setAttribute('aria-pressed', 'false');
     this.panel.hidden = false; this.onVisibilityChange(true);
     this.positionMenus();
-    this.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const inMediaLibrary = !!this.panel.closest('#media-player-slot');
+    if (!inMediaLibrary || window.matchMedia('(max-width: 900px)').matches) {
+      this.panel.scrollIntoView({ behavior: 'smooth', block: inMediaLibrary ? 'start' : 'nearest' });
+    }
     componentElement(this.media).focus({ preventScroll: true });
     this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : '');
     // Item-ID URLs have no extension for Video.js's source-handler detection.

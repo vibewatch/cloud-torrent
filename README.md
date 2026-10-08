@@ -265,6 +265,9 @@ height and scroll independently in a borderless layout; media rows keep their
 natural content height instead of shrinking into overlaps. Mobile keeps the
 horizontal media list. Version and runtime statistics appear in the header
 instead of occupying a separate footer.
+During playback, the player floats at the top of the right pane and fits its
+available height, keeping the picture and controls visible while details scroll
+underneath. On mobile it sticks below the header; closing returns to previews.
 If an import or deletion is already using a nested folder, **Keep & import**
 explains the conflict and stays disabled until that operation finishes.
 Use **Search media** to filter filenames and original or displayed titles within

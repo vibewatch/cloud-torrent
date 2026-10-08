@@ -3803,10 +3803,15 @@ test('preview viewer reports image failures and retries without losing its selec
   expect(f.errors).toEqual([]);
 });
 
-for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
-  test(`review playback replaces the preview region at ${width}px in ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
+for (const [width, height] of [[1440, 900], [1440, 600], [1440, 420], [2560, 720], [980, 520], [390, 844], [320, 568], [740, 320]]) for (const language of ['en', 'zh-CN']) {
+  test(`review playback stays fully visible above the right pane at ${width}x${height} in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     const f = await previewFixture(page, language);
+    const original = { ...f.preview.items[0], groupId: 'large-folder', groupName: 'Film collection', groupFolder: true };
+    f.preview.items = [original, ...Array.from({ length: 28 }, (_, index) => ({
+      ...original, id: `folder-member-${index}`, fileName: `extras/interview-${index}.mp4`, previewState: 'pending',
+    }))];
+    await expect(page.locator('.media-members .media-member')).toHaveCount(29);
     const wav = wavFixture(60);
     await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wav, 'audio/wav'));
     const play = page.locator('[data-media-action="play"]');
@@ -3828,16 +3833,37 @@ for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
     const listBox = await page.locator('#media-list').boundingBox();
     expect(playerBox.x).toBeGreaterThanOrEqual(detailBox.x);
     expect(playerBox.x + playerBox.width).toBeLessThanOrEqual(detailBox.x + detailBox.width);
-    if (width > 900) expect(playerBox.x).toBeGreaterThan(listBox.x + listBox.width);
+    expect(playerBox.y).toBeGreaterThanOrEqual(0);
+    expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(height);
+    if (width > 900) {
+      expect(playerBox.x).toBeGreaterThan(listBox.x + listBox.width);
+      expect(playerBox.y).toBeLessThanOrEqual(detailBox.y + 16);
+      expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(detailBox.y + detailBox.height);
+      await page.locator('#media-detail').evaluate(detail => { detail.scrollTop += 160; });
+      await expect.poll(async () => (await page.locator('#player-dialog').boundingBox()).y).toBeCloseTo(playerBox.y, 0);
+      expect(await page.evaluate(() => scrollY)).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1);
+    }
     const headingBox = await page.locator('.player-heading').boundingBox();
     const controlsBox = await page.locator('#video .vjs-control-bar').boundingBox();
     expect(headingBox.y + headingBox.height).toBeLessThanOrEqual(controlsBox.y);
+    expect(controlsBox.y + controlsBox.height).toBeLessThanOrEqual(Math.min(height, playerBox.y + playerBox.height));
     const before = f.polls();
     await expect.poll(f.polls).toBeGreaterThan(before + 1);
     expect(await page.evaluate(() => window.reviewTech === document.querySelector('#video_html5_api'))).toBe(true);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(20, 0);
     await page.keyboard.press('ArrowRight');
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(25, 0);
+    await expect(mediaTech(page)).toHaveCSS('object-fit', 'contain');
+    if (width === 1440 && height === 600) {
+      await page.keyboard.press('f');
+      await expect(page.locator('#video')).toHaveClass(/vjs-fullscreen/);
+      await expect(page.locator('#player-close')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#video')).not.toHaveClass(/vjs-fullscreen/);
+      await expect(page.locator('#player-dialog')).toBeVisible();
+      expect((await page.locator('#player-dialog').boundingBox()).y + (await page.locator('#player-dialog').boundingBox()).height).toBeLessThanOrEqual(height);
+    }
     await page.screenshot({ path: test.info().outputPath(`review-player-${language}-${width}.png`), animations: 'disabled' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.keyboard.press('Escape');
@@ -3846,6 +3872,34 @@ for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
     await expect(play).toBeFocused();
     expect(await page.evaluate(() => window.reviewPreview === document.querySelector('[data-preview-index="4"] button'))).toBe(true);
     await expect(page.locator('#video')).toHaveCount(1);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const [width, height, language] of [[1440, 520, 'en'], [390, 568, 'zh-CN']]) {
+  test(`review playback keeps long recovery messages and controls inside ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const f = await previewFixture(page, language);
+    f.state.Media.Available = true;
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before);
+    await page.route('**/api/media/info?*', route => route.fulfill({ status: 503, body: 'Track information temporarily unavailable. '.repeat(100) }));
+    await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wavFixture(60), 'audio/wav'));
+    await page.locator('[data-media-action="play"]').click();
+    await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+    await expect(page.locator('#player-status')).toContainText('Track information temporarily unavailable.');
+    await expect.poll(async () => {
+      const panel = await page.locator('#player-dialog').boundingBox();
+      return panel.y + panel.height;
+    }).toBeLessThanOrEqual(height);
+    const panel = await page.locator('#player-dialog').boundingBox();
+    const status = await page.locator('#player-status').boundingBox();
+    const controls = await page.locator('#video .vjs-control-bar').boundingBox();
+    expect(panel.y + panel.height).toBeLessThanOrEqual(height);
+    expect(controls.y + controls.height).toBeLessThanOrEqual(status.y);
+    expect(await page.locator('#player-status').evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+    await page.locator('#player-close').click();
+    await expect(page.locator('#media-preview-content')).toBeVisible();
     expect(f.errors).toEqual([]);
   });
 }
