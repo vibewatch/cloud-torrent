@@ -34,6 +34,8 @@ export function PreviewGallery({ frames, title, itemId, disabled }: {
   const [selected, setSelected] = useState<number | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
+  const previousButton = useRef<HTMLButtonElement>(null);
+  const nextButton = useRef<HTMLButtonElement>(null);
   const gesture = useRef<{ x: number; y: number } | null>(null);
   const headingId = useId();
   const images = [...frames].sort((a, b) => a.index - b.index);
@@ -65,6 +67,14 @@ export function PreviewGallery({ frames, title, itemId, disabled }: {
   useEffect(() => {
     if (open && (!image || disabled)) setSelected(null);
   }, [open, image, disabled]);
+
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!open || !(active instanceof HTMLButtonElement) || !active.disabled || !dialog.current?.contains(active)) return;
+    const target = position <= 0 ? nextButton.current : previousButton.current;
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+    else dialog.current.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [open, position, images.length]);
 
   function keydown(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -125,10 +135,10 @@ export function PreviewGallery({ frames, title, itemId, disabled }: {
         {image && <EnlargedImage key={image.index} image={image} title={title} />}
       </div>
       <footer className="preview-viewer-controls">
-        <button type="button" aria-label={t('Previous preview')} aria-keyshortcuts="ArrowLeft" disabled={position <= 0}
+        <button ref={previousButton} type="button" aria-label={t('Previous preview')} aria-keyshortcuts="ArrowLeft" disabled={position <= 0}
           onClick={() => move(-1)}>{actionIcon('previous')}</button>
         <span role="status" aria-live="polite">{image ? `${image.index} / 12` : ''}</span>
-        <button type="button" aria-label={t('Next preview')} aria-keyshortcuts="ArrowRight" disabled={position < 0 || position >= images.length - 1}
+        <button ref={nextButton} type="button" aria-label={t('Next preview')} aria-keyshortcuts="ArrowRight" disabled={position < 0 || position >= images.length - 1}
           onClick={() => move(1)}>{actionIcon('next')}</button>
       </footer>
     </dialog>

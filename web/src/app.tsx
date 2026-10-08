@@ -753,8 +753,8 @@ async function addSource(source: string, review = false) {
   source = source.trim();
   const suffix = review ? '?review=1' : '';
   if (/^magnet:\?/i.test(source)) return mutate(`/api/magnet${suffix}`, source);
-  const url = new URL(source);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(t('Use a magnet link or an HTTP(S) torrent URL without embedded credentials.'));
+  const url = URL.canParse(source) ? new URL(source) : null;
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(t('Use a magnet link or an HTTP(S) torrent URL without embedded credentials.'));
   return mutate(`/api/url${suffix}`, url.href);
 }
 async function upload(files: File[]) {

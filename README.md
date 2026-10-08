@@ -257,6 +257,10 @@ Audio and video are reviewed in place in the download directory. Completion,
 preview generation and playback never move files: only an explicit **Keep & import**
 requests import. File manager manages the download directory; Media library
 provides **To review** and **Kept**, with a **Download folder** location for staged media.
+Use **Search media** to filter filenames and original or displayed titles within
+the current view and location. Search runs locally, survives background refreshes,
+and can be cleared without changing the location. Opening an exact item from
+File manager or Movies & TV clears the search so the requested media stays visible.
 Completed downloads awaiting a decision do not remain in Downloads as pending
 imports. Only requested, unfinished imports show **Waiting for library**.
 

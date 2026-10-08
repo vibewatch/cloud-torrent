@@ -242,6 +242,11 @@ export function AppShell() {
           <button className="small" type="button" data-media-filter="all">{t("All")}</button>
         </div>
         <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
+        <div className="media-search">
+          <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" maxLength={200} placeholder={t("Title or file name")} aria-describedby="media-filter-help" /></label>
+          <button id="media-filter-clear" type="button" className="small secondary" hidden>{t("Clear filter")}</button>
+        </div>
+        <p id="media-filter-help" className="sr-only">{t("Searches names in the current view and storage location.")}</p>
         <label id="media-location-field" className="media-location-field" hidden>
           <span className="sr-only">{t("Storage location")}</span>
           <Select id="media-location" aria-label={t("Storage location")}><option value="">{t("All locations")}</option></Select>

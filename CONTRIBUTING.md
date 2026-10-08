@@ -52,6 +52,10 @@ unchanged background refreshes must preserve the user's manual scroll position.
 File-manager and catalog links share explicit item selection: clear old location
 filters and show an unavailable state if the requested item disappears, rather
 than silently opening an unrelated item.
+Media name search is local to the selected review view and storage location.
+Match both filenames and original/displayed titles; preserve the query across
+polling, and clear it for an explicit file/catalog item link.
+Preview navigation must not leave keyboard focus on a disabled boundary button.
 
 ### Application boundaries and recovery contracts
 

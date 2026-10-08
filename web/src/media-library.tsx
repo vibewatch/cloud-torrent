@@ -124,6 +124,8 @@ export class MediaLibraryView {
   locationFilter = '';
   locationSignature = '';
   location = requiredElement<HTMLSelectElement>('media-location');
+  query = '';
+  searchInput = requiredElement<HTMLInputElement>('media-filter');
   filter = 'pending';
   loadedFilter = 'pending';
   selected = '';
@@ -146,25 +148,24 @@ export class MediaLibraryView {
   private revealedSelection = '';
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
-  metadataUpdated = (): void => { if (!this.working) this.render(); };
+  metadataUpdated = (): void => {
+    if (this.working) return;
+    if (this.query && !this.selectedItem()) this.localFiltersChanged();
+    else this.render();
+  };
 
   constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void,
     public confirmEmptyParent: (response: Response) => Promise<void>) {
+    this.searchInput.addEventListener('input', () => {
+      if (this.working) return;
+      this.query = this.searchInput.value.trim().toLowerCase();
+      this.localFiltersChanged();
+    });
+    requiredElement('media-filter-clear').addEventListener('click', () => this.clearSearch());
     this.location.addEventListener('change', () => {
       if (this.working) return;
       this.locationFilter = this.location.value;
-      if (this.catalogSelection) this.showStatus('');
-      this.catalogSelection = '';
-      this.armedDelete = '';
-      const items = this.visibleItems();
-      if (!items.some(item => item.id === this.selected)) {
-        this.closePlayer();
-        this.closePreview();
-        this.previewController?.abort();
-        this.selected = items[0]?.id || '';
-      }
-      this.render();
-      if (this.selected) void this.loadPreviews();
+      this.localFiltersChanged();
     });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
@@ -273,7 +274,32 @@ export class MediaLibraryView {
   }
 
   visibleItems(items = this.items): LibraryItem[] {
-    return this.locationFilter ? items.filter(item => item.locationId === this.locationFilter) : items;
+    if (!this.locationFilter && !this.query) return items;
+    return items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
+      (!this.query || [item.fileName, item.catalog?.name, localizedRelease(item.catalog)?.name]
+        .some(name => name?.toLowerCase().includes(this.query))));
+  }
+
+  private localFiltersChanged(): void {
+    if (this.catalogSelection) this.showStatus('');
+    this.catalogSelection = '';
+    this.armedDelete = '';
+    const items = this.visibleItems();
+    if (!items.some(item => item.id === this.selected)) {
+      this.closePlayer();
+      this.closePreview();
+      this.previewController?.abort();
+      this.selected = items[0]?.id || '';
+    }
+    this.render();
+    if (this.selected) void this.loadPreviews();
+  }
+
+  private clearSearch(): void {
+    if (this.working) return;
+    this.searchInput.value = this.query = '';
+    this.localFiltersChanged();
+    this.searchInput.focus({ preventScroll: true });
   }
 
   selectItem(id: string): void {
@@ -281,6 +307,7 @@ export class MediaLibraryView {
     this.closePreview();
     this.filter = 'all';
     this.locationFilter = '';
+    this.searchInput.value = this.query = '';
     this.selected = id;
     this.revealedSelection = '';
     this.catalogSelection = id;
@@ -312,6 +339,9 @@ export class MediaLibraryView {
 
   render(): void {
     const switching = this.filter !== this.loadedFilter;
+    this.searchInput.disabled = this.working || switching;
+    requiredElement<HTMLButtonElement>('media-filter-clear').disabled = this.working || switching;
+    requiredElement('media-filter-clear').hidden = !this.query;
     const locationField = requiredElement('media-location-field');
     if (this.locations.length <= 1 && locationField.contains(document.activeElement)) {
       document.querySelector<HTMLButtonElement>(`[data-media-filter="${this.filter}"]`)?.focus();
@@ -404,11 +434,11 @@ export class MediaLibraryView {
       }
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
-        <h3>{this.catalogSelection ? t('Title unavailable') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
-        <p>{this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
+        <h3>{this.catalogSelection ? t('Title unavailable') : this.query ? t('No matching media') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
+        <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
           t('Review downloaded audio and video here. Only Keep & import moves files into a library folder.') :
           t('Choose Keep & import for downloaded media, or Mark as kept for media already in a library folder.')}</p>
-        <button type="button" className="primary" data-media-action="browse" disabled={this.working}>{t('Explore movies & TV')}</button>
+        <button type="button" className="primary" data-media-action={this.query ? 'clear-search' : 'browse'} disabled={this.working}>{this.query ? t('Clear filter') : t('Explore movies & TV')}</button>
       </div>);
       return;
     }
@@ -539,6 +569,10 @@ export class MediaLibraryView {
     const control = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-media-action]') : null;
     if (!control || control.disabled || this.working) return;
     const action = control.dataset.mediaAction;
+    if (action === 'clear-search') {
+      this.clearSearch();
+      return;
+    }
     if (action === 'reload-previews') {
       control.disabled = true;
       try { await this.loadPreviews(true); }

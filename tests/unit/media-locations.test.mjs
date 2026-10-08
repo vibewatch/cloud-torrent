@@ -21,3 +21,19 @@ test('local media filtering uses IDs, preserves item identity, and includes lega
   assert.deepEqual(visible('removed'), []);
   assert.equal(items.length, 3);
 });
+
+test('media name search matches titles and filenames within the selected location', () => {
+  const items = [
+    { id: 'movie', fileName: 'original.mp4', catalog: { name: 'The Quiet Sea' }, locationId: 'download' },
+    { id: 'audio', fileName: 'Concert.FLAC', locationId: 'stored' },
+    { id: 'chinese', fileName: 'video.mkv', catalog: { name: '海边的故事' }, locationId: 'stored' },
+  ];
+  const visible = (query, locationFilter = '') => MediaLibraryView.prototype.visibleItems.call({ items, query, locationFilter });
+  assert.equal(visible('')[0], items[0]);
+  assert.deepEqual(visible('quiet'), [items[0]]);
+  assert.deepEqual(visible('original'), [items[0]]);
+  assert.deepEqual(visible('concert'), [items[1]]);
+  assert.deepEqual(visible('海边'), [items[2]]);
+  assert.deepEqual(visible('quiet', 'stored'), []);
+  assert.deepEqual(visible('missing'), []);
+});

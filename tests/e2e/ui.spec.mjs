@@ -830,6 +830,37 @@ test('Chinese library loads selected episode details without changing its owners
   expect(f.errors).toEqual([]);
 });
 
+test('media search selects a newly translated match without waiting for library polling', async ({ page }) => {
+  await page.clock.install();
+  let releaseMetadata;
+  const item = { id: 'late-title', fileName: 'original.mp4', contentState: 'ready', previewState: 'ready',
+    decision: 'undecided', deleteState: 'active',
+    catalog: { id: 'tt1234567', kind: 'movie', name: 'Original Film', year: 2026 } };
+  const f = await fixture(page, {
+    language: 'zh-CN', url: '/?view=media',
+    catalogMetadata: async route => {
+      await new Promise(resolve => { releaseMetadata = resolve; });
+      return route.fulfill({ json: { available: true, metadata: { name: '中文电影' } } });
+    },
+    mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+      { items: [item] } : { status: 'ready', images: [] } }),
+  });
+  await expect(page.locator('.media-detail-header h2')).toHaveText('Original Film');
+  await expect.poll(() => typeof releaseMetadata).toBe('function');
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.locator('#media-filter').fill('中文');
+  await expect(page.locator('.media-list-card')).toHaveCount(0);
+  const polls = f.calls.filter(call => call.path === '/api/media-library').length;
+  releaseMetadata();
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
+  await expect(page.locator('.media-detail-header h2')).toHaveText('中文电影');
+  await expect(page.locator('.media-list-card.active')).toHaveAttribute('data-media-id', item.id);
+  expect(f.calls.filter(call => call.path === '/api/media-library')).toHaveLength(polls);
+  await page.locator('#media-filter').fill('original film');
+  await expect(page.locator('.media-detail-header h2')).toHaveText('中文电影');
+  expect(f.errors).toEqual([]);
+});
+
 test('Chinese library metadata preserves previews and shows offline cache attribution', async ({ page }) => {
   let releaseMetadata;
   const item = { id: 'media-zh', fileName: 'original.mp4', contentState: 'ready', previewState: 'ready',
@@ -1928,6 +1959,20 @@ test('settings are a draft, survive polling, and cancel does not mutate live con
   expect(JSON.parse(f.calls.find(call => call.path === '/api/configure').body).DownloadDirectory).toBe('/saved');
   expect(f.state.Config.DownloadDirectory).toBe('./downloads');
 });
+for (const language of ['en', 'zh-CN']) test(`quick add explains invalid input without sending a request in ${language}`, async ({ page }) => {
+  const f = await fixture(page, { language, url: '/?view=overview' });
+  for (const source of ['not a torrent link', '   ', 'ftp://example.test/movie.torrent', 'https://user:password@example.test/movie.torrent']) {
+    await page.locator('#torrent-source').fill(source);
+    await page.locator('#add-submit').click();
+    await expect(page.locator('#add-dialog .dialog-error')).toContainText(language === 'en' ?
+      'Use a magnet link or an HTTP(S) torrent URL without embedded credentials.' : '请输入磁力链接或不含用户名、密码的 HTTP(S) 种子地址。');
+    await expect(page.locator('#torrent-source')).toHaveValue(source);
+    await expect(page.locator('#add-submit')).toBeEnabled();
+  }
+  expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
 test('quick add preserves a newer source typed while adding', async ({ page }) => {
   let release;
   const f = await fixture(page, {
@@ -2836,6 +2881,53 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   expect(f.errors).toEqual([]);
 });
 
+for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
+  test(`media search finds names locally and preserves context at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const items = [
+      { id: 'film', fileName: 'original.mp4', catalog: { name: 'The Quiet Sea' }, locationId: 'downloads' },
+      { id: 'audio', fileName: 'Concert.FLAC', mediaType: 'audio', locationId: 'downloads' },
+      { id: 'other', fileName: 'Other.mkv', locationId: 'stored' },
+    ].map(item => ({ contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active', ...item }));
+    const f = await fixture(page, { language, url: '/?view=media',
+      mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
+        { items, locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'stored', name: 'Stored' }] } :
+        { status: 'pending', images: [] } }),
+    });
+    const search = page.getByRole('searchbox', { name: language === 'en' ? 'Search media' : '搜索媒体', exact: true });
+    await expect(page.locator('.media-list-card')).toHaveCount(3);
+    await search.fill('  QUIET ');
+    await expect(page.locator('.media-list-card')).toHaveCount(1);
+    await expect(page.locator('#media-count')).toHaveText('1');
+    await expect(page.locator('.media-detail-header h2')).toHaveText('The Quiet Sea');
+    await search.fill('original.mp4');
+    await expect(page.locator('.media-detail-header h2')).toHaveText('The Quiet Sea');
+    await search.fill('CONCERT');
+    await expect(page.locator('.media-detail-header h2')).toHaveText('Concert.FLAC');
+    const before = f.polls();
+    await expect.poll(f.polls).toBeGreaterThan(before + 1);
+    await expect(search).toHaveValue('CONCERT');
+    await expect(page.locator('.media-list-card')).toHaveCount(1);
+    await page.locator('#media-location').selectOption('stored');
+    await expect(page.locator('.media-list-card')).toHaveCount(0);
+    await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'No matching media' : '没有匹配的媒体');
+    await page.locator('[data-media-action="clear-search"]').click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('');
+    await expect(page.locator('#media-location')).toHaveValue('stored');
+    await expect(page.locator('.media-detail-header h2')).toHaveText('Other.mkv');
+    await page.locator('#media-location').selectOption('');
+    await search.fill('nothing matches');
+    await page.locator('#media-filter-clear').click();
+    await expect(page.locator('.media-list-card')).toHaveCount(3);
+    await expect(search).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.calls.filter(call => call.path === '/api/media-library').every(call => !call.query.includes('q='))).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
 for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (const source of ['files', 'catalog']) {
   test(`opening existing media from ${source} reveals its card without resetting browsing at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -2905,6 +2997,7 @@ for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears st
       { status: 'pending', images: [] } }),
   });
   await expect(page.locator('.media-list-card')).toHaveCount(2);
+  await page.locator('#media-filter').fill('Other');
   await page.locator('#media-location').selectOption('other-root');
   await expect(page.locator('.media-detail-header h2')).toHaveText(other.fileName);
   async function openFromFiles() {
@@ -2915,6 +3008,7 @@ for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears st
   await openFromFiles();
   await expect(page.locator('.media-detail-header h2')).toHaveText(wanted.fileName);
   await expect(page.locator('#media-location')).toHaveValue('');
+  await expect(page.locator('#media-filter')).toHaveValue('');
   await page.locator('.main-nav [data-view="library"]').click();
   items = [other];
   await page.locator('.file-actions-toggle').click();
@@ -3437,6 +3531,28 @@ for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
     await viewer.locator('button').first().click();
     await expect(opener).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
+  test(`preview boundary buttons preserve keyboard navigation at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const f = await previewFixture(page, language);
+    await page.locator('[data-preview-index="4"] button').click();
+    const viewer = page.locator('.preview-viewer'), previous = viewer.locator('footer button').first(), next = viewer.locator('footer button').last();
+    await next.click();
+    await expect(next).toBeDisabled();
+    await expect(previous).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(viewer.locator('footer [role="status"]')).toHaveText('4 / 12');
+    await previous.click();
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(viewer.locator('footer [role="status"]')).toHaveText('4 / 12');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-preview-index="4"] button')).toBeFocused();
     expect(f.errors).toEqual([]);
   });
 }

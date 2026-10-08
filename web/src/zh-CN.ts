@@ -1,4 +1,9 @@
 export default {
+  'Search media': '搜索媒体',
+  'Title or file name': '片名或文件名',
+  'Searches names in the current view and storage location.': '按名称搜索当前视图和存储位置中的媒体。',
+  'No matching media': '没有匹配的媒体',
+  'Try another name, change the view or location, or clear the search.': '尝试其他名称、切换视图或存储位置，或清除搜索。',
   'Previews queued · {0}/12 previews': '等待生成截图 · {0}/12 张',
   'Choose Keep & import for downloaded media, or Mark as kept for media already in a library folder.': '对下载文件选择“保留并入库”；对已在媒体库文件夹中的媒体选择“标记为保留”。',
   'Keeping only changes the review status in this configuration. Files stay in the download folder. Configure library folders in Settings to enable importing.': '当前配置下，“标记为保留”只改变保留状态，文件仍在下载文件夹中。请在设置中配置媒体库文件夹以启用入库。',
