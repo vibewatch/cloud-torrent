@@ -261,7 +261,10 @@ Downloading files and files still being checked stay out of the media library
 until they are complete and verified; manage their progress in **Downloads**.
 Previously completed media that goes missing remains visible with its unavailable
 status. On desktop, the media list and detail pane fill the available screen
-height and scroll independently; mobile keeps the horizontal media list.
+height and scroll independently in a borderless layout; media rows keep their
+natural content height instead of shrinking into overlaps. Mobile keeps the
+horizontal media list. Version and runtime statistics appear in the header
+instead of occupying a separate footer.
 If an import or deletion is already using a nested folder, **Keep & import**
 explains the conflict and stays disabled until that operation finishes.
 Use **Search media** to filter filenames and original or displayed titles within

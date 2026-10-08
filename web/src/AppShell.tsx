@@ -32,6 +32,9 @@ export function AppShell() {
         <button id="retry" className="small" hidden>{t("Retry")}</button>
         <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}<span className="settings-label">{t("Settings")}</span></button>
       </div>
+      <div className="header-status">
+        <span id="version">{t("Cloud Torrent")}</span><span id="system-details"></span>
+      </div>
     </div>
   </header>
 
@@ -305,7 +308,6 @@ export function AppShell() {
       </div>
     </section>
 
-    <footer><span id="version">{t("Cloud Torrent")}</span><span id="system-details"></span></footer>
   </main>
   <dialog id="movie-dialog" className="movie-dialog" aria-labelledby="movie-detail-title">
     <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" aria-label={t("Close movie details")}>{t("Close")}</button></div>

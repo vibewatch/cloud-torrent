@@ -2932,7 +2932,8 @@ for (const [width, height] of [[1440, 900], [1440, 600], [980, 800]]) for (const
     const items = Array.from({ length: 60 }, (_, index) => ({
       id: `pane-${index}`, fileName: `Movie ${index}.mp4`, contentState: 'ready',
       previewState: 'pending', decision: 'undecided', deleteState: 'active',
-      catalog: { name: `Movie ${index}`, summary: 'A long description with many details. '.repeat(300) },
+      storageState: 'staged', size: 1024000000,
+      catalog: { name: `Movie ${index}`, year: 2026, runtime: 120, summary: 'A long description with many details. '.repeat(300) },
     }));
     const f = await fixture(page, {
       language, url: '/?view=media',
@@ -2942,13 +2943,22 @@ for (const [width, height] of [[1440, 900], [1440, 600], [980, 800]]) for (const
     });
     const list = page.locator('#media-list'), detail = page.locator('#media-detail');
     await expect(list.locator('.media-list-card')).toHaveCount(60);
+    const overlaps = await list.evaluate(node => [...node.children].flatMap((card, index, cards) => {
+      const bounds = card.getBoundingClientRect();
+      const content = [...card.children].map(child => child.getBoundingClientRect());
+      const previous = cards[index - 1]?.getBoundingClientRect();
+      return content.some(child => child.top < bounds.top || child.bottom > bounds.bottom) ||
+        previous && previous.bottom > bounds.top ? [index] : [];
+    }));
+    expect(overlaps).toEqual([]);
     await detail.locator('.media-description summary').click();
     const geometry = async () => page.evaluate(() => {
       const list = document.querySelector('#media-list'), detail = document.querySelector('#media-detail');
       const left = list.getBoundingClientRect(), right = detail.getBoundingClientRect();
-      const footer = document.querySelector('main > footer').getBoundingClientRect();
+      const main = document.querySelector('main');
+      const bottom = main.getBoundingClientRect().bottom - parseFloat(getComputedStyle(main).paddingBottom);
       return { height: left.height, topGap: Math.abs(left.top - right.top),
-        bottomGap: Math.abs(left.bottom - right.bottom), footerGap: footer.top - left.bottom,
+        bottomGap: Math.abs(left.bottom - right.bottom), unusedHeight: bottom - left.bottom,
         pageOverflow: document.documentElement.scrollHeight - innerHeight,
         leftOverflow: list.scrollHeight - list.clientHeight, rightOverflow: detail.scrollHeight - detail.clientHeight };
     });
@@ -2956,7 +2966,9 @@ for (const [width, height] of [[1440, 900], [1440, 600], [980, 800]]) for (const
     expect(bounds.height).toBeGreaterThan(height / 2);
     expect(bounds.topGap).toBeLessThanOrEqual(1);
     expect(bounds.bottomGap).toBeLessThanOrEqual(1);
-    expect(bounds.footerGap).toBeLessThanOrEqual(1);
+    expect(bounds.unusedHeight).toBeLessThanOrEqual(1);
+    await expect(detail).toHaveCSS('border-top-width', '0px');
+    await expect(list.locator('.media-list-card').first()).toHaveCSS('border-top-width', '0px');
     expect(bounds.pageOverflow).toBeLessThanOrEqual(1);
     expect(bounds.leftOverflow).toBeGreaterThan(100);
     expect(bounds.rightOverflow).toBeGreaterThan(100);
@@ -5661,6 +5673,17 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
     const labels = language === 'en' ? ['Media library', 'Movies & TV', 'Search torrents', 'Downloads', 'File manager'] :
       ['媒体库', '影视发现', '种子搜索', '下载', '文件管理器'];
     await expect(nav.locator('button')).toHaveCount(5);
+    const status = page.locator('.app-header .header-status');
+    await expect(status.locator('#version')).toHaveText('Cloud Torrent 1.0');
+    await expect(status.locator('#system-details')).toContainText('go1.26');
+    await expect(status.locator('#system-details')).toBeVisible();
+    await expect(page.locator('main > footer')).toHaveCount(0);
+    const statusBounds = await status.boundingBox();
+    const headerBounds = await page.locator('.app-header').boundingBox();
+    expect(statusBounds.y).toBeGreaterThanOrEqual(headerBounds.y);
+    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height);
+    expect(statusBounds.x).toBeGreaterThanOrEqual(0);
+    expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(width);
     await page.evaluate(() => document.fonts.ready);
     const geometry = await nav.evaluate(node => {
       const boxes = [...node.querySelectorAll('button')].map(button => {
@@ -5720,6 +5743,31 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
     await nav.getByRole('button', { name: labels[1], exact: true }).click();
     await expect(page.locator('#movies-view')).toBeVisible();
     await expect(page).toHaveTitle(`${labels[1]} · Test cloud`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+for (const width of [1440, 980, 390, 320]) for (const language of ['en', 'zh-CN']) {
+  test(`header status wraps long versions and updates without moving navigation at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const state = initialState();
+    state.Stats.Version = `dev-${'a'.repeat(40)}-local`;
+    const f = await fixture(page, { language, state });
+    const version = page.locator('.app-header #version'), system = page.locator('.app-header #system-details');
+    await expect(version).toContainText(state.Stats.Version);
+    await expect(system).toContainText('200 B');
+    for (const target of [version, system]) {
+      expect(await target.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && node.scrollWidth <= node.clientWidth;
+      })).toBe(true);
+    }
+    state.Stats.System.goMemory = 2048;
+    state.Stats.System.goRoutines = 30;
+    await expect(system).toContainText('2.0 KB', { timeout: 10000 });
+    await expect(system).toContainText('30');
+    await expect(page.locator('#settings-button')).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(f.errors).toEqual([]);
   });

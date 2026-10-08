@@ -59,6 +59,9 @@ Preview navigation must not leave keyboard focus on a disabled boundary button.
 On desktop, the media list and detail/preview pane share the available viewport
 height but own independent scroll containers; neither may scroll the page or the
 other pane. Preserve the horizontal list and page flow on mobile.
+Media rows must not shrink below their artwork/text height, even with many
+items; use background/focus cues rather than card borders. Version and runtime
+statistics live in the responsive header, not a separate page footer.
 Downloading/checking records remain internal ownership state, not media-library
 entries or file-manager review links. Completed media need not wait for previews.
 An overlapping folder import/deletion disables Keep with an explicit wait message;
