@@ -74,6 +74,10 @@ name/review filtering, and its members remain selectable by their immutable IDs.
 Use explicit `scope=group` for folder decisions/deletion and `scope=file` for
 member deletion. Folder deletion includes non-media and needs its own warning;
 member deletion must preserve siblings even if the torrent owns the whole folder.
+Keep media deletion in one accessible action menu. Menu items only request a
+separate inline confirmation; repeated requests must never perform a mutation.
+Member rows select files, and disclosure state survives polling and selection
+within a group. Progressive disclosure must not hide recovery errors or warnings.
 Legacy API mutation scopes and in-flight import reservations remain compatible.
 Downloading/checking records remain internal ownership state, not media-library
 entries or file-manager review links. Completed media need not wait for previews.

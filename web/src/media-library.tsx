@@ -5,6 +5,7 @@ import { renderInto, requiredElement } from './render.js';
 import type { MediaItem, MediaLocation, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
+import { initializeActionMenus } from './ui-controls.js';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
@@ -29,6 +30,22 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
     group.members.push(item);
   }
   return [...groups.values()];
+}
+
+function MediaMembers({ group, selected, disabled }: {
+  group: ReturnType<typeof mediaGroups>[number]; selected: string; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(group.members.length <= 3);
+  return <details className="media-group media-folder-files" open={open}
+    onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t('Files in this folder')} <span className="muted">{group.members.length}</span></summary>
+    <div className="media-members">
+      {group.members.map(member => <div className="media-member" key={member.id}>
+        <button type="button" data-media-action="select-member" data-media-target={member.id}
+          aria-pressed={member.id === selected} disabled={disabled}>{member.groupMemberName || member.fileName}</button>
+      </div>)}
+    </div>
+  </details>;
 }
 
 function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string }) {
@@ -167,6 +184,7 @@ export class MediaLibraryView {
   private revealedSelection = '';
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
+  actionMenus: ReturnType<typeof initializeActionMenus>;
   metadataUpdated = (): void => {
     if (this.working) return;
     if (this.query && !this.selectedItem()) this.localFiltersChanged();
@@ -175,6 +193,7 @@ export class MediaLibraryView {
 
   constructor(public player: LibraryPlayer, public notice: (message: string) => void, public report: (error: unknown) => void,
     public confirmEmptyParent: (response: Response) => Promise<void>) {
+    this.actionMenus = initializeActionMenus(this.detail);
     this.searchInput.addEventListener('input', () => {
       if (this.working) return;
       this.query = this.searchInput.value.trim().toLowerCase();
@@ -189,6 +208,7 @@ export class MediaLibraryView {
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) return;
+        this.actionMenus.close();
         this.closePlayer();
         this.closePreview();
         this.filter = button.dataset.mediaFilter || 'pending';
@@ -206,6 +226,7 @@ export class MediaLibraryView {
     this.list.addEventListener('click', event => {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-media-id]') : null;
       if (!target || this.working) return;
+      this.actionMenus.close();
       if (target.dataset.mediaId !== this.selected) this.closePlayer();
       this.selected = target.dataset.mediaId || '';
       if (this.catalogSelection) this.showStatus('');
@@ -304,6 +325,7 @@ export class MediaLibraryView {
   }
 
   private localFiltersChanged(): void {
+    this.actionMenus.close();
     if (this.catalogSelection) this.showStatus('');
     this.catalogSelection = '';
     this.armedDelete = '';
@@ -327,6 +349,7 @@ export class MediaLibraryView {
   }
 
   selectItem(id: string): void {
+    this.actionMenus.close();
     this.closePlayer();
     this.closePreview();
     this.filter = 'all';
@@ -488,56 +511,75 @@ export class MediaLibraryView {
     const groupKept = !!group?.members.every(member => mediaKeepDecision(member) === 'undecided');
     const groupUnready = keepImports && !!group?.members.some(member => member.contentState !== 'ready');
     const groupDeleteArmed = this.armedGroupDelete === group?.id;
-    renderInto(this.content, <Fragment key={item.id}>
-      {folder && group && <section className="media-group" aria-label={t('Folder contents')}>
-        <header className="media-group-heading">
-          <div><h2>{group.name}</h2><p className="muted">{t('{0} media files', group.members.length)}</p></div>
-          <div className="media-detail-actions">
-            <button type="button" data-media-action="keep-group" className="secondary"
-              disabled={cannotMutate || groupPending || groupBlocked || groupUnready}>
-              {groupPending ? t('Importing…') : groupKept ? t('Review folder again') : keepImports ? t('Keep folder & import') : t('Mark folder as kept')}
-            </button>
-            <button type="button" data-media-action="delete-group" className="danger" disabled={cannotMutate || groupPending || groupBlocked}>
-              {groupDeleteArmed ? t('Delete folder permanently') : t('Delete entire folder')}
-            </button>
-            {groupDeleteArmed && <button type="button" data-media-action="cancel-group-delete" disabled={this.working}>{t('Cancel')}</button>}
-          </div>
-        </header>
-        {groupDeleteArmed && <p className="inline-alert warning">{t('Permanently delete this entire folder, including all media, subtitles, images and documents? Linked download tasks will also be removed. This cannot be undone.')}</p>}
-        {groupBlocked && !groupPending && <p className="inline-alert warning">{t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.')}</p>}
-        {groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
-        <div className="media-members">
-          {group.members.map(member => <div className="media-member" key={member.id}>
-            <button type="button" data-media-action="select-member" data-media-target={member.id}
-              aria-pressed={member.id === item.id} disabled={this.working}>{member.groupMemberName || member.fileName}</button>
-            <button type="button" className="danger small" data-media-action="delete-member" data-media-target={member.id}
-              aria-label={t('Delete file {0}', member.groupMemberName || member.fileName)} disabled={cannotMutate || groupPending}>{t('Delete this file')}</button>
-          </div>)}
-        </div>
-      </section>}
+    const fileDeleteBlocked = cannotMutate || importing || groupPending;
+    const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
+    renderInto(this.content, <Fragment key={group?.id || item.id}>
       <header className="media-detail-header">
         <div>
           <p className="eyebrow sr-only">{audio ? t('Audio') : item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
           <h2>{title(item)}</h2>
           <p className="media-detail-facts">{facts(item)}</p>
-          {genres && <p className="media-detail-genres">{genres}</p>}
         </div>
-        <div className="media-detail-actions">
-          <button type="button" className="primary" data-media-action="play"
-            aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
-            disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
-          {!folder && <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
-            aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
-            disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>}
-          <button type="button" className={this.armedDelete === item.id ? 'danger armed' : 'danger'} data-media-action="delete"
-            disabled={cannotMutate || importing || groupPending}>{this.armedDelete === item.id ? t('Delete permanently') : folder ? t('Delete this file') : t('Delete files')}</button>
-          {this.armedDelete === item.id && <button type="button" data-media-action="cancel-delete" disabled={this.working}>{t('Cancel')}</button>}
+        <div className="media-command-bar">
+          <div className="media-detail-actions">
+            <button type="button" className="primary" data-media-action="play"
+              aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
+              disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
+            {folder ? <button type="button" data-media-action="keep-group" className="secondary"
+              disabled={cannotMutate || groupPending || groupBlocked || groupUnready}>
+              {groupPending ? t('Importing…') : groupKept ? t('Review folder again') : keepImports ? t('Keep folder & import') : t('Mark folder as kept')}
+            </button> : <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
+              aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
+              disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>}
+          </div>
+          <div className="file-actions">
+            <button id="media-actions-toggle" type="button" className="file-actions-toggle"
+              aria-label={t('Media actions')} aria-haspopup="menu" aria-expanded="false" popoverTarget="media-actions-menu" disabled={this.working}>⋯</button>
+            <div id="media-actions-menu" className="file-action-list" popover="auto" role="menu" aria-label={t('Media actions')}>
+              <button type="button" className="danger" role="menuitem" data-media-action="request-delete"
+                disabled={fileDeleteBlocked}>{folder ? t('Delete selected file') : t('Delete files')}</button>
+              {folder && <button type="button" className="danger" role="menuitem" data-media-action="request-delete-group"
+                disabled={folderDeleteBlocked}>{t('Delete entire folder')}</button>}
+            </div>
+          </div>
         </div>
       </header>
-      {storageStatus && <div className="media-storage-details">
-        <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>
-        {item.location && <p className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</p>}
-        <p id="media-storage-description" className="muted">
+      {folder && <p className="media-selected-file"><span>{t('Selected file')}</span>
+        <strong title={item.groupMemberName || item.fileName}>{item.groupMemberName || item.fileName}</strong></p>}
+      {(groupDeleteArmed || this.armedDelete === item.id) && <section className="media-delete-confirmation" aria-label={t('Confirm deletion')}>
+        <p className="inline-alert warning">
+          <strong>{groupDeleteArmed ? group?.name : item.groupMemberName || item.fileName}</strong>{' '}
+          {groupDeleteArmed ? t('Permanently delete this entire folder, including all media, subtitles, images and documents? Linked download tasks will also be removed. This cannot be undone.') :
+            folder ? t('Permanently delete this file? Other media in this folder will stay. Linked download tasks will also be removed. This cannot be undone.') :
+              t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
+        </p>
+        <div className="media-confirm-actions">
+          <button type="button" className="danger" data-media-action={groupDeleteArmed ? 'delete-group' : 'delete'}
+            disabled={groupDeleteArmed ? folderDeleteBlocked : fileDeleteBlocked}>
+            {groupDeleteArmed ? t('Delete folder permanently') : t('Delete permanently')}
+          </button>
+          <button type="button" data-media-action={groupDeleteArmed ? 'cancel-group-delete' : 'cancel-delete'} disabled={this.working}>{t('Cancel')}</button>
+        </div>
+      </section>}
+      <div className="media-storage-details">
+        {(storageStatus || item.location) && <div className="media-storage-overview">
+          {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
+          {item.location && <span className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</span>}
+        </div>}
+        {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
+          {t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.')}
+        </p>}
+        {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
+        {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
+        {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
+        <details className="media-file-details" key={item.id}>
+          <summary>{t('File & storage details')}</summary>
+          <dl>
+            <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
+            {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
+            <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
+          </dl>
+          <p id="media-storage-description" className="muted">
           {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.') :
             item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
             importing ? t('Import requested. Files remain available while they are moved to the library.') :
@@ -545,12 +587,14 @@ export class MediaLibraryView {
             folder ? t('Keep folder & import moves all audio/video and matching subtitles in this download folder, including subfolders. Images, documents and other files stay in downloads.') :
             groupImport ? t("Keep & import moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in the download folder.", item.importGroupCount) :
               t('Keep & import moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in the download folder move as standalone files; other files stay in the download folder.')}
-        </p>
-        {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
-        {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
-      </div>}
-      {(item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description">
+          </p>
+          {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
+        </details>
+      </div>
+      {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
+      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description" key={item.id}>
         <summary>{t('Details')}</summary>
+        {genres && <p className="media-detail-genres">{genres}</p>}
         {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
         {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
         {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
@@ -563,10 +607,6 @@ export class MediaLibraryView {
         loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);
       })}
-      {this.armedDelete === item.id && <p className="inline-alert warning">
-        {folder ? t('Permanently delete this file? Other media in this folder will stay. Linked download tasks will also be removed. This cannot be undone.') :
-          t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
-      </p>}
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">
@@ -577,6 +617,7 @@ export class MediaLibraryView {
       </div>
       <PreviewGallery frames={previews?.frames || []} title={title(item)} itemId={item.id} disabled={unavailable} />
     </Fragment>);
+    this.actionMenus.position();
   }
 
   private previewStatus(item: LibraryItem, previews?: PreviewResponse): ReactNode {
@@ -648,9 +689,10 @@ export class MediaLibraryView {
       document.querySelector<HTMLElement>('[data-view="movies"]')?.click();
       return;
     }
-    if (action === 'select-member' || action === 'delete-member') {
+    if (action === 'select-member') {
       const target = this.items.find(member => member.id === control.dataset.mediaTarget);
       if (!target) return;
+      this.actionMenus.close();
       if (target.id !== this.selected) {
         this.closePlayer();
         this.closePreview();
@@ -658,27 +700,15 @@ export class MediaLibraryView {
       }
       this.selected = target.id;
       this.armedGroupDelete = '';
-      this.armedDelete = action === 'delete-member' ? target.id : '';
+      this.armedDelete = '';
       this.render();
       void this.loadPreviews();
-      this.detail.querySelector<HTMLButtonElement>(action === 'delete-member' ?
-        '[data-media-action="cancel-delete"]' : `[data-media-action="select-member"][data-media-target="${CSS.escape(target.id)}"]`)?.focus({ preventScroll: true });
+      this.detail.querySelector<HTMLButtonElement>(`[data-media-action="select-member"][data-media-target="${CSS.escape(target.id)}"]`)?.focus({ preventScroll: true });
       return;
     }
     const item = this.selectedItem();
     if (!item) return;
     const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
-    if (action === 'keep-group' || action === 'delete-group') {
-      if (!group?.folder || group.members.some(member => mediaImportPending(member) || member.importBlocked || member.deleteState !== 'active')) return;
-    }
-    if (action === 'cancel-group-delete' || action === 'delete-group' && this.armedGroupDelete !== group?.id) {
-      this.armedGroupDelete = action === 'cancel-group-delete' ? '' : group?.id || '';
-      this.armedDelete = '';
-      this.renderDetail();
-      this.detail.querySelector<HTMLButtonElement>(`[data-media-action="${action === 'cancel-group-delete' ? 'delete-group' : 'cancel-group-delete'}"]`)?.focus({ preventScroll: true });
-      return;
-    }
-    if ((action === 'keep' || action === 'delete') && mediaImportPending(item)) return;
     if (action === 'play') {
       if (this.player.itemId === item.id) this.player.close();
       else {
@@ -688,15 +718,31 @@ export class MediaLibraryView {
       }
       return;
     }
-    if (action === 'cancel-delete' || action === 'delete' && this.armedDelete !== item.id) {
+    if (action === 'cancel-delete' || action === 'cancel-group-delete') {
       this.armedGroupDelete = '';
-      this.armedDelete = action === 'cancel-delete' ? '' : item.id;
+      this.armedDelete = '';
       this.renderDetail();
-      void this.loadPreviews();
-      const target = this.detail.querySelector<HTMLButtonElement>(`[data-media-action="${action === 'cancel-delete' ? 'delete' : 'cancel-delete'}"]`);
+      const target = this.detail.querySelector<HTMLButtonElement>('#media-actions-toggle');
       (target && !target.disabled ? target : this.list.querySelector<HTMLButtonElement>('.media-list-card.active'))?.focus({ preventScroll: true });
       return;
     }
+    if (this.loadError || this.mutationNeedsRefresh || item.deleteState !== 'active') return;
+    if (action === 'keep-group' || action === 'request-delete-group' || action === 'delete-group') {
+      if (!group?.folder || group.members.some(member => mediaImportPending(member) || member.importBlocked || member.deleteState !== 'active')) return;
+    }
+    if ((action === 'keep' || action === 'request-delete' || action === 'delete') && mediaImportPending(item)) return;
+    if ((action === 'request-delete' || action === 'delete') && group?.members.some(mediaImportPending)) return;
+    if (action === 'request-delete' || action === 'request-delete-group') {
+      this.armedDelete = action === 'request-delete' ? item.id : '';
+      this.armedGroupDelete = action === 'request-delete-group' ? group?.id || '' : '';
+      this.renderDetail();
+      this.detail.querySelector<HTMLButtonElement>(`[data-media-action="${action === 'request-delete' ? 'cancel-delete' : 'cancel-group-delete'}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === 'delete' && this.armedDelete !== item.id || action === 'delete-group' && this.armedGroupDelete !== group?.id) return;
+    if (action === 'keep' && (item.importBlocked || mediaKeepImports(item) && item.contentState !== 'ready')) return;
+    if (action === 'keep-group' && mediaKeepImports(item) && group?.members.some(member => member.contentState !== 'ready')) return;
+    if (!['keep', 'keep-group', 'retry', 'delete', 'delete-group'].includes(action || '')) return;
     const restoreFocus = document.activeElement === control;
     this.working = true;
     this.mutationNeedsRefresh = true;

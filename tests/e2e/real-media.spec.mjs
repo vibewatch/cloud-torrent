@@ -642,13 +642,16 @@ test.describe('real integrated media server', () => {
     expect(content.headers()['content-type']).toContain('audio/flac');
     await page.locator('[data-media-filter="kept"]').click();
     await page.locator('.media-list-card').filter({ has: page.getByText('keep folder #1', { exact: true }) }).click();
-    await page.locator(`[data-media-action="delete-member"][data-media-target="${audio.id}"]`).click();
+    await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
+    await page.locator('#media-actions-toggle').click();
+    await page.locator('[data-media-action="request-delete"]').click();
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(2);
     await expect(stat(join(fixture.destination, 'soundtrack.flac'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await stat(join(fixture.destination, 'feature.mp4'))).size).toBeGreaterThan(0);
     expect((await stat(join(fixture.destination, 'extras/interview.mp4'))).size).toBeGreaterThan(0);
-    await page.locator('[data-media-action="delete-group"]').click();
+    await page.locator('#media-actions-toggle').click();
+    await page.locator('[data-media-action="request-delete-group"]').click();
     await expect(page.locator('#media-detail .inline-alert')).toContainText('images and documents');
     const [folderDeletion] = await Promise.all([
       page.waitForResponse(response => response.url().includes('/delete?scope=group') && response.request().method() === 'DELETE'),

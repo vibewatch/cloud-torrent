@@ -12,7 +12,7 @@ import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 import { MovieView, validTitleStatus } from './movies.js';
 import { MediaLibraryView } from './media-library.js';
-import { enhanceUIControls, positionPopover } from './ui-controls.js';
+import { enhanceUIControls, initializeActionMenus } from './ui-controls.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
 
 initializeLanguage();
@@ -258,43 +258,9 @@ function libraryFiles(path: string) {
   return sortedLibraryItems(libraryItems(parent)).filter(file => !file.Directory)
     .map(file => ({ ...file, path: file.Path ?? `${parent}/${file.Name}`.replace(/^\//, '') }));
 }
-function closeFileMenus() {
-  for (const menu of $('library').querySelectorAll<HTMLElement>('.file-action-list:popover-open')) menu.hidePopover();
-}
-function positionFileMenus() {
-  for (const menu of $('library').querySelectorAll<HTMLElement>('.file-action-list:popover-open'))
-    if (menu.previousElementSibling instanceof HTMLElement) positionPopover(menu, menu.previousElementSibling);
-}
-$('library').addEventListener('toggle', event => {
-  if (!(event.target instanceof HTMLElement)) return;
-  if (!event.target.matches('.file-action-list') || event.newState !== 'open') return;
-  positionFileMenus();
-  event.target.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
-}, true);
-$('library').addEventListener('keydown', event => {
-  if (!(event.target instanceof Element)) return;
-  const menu = event.target.closest<HTMLElement>('.file-action-list');
-  if (!menu) return;
-  const controls = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
-  const index = controls.findIndex(control => control === document.activeElement);
-  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-    event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 :
-      (index + (event.key === 'ArrowDown' ? 1 : -1) + controls.length) % controls.length;
-    controls[next]?.focus();
-  } else if (event.key === 'Escape' || event.key === 'Tab') {
-    if (event.key === 'Escape') event.preventDefault();
-    menu.hidePopover();
-    if (menu.previousElementSibling instanceof HTMLElement) menu.previousElementSibling.focus({ preventScroll: true });
-  }
-});
-$('library').addEventListener('click', event => {
-  if (event.target instanceof Element && event.target.closest('.file-action-list [role="menuitem"]')) closeFileMenus();
-});
-window.addEventListener('resize', positionFileMenus);
-document.addEventListener('scroll', positionFileMenus, { capture: true, passive: true });
-window.visualViewport?.addEventListener('resize', positionFileMenus);
-window.visualViewport?.addEventListener('scroll', positionFileMenus);
+const fileMenus = initializeActionMenus($('library'));
+const closeFileMenus = fileMenus.close;
+const positionFileMenus = fileMenus.position;
 function renderLibrary() {
   const path = folder.join('/'), paginated = paginatedLibrary(), query = $('library-filter').value.trim().toLowerCase();
   const page = libraryPage(path), loading = paginated && page.loading;
@@ -442,6 +408,7 @@ function restoreFolderControls(path: string) {
 function navigate(view: string, path = folder.join('/'), push = true) {
   if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
   mediaLibraryView.closePreview();
+  mediaLibraryView.actionMenus.close();
   closeFileMenus();
   closeConfirmation(false);
   movieView.closeDetails(false);

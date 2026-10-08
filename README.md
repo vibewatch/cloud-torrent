@@ -267,7 +267,8 @@ horizontal media list. Version and runtime statistics appear in the header
 instead of occupying a separate footer.
 During playback, the player floats at the top of the right pane and fits its
 available height, keeping the picture and controls visible while details scroll
-underneath. On mobile it sticks below the header; closing returns to previews.
+underneath. Desktop leaves an action strip below it and accounts for the player
+when scrolling to controls. On mobile it sticks below the header; closing returns to previews.
 If an import or deletion is already using a nested folder, **Keep & import**
 explains the conflict and stays disabled until that operation finishes.
 Use **Search media** to filter filenames and original or displayed titles within
@@ -280,8 +281,13 @@ imports. Only requested, unfinished imports show **Waiting for library**.
 The left media list shows one entry per **top-level download folder**, or one entry
 per standalone media file in the download root. Selecting a folder shows all its
 audio/video members on the right, including subfolders. Select a member to play
-it or view its previews; **Delete this file** removes that member without deleting
+it or view its previews; **Delete selected file** removes that member without deleting
 the other media. Name search and review filters retain the whole matching group.
+The selected-media header keeps playback and Keep directly available. One
+**Media actions** menu contains scoped deletion choices, each requiring a separate
+inline confirmation; reopening a choice never confirms deletion. Folder members
+are selection-only and larger lists start collapsed. File/storage explanations
+and film metadata expand on demand; unavailable-file and import errors stay visible.
 
 **Keep folder & import** moves the folder's media together, preserving its name and
 internal hierarchy. For example, `downloads/Film/extras/interview.mp4`
@@ -307,7 +313,7 @@ location. **Kept** is a decision, not a guarantee that import has finished.
 **Remove download task** retains files; **Delete files** removes them.
 **Delete entire folder** explicitly deletes that folder and all its contents,
 including images and documents; its separate confirmation states the scope.
-**Delete this file** targets only the selected media and applicable stored
+**Delete selected file** targets only the selected media and applicable stored
 sidecars, preserving sibling media. Both operations preserve other folders and
 locations. Pending import/deletion reservations cannot be bypassed.
 The grouped API uses `grouped=1` and explicit `scope=group` / `scope=file` for

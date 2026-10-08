@@ -30,6 +30,49 @@ export function positionPopover(panel: HTMLElement, anchor: Element, {
   panel.style.top = `${Math.max(top, Math.min(y, bottom - height))}px`;
 }
 
+export function initializeActionMenus(container: HTMLElement): { close(): void; position(): void } {
+  const menus = () => container.querySelectorAll<HTMLElement>('.file-action-list:popover-open');
+  const close = () => { for (const menu of menus()) menu.hidePopover(); };
+  const position = () => {
+    for (const menu of menus()) {
+      if (menu.previousElementSibling instanceof HTMLElement) positionPopover(menu, menu.previousElementSibling);
+    }
+  };
+  container.addEventListener('toggle', event => {
+    if (!(event.target instanceof HTMLElement) || !event.target.matches('.file-action-list')) return;
+    const anchor = event.target.previousElementSibling;
+    if (anchor instanceof HTMLElement) anchor.setAttribute('aria-expanded', String(event.newState === 'open'));
+    if (event.newState !== 'open') return;
+    position();
+    event.target.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+  }, true);
+  container.addEventListener('keydown', event => {
+    if (!(event.target instanceof Element)) return;
+    const menu = event.target.closest<HTMLElement>('.file-action-list');
+    if (!menu) return;
+    const controls = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+    const index = controls.findIndex(control => control === document.activeElement);
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + controls.length) % controls.length;
+      controls[next]?.focus();
+    } else if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault();
+      menu.hidePopover();
+      if (menu.previousElementSibling instanceof HTMLElement) menu.previousElementSibling.focus({ preventScroll: true });
+    }
+  });
+  container.addEventListener('click', event => {
+    if (event.target instanceof Element && event.target.closest('.file-action-list [role="menuitem"]')) close();
+  });
+  window.addEventListener('resize', position);
+  document.addEventListener('scroll', position, { capture: true, passive: true });
+  window.visualViewport?.addEventListener('resize', position);
+  window.visualViewport?.addEventListener('scroll', position);
+  return { close, position };
+}
+
 function selectLabel(select: HTMLSelectElement): string {
   const ariaLabel = select.getAttribute('aria-label');
   if (ariaLabel) return ariaLabel;

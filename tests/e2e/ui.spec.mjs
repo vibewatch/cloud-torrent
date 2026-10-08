@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 const mediaTech = page => page.locator('#video .vjs-tech');
+async function requestMediaDeletion(page, scope = 'file') {
+  await page.locator('#media-actions-toggle').click();
+  await page.locator(`[data-media-action="${scope === 'group' ? 'request-delete-group' : 'request-delete'}"]`).click();
+}
 const initialState = () => ({
   Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007, MaxActiveDownloads: 0, CompletedRetentionHours: 0 },
   Torrents: {
@@ -2873,8 +2877,8 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('.media-state')).toHaveText(language === 'en' ? '12 previews ready' : '12 张预览图已就绪');
   await page.locator('[data-media-action="keep"]').click();
   expect(f.calls.some(call => call.path.endsWith('/decision') && call.body.includes('"kept"'))).toBe(true);
-  await expect(page.locator('[data-media-action="delete"]')).toHaveText(language === 'en' ? 'Delete files' : '删除文件');
-  await page.locator('[data-media-action="delete"]').click();
+  await expect(page.locator('[data-media-action="request-delete"]')).toHaveText(language === 'en' ? 'Delete files' : '删除文件');
+  await requestMediaDeletion(page);
   await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'media and its associated files' : '此媒体及关联文件');
   await page.locator('[data-media-action="cancel-delete"]').click();
   await page.locator('.main-nav [data-view="library"]').click();
@@ -2882,6 +2886,89 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
+
+for (const width of [320, 390, 1024, 1440]) for (const language of ['en', 'zh-CN']) {
+  test(`media details disclose information and safely consolidate actions at ${width}px in ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 600 });
+    const items = Array.from({ length: 8 }, (_, index) => ({
+      id: `member-${index}`, fileName: `feature-${index}.mp4`, groupMemberName: `extras/feature-${index}.mp4`,
+      groupId: 'collection', groupName: 'A collection', groupFolder: true,
+      contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active',
+      storageState: 'staged', keepImports: true, locationId: 'downloads', location: 'Downloads',
+      catalog: { name: 'Shared title', genres: ['Drama'], summary: 'Secondary introduction', stars: ['An actor'], director: ['A director'] },
+    }));
+    const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) =>
+      route.fulfill({ json: url.pathname === '/api/media-library' ? { items } : { status: 'pending', images: [] } }) });
+    const more = page.locator('#media-actions-toggle'), menu = page.locator('#media-actions-menu');
+    const members = page.locator('.media-folder-files'), storage = page.locator('.media-file-details');
+    const metadata = page.locator('.media-description');
+    await expect(more).toHaveCount(1);
+    await expect(page.locator('[data-media-action="delete-member"]')).toHaveCount(0);
+    await expect(page.locator('#media-detail button.danger:visible')).toHaveCount(0);
+    await expect(page.locator('.media-selected-file strong')).toHaveText('extras/feature-0.mp4');
+    await expect(members).not.toHaveAttribute('open', '');
+    await expect(storage).not.toHaveAttribute('open', '');
+    await expect(metadata).not.toHaveAttribute('open', '');
+    await expect(page.locator('#media-storage-description')).toBeHidden();
+    await expect(page.locator('.media-detail-summary')).toBeHidden();
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu).toBeVisible();
+    await expect(page.locator('[data-media-action="request-delete"]')).toBeFocused();
+    const bounds = await menu.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(7);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 7);
+    expect(bounds.y).toBeGreaterThanOrEqual(7);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(593);
+    await page.keyboard.press('End');
+    await expect(page.locator('[data-media-action="request-delete-group"]')).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(page.locator('[data-media-action="request-delete"]')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('[data-media-action="request-delete-group"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await requestMediaDeletion(page);
+    await expect(page.locator('[data-media-action="cancel-delete"]')).toBeFocused();
+    await expect(page.locator('.media-delete-confirmation strong')).toHaveText('extras/feature-0.mp4');
+    await requestMediaDeletion(page);
+    await expect(page.locator('[data-media-action="delete"]')).toBeVisible();
+    await requestMediaDeletion(page, 'group');
+    await expect(page.locator('.media-delete-confirmation strong')).toHaveText('A collection');
+    await expect(page.locator('[data-media-action="delete"]')).toHaveCount(0);
+    await requestMediaDeletion(page, 'group');
+    await expect(page.locator('[data-media-action="delete-group"]')).toBeVisible();
+    await page.locator('[data-media-action="cancel-group-delete"]').click();
+    await expect(more).toBeFocused();
+    await storage.locator('summary').click();
+    await metadata.locator('summary').click();
+    await expect(page.locator('.media-detail-summary')).toBeVisible();
+    await members.locator('summary').click();
+    await page.locator('[data-media-action="select-member"][data-media-target="member-1"]').click();
+    await expect(members).toHaveAttribute('open', '');
+    await expect(page.locator('.media-selected-file strong')).toHaveText('extras/feature-1.mp4');
+    await expect(storage).not.toHaveAttribute('open', '');
+    await expect(metadata).not.toHaveAttribute('open', '');
+    items[1].storageState = 'error';
+    items[1].storageError = 'Disk full';
+    await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Disk full', { timeout: 10000 });
+    await expect(page.locator('.media-storage-details [role="alert"]')).toBeVisible();
+    await expect(members).toHaveAttribute('open', '');
+    await members.locator('summary').click();
+    const polls = () => f.calls.filter(call => call.path === '/api/media-library').length;
+    const before = polls();
+    await expect.poll(polls, { timeout: 10000 }).toBeGreaterThan(before);
+    await expect(members).not.toHaveAttribute('open', '');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (width > 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+    await more.click();
+    await page.locator('[data-view="movies"]').click();
+    await expect(menu).toBeHidden();
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+}
 
 for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
   test(`folder-based media separates member and whole-folder operations at ${width}px in ${language}`, async ({ page }) => {
@@ -2920,17 +3007,17 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
     await page.locator('[data-media-action="select-member"][data-media-target="two"]').click();
     await expect(page.locator('.media-detail-header h2')).toHaveText('two.flac');
     await expect(page.locator('.media-list-card')).toHaveCount(2);
-    await page.locator('[data-media-action="delete-member"][data-media-target="two"]').click();
+    await requestMediaDeletion(page);
     await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'Other media in this folder will stay' : '文件夹内的其他音视频会保留');
     await page.locator('[data-media-action="cancel-delete"]').click();
     expect(mutations).toHaveLength(0);
-    await page.locator('[data-media-action="delete-member"][data-media-target="two"]').click();
+    await requestMediaDeletion(page);
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(1);
     await expect(page.locator('.media-detail-header h2')).toHaveText('one.mp4');
     await expect(page.locator('[data-media-action="keep-group"]')).toHaveText(language === 'en' ? 'Keep folder & import' : '保留文件夹并入库');
     items = items.map(item => item.id === 'one' ? { ...item, contentState: 'missing' } : item);
-    await expect(page.locator('.media-group .inline-alert')).toBeVisible();
+    await expect(page.locator('.media-storage-details .inline-alert')).toBeVisible();
     await expect(page.locator('[data-media-action="keep-group"]')).toBeDisabled();
     items = items.map(item => item.id === 'one' ? { ...item, contentState: 'ready' } : item);
     await expect(page.locator('[data-media-action="keep-group"]')).toBeEnabled();
@@ -2939,17 +3026,17 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
     await expect(page.locator('[data-media-action="keep-group"]')).toBeDisabled();
     expect(mutations[1]).toEqual({ path: '/api/media-library/one/decision', scope: 'group' });
     items[0].storageState = 'stored';
-    await expect(page.locator('[data-media-action="delete-group"]')).toBeEnabled({ timeout: 10000 });
-    await page.locator('[data-media-action="delete-group"]').click();
+    await expect(page.locator('[data-media-action="request-delete-group"]')).toBeEnabled({ timeout: 10000 });
+    await requestMediaDeletion(page, 'group');
     await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'images and documents' : '图片和文档');
     await page.locator('[data-media-action="cancel-group-delete"]').click();
     expect(mutations).toHaveLength(2);
-    await page.locator('[data-media-action="delete-group"]').click();
+    await requestMediaDeletion(page, 'group');
     await page.locator('[data-media-action="delete-group"]').click();
     await expect(page.locator('.media-list-card')).toHaveCount(1);
     await expect(page.locator('.media-detail-header h2')).toHaveText('single.mp4');
     expect(mutations[2]).toEqual({ path: '/api/media-library/one/delete', scope: 'group' });
-    await page.locator('[data-media-action="delete"]').click();
+    await requestMediaDeletion(page);
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-list-card')).toHaveCount(0);
     expect(mutations[3]).toEqual({ path: '/api/media-library/single/delete', scope: 'file' });
@@ -3287,12 +3374,14 @@ for (const language of ['en', 'zh-CN']) {
       } });
       const control = page.locator(`[data-media-action="${action}"]`);
       for (const remaining of [1, 0]) {
-        await control.focus();
-        await page.keyboard.press('Enter');
         if (action === 'delete') {
+          await requestMediaDeletion(page);
           await expect(page.locator('[data-media-action="cancel-delete"]')).toBeFocused();
           await page.keyboard.press('Shift+Tab');
           await expect(control).toBeFocused();
+          await page.keyboard.press('Enter');
+        } else {
+          await control.focus();
           await page.keyboard.press('Enter');
         }
         await expect(page.locator('.media-list-card')).toHaveCount(remaining);
@@ -3305,7 +3394,7 @@ for (const language of ['en', 'zh-CN']) {
 
   test(`media actions respect download readiness and pending imports in ${language}`, async ({ page }) => {
     const f = await stagedMediaFixture(page, { language, audio: true });
-    const keep = page.locator('[data-media-action="keep"]'), remove = page.locator('[data-media-action="delete"]');
+    const keep = page.locator('[data-media-action="keep"]'), remove = page.locator('[data-media-action="request-delete"]');
     f.item.contentState = 'checking';
     await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Checking file readiness' : '正在检查文件是否就绪');
     await expect(keep).toBeDisabled();
@@ -3315,13 +3404,13 @@ for (const language of ['en', 'zh-CN']) {
     f.item.keepImports = true;
     f.item.contentState = 'ready';
     await expect(keep).toBeEnabled();
-    await remove.click();
+    await requestMediaDeletion(page);
     await expect(page.locator('[data-media-action="cancel-delete"]')).toBeVisible();
     Object.assign(f.item, { decision: 'kept', storageState: 'importing' });
     await expect(keep).toBeDisabled();
     await expect(remove).toBeDisabled();
     await page.locator('[data-media-action="cancel-delete"]').click();
-    await expect(page.locator('.media-list-card.active')).toBeFocused();
+    await expect(page.locator('#media-actions-toggle')).toBeFocused();
     Object.assign(f.item, { storageState: 'error', storageError: 'Disk full' });
     await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Disk full');
     await expect(remove).toBeDisabled();
@@ -4264,7 +4353,7 @@ for (const width of [1440, 390]) test(`video review preserves order and advances
     scroll: Math.abs(list.scrollTop - window.listScroll.top) + Math.abs(list.scrollLeft - window.listScroll.left),
   }))).toEqual({ same: true, scroll: 0 });
   const remove = async expected => {
-    await page.locator('[data-media-action="delete"]').click();
+    await requestMediaDeletion(page);
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', expected);
     expect(await order()).toEqual(items.filter(item => item.decision === 'undecided').map(item => item.id));
@@ -4421,12 +4510,12 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
   if (mobile) await page.locator('#player-close').click();
   await page.getByRole('button', { name: 'Mark as kept', exact: true }).click();
   expect(f.calls.some(call => call.path.endsWith('/decision') && call.body?.includes('"kept"'))).toBe(true);
-  await page.getByRole('button', { name: 'Delete files', exact: true }).click();
+  await requestMediaDeletion(page);
   await expect(page.getByRole('button', { name: 'Delete permanently', exact: true })).toBeVisible();
   await page.locator('[data-media-action="cancel-delete"]').click();
   await expect(page.getByRole('button', { name: 'Delete permanently', exact: true })).toHaveCount(0);
   expect(f.calls.some(call => call.path.endsWith('/delete'))).toBe(false);
-  await page.getByRole('button', { name: 'Delete files', exact: true }).click();
+  await requestMediaDeletion(page);
   await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
   await expect(page.locator('.media-list-card')).toHaveCount(0);
   expect(f.calls.some(call => call.path.endsWith('/delete') && call.method === 'DELETE')).toBe(true);
@@ -4467,7 +4556,7 @@ test('media library ignores stale filters and locks actions during slow mutation
   // Advance beyond the real polling interval while the mutation remains unresolved.
   await page.waitForTimeout(3300);
   await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
-  await expect(page.locator('[data-media-action="delete"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="request-delete"]')).toBeDisabled();
   await expect(page.locator('[data-media-filter="all"]')).toBeDisabled();
   expect(f.calls.filter(call => call.path.endsWith('/decision'))).toHaveLength(1);
   releaseDecision();
@@ -4500,8 +4589,8 @@ for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reco
     }
     return route.fulfill({ json: { status: items[0]?.previewState || 'ready', error: 'Preview generation failed', images: [] } });
   } });
+  if (action === 'delete') await requestMediaDeletion(page);
   await page.locator(`[data-media-action="${action}"]`).click();
-  if (action === 'delete') await page.locator('[data-media-action="delete"]').click();
   await expect.poll(() => !!releaseMutation).toBe(true);
   await expect(page.locator('#notice')).toContainText('request timed out');
   await expect.poll(() => !!releaseList).toBe(true);
@@ -4526,7 +4615,7 @@ for (const language of ['en', 'zh-CN']) test(`media retry keeps stale mutations 
     if (recovering) await new Promise(resolve => { release = resolve; });
     return route.fulfill(recovering ? { json: { items: null } } : { status: 503, body: 'Library offline' });
   });
-  const actions = ['keep', 'delete', 'retry'].map(action => page.locator(`[data-media-action="${action}"]`));
+  const actions = ['keep', 'request-delete', 'retry'].map(action => page.locator(`[data-media-action="${action}"]`));
   await expect(page.locator('#media-status')).toContainText('Library offline', { timeout: 10000 });
   for (const action of actions) await expect(action).toBeDisabled();
   recovering = true;
@@ -4562,11 +4651,12 @@ test('Videos keeps mutations disabled when reconciliation fails but allows expli
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = milliseconds => timeout(milliseconds === 60000 ? 600 : milliseconds);
   });
-  let release, releaseRecovery, failList = false, recovering = false;
+  let release, failList = false, recovering = false;
+  const recoveries = [];
   const item = { id: 'film', fileName: 'film.mp4', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
   const f = await fixture(page, { url: '/?view=media', mediaLibrary: async (route, url) => {
     if (url.pathname === '/api/media-library') {
-      if (recovering && !releaseRecovery) await new Promise(resolve => { releaseRecovery = resolve; });
+      if (recovering) await new Promise(resolve => { recoveries.push(resolve); });
       return route.fulfill(failList ?
         { status: 503, body: 'Storage unavailable' } : { json: { items: [item] } });
     }
@@ -4582,13 +4672,14 @@ test('Videos keeps mutations disabled when reconciliation fails but allows expli
   await expect(page.locator('#media-status')).toContainText('Storage unavailable');
   await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
   await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
-  await expect(page.locator('[data-media-action="delete"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="request-delete"]')).toBeDisabled();
   failList = false;
   recovering = true;
   await page.locator('#media-retry').click();
-  await expect.poll(() => !!releaseRecovery).toBe(true);
+  await expect.poll(() => recoveries.length).toBeGreaterThan(0);
   await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
-  releaseRecovery();
+  recovering = false;
+  for (const resume of recoveries) resume();
   await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
   await expect(page.locator('[data-media-action="keep"]')).toHaveText('Review again');
   release();
@@ -5995,7 +6086,7 @@ test('Videos deletion also asks before deleting an empty parent', async ({ page 
     deletes.push(route.request().method());
     return route.fulfill({ status: 204 });
   });
-  await page.locator('[data-media-action="delete"]').click();
+  await requestMediaDeletion(page);
   await page.locator('[data-media-action="delete"]').click();
   await expect(page.locator('#confirm-title')).toHaveText('Delete empty folder?');
   expect(deletes).toEqual([]);
