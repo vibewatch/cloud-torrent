@@ -21,7 +21,7 @@ func TestReplacedArchivedCatalogMediaGetsFreshIdentity(t *testing.T) {
 	discoverMedia(t, m)
 	old := discoverMedia(t, m)[0]
 	old.Origin = ""
-	old.Catalog = movieRelease{Kind: "movie", ID: "tt123", Name: "Original movie"}
+	old.Catalog = movieRelease{Kind: "movie", ID: "tt123", Name: "Original movie", Year: 2026}
 	m.items[old.ID] = old
 	if err := m.setDecision(old.ID, "kept"); err != nil {
 		t.Fatal(err)
@@ -124,6 +124,7 @@ func TestArchivedCatalogMissingIsRemovedAndReappearanceGetsFreshReview(t *testin
 	discoverMedia(t, m)
 	item := discoverMedia(t, m)[0]
 	item.Origin, item.AcquisitionID = "", "catalog-acquisition"
+	item.Catalog = movieRelease{Kind: "movie", Name: "Fixture film", Year: 2026}
 	m.items[item.ID] = item
 	if err := m.setDecision(item.ID, "kept"); err != nil {
 		t.Fatal(err)

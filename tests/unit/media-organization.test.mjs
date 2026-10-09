@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MediaLibraryView, mediaGroups, validItem } from '../../web/src/media-library.tsx';
-import { validNaming } from '../../web/src/MediaImportEditor.tsx';
+import { validNaming, validPlan } from '../../web/src/MediaImportEditor.tsx';
 
 test('gallery categories separate movies, TV and music without changing records', () => {
   const items = [
@@ -55,4 +55,14 @@ test('a movie group opens its main feature ahead of nested extras', () => {
   const extra = { id: 'extra', groupId: 'movie', groupFolder: true, fileName: 'interview.mp4', groupMemberName: 'extras/interview.mp4' };
   const main = { ...extra, id: 'main', fileName: 'Film.2026.mp4', groupMemberName: 'Film.2026.mp4' };
   assert.deepEqual(mediaGroups([extra, main])[0].members.map(item => item.id), ['main', 'extra']);
+});
+
+test('import preview validates explicit exclusions rather than ignoring malformed reasons', () => {
+  const plan = { naming: { category: 'movie', title: 'Film', year: 2026 }, scope: 'folder', destination: '/media',
+    files: [{ id: 'film', source: 'Film.mp4', target: 'Movies/Film (2026)/Film.2026.mp4', category: 'movie' }],
+    token: 'a'.repeat(64) };
+  assert.equal(validPlan(plan), true);
+  assert.equal(validPlan({ ...plan, skipped: [{ source: 'extras/trailer.mp4', reason: 'Left in downloads' }] }), true);
+  for (const skipped of [{}, [null], [{ source: 'clip.mp4' }], [{ source: 'clip.mp4', reason: 42 }]])
+    assert.equal(validPlan({ ...plan, skipped }), false);
 });

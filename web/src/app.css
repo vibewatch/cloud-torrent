@@ -901,7 +901,7 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .media-import-editor fieldset { border: 0; padding: 0; min-width: 0; }
 .media-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-5); margin-bottom: var(--space-5); }
 .media-import-fields label { display: grid; gap: var(--space-3); min-width: 0; }
-.media-import-fields input, .media-import-fields select { width: 100%; min-width: 0; }
+.media-import-fields input, .media-import-fields select:not(.custom-select-native) { width: 100%; min-width: 0; }
 .media-import-editor form .muted { margin: var(--space-4) 0; }
 .media-import-plan { margin-top: var(--space-5); }
 .media-import-plan p, .media-import-plan li { overflow-wrap: anywhere; }

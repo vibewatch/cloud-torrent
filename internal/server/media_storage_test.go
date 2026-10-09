@@ -152,6 +152,7 @@ func TestCompletedArchivePreservesIdentityAndSubtitles(t *testing.T) {
 	writeMediaFixture(t, download, "film/unrelated.srt", "leave this alone")
 	discoverMedia(t, manager)
 	before := discoverMedia(t, manager)[0]
+	identifyImportFixtures(manager, before)
 	root := t.TempDir()
 	configureMediaStorage(t, s, root)
 	if err := manager.archiveCompleted(context.Background()); err != nil {
@@ -219,6 +220,7 @@ func TestArchiveFailureRetryAndDestinationConflict(t *testing.T) {
 	writeExistingVideo(t, s, "film.mp4")
 	discoverMedia(t, manager)
 	item := discoverMedia(t, manager)[0]
+	identifyImportFixtures(manager, item)
 	root := t.TempDir()
 	configureMediaStorage(t, s, root)
 	if err := manager.setDecision(item.ID, "kept"); err != nil {
@@ -286,8 +288,9 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	data, _ := torrentFileFixture(t)
 	data = bytes.ReplaceAll(data, []byte("data.bin"), []byte("film.mp4"))
+	data = bytes.ReplaceAll(data, []byte("6:sample"), []byte("7:release"))
 	download := s.engine.Config().DownloadDirectory
-	writeMediaFixture(t, download, "sample/film.mp4", string(make([]byte, 16384)))
+	writeMediaFixture(t, download, "release/film.mp4", string(make([]byte, 16384)))
 	configureMediaStorage(t, s, t.TempDir())
 	config := s.engine.Config()
 	config.EnableUpload, config.EnableSeeding, config.AutoStart = true, true, true
@@ -298,10 +301,10 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 		t.Fatal(response.Body.String())
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !s.downloadReady("sample/film.mp4") && time.Now().Before(deadline) {
+	for !s.downloadReady("release/film.mp4") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !s.downloadReady("sample/film.mp4") {
+	if !s.downloadReady("release/film.mp4") {
 		t.Fatal("fixture never verified")
 	}
 	torrents := s.engine.GetTorrentSummaries()
@@ -313,6 +316,7 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 	}
 	discoverMedia(t, manager)
 	staged := discoverMedia(t, manager)
+	identifyImportFixtures(manager, staged...)
 	if err := manager.setDecision(staged[0].ID, "kept"); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +336,7 @@ func TestArchiveSeedingLifecycleAndTransferStatus(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("missing archived torrent: %+v", items)
 	}
-	if _, err := os.Stat(filepath.Join(download, "sample/film.mp4")); !errors.Is(err, os.ErrNotExist) || len(s.engine.GetTorrentSummaries()) != 0 {
+	if _, err := os.Stat(filepath.Join(download, "release/film.mp4")); !errors.Is(err, os.ErrNotExist) || len(s.engine.GetTorrentSummaries()) != 0 {
 		t.Fatal("Keep did not move media and stop the associated seed:", err)
 	}
 	torrents = s.engine.GetTorrentSummaries()

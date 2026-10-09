@@ -63,6 +63,48 @@ async function inspect(page, folder = false) {
   await expect(page.locator('#library-view')).toBeHidden();
 }
 
+for (const language of ['en', 'zh-CN']) {
+  test(`folder preview explains excluded files without importing them (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    const f = await organizedFixture(page, { language, folder: true, importRequest: (route, url, main) =>
+      route.fulfill({ json: { naming: main.organization, scope: 'folder', destination: '/media',
+        files: [{ id: main.id, source: main.fileName, target: 'Movies/The Matrix (1999)/The.Matrix.1999.mkv', category: 'movie' }],
+        skipped: [
+          { source: 'extras/trailer.mp4', reason: 'Clips, samples, trailers and featurettes stay in downloads.' },
+          { source: 'soundtrack.flac', reason: 'Not a movie or TV episode; left in downloads.' },
+          { source: 'holiday.mp4', reason: 'Movie or TV identity is unconfirmed; left in downloads.' },
+        ], token: 'a'.repeat(64) } }) });
+    await inspect(page, true);
+    await page.locator('.media-import-editor button[type="submit"]').click();
+    await expect(page.locator('.media-import-plan > ul li')).toHaveCount(1);
+    const skipped = page.locator('.media-import-skipped');
+    await expect(skipped.locator('li')).toHaveCount(3);
+    await expect(skipped.locator('h4')).toHaveText(language === 'en' ? 'Left in downloads' : '留在下载目录');
+    await expect(skipped).toContainText(language === 'en' ? 'identity is unconfirmed' : '电影或剧集信息未确认');
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    const layout = await page.evaluate(() => ({
+      fits: document.documentElement.scrollWidth <= innerWidth,
+      overflow: [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth + 1)
+        .slice(0, 12).map(node => ({ tag: node.tagName, class: node.className, right: node.getBoundingClientRect().right })),
+    }));
+    expect(layout.fits, JSON.stringify(layout.overflow)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+
+  test(`known clip rejection stays inline and cannot be confirmed (${language})`, async ({ page }) => {
+    const f = await organizedFixture(page, { language, importRequest: route =>
+      route.fulfill({ status: 409, body: 'Clips, samples, trailers and featurettes stay in downloads.' }) });
+    await inspect(page);
+    await page.locator('.media-import-editor button[type="submit"]').click();
+    await expect(page.locator('.media-import-editor [role="alert"]'))
+      .toHaveText(language === 'en' ? 'Clips, samples, trailers and featurettes stay in downloads.' : '片段、样片、预告片和花絮留在下载目录。');
+    await expect(page.locator('.media-import-plan')).toHaveCount(0);
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.main.storageState).toBe('staged');
+    expect(f.errors).toEqual([]);
+  });
+}
+
 for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
   test(`stored-only categorized gallery and full-page details at ${width}px (${language})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });

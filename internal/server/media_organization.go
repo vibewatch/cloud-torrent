@@ -41,7 +41,13 @@ type mediaImportPlan struct {
 	Destination string            `json:"destination"`
 	Files       []mediaImportFile `json:"files"`
 	Subtitles   []mediaImportFile `json:"subtitles,omitempty"`
+	Skipped     []mediaImportSkip `json:"skipped,omitempty"`
 	Token       string            `json:"token"`
+}
+
+type mediaImportSkip struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
 }
 
 var organizationEpisode = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})((?:-?(?:S\d{1,2})?E\d{1,3})*)\b`)
@@ -51,6 +57,72 @@ var organizationSource = regexp.MustCompile(`(?i)\b(BluRay[ .-]REMUX|BDREMUX|WEB
 var organizationCodec = regexp.MustCompile(`(?i)\b(x264|x265|H[ .]?264|H[ .]?265|HEVC|AV1|XviD)\b`)
 var organizationAudio = regexp.MustCompile(`(?i)\b(DD[P+]?[257]\.[01]|DTS(?:-HD(?:[ .]MA)?)?(?:[ .][257]\.[01])?|AAC(?:[257]\.[01])?|EAC3|AC3|FLAC|TrueHD(?:[ .][257]\.[01])?|Atmos)\b`)
 var organizationTrack = regexp.MustCompile(`^(\d{1,3})[ ._-]+(.+)$`)
+var organizationClipDate = regexp.MustCompile(`(?:^|[ ._-])(?:\d{2}|\d{4})[._-](?:0[1-9]|1[0-2])[._-](?:0[1-9]|[12]\d|3[01])(?:[ ._-]|$)`)
+var organizationExtraName = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:sample|trailer|teaser|featurette)(?:$|[ ._-]+(?:2160p|1080p|720p|480p|WEB|BluRay|x264|x265)\b)`)
+
+func nonFeatureVideo(item mediaLibraryItem) bool {
+	for _, directory := range strings.Split(strings.ToLower(path.Dir(item.Path)), "/") {
+		switch directory {
+		case "extras", "featurettes", "featurette", "samples", "sample", "trailers", "trailer", "clips", "bonus", "bonus features", "interviews", "teasers":
+			return true
+		}
+	}
+	stem := strings.TrimSuffix(item.FileName, path.Ext(item.FileName))
+	name := strings.ToLower(strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(stem)), " "))
+	switch name {
+	case "sample", "trailer", "teaser", "interview", "meet the filmmakers", "behind the scenes":
+		if item.Catalog.Kind == "movie" && item.Catalog.Year >= 1888 && item.Catalog.Year <= 2200 &&
+			strings.EqualFold(strings.TrimSpace(item.Catalog.Name), name) {
+			return false
+		}
+		return true
+	}
+	return organizationExtraName.MatchString(stem) ||
+		item.Catalog.Name == "" && organizationClipDate.MatchString(stem) && !organizationEpisode.MatchString(stem)
+}
+
+func identifiedVideo(item mediaLibraryItem) bool {
+	if nonFeatureVideo(item) {
+		return false
+	}
+	naming := suggestMediaOrganization(item)
+	if _, err := validateMediaOrganization(naming); err != nil {
+		return false
+	}
+	if item.Catalog.Name != "" {
+		return item.Catalog.Kind == "movie" || item.Catalog.Kind == "series"
+	}
+	stem := strings.TrimSuffix(item.FileName, path.Ext(item.FileName))
+	if naming.Category == "series" {
+		return organizationEpisode.MatchString(stem)
+	}
+	title, year := parseTorrentMovieTitle(stem)
+	return title != "" && year > 0 &&
+		(organizationResolution.MatchString(stem) || organizationSource.MatchString(stem) || organizationCodec.MatchString(stem))
+}
+
+func importSiblingReason(item mediaLibraryItem, category string) string {
+	if category == "music" {
+		if isVideoPath(item.Path) {
+			return "Not part of the selected music import."
+		}
+		return ""
+	}
+	if !isVideoPath(item.Path) {
+		return "Not a movie or TV episode; left in downloads."
+	}
+	if nonFeatureVideo(item) {
+		return "Clips, samples, trailers and featurettes stay in downloads."
+	}
+	naming := suggestMediaOrganization(item)
+	if naming.Category != category {
+		return "Not part of the selected movie or TV import."
+	}
+	if !identifiedVideo(item) {
+		return "Movie or TV identity is unconfirmed; left in downloads."
+	}
+	return ""
+}
 
 func libraryName(value string) (string, error) {
 	value = strings.Map(func(r rune) rune {

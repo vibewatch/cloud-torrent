@@ -83,9 +83,10 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 		writeMediaFixture(t, download, name, content)
 	}
 	discoverMedia(t, m)
+	identifyImportFixtures(m, m.listGrouped("all", "")...)
 	var selected mediaLibraryItem
 	for _, item := range m.listGrouped("all", "") {
-		if item.FileName == "two.flac" {
+		if item.FileName == "main.mp4" {
 			selected = item
 		}
 	}
@@ -94,7 +95,7 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 		t.Fatalf("folder Keep: %s", response.Body)
 	}
 	for _, item := range m.items {
-		if item.DownloadDirectory == download && mediaUnitPath(item) == "Bundle" &&
+		if item.ID == selected.ID &&
 			(!item.ImportRequested || item.Archive.Group != "Bundle" || item.Decision != "kept") {
 			t.Fatalf("folder member not reserved together: %+v", item)
 		}
@@ -104,7 +105,7 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"Bundle/main.mp4", "Bundle/extras/two.flac", "Bundle/main.en.srt"} {
+	for _, name := range []string{"Bundle/main.mp4", "Bundle/main.en.srt"} {
 		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
 			t.Fatal("folder hierarchy lost:", err)
 		}
@@ -112,7 +113,7 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 			t.Fatal("media source not moved:", err)
 		}
 	}
-	for _, name := range []string{"Bundle/note.txt", "Other/other.mp4"} {
+	for _, name := range []string{"Bundle/extras/two.flac", "Bundle/note.txt", "Other/other.mp4"} {
 		if _, err := os.Stat(filepath.Join(download, name)); err != nil {
 			t.Fatal("unrelated file moved:", err)
 		}
@@ -191,16 +192,17 @@ func TestGroupedDecisionsPersistAllMembersAndRollbackFailures(t *testing.T) {
 func TestGroupedKeepRejectsMissingMemberAndOldNestedReservation(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	configureMediaStorage(t, s, t.TempDir())
-	for _, name := range []string{"Bundle/main.mp4", "Bundle/Extras/extra.mp4"} {
+	for _, name := range []string{"Bundle/main.mp4", "Bundle/Related/extra.mp4"} {
 		writeExistingVideo(t, s, name)
 	}
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	var main, extra mediaLibraryItem
 	for _, item := range items {
 		if item.FileName == "main.mp4" {
 			main = item
 		} else {
-			extra = item
+			extra = m.items[item.ID]
 		}
 	}
 	extra.ContentState = "missing"

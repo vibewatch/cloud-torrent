@@ -623,7 +623,7 @@ test.describe('real integrated media server', () => {
     }).toBe(false);
     expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
   });
-  test('folder import separates movie extras and music, preserving non-media and scoped deletion', async ({ page, request }) => {
+  test('movie import leaves extras and audio in Downloads and preserves scoped deletion', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_KEEP_FIXTURE, 'Requires isolated parent-folder fixtures');
     const fixture = JSON.parse(process.env.E2E_KEEP_FIXTURE);
@@ -645,46 +645,47 @@ test.describe('real integrated media server', () => {
     await editor.getByLabel('Title', { exact: true }).fill('Feature');
     await editor.getByLabel('Release year', { exact: true }).fill('2026');
     await editor.getByRole('button', { name: 'Preview destination names', exact: true }).click();
-    await expect(page.locator('.media-import-plan li')).toHaveCount(4);
+    await expect(page.locator('.media-import-plan > ul li')).toHaveCount(2);
+    await expect(page.locator('.media-import-skipped li')).toHaveCount(2);
+    await expect(page.locator('.media-import-skipped')).toContainText('extras/interview.mp4');
+    await expect(page.locator('.media-import-skipped')).toContainText('soundtrack.flac');
     await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
     await expect.poll(async () => {
       const list = (await (await request.get(`${server}/api/media-library`)).json()).items;
-      return [video, audio].every(previous => list.some(item => item.id === previous.id &&
-        item.storageState === 'stored' && item.decision === 'kept'));
+      return list.some(item => item.id === video.id && item.storageState === 'stored' && item.decision === 'kept') &&
+        list.some(item => item.id === audio.id && item.storageState === 'staged' && item.decision === 'undecided');
     }, { timeout: 70000, intervals: [1000] }).toBe(true);
     const movieFolder = join(fixture.library, 'Movies/Feature (2026)');
-    const musicPath = join(fixture.library, 'Music/Unknown Artist/keep folder #1/soundtrack.flac');
     for (const [source, target] of [
       ['feature.mp4', join(movieFolder, 'Feature.2026.mp4')],
-      ['extras/interview.mp4', join(movieFolder, 'extras/interview.mp4')],
       ['feature.en.srt', join(movieFolder, 'Feature.2026.en.srt')],
-      ['soundtrack.flac', musicPath],
     ]) {
       expect((await stat(target)).size).toBeGreaterThan(0);
       await expect(stat(join(fixture.source, source))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
+    for (const source of ['extras/interview.mp4', 'soundtrack.flac']) {
+      expect((await stat(join(fixture.source, source))).size).toBeGreaterThan(0);
+    }
+    const extras = (await (await request.get(`${server}/api/media-library`)).json()).items
+      .find(item => item.fileName === 'interview.mp4');
+    expect(extras).toMatchObject({ storageState: 'staged', decision: 'undecided' });
+    const rejected = await request.get(`${server}/api/media-library/${extras.id}/import?scope=file&category=movie&title=Feature&year=2026`);
+    expect(rejected.status()).toBe(409);
+    expect(await rejected.text()).toContain('featurettes stay in downloads');
+    const legacyRejected = await request.post(`${server}/api/media-library/${extras.id}/decision`, { data: { decision: 'kept' } });
+    expect(legacyRejected.status()).toBe(409);
     await expect(stat(join(movieFolder, 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     const content = await request.get(`${server}/api/media-library/${audio.id}/content`);
     expect(content.ok()).toBe(true);
     expect(content.headers()['content-type']).toContain('audio/flac');
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    await page.locator('[data-media-filter="music"]').click();
-    await page.locator(`[data-media-id="${audio.id}"]`).click();
-    await page.locator('#media-actions-toggle').click();
-    await page.locator('[data-media-action="request-delete"]').click();
-    await Promise.all([
-      page.waitForResponse(response => response.url().includes(`/api/media-library/${audio.id}/delete`) && response.request().method() === 'DELETE'),
-      page.locator('[data-media-action="delete"]').click(),
-    ]);
-    await expect(stat(musicPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(page.locator('#confirm-dialog')).toBeVisible();
-    await page.locator('#confirm-cancel').click();
+    await expect(page.locator(`[data-media-id="${audio.id}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-media-id="${extras.id}"]`)).toHaveCount(0);
     expect((await stat(join(movieFolder, 'Feature.2026.mp4'))).size).toBeGreaterThan(0);
-    expect((await stat(join(movieFolder, 'extras/interview.mp4'))).size).toBeGreaterThan(0);
     await page.locator('[data-media-filter="movie"]').click();
     await page.locator(`[data-media-id="${video.id}"]`).click();
-    await expect(page.locator('.media-members .media-member')).toHaveCount(2);
+    await expect(page.locator('.media-members .media-member')).toHaveCount(1);
     await page.locator('#media-actions-toggle').click();
     await page.locator('[data-media-action="request-delete-group"]').click();
     await expect(page.locator('#media-detail .inline-alert')).toContainText('images and documents');
@@ -696,6 +697,9 @@ test.describe('real integrated media server', () => {
     await expect(stat(movieFolder)).rejects.toMatchObject({ code: 'ENOENT' });
     if (await page.locator('#confirm-dialog').isVisible()) await page.locator('#confirm-cancel').click();
     expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
+    for (const source of ['extras/interview.mp4', 'soundtrack.flac']) {
+      expect((await stat(join(fixture.source, source))).size).toBeGreaterThan(0);
+    }
   });
   test('music inspection reads embedded tags and imports an album track without previews', async ({ page, request }) => {
     test.setTimeout(120000);

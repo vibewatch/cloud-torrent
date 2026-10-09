@@ -338,9 +338,17 @@ uses `SxxExx`, including Season 00 specials. Missing required metadata must be
 entered, not guessed. Movie part numbers and multi-episode identifiers survive
 renaming. Matching subtitles receive the same new stem, preserving language and
 forced/default suffixes. Existing stored files are not automatically renamed.
-Movie videos in an explicit `extras/` subdirectory stay under that movie's
-`extras/`; unrelated films must have their own known years or be imported separately.
+Movie/TV imports move only identified feature films or episodes, plus matching
+subtitles. Clips, samples, trailers, featurettes and audio stay in Downloads;
+the naming preview lists excluded media and its reasons. Batch siblings require
+valid catalog metadata or a recognizable release filename (movie title, year and
+technical label, or TV title and `SxxExx`); a video extension, parent folder year
+or inherited organization fields alone are not identification. For an unidentified
+selected film/episode, inspect it and explicitly confirm its title and year or
+season/episode in the naming preview. Known extras cannot bypass this rule by
+entering a movie year. Legacy import endpoints enforce the same eligibility.
 Music uses embedded tags when available and editable artist/album/track fields.
+Import music explicitly; it is never swept into a movie/TV import.
 Batch music imports use the selected artist/album and sibling filenames/track
 prefixes; check every destination in the preview.
 

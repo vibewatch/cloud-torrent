@@ -91,7 +91,13 @@ polling re-enables it after source cleanup. Never bypass the backend reservation
 Organized import previews validate media/subtitle collisions and source fingerprints;
 confirmation recomputes the token before persisting reservations. Video names use
 dots, movie years and SxxExx, preserve known technical labels, and omit release groups.
-Never guess missing years or overwrite files. Move only media and matching subtitles;
+Never guess missing years or overwrite files. Movie/TV imports must exclude clips,
+samples, trailers, featurettes and audio. Sibling eligibility requires catalog or
+recognizable release/episode identity, not extensions, parent years or inherited
+organization metadata. List exclusions and reasons in the read-only preview;
+include them and their source fingerprints in confirmation tokens. Explicit Music
+imports remain separate. Legacy mutation routes must not bypass eligibility.
+Move only eligible media and matching subtitles;
 preserve other downloads and existing stored filenames.
 
 ### Application boundaries and recovery contracts

@@ -156,6 +156,7 @@ export interface MediaImportPlan {
   destination: string;
   files: { id: string; source: string; target: string; category: string }[];
   subtitles?: MediaImportPlan['files'];
+  skipped?: { source: string; reason: string }[];
   token: string;
 }
 export interface MediaLocation { id: string; name: string }

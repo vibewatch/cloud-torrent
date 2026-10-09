@@ -220,7 +220,7 @@ func TestOrganizedNamesPreservePartsAndMultipleEpisodes(t *testing.T) {
 	}
 }
 
-func TestOrganizedFolderKeepsExtrasAndMusicSeparate(t *testing.T) {
+func TestOrganizedFolderLeavesExtrasMusicAndUnidentifiedVideosInDownloads(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	library := t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -238,28 +238,143 @@ func TestOrganizedFolderKeepsExtrasAndMusicSeparate(t *testing.T) {
 	if folders[0].Review == nil || folders[0].Review.ID != selected.ID {
 		t.Fatal("collapsed folder did not open its main video for inspection")
 	}
+	if err := m.setDecision(selected.ID, "kept"); err == nil {
+		t.Fatal("legacy Keep accepted an unidentified film without naming confirmation")
+	}
 	plan := mediaImportPlan{Scope: "folder", Naming: mediaOrganization{Category: "movie", Title: "Film", Year: 2026}}
 	if err := m.prepareImportUnit(selected.ID, true, &plan, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Files) != 3 {
-		t.Fatal("folder did not contain exactly its audio/video")
+	if len(plan.Files) != 1 || len(plan.Skipped) != 2 {
+		t.Fatalf("folder must import only its confirmed feature: %+v", plan)
 	}
 	targets := make(map[string]bool)
 	for _, file := range plan.Files {
 		targets[file.Target] = true
 	}
-	for _, expected := range []string{"Movies/Film (2026)/Film.2026.mp4", "Movies/Film (2026)/extras/interview.mp4", "Music/Unknown Artist/download/soundtrack.flac"} {
+	for _, expected := range []string{"Movies/Film (2026)/Film.2026.mp4"} {
 		if !targets[expected] {
 			t.Fatalf("missing organized target %q in %+v", expected, plan.Files)
 		}
 	}
 	writeMediaFixture(t, selected.DownloadDirectory, "download/unidentified.mp4", "unidentified")
-	if err := m.prepareImportUnit(selected.ID, true, &plan, false, ""); err == nil {
-		t.Fatal("an unrelated movie without a year was guessed from the selected movie")
+	staleToken := plan.Token
+	if err := m.prepareImportUnit(selected.ID, true, &plan, true, staleToken); err == nil {
+		t.Fatal("changed exclusions did not invalidate confirmation")
+	}
+	if err := m.prepareImportUnit(selected.ID, true, &plan, false, ""); err != nil || len(plan.Files) != 1 || len(plan.Skipped) != 3 {
+		t.Fatalf("unidentified sibling must be left behind explicitly: %+v %v", plan, err)
+	}
+	if err := m.prepareImportUnit(selected.ID, true, &plan, true, plan.Token); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.archiveCompleted(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"download/extras/interview.mp4", "download/soundtrack.flac", "download/notes.txt", "download/unidentified.mp4"} {
+		if _, err := os.Stat(filepath.Join(selected.DownloadDirectory, name)); err != nil {
+			t.Fatalf("excluded file was moved: %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(library, "Movies/Film (2026)/Film.2026.mp4")); err != nil {
+		t.Fatal(err)
 	}
 }
 
+func TestVideoImportIdentificationDoesNotTrustExtensionsDatesOrParentMetadata(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		want bool
+	}{
+		{"Film.2026.1080p.WEB-DL.x264.mkv", true},
+		{"Show.S00E01.mkv", true},
+		{"The.Interview.2014.1080p.BluRay.mkv", true},
+		{"Film.2026.mp4", false},
+		{"Home.2026/holiday.mp4", false},
+		{"Footage.2026.07.23.1080p.mp4", false},
+		{"Clip.26.07.23.1080p.mp4", false},
+		{"Film.2026/extras/Film.2026.1080p.mkv", false},
+		{"Film.2026/Featurettes/Meet.The.Filmmakers.mkv", false},
+		{"Film.2026.Trailer.1080p.mkv", false},
+		{"sample.mp4", false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			item := mediaLibraryItem{Path: fixture.name, FileName: filepath.Base(fixture.name),
+				Organization: &mediaOrganization{Category: "movie", Title: "Inherited", Year: 2026}}
+			if got := identifiedVideo(item); got != fixture.want {
+				t.Fatalf("identifiedVideo = %v, want %v", got, fixture.want)
+			}
+		})
+	}
+	item := mediaLibraryItem{Path: "download/feature.mp4", FileName: "feature.mp4",
+		Catalog: movieRelease{Kind: "movie", Name: "Verified film", Year: 2026}}
+	if !identifiedVideo(item) {
+		t.Fatal("valid catalog movie was not recognized")
+	}
+	item.Path, item.FileName = "download/Featurettes/Trailer.mkv", "Trailer.mkv"
+	if identifiedVideo(item) {
+		t.Fatal("parent catalog metadata validated a trailer")
+	}
+	item.Path, item.FileName = "download/interview.mp4", "interview.mp4"
+	item.Catalog = movieRelease{Kind: "movie", Name: "Interview", Year: 2007}
+	if !identifiedVideo(item) {
+		t.Fatal("an actual catalog movie named Interview was treated as a featurette")
+	}
+}
+
+func TestExcludedVideosCannotBeImportedThroughNamingOrLegacyDecision(t *testing.T) {
+	for _, name := range []string{"Film.2026/Featurettes/Trailer.mp4", "Footage.26.07.23.mp4"} {
+		t.Run(name, func(t *testing.T) {
+			s, m := testMediaLibrary(t)
+			library := t.TempDir()
+			configureMediaStorage(t, s, library)
+			writeExistingVideo(t, s, name)
+			item := discoverMedia(t, m)[0]
+			plan := mediaImportPlan{Scope: "file", Naming: mediaOrganization{Category: "movie", Title: "Edited", Year: 2026}}
+			for _, commit := range []bool{false, true} {
+				if err := m.prepareImportUnit(item.ID, false, &plan, commit, strings.Repeat("a", 64)); err == nil {
+					t.Fatal("known clip accepted movie naming")
+				}
+			}
+			if err := m.setDecision(item.ID, "kept"); err == nil {
+				t.Fatal("legacy decision bypassed eligibility")
+			}
+			if current := m.items[item.ID]; current.ImportRequested || current.Decision != "undecided" {
+				t.Fatal("rejection mutated import state")
+			}
+			if entries, err := os.ReadDir(library); err != nil || len(entries) != 0 {
+				t.Fatal("rejection moved files")
+			}
+		})
+	}
+}
+
+func TestOrganizedSeriesImportsOnlyIdentifiedEpisodesAndMusicStaysSeparate(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	configureMediaStorage(t, s, t.TempDir())
+	for _, name := range []string{"Show/Show.S01E01.mp4", "Show/Show.S01E02.mp4", "Show/Show.S01E02.Trailer.mp4",
+		"Show/holiday.mp4", "Show/music.flac"} {
+		writeExistingVideo(t, s, name)
+	}
+	var episode, music mediaLibraryItem
+	for _, item := range discoverMedia(t, m) {
+		if item.FileName == "Show.S01E01.mp4" {
+			episode = item
+		} else if item.FileName == "music.flac" {
+			music = item
+		}
+	}
+	plan := mediaImportPlan{Scope: "folder"}
+	if err := m.prepareImportUnit(episode.ID, true, &plan, false, ""); err != nil || len(plan.Files) != 2 || len(plan.Skipped) != 3 {
+		t.Fatalf("TV selection: %+v %v", plan, err)
+	}
+	plan = mediaImportPlan{Scope: "folder"}
+	if err := m.prepareImportUnit(music.ID, true, &plan, false, ""); err != nil || len(plan.Files) != 1 || len(plan.Skipped) != 4 {
+		t.Fatalf("explicit music selection: %+v %v", plan, err)
+	}
+}
 func TestOrganizedDiscoveryPersistsLogicalGroupsAndRollback(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		s, m := testMediaLibrary(t)

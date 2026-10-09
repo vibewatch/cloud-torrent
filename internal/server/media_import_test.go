@@ -10,6 +10,13 @@ import (
 	"testing"
 )
 
+func identifyImportFixtures(m *mediaLibraryManager, items ...mediaLibraryItem) {
+	for _, item := range items {
+		item.Catalog = movieRelease{Kind: "movie", Name: "Fixture film", Year: 2026}
+		m.items[item.ID] = item
+	}
+}
+
 func TestKeepImportCapabilityMatchesConfiguration(t *testing.T) {
 	for _, mode := range []string{"legacy", "empty", "configured"} {
 		t.Run(mode, func(t *testing.T) {
@@ -22,6 +29,7 @@ func TestKeepImportCapabilityMatchesConfiguration(t *testing.T) {
 			writeExistingVideo(t, s, "movie.mp4")
 			discoverMedia(t, m)
 			item := discoverMedia(t, m)[0]
+			identifyImportFixtures(m, item)
 			response := request(s, "GET", "/api/media-library?decision=all", "")
 			var payload struct {
 				Items []struct {
@@ -78,6 +86,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	}
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	var selected mediaLibraryItem
 	for _, item := range items {
 		if item.FileName == "movie.mp4" {
@@ -107,7 +116,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, relative := range []string{"movie.mp4", "music.flac", "extras/interview.mp4", "movie.en.srt"} {
+	for _, relative := range []string{"movie.mp4", "movie.en.srt"} {
 		if _, err := os.Stat(filepath.Join(library, "Film", relative)); err != nil {
 			t.Fatalf("parent folder not preserved for %s: %v", relative, err)
 		}
@@ -115,7 +124,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 			t.Fatalf("source was not moved: %s: %v", relative, err)
 		}
 	}
-	for _, relative := range []string{"Film/readme.txt", "Film/poster.jpg", "Film/unrelated.srt", "Other/other.mp4"} {
+	for _, relative := range []string{"Film/music.flac", "Film/extras/interview.mp4", "Film/readme.txt", "Film/poster.jpg", "Film/unrelated.srt", "Other/other.mp4"} {
 		if _, err := os.Stat(filepath.Join(download, "category", relative)); err != nil {
 			t.Fatalf("unrelated source touched: %s: %v", relative, err)
 		}
@@ -124,7 +133,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 		t.Fatal("import moved ancestor category instead of direct parent")
 	}
 	for _, item := range m.list("all", "") {
-		if item.FileName == "other.mp4" {
+		if item.FileName != "movie.mp4" {
 			if item.StorageState != "staged" {
 				t.Fatal("sibling folder imported")
 			}
@@ -150,10 +159,11 @@ func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
-	for _, name := range []string{"Film/main.mp4", "Film/Extras/extra.mp4", "Other/other.mp4"} {
+	for _, name := range []string{"Film/main.mp4", "Film/Related/extra.mp4", "Other/other.mp4"} {
 		writeMediaFixture(t, download, name, "video")
 	}
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	var parent, child, unrelated mediaLibraryItem
 	for _, item := range items {
 		switch item.FileName {
@@ -217,7 +227,7 @@ func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"Film/main.mp4", "Extras/extra.mp4"} {
+	for _, name := range []string{"Film/main.mp4", "Related/extra.mp4"} {
 		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
 			t.Fatal("imported media missing:", err)
 		}
@@ -230,10 +240,11 @@ func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 func TestKeepParentWaitsForNestedDeletion(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	configureMediaStorage(t, s, t.TempDir())
-	for _, name := range []string{"Film/main.mp4", "Film/Extras/extra.mp4"} {
+	for _, name := range []string{"Film/main.mp4", "Film/Related/extra.mp4"} {
 		writeExistingVideo(t, s, name)
 	}
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	var parent, child mediaLibraryItem
 	for _, item := range items {
 		if item.FileName == "main.mp4" {
@@ -293,24 +304,25 @@ func TestKeepGroupRetainsSourcesUntilEveryMediaPublished(t *testing.T) {
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
 	writeMediaFixture(t, download, "Film/a.mp4", "first")
-	writeMediaFixture(t, download, "Film/b.flac", "second")
+	writeMediaFixture(t, download, "Film/b.mp4", "second")
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	if err := m.setDecision(items[0].ID, "kept"); err != nil {
 		t.Fatal(err)
 	}
-	writeMediaFixture(t, library, "Film/b.flac", "conflicting destination")
+	writeMediaFixture(t, library, "Film/b.mp4", "conflicting destination")
 	for range 2 {
 		if err := m.archiveCompleted(context.Background()); err == nil {
 			t.Fatal("publication conflict not reported")
 		}
 	}
-	for _, name := range []string{"Film/a.mp4", "Film/b.flac"} {
+	for _, name := range []string{"Film/a.mp4", "Film/b.mp4"} {
 		if _, err := os.Stat(filepath.Join(download, name)); err != nil {
 			t.Fatal("group partially reclaimed before publication:", err)
 		}
 	}
-	if err := os.Remove(filepath.Join(library, "Film/b.flac")); err != nil {
+	if err := os.Remove(filepath.Join(library, "Film/b.mp4")); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -332,6 +344,7 @@ func TestStoredDeletionPreservesSiblingAndSharedSubtitle(t *testing.T) {
 	writeMediaFixture(t, download, "Film/movie.en.srt", "shared subtitle")
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
+	identifyImportFixtures(m, items...)
 	if err := m.setDecision(items[0].ID, "kept"); err != nil {
 		t.Fatal(err)
 	}

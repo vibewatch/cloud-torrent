@@ -14,13 +14,15 @@ export function validNaming(value: unknown): value is MediaOrganization {
     ['episodeTitle', 'resolution', 'source', 'codec', 'audio', 'artist', 'album'].every(key => naming[key] == null || typeof naming[key] === 'string');
 }
 
-function validPlan(value: unknown): value is MediaImportPlan {
+export function validPlan(value: unknown): value is MediaImportPlan {
   if (typeof value !== 'object' || value === null) return false;
   const plan = value as Record<string, unknown>;
   return validNaming(plan.naming) && typeof plan.scope === 'string' && ['file', 'parent', 'folder'].includes(plan.scope) &&
     typeof plan.destination === 'string' && typeof plan.token === 'string' && /^[a-f0-9]{64}$/.test(plan.token) &&
     Array.isArray(plan.files) && plan.files.length > 0 &&
     (plan.subtitles == null || Array.isArray(plan.subtitles)) &&
+    (plan.skipped == null || Array.isArray(plan.skipped) && plan.skipped.every(file =>
+      typeof file === 'object' && file !== null && typeof file.source === 'string' && typeof file.reason === 'string')) &&
     [...plan.files, ...(Array.isArray(plan.subtitles) ? plan.subtitles : [])].every(file =>
       typeof file === 'object' && file !== null && ['id', 'source', 'target', 'category'].every(key => typeof file[key] === 'string'));
 }
@@ -109,6 +111,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
   return <section className="media-import-editor" aria-labelledby="media-import-title">
     <h3 id="media-import-title">{t('Organize & import')}</h3>
     <p className="muted">{t('Review the destination names before moving files. Other files stay in downloads.')}</p>
+    {!audio && <p className="muted">{t('Only identified movies and TV episodes are imported. Clips, extras and audio stay in downloads. Confirm missing movie or episode details for the selected file.')}</p>}
     <form onSubmit={event => { void preview(event); }}>
       <fieldset disabled={busy || disabled}>
         <legend className="sr-only">{t('Import naming')}</legend>
@@ -153,6 +156,10 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
     {plan && <div className="media-import-plan">
       <p><strong>{t('Destination')}</strong> <span>{plan.destination}</span></p>
       <ul>{[...plan.files, ...(plan.subtitles || [])].map(file => <li key={`${file.id}:${file.source}`}><span>{file.source}</span><span aria-hidden="true">→</span><strong>{file.target}</strong></li>)}</ul>
+      {!!plan.skipped?.length && <div className="media-import-skipped">
+        <h4>{t('Left in downloads')}</h4>
+        <ul>{plan.skipped.map(file => <li key={file.source}><span>{file.source}</span><span>{t(file.reason)}</span></li>)}</ul>
+      </div>}
       <button type="button" className="primary" onClick={() => { void importFiles(); }} disabled={busy || disabled}>{busy ? t('Importing…') : t('Confirm import')}</button>
     </div>}
   </section>;

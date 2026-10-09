@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"slices"
@@ -82,6 +83,14 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 		}
 		return nil
 	}
+	if isVideoPath(item.Path) {
+		if nonFeatureVideo(item) {
+			return errors.New("Clips, samples, trailers and featurettes stay in downloads.")
+		}
+		if organized == nil && !identifiedVideo(item) {
+			return errors.New("Movie or TV identity is unconfirmed; preview and confirm its title and year or episode before importing.")
+		}
+	}
 	config := m.server.engine.Config()
 	if item.DownloadDirectory != config.DownloadDirectory || item.ContentState != "ready" {
 		return errors.New("wait for the media download to complete before keeping it")
@@ -99,9 +108,14 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 	if !validDownloadPath(group) {
 		return errors.New("invalid media folder")
 	}
+	category := suggestMediaOrganization(item).Category
+	if organized != nil && organized.Naming.Category != "" {
+		category = organized.Naming.Category
+	}
 	if wholeUnit {
 		for _, member := range m.items {
-			if mediaUnitID(member) == mediaUnitID(item) && member.DeleteState != "deleted" && member.ContentState != "ready" {
+			if mediaUnitID(member) == mediaUnitID(item) && member.DeleteState != "deleted" &&
+				(member.ID == id || importSiblingReason(member, category) == "") && member.ContentState != "ready" {
 				return errors.New("wait for all audio and video in this folder to finish downloading and verifying")
 			}
 		}
@@ -142,6 +156,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 		organized.Destination = config.DefaultMediaDirectory
 		organized.Files = []mediaImportFile{}
 		organized.Subtitles = nil
+		organized.Skipped = nil
 		if organized.Naming.Category == "" {
 			organized.Naming = suggestMediaOrganization(item)
 		}
@@ -152,6 +167,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 		}
 	}
 	now := time.Now().UTC()
+	var skippedIdentities []string
 	err = fs.WalkDir(root.FS(), group, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -173,13 +189,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 		if err != nil {
 			return err
 		}
-		if info.Size() <= 0 || !m.server.downloadReady(name) || m.sourceStillDownloading(name) {
-			return errors.New("wait for all audio and video in this folder to finish downloading and verifying")
-		}
 		current, known := byPath[name]
-		if known && (current.DeleteState != "active" || current.ImportRequested) {
-			return errMediaImportBlocked
-		}
 		if !known {
 			current = mediaLibraryItem{
 				ID: existingMediaID(config.DownloadDirectory, name, info), Origin: "library",
@@ -187,8 +197,26 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 				Size: info.Size(), FileModifiedAt: info.ModTime(), CreatedAt: now, CompletedAt: now,
 				DeleteState: "active", ContentState: "ready", PreviewState: "pending",
 			}
-		} else if current.Size != info.Size() || !current.FileModifiedAt.IsZero() && !current.FileModifiedAt.Equal(info.ModTime()) {
+		}
+		if current.ID != id {
+			if reason := importSiblingReason(current, category); reason != "" {
+				if organized != nil {
+					organized.Skipped = append(organized.Skipped, mediaImportSkip{Source: name, Reason: reason})
+					skippedIdentities = append(skippedIdentities, fmt.Sprintf("%s:%d:%d", name, info.Size(), info.ModTime().UnixNano()))
+				} else if commit {
+					log.Printf("Leave import sibling in downloads: %s: %s", name, reason)
+				}
+				return nil
+			}
+		}
+		if known && (current.DeleteState != "active" || current.ImportRequested) {
+			return errMediaImportBlocked
+		}
+		if known && (current.Size != info.Size() || !current.FileModifiedAt.IsZero() && !current.FileModifiedAt.Equal(info.ModTime())) {
 			return errors.New("media changed; refresh the library before keeping it")
+		}
+		if info.Size() <= 0 || !m.server.downloadReady(name) || m.sourceStillDownloading(name) {
+			return errors.New("wait for all audio and video in this folder to finish downloading and verifying")
 		}
 		if !isVideoPath(name) {
 			current.PreviewState = "not-applicable"
@@ -202,30 +230,15 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 			if current.ID == id {
 				naming = organized.Naming
 			}
-			extra := current.ID != id && organized.Naming.Category == "movie" && isVideoPath(current.Path) &&
-				slices.Contains(strings.Split(strings.ToLower(path.Dir(current.Path)), "/"), "extras")
-			if extra {
-				naming = organized.Naming
-				base, pathErr := organizedMediaPath(item, naming)
-				if pathErr != nil {
-					return pathErr
-				}
-				extraName, nameErr := libraryName(strings.TrimSuffix(current.FileName, path.Ext(current.FileName)))
-				if nameErr != nil {
-					return nameErr
-				}
-				target = path.Join(path.Dir(base), "extras", dottedLibraryTitle(extraName)+strings.ToLower(path.Ext(current.Path)))
-			} else {
-				if naming.Category == "series" && organized.Naming.Category == "series" &&
-					strings.EqualFold(naming.Title, suggestMediaOrganization(item).Title) {
-					naming.Title, naming.Year = organized.Naming.Title, organized.Naming.Year
-				}
-				if naming.Category == "music" && organized.Naming.Category == "music" &&
-					path.Dir(current.Path) == path.Dir(item.Path) {
-					naming.Artist, naming.Album, naming.Disc = organized.Naming.Artist, organized.Naming.Album, organized.Naming.Disc
-				}
-				target, err = organizedMediaPath(current, naming)
+			if naming.Category == "series" && organized.Naming.Category == "series" &&
+				strings.EqualFold(naming.Title, suggestMediaOrganization(item).Title) {
+				naming.Title, naming.Year = organized.Naming.Title, organized.Naming.Year
 			}
+			if naming.Category == "music" && organized.Naming.Category == "music" &&
+				path.Dir(current.Path) == path.Dir(item.Path) {
+				naming.Artist, naming.Album, naming.Disc = organized.Naming.Artist, organized.Naming.Album, organized.Naming.Disc
+			}
+			target, err = organizedMediaPath(current, naming)
 			if err != nil {
 				return fmt.Errorf("organize %s: %w; import this file separately to confirm its metadata", current.FileName, err)
 			}
@@ -293,14 +306,16 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 				identities = append(identities, fmt.Sprintf("%s:%d:%d", subtitle.SourcePath, subtitle.Size, subtitle.ModifiedAt.UnixNano()))
 			}
 		}
+		identities = append(identities, skippedIdentities...)
 		data, err := json.Marshal(struct {
 			Naming      mediaOrganization
 			Scope       string
 			Destination string
 			Files       []mediaImportFile
 			Subtitles   []mediaImportFile
+			Skipped     []mediaImportSkip
 			Identities  []string
-		}{organized.Naming, organized.Scope, organized.Destination, organized.Files, organized.Subtitles, identities})
+		}{organized.Naming, organized.Scope, organized.Destination, organized.Files, organized.Subtitles, organized.Skipped, identities})
 		if err != nil {
 			return err
 		}
