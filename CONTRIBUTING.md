@@ -34,32 +34,31 @@ consistent. Use Movies & TV / 影视发现 for title discovery, Search torrents 
 download folder. Never call the discovery catalog a filesystem directory.
 Downloads are server-side tasks; Save to device copies a file to the browser.
 Remove download task retains files; Delete files is destructive; Cancel never
-means Keep. Keep & import / 保留并入库 moves staged media, Mark as kept only changes
-the decision for stored media, and Review again / 重新整理 does not move it back.
-Kept and Stored in library are separate states. To review means 待整理, not
-moderation or approval. Video snapshots are automatically sampled, not selected
+means Keep. Organize & import / 整理并入库 belongs to File manager; Preview destination
+names / 预览入库名称 is read-only, and only Confirm import / 确认入库 requests a move.
+Media library shows only stored Movies, TV Series and Music, with no Keep/import
+actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.
-Use the media item's `keepImports` capability to describe Keep: legacy configurations
-can save decisions without moving files. Keep labels, submitted decisions, help,
-and success notices must agree. Distinguish queued preview work from running work.
+Preserve legacy decision APIs without exposing their obsolete workflow in the UI.
+Distinguish queued preview work from running work.
 Import requires ready media, and unfinished imports block both decisions and
 deletion. After a media action removes its item, preserve keyboard position on
 the next selected card (or the active filter if empty), without stealing focus
 from another control or view.
-Opening existing media from File manager or Movies & TV must reveal the selected
-card within the media list on both layouts. Scroll only the list, not the page;
-unchanged background refreshes must preserve the user's manual scroll position.
+Opening completed staged media from File manager or Movies & TV uses file inspection;
+stored titles open full-page gallery detail. There is no left-hand media list.
+The stored gallery uses `storage=stored`; staged preview discovery remains active.
+Unchanged background refreshes must preserve the user's manual scroll position.
 File-manager and catalog links share explicit item selection: clear old location
 filters and show an unavailable state if the requested item disappears, rather
 than silently opening an unrelated item.
-Media name search is local to the selected review view and storage location.
+Media name search is local to the selected category and storage location.
 Match both filenames and original/displayed titles; preserve the query across
 polling, and clear it for an explicit file/catalog item link.
 Preview navigation must not leave keyboard focus on a disabled boundary button.
-On desktop, the media list and detail/preview pane share the available viewport
-height but own independent scroll containers; neither may scroll the page or the
-other pane. Preserve the horizontal list and page flow on mobile.
-Media playback sticks above the right-pane content and is bounded by the pane's
+On desktop, gallery and full-page detail each fill the available viewport and own
+their scrolling; mobile uses a responsive grid and normal page flow.
+Media playback sticks above the detail content and is bounded by the view's
 available height, including controls and status messages. Opening or scrolling
 desktop playback must not scroll the page; closing preserves previews and focus.
 Subtitle selection is browser-rendered and must never call compatible preparation
@@ -70,8 +69,9 @@ Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
 lives in the logo-triggered native popover, not a header row or page footer.
 Keep it keyboard accessible and update its values without moving navigation.
-The grouped media view uses `grouped=1`: a top-level folder stays one unit across
-name/review filtering, and its members remain selectable by their immutable IDs.
+The grouped media view uses `grouped=1`: downloads use top-level ownership folders,
+while organized stored groups use movie/show/album paths, never category roots.
+Members remain selectable by their immutable IDs across moving and renaming.
 Use explicit `scope=group` for folder decisions/deletion and `scope=file` for
 member deletion. Folder deletion includes non-media and needs its own warning;
 member deletion must preserve siblings even if the torrent owns the whole folder.
@@ -86,8 +86,13 @@ Successful discovery removes confirmed missing completed media records and their
 generated previews, never sibling files. Preserve records on failed/cancelled
 scans or inaccessible roots, and prevent retained torrents or stale preview jobs
 from recreating removed records. Roll back cleanup if snapshot persistence fails.
-An overlapping folder import/deletion disables Keep with an explicit wait message;
+An overlapping folder import/deletion disables import with an explicit wait message;
 polling re-enables it after source cleanup. Never bypass the backend reservation.
+Organized import previews validate media/subtitle collisions and source fingerprints;
+confirmation recomputes the token before persisting reservations. Video names use
+dots, movie years and SxxExx, preserve known technical labels, and omit release groups.
+Never guess missing years or overwrite files. Move only media and matching subtitles;
+preserve other downloads and existing stored filenames.
 
 ### Application boundaries and recovery contracts
 
@@ -109,7 +114,7 @@ splitting packages solely to reduce file length.
 | --- | --- | --- |
 | `internal/engine` | Torrent identities, selected files, verified bytes, transfer scheduling and persisted torrent state | Review decisions, catalog inclusion, UI navigation |
 | `release_catalog.go`, `movies.go`, `series.go`, provider modules | Replaceable discovery snapshots, verified metadata and ranked download options | Whether files are downloaded or safe to delete |
-| `media_library.go`, `media_discovery.go`, `media_import.go`, `media_archive.go`, `media_restore.go` | Durable acquisition association, filesystem identity, explicit Keep reservations, verified media moves, restoration, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames; imports inferred from completion alone |
+| `media_library.go`, `media_discovery.go`, `media_import.go`, `media_archive.go`, `media_restore.go` | Durable acquisition association, filesystem identity, explicit import reservations (including legacy Keep APIs), verified media moves, restoration, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames; imports inferred from completion alone |
 | `files.go`, `library.go` | Root-confined filesystem access, paginated listings and ownership-aware quarantine operations | Bypassing engine verification or kept-title protection |
 | `media.go` | Temporary probes/conversion jobs, bounded resources and source handles | Durable review state or long-term media ownership |
 | `server.go`, `api.go` | Composition, auth/origin checks, input validation, HTTP routing and mutation coordination | A second copy of domain state machines |
@@ -119,7 +124,7 @@ splitting packages solely to reduce file length.
 
 After a media-library refresh fails, cached items remain read-only until a valid
 snapshot is accepted. Starting a retry must not clear the failure guard or enable
-Keep, Delete, or preview regeneration; cached previews and playback remain usable.
+import, deletion, or preview regeneration; cached previews and playback remain usable.
 
 Torrent metadata path validation must run at the engine's storage initialization
 boundary, not only in API parsing or a `GotInfo` watcher: asynchronous magnet
@@ -131,8 +136,8 @@ item waits for content readiness before preview work; previews move
 `pending → running → ready/error`, with ready requiring exactly twelve files.
 Cancellation returns unfinished work to pending. A failed preview waits for
 explicit retry rather than looping indefinitely. Audio has `not-applicable`
-preview state and never enters the video worker. Keeping staged media durably
-reserves its download-folder audio/video group for import; completion, previews,
+preview state and never enters the video worker. Confirming import durably
+reserves the selected download-folder audio/video for import; completion, previews,
 and an old kept decision never authorize moving files. All group members must
 be published before source cleanup. Matching subtitles follow media; non-media
 is not moved. Changing a stored decision does not move files back. Deletion moves

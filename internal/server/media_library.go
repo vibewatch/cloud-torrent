@@ -48,42 +48,46 @@ type mediaAcquisition struct {
 }
 
 type mediaLibraryItem struct {
-	MediaType         string        `json:"mediaType,omitempty"`
-	StorageState      string        `json:"storageState,omitempty"`
-	StorageError      string        `json:"storageError,omitempty"`
-	ImportGroupCount  int           `json:"importGroupCount,omitempty"`
-	ImportBlocked     bool          `json:"importBlocked,omitempty"`
-	GroupID           string        `json:"groupId,omitempty"`
-	GroupName         string        `json:"groupName,omitempty"`
-	GroupMemberName   string        `json:"groupMemberName,omitempty"`
-	GroupFolder       bool          `json:"groupFolder,omitempty"`
-	KeepImports       bool          `json:"keepImports"`
-	ImportRequested   bool          `json:"-"`
-	Location          string        `json:"location,omitempty"`
-	LocationID        string        `json:"locationId,omitempty"`
-	Archive           *mediaArchive `json:"-"`
-	Origin            string        `json:"origin,omitempty"`
-	FileModifiedAt    time.Time     `json:"-"`
-	DownloadDirectory string        `json:"-"` // Storage root; the legacy snapshot key also covers media locations.
-	ID                string        `json:"id"`
-	AcquisitionID     string        `json:"acquisitionId"`
-	InfoHash          string        `json:"infoHash"`
-	Catalog           movieRelease  `json:"catalog,omitzero"`
-	PosterURL         string        `json:"-"`
-	FileName          string        `json:"fileName"`
-	Size              int64         `json:"size"`
-	ContentState      string        `json:"contentState"`
-	PreviewState      string        `json:"previewState"`
-	PreviewError      string        `json:"previewError,omitempty"`
-	Decision          string        `json:"decision"`
-	DeleteState       string        `json:"deleteState"`
-	CreatedAt         time.Time     `json:"createdAt"`
-	CompletedAt       time.Time     `json:"completedAt,omitempty"`
-	UpdatedAt         time.Time     `json:"updatedAt"`
-	PreviewCount      int           `json:"previewCount"`
-	PreviewThumbnail  string        `json:"previewThumbnail,omitempty"`
-	Path              string        `json:"-"`
-	DeletePath        string        `json:"-"`
+	LibraryCategory   string             `json:"libraryCategory,omitempty"`
+	LibraryTitle      string             `json:"libraryTitle,omitempty"`
+	LibraryGroup      string             `json:"libraryGroup,omitempty"`
+	Organization      *mediaOrganization `json:"organization,omitempty"`
+	MediaType         string             `json:"mediaType,omitempty"`
+	StorageState      string             `json:"storageState,omitempty"`
+	StorageError      string             `json:"storageError,omitempty"`
+	ImportGroupCount  int                `json:"importGroupCount,omitempty"`
+	ImportBlocked     bool               `json:"importBlocked,omitempty"`
+	GroupID           string             `json:"groupId,omitempty"`
+	GroupName         string             `json:"groupName,omitempty"`
+	GroupMemberName   string             `json:"groupMemberName,omitempty"`
+	GroupFolder       bool               `json:"groupFolder,omitempty"`
+	KeepImports       bool               `json:"keepImports"`
+	ImportRequested   bool               `json:"-"`
+	Location          string             `json:"location,omitempty"`
+	LocationID        string             `json:"locationId,omitempty"`
+	Archive           *mediaArchive      `json:"-"`
+	Origin            string             `json:"origin,omitempty"`
+	FileModifiedAt    time.Time          `json:"-"`
+	DownloadDirectory string             `json:"-"` // Storage root; the legacy snapshot key also covers media locations.
+	ID                string             `json:"id"`
+	AcquisitionID     string             `json:"acquisitionId"`
+	InfoHash          string             `json:"infoHash"`
+	Catalog           movieRelease       `json:"catalog,omitzero"`
+	PosterURL         string             `json:"-"`
+	FileName          string             `json:"fileName"`
+	Size              int64              `json:"size"`
+	ContentState      string             `json:"contentState"`
+	PreviewState      string             `json:"previewState"`
+	PreviewError      string             `json:"previewError,omitempty"`
+	Decision          string             `json:"decision"`
+	DeleteState       string             `json:"deleteState"`
+	CreatedAt         time.Time          `json:"createdAt"`
+	CompletedAt       time.Time          `json:"completedAt,omitempty"`
+	UpdatedAt         time.Time          `json:"updatedAt"`
+	PreviewCount      int                `json:"previewCount"`
+	PreviewThumbnail  string             `json:"previewThumbnail,omitempty"`
+	Path              string             `json:"-"`
+	DeletePath        string             `json:"-"`
 }
 
 type storedMediaLibraryItem struct {
@@ -1479,11 +1483,29 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			}
 			items = filtered
 		}
+		storage := r.URL.Query().Get("storage")
+		if storage != "" && storage != "all" && storage != "stored" && storage != "staged" {
+			http.Error(w, "Invalid media storage filter", http.StatusBadRequest)
+			return
+		}
+		if storage == "stored" || storage == "staged" {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			directory := s.engine.Config().DownloadDirectory
+			for _, item := range items {
+				if (item.DownloadDirectory == directory) == (storage == "staged") {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		type locationInfo struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		}
 		locations := []locationInfo{{ID: "downloads", Name: "Downloads"}}
+		if storage == "stored" {
+			locations = []locationInfo{}
+		}
 		for _, location := range s.engine.Config().MediaDirectories {
 			locations = append(locations, locationInfo{stableMediaItemID("location", location.Path), location.Name})
 		}
@@ -1518,6 +1540,8 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		return
 	}
 	switch parts[1] {
+	case "import":
+		s.serveMediaImport(w, r, id)
 	case "decision":
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")

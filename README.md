@@ -255,7 +255,7 @@ verification.
 
 The top-level navigation separates **Media library**, **Movies & TV**, **Search torrents**,
 **Downloads**, and **File manager**. Media library is the first destination and
-shows downloaded videos with metadata, previews and keep/delete decisions.
+shows only stored media in a full-width **Movies / TV Series / Music** gallery.
 File manager independently manages all downloaded files and folders; there is
 no shared Files/Videos tab bar. Movies & TV (formerly Catalog/Browse) discovers current
 movie and TV releases and remains the default landing page.
@@ -266,7 +266,7 @@ Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
 work. Browser history preserves the selected destination and folder path.
 Downloads provides separate links to the media library and file manager.
 
-### Media storage and Keep-triggered import
+### Inspect, organize and import from File manager
 
 Settings stores `MediaDirectories` as an array of `{ "Name": "...", "Path": "..." }`
 objects and `DefaultMediaDirectory` as the destination path. Locations cannot
@@ -275,34 +275,37 @@ All configured locations appear in one media library, with an optional location
 filter. Removing a location stops showing/scanning it without deleting its files;
 changing the default affects new imports, not existing media. Configure a default
 location before importing; an empty location list leaves media in downloads.
-Legacy configurations without `MediaDirectories` retain decision-only Keep.
-The API exposes `keepImports` so these items show **Mark as kept** and **Review
-again**, without claiming that files moved. Configure library folders to enable
-explicit imports; an explicitly empty list requires a destination before import.
+Configure library folders to enable explicit imports. Legacy decision APIs remain
+compatible, but the interface no longer uses Keep/review decisions as library views.
 
 Audio and video are reviewed in place in the download directory. Completion,
-preview generation and playback never move files: only an explicit **Keep & import**
-requests import. File manager manages the download directory; Media library
-provides **To review** and **Kept**, with a **Download folder** location for staged media.
+preview generation and playback never move files. Click completed media in **File
+manager** to inspect it, or choose **Organize & import** from its action menu.
+Edit the suggested metadata, choose the selected file, its containing folder, or
+the whole download folder, then **Preview destination names**. Only **Confirm
+import** requests the move. Editing a field invalidates the preview; a changed
+source, subtitle, destination or reservation requires a fresh preview.
+Media library excludes staged downloads, including completed ones, and has no
+import or Keep controls. Select a stored card for full-page playback/details;
+**Back to media library** returns to the gallery.
 Downloading files and files still being checked stay out of the media library
 until they are complete and verified; manage their progress in **Downloads**.
 A successful background scan automatically removes records and generated previews
 for files that no longer exist. Unavailable locations and failed scans retain their
-records and show a warning instead. On desktop, the media list and detail pane
-fill the available screen height and scroll independently in a borderless layout; media rows keep their
-natural content height instead of shrinking into overlaps. Mobile keeps the
-horizontal media list. The header stays focused on navigation, with no separate
+records and show a warning instead. On desktop, the gallery fills the available
+screen height and scrolls without a sidebar. Mobile uses a responsive card grid.
+The header stays focused on navigation, with no separate
 status row or page footer.
 Version, connection, resource usage and runtime details are available from the
 **Server status** popover opened by the top-left logo; they do not occupy the
 navigation header. Its values continue updating while open, and Escape or a
 click outside closes it without interrupting work.
-During playback, the player floats at the top of the right pane and fits its
+During playback, the player floats at the top of the detail view and fits its
 available height, keeping the picture and controls visible while details scroll
 underneath. Desktop leaves an action strip below it and accounts for the player
 when scrolling to controls. On mobile it sticks below the header; closing returns to previews.
-If an import or deletion is already using a nested folder, **Keep & import**
-explains the conflict and stays disabled until that operation finishes.
+If an import or deletion is already using a nested folder, inspection explains
+the conflict and import stays unavailable until that operation finishes.
 Use **Search media** to filter filenames and original or displayed titles within
 the current view and location. Search runs locally, survives background refreshes,
 and can be cleared without changing the location. Opening an exact item from
@@ -310,26 +313,43 @@ File manager or Movies & TV clears the search so the requested media stays visib
 Completed downloads awaiting a decision do not remain in Downloads as pending
 imports. Only requested, unfinished imports show **Waiting for library**.
 
-The left media list shows one entry per **top-level download folder**, or one entry
-per standalone media file in the download root. Selecting a folder shows all its
-audio/video members on the right, including subfolders. Select a member to play
+File inspection groups a **top-level download folder**, or a standalone file.
+Selecting a folder shows its audio/video members, including subfolders. Select a member to play
 it or view its previews; **Delete selected file** removes that member without deleting
-the other media. Name search and review filters retain the whole matching group.
-The selected-media header keeps playback and Keep directly available. One
+the other media. Stored gallery groups correspond to a movie, show or music album,
+not the entire `Movies`, `TV` or `Music` directory. Name search retains matching
+groups. The selected-media header keeps playback directly available. One
 **Media actions** menu contains scoped deletion choices, each requiring a separate
 inline confirmation; reopening a choice never confirms deletion. Folder members
 are selection-only and larger lists start collapsed. File/storage explanations
 and film metadata expand on demand; unavailable-file and import errors stay visible.
 
-**Keep folder & import** moves the folder's media together, preserving its name and
-internal hierarchy. For example, `downloads/Film/extras/interview.mp4`
-becomes `library/Film/extras/interview.mp4`, together with `Film/movie.mkv`.
-All eligible audio/video inside that download folder's subtree is
-kept together, with matching subtitle sidecars. Documents, images, archives,
+Organized imports use these naming rules (known technical labels are retained;
+release-group suffixes are omitted):
+
+```text
+Movies/The Matrix (1999)/The.Matrix.1999.1080p.BluRay.x264.mkv
+TV/Breaking Bad/Season 05/Breaking.Bad.S05E14.1080p.WEB-DL.DD5.1.H.264.mkv
+Music/Artist/Album/Disc 01/02 - Song.flac
+```
+
+Video filenames consistently use dots. Movies require a four-digit year; TV
+uses `SxxExx`, including Season 00 specials. Missing required metadata must be
+entered, not guessed. Movie part numbers and multi-episode identifiers survive
+renaming. Matching subtitles receive the same new stem, preserving language and
+forced/default suffixes. Existing stored files are not automatically renamed.
+Movie videos in an explicit `extras/` subdirectory stay under that movie's
+`extras/`; unrelated films must have their own known years or be imported separately.
+Music uses embedded tags when available and editable artist/album/track fields.
+Batch music imports use the selected artist/album and sibling filenames/track
+prefixes; check every destination in the preview.
+
+Only eligible audio/video and matching subtitle sidecars move. Documents, images, archives,
 unrelated subtitles, hidden files and symlinks remain untouched in downloads.
 Only empty source folders are removed. Media directly in the download root is
-moved as a standalone file. Existing destination files/folders cause an explicit
-conflict, never an overwrite or implicit merge.
+moved without taking unrelated root files. Existing destination files, including
+subtitles and pending reservations, cause an explicit conflict, never an overwrite.
+Distinct TV episodes or tracks can share their canonical title/album directory.
 
 On Linux, same-filesystem imports use hard links; other filesystems/platforms
 use a complete, synced copy published without replacing existing files.
@@ -338,9 +358,8 @@ destination content before reuse. Only after every selected media file in the
 group is durably published are source files removed and associated completed
 torrents stopped, including seeding. Incomplete media in the group blocks import.
 Failures retain sources, show an import error and retry after a minute.
-Metadata, item IDs and previews survive the move. **Review again** marks stored
-media for another review without moving it back; **Mark as kept** preserves its
-location. **Kept** is a decision, not a guarantee that import has finished.
+Metadata, item IDs and all twelve previews survive the move. Import progress and
+failures remain explicit; submitting an import is not the same as completing it.
 **Save to device** downloads a copy to the browser, not another torrent task.
 **Remove download task** retains files; **Delete files** removes them.
 **Delete entire folder** explicitly deletes that folder and all its contents,
@@ -355,30 +374,31 @@ On upgrade from automatic importing, recorded automatic archives are restored
 to their original download paths before discovery or new imports run. A private
 `media-library.before-keep-import.json` backup and durable restoration checkpoints
 protect restart recovery. Conflicting original files are never overwritten.
-Restored media keeps its IDs and metadata and returns to **To review**, requiring
-a new explicit Keep. Existing independently configured library files are not
+Restored media keeps its IDs and metadata and returns to File manager inspection,
+requiring a new explicit import. Existing independently configured library files are not
 moved by this migration.
 
 The media library uses a stable newest-added-first order. Videos added together are sorted
 by filename (case-insensitive), then by their persistent ID. Readiness, preview
-generation, metadata updates and keep decisions do not reorder the list.
+generation and metadata updates do not reorder the gallery.
+Within a folder, the main feature opens ahead of nested extras.
 Removing the selected video selects its next surviving neighbor, or the previous
 one at the end, rather than jumping back to the first video.
 List artwork prefers the linked movie/series poster and falls back to the first
 available preview image if no poster exists or it fails to load. Artwork is
 lazy-loaded in a fixed-size area, so scrolling and image loads do not move rows.
 
-Video filters update their selected state immediately while loading. Failed
+Category filters update their selected state immediately while loading. Failed
 switches restore the last loaded view and provide **Retry** without discarding
 its videos. Preview-list failures keep existing images and show an inline retry;
 unavailable thumbnails can be opened to retry in the enlarged viewer.
-Keep, preview retry and delete requests time out after 60 seconds instead of
+Import, preview retry and delete requests time out after 60 seconds instead of
 locking the screen indefinitely. The UI refreshes server state before enabling
 another mutation; failed reconciliation offers **Retry**, never an automatic
 repeat of the original action.
 
-In the media library, **Play** replaces the preview grid in the right-hand detail area,
-leaving the title, keep/delete actions and video list available. **Previews** or
+In the media library and file inspection, **Play** replaces the preview grid in the detail view,
+leaving the title and file actions available. **Previews** or
 closing the player restores the same images. Selecting another video, changing
 filters, or leaving the media library stops playback so it cannot refer to a different
 review item. Mobile uses the same flow in a single column.
@@ -806,7 +826,7 @@ retained transfer do not block reacquisition. Title associations survive reloads
 readiness is checked against live transfers and owned files, not cached UI state.
 
 After the selected
-video completes and is verified, **Media library** automatically generates exactly
+video completes and is verified, the server automatically generates exactly
 12 evenly spaced WebP preview frames with a bounded background worker. Preview
 images appear progressively alongside the title, rating, runtime, and genres.
 Introduction, cast, and director are available in the compact **Details**
@@ -814,9 +834,9 @@ disclosure. Click any available preview to enlarge it; use previous/next control
 Left/Right arrows, Home/End, or a horizontal touch swipe to browse available frames.
 Escape closes the viewer and restores focus to the thumbnail. New frames arriving
 in the background do not change the selected image.
-The review workspace provides item-ID-based
-playback plus state-specific **Keep & import** / **Mark as kept** / **Review again**
-and inline two-step **Delete files** actions. Deletion resolves
+File inspection provides item-ID-based playback, organized import with an explicit
+naming preview, and inline two-step **Delete files** actions. Stored library details
+provide playback and deletion, not an import workflow. Deletion resolves
 paths on the server, removes the selected media and associated owned files, cancels
 preview work, and uses the same rooted quarantine cleanup as the file library.
 The acquisition store (`media-library.json`) and `media-previews/` cache live
@@ -843,14 +863,14 @@ Existing audio/video in configured library locations and the download directory
 are enrolled for review without moving them. A background scan runs at startup and once
 per minute, and is woken sooner for completed transfers. It skips hidden paths,
 symlinks, non-media and special files, and processes directories in bounded batches.
-New files enter **To review** as not ready. Two unchanged size/mtime observations
+New files enter internal discovery as not ready. Two unchanged size/mtime observations
 and live torrent verification are required before the preview worker starts.
 Review readiness is separate from download readiness: completed videos remain
 playable while their twelve previews are being prepared. Audio is playable but
 does not enqueue video previews.
 
-Imported videos use their filenames without guessing film/episode metadata.
-**Files → Actions → Review video** opens the corresponding review; file rows show
+Existing videos use their filenames without guessing film/episode metadata.
+**File manager → Inspect media** opens inspection; file rows show
 preparing, ready-to-review, preview-failed, or kept status. Kept decisions survive
 rescans and restarts. Changed/replaced files receive fresh review IDs and previews,
 while missing files and their preview caches are removed from the library records,

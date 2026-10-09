@@ -11,11 +11,12 @@ import (
 
 // Title status deliberately excludes acquisition sources and filesystem paths.
 type acquisitionTitleStatus struct {
-	CatalogID string `json:"catalogId"`
-	Kind      string `json:"kind"`
-	State     string `json:"state"`
-	ItemID    string `json:"itemId,omitempty"`
-	InfoHash  string `json:"infoHash,omitempty"`
+	CatalogID    string `json:"catalogId"`
+	Kind         string `json:"kind"`
+	State        string `json:"state"`
+	ItemID       string `json:"itemId,omitempty"`
+	InfoHash     string `json:"infoHash,omitempty"`
+	StorageState string `json:"storageState,omitempty"`
 }
 
 type titleExistsError struct {
@@ -45,7 +46,10 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 		if key == "" || only != "" && only != key {
 			return
 		}
-		next := acquisitionTitleStatus{release.ID, release.Kind, state, itemID, hash}
+		next := acquisitionTitleStatus{CatalogID: release.ID, Kind: release.Kind, State: state, ItemID: itemID, InfoHash: hash}
+		if state == "library" && m.items[itemID].DownloadDirectory == directory {
+			next.StorageState = "staged"
+		}
 		old, exists := statuses[key]
 		if !exists || rank[state] > rank[old.State] ||
 			rank[state] == rank[old.State] && itemID+"\x00"+hash < old.ItemID+"\x00"+old.InfoHash {

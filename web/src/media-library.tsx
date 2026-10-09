@@ -6,6 +6,7 @@ import type { MediaItem, MediaLocation, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
+import { MediaImportEditor, validNaming } from './MediaImportEditor';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
@@ -28,6 +29,14 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
       groups.set(id, group);
     }
     group.members.push(item);
+  }
+  for (const group of groups.values()) {
+    if (!group.folder) continue;
+    group.members.sort((a, b) => {
+      const aDepth = (a.groupMemberName || a.fileName).split('/').length;
+      const bDepth = (b.groupMemberName || b.fileName).split('/').length;
+      return aDepth - bDepth;
+    });
   }
   return [...groups.values()];
 }
@@ -60,15 +69,20 @@ function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string
 }
 
 function title(item: LibraryItem): string {
-  return localizedRelease(item.catalog)?.name || item.fileName || t('Untitled media');
+  if (item.libraryTitle && item.libraryTitle !== item.catalog?.name) return item.libraryTitle;
+  return localizedRelease(item.catalog)?.name || item.libraryTitle || item.fileName || t('Untitled media');
 }
 
 function facts(item: LibraryItem): string {
   const values: string[] = [], catalog = item.catalog;
-  if (catalog?.year) values.push(String(catalog.year));
-  if (catalog?.kind === 'series' && catalog.episode && catalog.episode > 0) {
-    values.push(`S${String(catalog.season || 0).padStart(2, '0')}E${String(catalog.episode).padStart(2, '0')}`);
-    if (catalog.episodeName) values.push(catalog.episodeName);
+  const year = item.organization?.year || catalog?.year;
+  const episode = item.organization?.episode || catalog?.episode;
+  const season = item.organization?.season ?? catalog?.season ?? 0;
+  if (year) values.push(String(year));
+  if ((item.libraryCategory === 'series' || catalog?.kind === 'series') && episode && episode > 0) {
+    values.push(`S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`);
+    const episodeTitle = item.organization?.episodeTitle || catalog?.episodeName;
+    if (episodeTitle) values.push(episodeTitle);
   }
   if (catalog?.rating && catalog.rating > 0) values.push(`★ ${catalog.rating.toFixed(1)}`);
   if (catalog?.runtime && catalog.runtime > 0) values.push(t`${catalog.runtime} min`);
@@ -91,6 +105,9 @@ function validCatalog(value: unknown): value is Partial<Release> {
 
 export function validItem(value: unknown): value is LibraryItem {
   return isRecord(value) &&
+    (value.libraryCategory == null || typeof value.libraryCategory === 'string' && ['movie', 'series', 'music'].includes(value.libraryCategory)) &&
+    (value.libraryTitle == null || typeof value.libraryTitle === 'string') &&
+    (value.organization == null || validNaming(value.organization)) &&
     (value.mediaType == null || value.mediaType === 'audio' || value.mediaType === 'video') &&
     (value.storageState == null || typeof value.storageState === 'string' && ['staged', 'importing', 'stored', 'error'].includes(value.storageState)) &&
     (value.storageError == null || typeof value.storageError === 'string') &&
@@ -154,6 +171,13 @@ function validPreviews(value: unknown): value is PreviewResponse {
 }
 
 export class MediaLibraryView {
+  inspection = false;
+  inspectionId = '';
+  inspectionFolder = false;
+  inspectionStored = false;
+  inspectionAnchor?: HTMLElement;
+  detailOpen = false;
+  galleryScroll = { top: 0, left: 0 };
   items: LibraryItem[] = [];
   locations: MediaLocation[] = [];
   locationFilter = '';
@@ -161,8 +185,8 @@ export class MediaLibraryView {
   location = requiredElement<HTMLSelectElement>('media-location');
   query = '';
   searchInput = requiredElement<HTMLInputElement>('media-filter');
-  filter = 'pending';
-  loadedFilter = 'pending';
+  filter = 'all';
+  loadedFilter = 'all';
   selected = '';
   catalogSelection = '';
   armedDelete = '';
@@ -211,7 +235,8 @@ export class MediaLibraryView {
         this.actionMenus.close();
         this.closePlayer();
         this.closePreview();
-        this.filter = button.dataset.mediaFilter || 'pending';
+        this.filter = button.dataset.mediaFilter || 'all';
+        this.detailOpen = false;
         this.catalogSelection = '';
         this.armedDelete = '';
         this.armedGroupDelete = '';
@@ -227,8 +252,10 @@ export class MediaLibraryView {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-media-id]') : null;
       if (!target || this.working) return;
       this.actionMenus.close();
+      this.galleryScroll = { top: this.list.scrollTop, left: this.list.scrollLeft };
       if (target.dataset.mediaId !== this.selected) this.closePlayer();
       this.selected = target.dataset.mediaId || '';
+      this.detailOpen = true;
       if (this.catalogSelection) this.showStatus('');
       this.catalogSelection = '';
       this.armedDelete = '';
@@ -238,7 +265,7 @@ export class MediaLibraryView {
     });
     this.detail.addEventListener('click', event => { void this.action(event); });
     window.setInterval(() => {
-      if (!document.hidden && !requiredElement('media-view').hidden) void this.load(true);
+      if (!document.hidden && (!requiredElement('media-view').hidden || this.inspection)) void this.load(true);
     }, POLL_INTERVAL);
   }
 
@@ -255,7 +282,7 @@ export class MediaLibraryView {
       this.render();
     }
     try {
-      const response = await request(`/api/media-library?decision=${encodeURIComponent(this.filter)}&grouped=1`, {
+      const response = await request(`/api/media-library?decision=all&grouped=1&storage=${this.inspection ? 'all' : 'stored'}`, {
         cache: 'no-store',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
@@ -270,6 +297,8 @@ export class MediaLibraryView {
       if (this.catalogSelection) {
         this.selected = this.catalogSelection;
         if (data.items.some(item => item.id === this.catalogSelection)) this.catalogSelection = '';
+      } else if (!this.detailOpen && !this.inspection) {
+        this.selected = '';
       } else if (!visible.some(item => item.id === this.selected)) {
         const selectedIndex = this.items.findIndex(item => item.id === this.selected);
         const previousGroup = this.items[selectedIndex]?.groupId;
@@ -280,6 +309,10 @@ export class MediaLibraryView {
         this.selected = (previousGroup ? visible.find(item => item.groupId === previousGroup)?.id : undefined) || neighbor?.id || visible[0]?.id || '';
       }
       this.items = data.items;
+      if (this.inspection && !this.inspectionStored && this.items.find(item => item.id === this.inspectionId)?.storageState === 'stored') {
+        this.inspectionStored = true;
+        document.dispatchEvent(new Event('file-media-imported'));
+      }
       this.mutationNeedsRefresh = false;
       this.loadedFilter = this.filter;
       this.loadError = '';
@@ -317,9 +350,18 @@ export class MediaLibraryView {
   }
 
   visibleItems(items = this.items): LibraryItem[] {
+    if (this.inspection) {
+      const inspected = items.find(item => item.id === this.inspectionId);
+      return inspected ? items.filter(item => (item.groupId || item.id) === (inspected.groupId || inspected.id)) : [];
+    }
+    if (items.some(item => item.storageState === 'staged' || item.locationId === 'downloads')) {
+      items = items.filter(item => item.storageState !== 'staged' && item.locationId !== 'downloads');
+    }
+    if (this.filter && this.filter !== 'all') items = items.filter(item =>
+      (item.libraryCategory || (mediaIsAudio(item) ? 'music' : item.catalog?.kind === 'series' ? 'series' : 'movie')) === this.filter);
     if (!this.locationFilter && !this.query) return items;
     const matches = new Set(items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
-      (!this.query || [item.groupName, item.groupMemberName, item.fileName, item.catalog?.name, localizedRelease(item.catalog)?.name]
+      (!this.query || [item.groupName, item.groupMemberName, item.fileName, item.libraryTitle, item.catalog?.name, localizedRelease(item.catalog)?.name]
         .some(name => name?.toLowerCase().includes(this.query)))).map(item => item.groupId || item.id));
     return items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) && matches.has(item.groupId || item.id));
   }
@@ -349,6 +391,7 @@ export class MediaLibraryView {
   }
 
   selectItem(id: string): void {
+    this.leaveInspection();
     this.actionMenus.close();
     this.closePlayer();
     this.closePreview();
@@ -356,11 +399,56 @@ export class MediaLibraryView {
     this.locationFilter = '';
     this.searchInput.value = this.query = '';
     this.selected = id;
+    this.detailOpen = true;
     this.revealedSelection = '';
     this.catalogSelection = id;
     this.armedDelete = '';
     this.armedGroupDelete = '';
     this.previewController?.abort();
+  }
+
+  async inspect(id: string, wholeFolder = false): Promise<void> {
+    this.inspectionAnchor = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    this.closePlayer();
+    this.closePreview();
+    this.actionMenus.close();
+    this.inspection = true;
+    this.inspectionId = id;
+    this.inspectionFolder = wholeFolder;
+    this.inspectionStored = false;
+    this.filter = 'all';
+    this.locationFilter = '';
+    this.searchInput.value = this.query = '';
+    this.detailOpen = true;
+    this.selected = id;
+    this.catalogSelection = id;
+    const host = requiredElement('file-media-inspector');
+    host.append(requiredElement('media-feedback'), this.detail);
+    host.hidden = false;
+    requiredElement('library-view').hidden = true;
+    this.detail.hidden = false;
+    await this.load();
+    if (this.inspection && this.inspectionId === id) this.detail.focus({ preventScroll: true });
+  }
+
+  leaveInspection(): void {
+    if (!this.inspection) return;
+    this.closePlayer();
+    this.closePreview();
+    this.previewController?.abort();
+    this.loadController?.abort();
+    const root = requiredElement('media-view');
+    root.insertBefore(requiredElement('media-feedback'), root.querySelector('.media-review-layout'));
+    root.querySelector('.media-review-layout')!.append(this.detail);
+    requiredElement('file-media-inspector').hidden = true;
+    requiredElement('library-view').hidden = false;
+    this.inspection = false;
+    this.inspectionId = '';
+    this.selected = '';
+    this.detailOpen = false;
+    renderInto(this.content, null);
+    this.inspectionAnchor?.focus({ preventScroll: true });
+    this.inspectionAnchor = undefined;
   }
 
   closePlayer(): void {
@@ -410,6 +498,9 @@ export class MediaLibraryView {
     this.detail.hidden = switching;
     const visible = this.visibleItems();
     const groups = mediaGroups(visible);
+    this.list.hidden = switching || this.inspection || this.detailOpen && !!this.selected;
+    this.detail.hidden = switching || !this.inspection && !this.detailOpen && groups.length > 0;
+    requiredElement('media-view').classList.toggle('showing-detail', this.detailOpen && !!this.selected);
     requiredElement('media-count').textContent = switching ? '—' : String(groups.length);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       const active = button.dataset.mediaFilter === this.filter;
@@ -421,7 +512,7 @@ export class MediaLibraryView {
       const item = { ...original, catalog: localizedRelease(original.catalog) };
       return {
         key: group.id, active: group.members.some(member => member.id === this.selected),
-        id: item.id, title: group.folder ? group.name : title(item),
+        id: item.id, title: group.folder ? group.name : title(original),
         description: group.folder ? t('{0} media files', group.members.length) : facts(item), poster: item.catalog?.poster,
         preview: mediaIsAudio(item) ? undefined : item.previewThumbnail,
         previewState: item.previewState,
@@ -471,6 +562,7 @@ export class MediaLibraryView {
 
   renderDetail(): void {
     const selected = this.selectedItem();
+    const selectedTitle = selected ? title(selected) : '';
     if (this.player.itemId && (this.player.itemId !== selected?.id || selected.contentState !== 'ready' || selected.deleteState !== 'active')) this.closePlayer();
     this.syncPlayback();
     const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog, true) } : undefined;
@@ -487,10 +579,8 @@ export class MediaLibraryView {
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
         <h3>{this.catalogSelection ? t('Title unavailable') : this.query ? t('No matching media') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
-        <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : this.locationFilter ? t('Choose another location or show all locations.') : this.filter === 'pending' || this.filter === 'all' ?
-          t('Review downloaded audio and video here. Only Keep & import moves files into a library folder.') :
-          t('Choose Keep & import for downloaded media, or Mark as kept for media already in a library folder.')}</p>
-        <button type="button" className="primary" data-media-action={this.query ? 'clear-search' : 'browse'} disabled={this.working}>{this.query ? t('Clear filter') : t('Explore movies & TV')}</button>
+        <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : t('Import completed audio and video from File manager to build your media library.')}</p>
+        <button type="button" className="primary" data-media-action={this.inspection || this.catalogSelection ? 'back' : this.query ? 'clear-search' : 'files'} disabled={this.working}>{this.inspection ? t('Back to files') : this.catalogSelection ? t('Back to media library') : this.query ? t('Clear filter') : t('Open file manager')}</button>
       </div>);
       return;
     }
@@ -503,21 +593,20 @@ export class MediaLibraryView {
     const storageStatus = mediaStorageStatus(item);
     const importing = mediaImportPending(item);
     const keepImports = mediaKeepImports(item);
-    const groupImport = keepImports && Number(item.importGroupCount) > 1;
     const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
     const folder = !!group?.folder;
     const groupPending = !!group?.members.some(mediaImportPending);
     const groupBlocked = !!group?.members.some(member => member.importBlocked || member.deleteState !== 'active');
-    const groupKept = !!group?.members.every(member => mediaKeepDecision(member) === 'undecided');
     const groupUnready = keepImports && !!group?.members.some(member => member.contentState !== 'ready');
     const groupDeleteArmed = this.armedGroupDelete === group?.id;
     const fileDeleteBlocked = cannotMutate || importing || groupPending;
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
     renderInto(this.content, <Fragment key={group?.id || item.id}>
+      <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
       <header className="media-detail-header">
         <div>
-          <p className="eyebrow sr-only">{audio ? t('Audio') : item.catalog?.kind === 'series' ? t('TV SERIES') : item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
-          <h2>{title(item)}</h2>
+          <p className="eyebrow sr-only">{audio ? t('Audio') : item.libraryCategory === 'series' || item.catalog?.kind === 'series' ? t('TV SERIES') : item.libraryCategory === 'movie' || item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
+          <h2>{selectedTitle}</h2>
           <p className="media-detail-facts">{facts(item)}</p>
         </div>
         <div className="media-command-bar">
@@ -525,12 +614,6 @@ export class MediaLibraryView {
             <button type="button" className="primary" data-media-action="play"
               aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
               disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
-            {folder ? <button type="button" data-media-action="keep-group" className="secondary"
-              disabled={cannotMutate || groupPending || groupBlocked || groupUnready}>
-              {groupPending ? t('Importing…') : groupKept ? t('Review folder again') : keepImports ? t('Keep folder & import') : t('Mark folder as kept')}
-            </button> : <button type="button" className={item.decision === 'kept' ? 'kept' : 'secondary'} data-media-action="keep"
-              aria-describedby={item.storageState ? `media-storage-description${keepImports ? ' media-storage-move-help' : ''}` : undefined}
-              disabled={cannotMutate || importing || item.importBlocked || keepImports && item.contentState !== 'ready'}>{mediaKeepLabel(item)}</button>}
           </div>
           <div className="file-actions">
             <button id="media-actions-toggle" type="button" className="file-actions-toggle"
@@ -567,7 +650,7 @@ export class MediaLibraryView {
           {item.location && <span className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</span>}
         </div>}
         {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
-          {t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.')}
+          {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
         </p>}
         {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
         {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
@@ -580,17 +663,21 @@ export class MediaLibraryView {
             <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
           </dl>
           <p id="media-storage-description" className="muted">
-          {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.') :
-            item.storageState === 'stored' ? t('Review again only changes the review status. Stored files stay in their library folder.') :
+          {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
+            item.storageState === 'stored' ? t('Stored media is managed here. New imports start in File manager.') :
             importing ? t('Import requested. Files remain available while they are moved to the library.') :
-            !keepImports ? t('Keeping only changes the review status in this configuration. Files stay in the download folder. Configure library folders in Settings to enable importing.') :
-            folder ? t('Keep folder & import moves all audio/video and matching subtitles in this download folder, including subfolders. Images, documents and other files stay in downloads.') :
-            groupImport ? t("Keep & import moves all {0} audio/video files in this file's direct parent folder and its subtree, preserving the parent name and subfolders. Matching subtitles move too; other files stay in the download folder.", item.importGroupCount) :
-              t('Keep & import moves this media and matching subtitles with its direct parent folder, preserving the parent name and subfolders. Files directly in the download folder move as standalone files; other files stay in the download folder.')}
+            t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
           </p>
           {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
         </details>
       </div>
+      {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
+        <MediaImportEditor key={item.id} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
+          onImported={() => { this.notice(t('Library import requested.')); void this.load(true); document.dispatchEvent(new Event('file-media-imported')); }} />}
+      {this.inspection && item.storageState === 'stored' && <p className="inline-alert success">
+        {t('Import complete. This media is now in your library.')} {' '}
+        <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
+      </p>}
       {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
       {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description" key={item.id}>
         <summary>{t('Details')}</summary>
@@ -615,7 +702,7 @@ export class MediaLibraryView {
           {this.previewStatus(item, previews)}
         </span>
       </div>
-      <PreviewGallery frames={previews?.frames || []} title={title(item)} itemId={item.id} disabled={unavailable} />
+      <PreviewGallery frames={previews?.frames || []} title={selectedTitle} itemId={item.id} disabled={unavailable} />
     </Fragment>);
     this.actionMenus.position();
   }
@@ -675,6 +762,29 @@ export class MediaLibraryView {
     const control = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-media-action]') : null;
     if (!control || control.disabled || this.working) return;
     const action = control.dataset.mediaAction;
+    if (action === 'back') {
+      if (this.inspection) this.leaveInspection();
+      else {
+        const id = this.selected;
+        const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === id));
+        this.closePlayer(); this.closePreview(); this.selected = ''; this.catalogSelection = ''; this.detailOpen = false; this.showStatus(''); this.render();
+        this.list.scrollTo(this.galleryScroll);
+        const card = this.list.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(group?.id || id)}"]`) ||
+          this.list.querySelector<HTMLButtonElement>('.media-list-card');
+        card?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (action === 'files') {
+      document.querySelector<HTMLElement>('[data-view="library"]')?.click();
+      return;
+    }
+    if (action === 'open-stored') {
+      const id = this.selected;
+      this.selectItem(id);
+      document.querySelector<HTMLElement>('[data-view="media"]')?.click();
+      return;
+    }
     if (action === 'clear-search') {
       this.clearSearch();
       return;
@@ -727,10 +837,10 @@ export class MediaLibraryView {
       return;
     }
     if (this.loadError || this.mutationNeedsRefresh || item.deleteState !== 'active') return;
-    if (action === 'keep-group' || action === 'request-delete-group' || action === 'delete-group') {
+    if (action === 'request-delete-group' || action === 'delete-group') {
       if (!group?.folder || group.members.some(member => mediaImportPending(member) || member.importBlocked || member.deleteState !== 'active')) return;
     }
-    if ((action === 'keep' || action === 'request-delete' || action === 'delete') && mediaImportPending(item)) return;
+    if ((action === 'request-delete' || action === 'delete') && mediaImportPending(item)) return;
     if ((action === 'request-delete' || action === 'delete') && group?.members.some(mediaImportPending)) return;
     if (action === 'request-delete' || action === 'request-delete-group') {
       this.armedDelete = action === 'request-delete' ? item.id : '';
@@ -740,9 +850,7 @@ export class MediaLibraryView {
       return;
     }
     if (action === 'delete' && this.armedDelete !== item.id || action === 'delete-group' && this.armedGroupDelete !== group?.id) return;
-    if (action === 'keep' && (item.importBlocked || mediaKeepImports(item) && item.contentState !== 'ready')) return;
-    if (action === 'keep-group' && mediaKeepImports(item) && group?.members.some(member => member.contentState !== 'ready')) return;
-    if (!['keep', 'keep-group', 'retry', 'delete', 'delete-group'].includes(action || '')) return;
+    if (!['retry', 'delete', 'delete-group'].includes(action || '')) return;
     const restoreFocus = document.activeElement === control;
     this.working = true;
     this.mutationNeedsRefresh = true;
@@ -754,18 +862,7 @@ export class MediaLibraryView {
     this.render();
     const signal = AbortSignal.timeout(60000);
     try {
-      if (action === 'keep' || action === 'keep-group') {
-        const decision = action === 'keep-group' ? group?.members.every(member => mediaKeepDecision(member) === 'undecided') ? 'undecided' : 'kept' : mediaKeepDecision(item);
-        await request(`/api/media-library/${encodeURIComponent(item.id)}/decision${action === 'keep-group' ? '?scope=group' : ''}`, {
-          method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ decision }),
-        });
-        item.decision = decision;
-        if (decision === 'kept' && mediaKeepImports(item)) {
-          this.notice(t('Library import requested.'));
-        } else this.notice(decision === 'kept' ? t('Marked as kept.') :
-          item.storageState === 'stored' ? t('Marked for review again. Stored files have not moved.') : t('Marked for review again.'));
-      } else if (action === 'retry') {
+      if (action === 'retry') {
         await request(`/api/media-library/${encodeURIComponent(item.id)}/previews`, { method: 'POST', signal });
         this.notice(t('Preview generation restarted.'));
       } else if (action === 'delete' || action === 'delete-group') {
@@ -788,7 +885,7 @@ export class MediaLibraryView {
       if (restoreFocus && !requiredElement('media-view').hidden &&
         (document.activeElement === document.body || document.activeElement === control)) {
         const target = control.isConnected && !control.disabled ? control :
-          this.list.querySelector<HTMLButtonElement>('.media-list-card.active:not(:disabled)') ??
+          this.detail.querySelector<HTMLButtonElement>('#media-actions-toggle:not(:disabled)') ??
           document.querySelector<HTMLButtonElement>(`[data-media-filter="${this.filter}"]:not(:disabled)`);
         target?.focus({ preventScroll: true });
       }

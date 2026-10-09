@@ -33,15 +33,15 @@ export function LibraryTree(props: Props) {
         const review = file.Review;
         const reviewLabel = review?.Decision === 'kept' ? t('Kept') : fileType === 'audio' ? isReady ? t('Audio ready') : t('Downloading or verifying') : review?.State === 'ready' ? t('Previews ready') :
           review?.State === 'error' ? t('Preview failed') : t('Previews not ready');
-        const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : playable && isReady ? 'play' : 'file-details';
+        const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady ? 'file-review' : playable && isReady ? 'play' : 'file-details';
         return <div key={itemPath} className="library-entry" data-key={itemPath}>
           <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}`} style={{ '--tree-depth': depth } as React.CSSProperties}>
             <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
               disabled={busy({ action, path: itemPath })}
-              aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : playable && isReady ? t('Play') : t('Details for')} ${file.Name}`}
+              aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : review && isReady ? t('Inspect') : playable && isReady ? t('Play') : t('Details for')} ${file.Name}`}
               aria-pressed={selecting ? selected.has(itemPath) : undefined}
               aria-expanded={file.Directory && !selecting ? expanded : undefined}
-              data-action={action} data-key="target" data-path={itemPath} data-ready={String(isReady)}>
+              data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-ready={String(isReady)}>
               <span className="library-name">
                 <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
                 {selecting && <span className="file-selection-mark" aria-hidden="true">{selected.has(itemPath) ? '✓' : '○'}</span>}
@@ -62,7 +62,8 @@ export function LibraryTree(props: Props) {
               <div id={menuID} className="file-action-list" popover="auto" role="menu" aria-label={t`Actions for ${file.Name}`}>
                 {file.Directory && <button type="button" className="small secondary" role="menuitem" data-action="folder-toggle" data-path={itemPath} disabled={busy({ action: 'folder-toggle', path: itemPath })}>{t('Open folder')}</button>}
                 <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
-                {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID}>{t('Open in media library')}</button>}
+                {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID} data-folder={String(file.Directory)}>{t('Inspect media')}</button>}
+                {review && isReady && <button type="button" className="small secondary" role="menuitem" data-action="file-import" data-id={review.ID} data-folder={String(file.Directory)}>{t('Organize & import')}</button>}
                 {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
                   <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
                 <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>

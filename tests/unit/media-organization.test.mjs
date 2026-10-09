@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MediaLibraryView, mediaGroups, validItem } from '../../web/src/media-library.tsx';
+import { validNaming } from '../../web/src/MediaImportEditor.tsx';
+
+test('gallery categories separate movies, TV and music without changing records', () => {
+  const items = [
+    { id: 'movie', fileName: 'Film.mp4', libraryCategory: 'movie' },
+    { id: 'series', fileName: 'Show.S01E01.mkv', libraryCategory: 'series' },
+    { id: 'music', fileName: 'Song.flac', mediaType: 'audio', libraryCategory: 'music' },
+  ];
+  for (const category of ['movie', 'series', 'music']) {
+    const visible = MediaLibraryView.prototype.visibleItems.call({ items, filter: category, locationFilter: '', query: '' });
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0].libraryCategory, category);
+  }
+  assert.equal(MediaLibraryView.prototype.visibleItems.call({ items, filter: 'all', locationFilter: '', query: '' }), items);
+});
+
+test('file inspection stays within the selected file ownership group', () => {
+  const items = [
+    { id: 'one', groupId: 'folder', fileName: 'one.mp4' },
+    { id: 'two', groupId: 'folder', fileName: 'two.flac' },
+    { id: 'other', groupId: 'other', fileName: 'other.mp4' },
+  ];
+  assert.deepEqual(MediaLibraryView.prototype.visibleItems.call({
+    items, inspection: true, inspectionId: 'one',
+  }), items.slice(0, 2));
+});
+
+test('gallery rejects staged rows even when a response includes them', () => {
+  const items = [
+    { id: 'staged', fileName: 'Download.mp4', storageState: 'staged' },
+    { id: 'importing', fileName: 'Pending.mp4', storageState: 'importing', locationId: 'downloads' },
+    { id: 'stored', fileName: 'Film.Name.mp4', libraryTitle: 'Film Name', storageState: 'stored' },
+  ];
+  assert.deepEqual(MediaLibraryView.prototype.visibleItems.call({ items, filter: 'all', locationFilter: '', query: '' }), [items[2]]);
+  assert.deepEqual(MediaLibraryView.prototype.visibleItems.call({ items, filter: 'all', locationFilter: '', query: 'film name' }), [items[2]]);
+});
+
+test('organization metadata rejects malformed category and numeric fields', () => {
+  assert.equal(validNaming({ category: 'movie', title: 'Film', year: 2026, codec: 'x264' }), true);
+  for (const naming of [
+    { category: 'invalid', title: 'Film' }, { category: 'movie', title: 5 },
+    { category: 'series', title: 'Show', season: '1' },
+    { category: 'music', title: 'Song', track: 1.5 },
+  ]) assert.equal(validNaming(naming), false);
+  const item = { id: 'one', fileName: 'Film.mp4', contentState: 'ready', previewState: 'pending', decision: 'kept', deleteState: 'active' };
+  assert.equal(validItem({ ...item, organization: { category: 'movie', title: 'Film', year: '2026' } }), false);
+  assert.equal(validItem({ ...item, libraryCategory: ['movie'] }), false);
+  assert.equal(validItem({ ...item, organization: { category: ['movie'], title: 'Film' } }), false);
+});
+
+test('a movie group opens its main feature ahead of nested extras', () => {
+  const extra = { id: 'extra', groupId: 'movie', groupFolder: true, fileName: 'interview.mp4', groupMemberName: 'extras/interview.mp4' };
+  const main = { ...extra, id: 'main', fileName: 'Film.2026.mp4', groupMemberName: 'Film.2026.mp4' };
+  assert.deepEqual(mediaGroups([extra, main])[0].members.map(item => item.id), ['main', 'extra']);
+});

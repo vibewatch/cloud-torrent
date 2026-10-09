@@ -326,6 +326,16 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 		if !isVideoPath(item.Path) {
 			item.PreviewState = "not-applicable"
 		}
+		if directory != m.server.engine.Config().DownloadDirectory && item.LibraryGroup == "" {
+			if group := organizedMediaGroup(item.Path); group != "" {
+				if same {
+					if _, recorded := previous[id]; !recorded {
+						previous[id] = item
+					}
+				}
+				item.LibraryGroup = group
+			}
+		}
 		state := "checking"
 		if !ready[file.Path] {
 			state = "acquiring"
@@ -334,7 +344,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 		}
 		if item.ContentState != state {
 			if same {
-				previous[id] = item
+				if _, recorded := previous[id]; !recorded {
+					previous[id] = item
+				}
 			}
 			item.ContentState, item.UpdatedAt = state, now
 			if state != "ready" {

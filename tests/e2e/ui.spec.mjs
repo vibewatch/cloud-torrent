@@ -1,3 +1,4 @@
+import { fixture, initialState, initialSearchOptions } from './fixtures.mjs';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
@@ -6,27 +7,7 @@ async function requestMediaDeletion(page, scope = 'file') {
   await page.locator('#media-actions-toggle').click();
   await page.locator(`[data-media-action="${scope === 'group' ? 'request-delete-group' : 'request-delete'}"]`).click();
 }
-const initialState = () => ({
-  Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007, MaxActiveDownloads: 0, CompletedRetentionHours: 0 },
-  Torrents: {
-    abc: { InfoHash: 'abc', Name: 'Open movie <img src=x onerror=alert(1)>', Loaded: true, Downloaded: 500, Size: 1000, Started: true, Percent: 50, DownloadRate: 1024, Files: [{ Path: 'films/unfinished.mkv', Size: 1000, Started: true, Percent: 50 }] },
-  },
-  Downloads: { Name: 'downloads', Directory: true, Children: [
-    { Name: 'films', Directory: true, Children: [{ Name: 'unfinished.mkv', Size: 500 }, { Name: 'movie #1.mp4', Size: 2000 }] },
-    { Name: 'song.mp3', Size: 2000 }, { Name: 'notes.txt', Size: 100 },
-  ] },
-  Stats: { Title: 'Test cloud', Version: '1.0', Runtime: 'go1.26', System: { set: true, cpu: 4.5, diskUsed: 1024, diskTotal: 4096, memoryUsed: 1024, memoryTotal: 4096, goMemory: 200, goRoutines: 12 } },
-  Storage: { ConfigDirectory: '/server/config' },
-  Media: { Available: false },
-});
-const initialSearchOptions = () => ({
-  providers: [
-    { id: 'archive', name: 'Internet Archive', categories: [2000, 3000, 8000] },
-    { id: 'nyaa', name: 'Nyaa', categories: [5070] },
-    { id: 'yts', name: 'YTS', categories: [2000] },
-  ],
-  categories: [{ id: 2000, name: 'Movies' }, { id: 3000, name: 'Audio' }, { id: 5070, name: 'Anime' }, { id: 8000, name: 'Other' }],
-});
+
 function nativeSearchOptions() {
   const options = initialSearchOptions();
   options.categories.push(
@@ -63,72 +44,7 @@ function fulfillRange(route, body, contentType) {
   const start = range ? Number(range[1]) : 0, end = range?.[2] ? Number(range[2]) : body.length - 1;
   return route.fulfill({ status: range ? 206 : 200, contentType, body: body.subarray(start, end + 1), headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${body.length}` } : {}) } });
 }
-async function fixture(page, options = {}) {
-  const state = initialState(), calls = [], errors = [];
-  if (options.language) await page.addInitScript(language => {
-    if (!localStorage.getItem('cloud-torrent.language')) localStorage.setItem('cloud-torrent.language', language);
-  }, options.language);
-  Object.assign(state, options.state);
-  if (options.media) state.Media.Available = true;
-  let polls = 0;
-  page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/api/**', async route => {
-    const req = route.request(), url = new URL(req.url());
-    calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
-    if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
-    if (url.pathname === '/api/acquisitions' && req.method() === 'GET') {
-      return options.acquisitions ? options.acquisitions(route, url) : route.fulfill({ json: { titles: [] } });
-    }
-    if (url.pathname === '/api/torrent/files') {
-      if (options.transferFilesRequest) return options.transferFilesRequest(route, url);
-      const hash = url.searchParams.get('hash');
-      return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
-    }
-    if (url.pathname === '/api/library' && options.library) return options.library(route, url);
-    if (url.pathname === '/api/media/info') return options.mediaInfo ? options.mediaInfo(route, url) : route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English', browserCaptions: true }] } });
-    if (url.pathname === '/api/media/subtitles') return options.subtitles ? options.subtitles(route, url) :
-      route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nEmbedded subtitle fixture\n' });
-    if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
-    if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
-    if (url.pathname === '/api/search/options') {
-      if (typeof options.searchOptions === 'function') return options.searchOptions(route);
-      return route.fulfill({ json: options.searchOptions || initialSearchOptions() });
-    }
-    if (url.pathname === '/api/search') {
-      if (typeof options.search === 'function') return options.search(route, url);
-      return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });
-    }
-    if (url.pathname === '/api/movies') {
-      if (typeof options.movies === 'function') return options.movies(route, url);
-      return route.fulfill({ json: options.movies || { movies: [], updatedAt: new Date().toISOString() } });
-    }
-    if (url.pathname === '/api/series') {
-      if (typeof options.series === 'function') return options.series(route, url);
-      return route.fulfill({ json: options.series || { series: [], updatedAt: new Date().toISOString() } });
-    }
-    if (url.pathname === '/api/catalog/downloads') {
-      if (typeof options.catalogDownloads === 'function') return options.catalogDownloads(route, url);
-      return route.fulfill({ json: options.catalogDownloads || { downloads: [], searchQuery: '' } });
-    }
-    if (url.pathname === '/api/catalog/refresh') {
-      if (options.catalogRefresh) return options.catalogRefresh(route, url);
-      return route.fulfill({ json: { available: true, running: false, queued: false, outcome: '' } });
-    }
-    if (url.pathname === '/api/catalog/metadata') {
-      if (typeof options.catalogMetadata === 'function') return options.catalogMetadata(route, url);
-      return route.fulfill({ json: options.catalogMetadata || { available: false, metadata: {} } });
-    }
-    if (url.pathname.startsWith('/api/media-library') && options.mediaLibrary) {
-      return options.mediaLibrary(route, url);
-    }
-    if (options.mutation && req.method() === 'POST') return options.mutation(route, url, state);
-    return route.fulfill({ body: 'OK' });
-  });
-  await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
-  await page.goto(options.url || '/?view=overview');
-  await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
-  return { state, calls, errors, polls: () => polls };
-}
+
 async function trackUIWork(page) {
   await page.addInitScript(() => {
     window.uiCommits = {};
@@ -826,13 +742,13 @@ test('Chinese library loads selected episode details without changing its owners
       return route.fulfill({ status: 404 });
     },
   });
+  await page.locator('.media-list-card').first().click();
   await expect(page.locator('.media-detail-header h2')).toHaveText('中文剧集');
   await page.locator('.media-description summary').click();
   await expect(page.locator('#media-detail')).toContainText('第二集中文内容');
   await expect(page.locator('#media-detail')).toContainText('本集简介');
   await expect(page.locator('.media-list-card')).toContainText('中文剧集');
-  await page.locator('[data-media-action="keep"]').click();
-  expect(f.calls.some(call => call.path === '/api/media-library/review-episode/decision')).toBe(true);
+  await expect(page.locator('[data-media-action="keep"]')).toHaveCount(0);
   expect(f.calls.filter(call => call.query.includes('scope=episode'))).toHaveLength(1);
   expect(f.errors).toEqual([]);
 });
@@ -852,6 +768,7 @@ test('media search selects a newly translated match without waiting for library 
     mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
       { items: [item] } : { status: 'ready', images: [] } }),
   });
+  await page.locator('.media-list-card').first().click();
   await expect(page.locator('.media-detail-header h2')).toHaveText('Original Film');
   await expect.poll(() => typeof releaseMetadata).toBe('function');
   await page.clock.pauseAt(new Date(Date.now() + 1000));
@@ -894,6 +811,7 @@ test('Chinese library metadata preserves previews and shows offline cache attrib
       return route.fulfill({ status: 404 });
     },
   });
+  await page.locator('.media-list-card').first().click();
   await expect(page.locator('.preview-frame img')).toHaveCount(12);
   await expect(page.locator('[data-preview-status]')).toContainText('12');
   await page.evaluate(() => { window.originalPreview = document.querySelector('.preview-frame img'); });
@@ -904,9 +822,7 @@ test('Chinese library metadata preserves previews and shows offline cache attrib
   await expect(page.locator('#media-detail')).toContainText('维基数据／中文维基百科');
   await expect(page.locator('[data-preview-status]')).not.toContainText('加载');
   expect(await page.evaluate(() => window.originalPreview === document.querySelector('.preview-frame img'))).toBe(true);
-  await page.locator('[data-media-action="keep"]').click();
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText('重新整理');
-  expect(f.calls.some(call => call.path === '/api/media-library/media-zh/decision')).toBe(true);
+  await expect(page.locator('[data-media-action="keep"]')).toHaveCount(0);
   expect(f.errors).toEqual([]);
 });
 
@@ -2229,6 +2145,8 @@ test('title protection never substitutes an unrelated video when the selected co
   await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveCount(0);
   await page.waitForTimeout(3300);
   await expect(page.locator('#media-detail')).toContainText('Title unavailable');
+  await page.locator('[data-media-action="back"]').click();
+  await expect(page.locator('#media-status')).toBeHidden();
   await page.locator('.media-list-card').click();
   await expect(page.locator('#media-detail')).toContainText('Unrelated video');
   expect(f.errors).toEqual([]);
@@ -2864,10 +2782,10 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('#library')).toContainText(language === 'en' ? 'Previews not ready' : '截图尚未就绪');
   await expect(page.locator('.library-file-target')).toHaveAttribute('data-ready', 'true');
   await page.locator('.file-actions-toggle').click();
-  await page.getByRole('menuitem', { name: language === 'en' ? 'Open in media library' : '在媒体库中查看' }).click();
+  await page.getByRole('menuitem', { name: language === 'en' ? 'Inspect media' : '检查影音' }).click();
   await expect(page.locator('.media-detail-header h2')).toHaveText('existing.mp4');
   await expect(page.locator('#media-detail .eyebrow')).toHaveText(language === 'en' ? 'VIDEO' : '视频');
-  await expect(page.locator('.media-state')).toContainText(language === 'en' ? 'Generating previews' : '正在生成截图');
+  await expect(page.locator('[data-preview-status]')).toContainText(language === 'en' ? '2 of 12 ready' : '2 / 12 张已就绪');
   await expect(page.locator('.preview-frame')).toHaveCount(12);
   await expect(page.locator('.preview-frame img')).toHaveCount(2);
   await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
@@ -2875,15 +2793,13 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   item.previewState = 'ready'; item.previewCount = 12;
   f.state.Media.ReviewRevision = 1;
   await expect(page.locator('.preview-frame img')).toHaveCount(12, { timeout: 10000 });
-  await expect(page.locator('.media-state')).toHaveText(language === 'en' ? '12 previews ready' : '12 张预览图已就绪');
-  await page.locator('[data-media-action="keep"]').click();
-  expect(f.calls.some(call => call.path.endsWith('/decision') && call.body.includes('"kept"'))).toBe(true);
-  await expect(page.locator('[data-media-action="request-delete"]')).toHaveText(language === 'en' ? 'Delete files' : '删除文件');
+  await expect(page.locator('[data-preview-status]')).toHaveText(language === 'en' ? '12 of 12 ready' : '12 / 12 张已就绪');
+  await expect(page.locator('[data-media-action="keep"]')).toHaveCount(0);
   await requestMediaDeletion(page);
   await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'media and its associated files' : '此媒体及关联文件');
   await page.locator('[data-media-action="cancel-delete"]').click();
   await page.locator('.main-nav [data-view="library"]').click();
-  await expect(page.locator('#library')).toContainText(language === 'en' ? 'Kept' : '已保留');
+  await expect(page.locator('#library')).toContainText(language === 'en' ? 'Previews ready' : '截图已就绪');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -2895,11 +2811,12 @@ for (const width of [320, 390, 1024, 1440]) for (const language of ['en', 'zh-CN
       id: `member-${index}`, fileName: `feature-${index}.mp4`, groupMemberName: `extras/feature-${index}.mp4`,
       groupId: 'collection', groupName: 'A collection', groupFolder: true,
       contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active',
-      storageState: 'staged', keepImports: true, locationId: 'downloads', location: 'Downloads',
+      storageState: 'stored', keepImports: false, locationId: 'library-root', location: 'Downloads',
       catalog: { name: 'Shared title', genres: ['Drama'], summary: 'Secondary introduction', stars: ['An actor'], director: ['A director'] },
     }));
     const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) =>
       route.fulfill({ json: url.pathname === '/api/media-library' ? { items } : { status: 'pending', images: [] } }) });
+    await page.locator('.media-list-card').first().click();
     const more = page.locator('#media-actions-toggle'), menu = page.locator('#media-actions-menu');
     const members = page.locator('.media-folder-files'), storage = page.locator('.media-file-details');
     const metadata = page.locator('.media-description');
@@ -2979,7 +2896,7 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
       { id: 'two', fileName: 'two.flac', groupId: 'bundle', groupName: 'Bundle', groupFolder: true, groupMemberName: 'extras/two.flac', mediaType: 'audio' },
       { id: 'single', fileName: 'single.mp4', groupId: 'standalone', groupName: 'single.mp4' },
     ].map(item => ({ ...item, contentState: 'ready', previewState: item.mediaType === 'audio' ? 'not-applicable' : 'pending',
-      decision: item.id === 'one' ? 'kept' : 'undecided', deleteState: 'active', storageState: 'staged', keepImports: true }));
+      decision: item.id === 'one' ? 'kept' : 'undecided', deleteState: 'active', storageState: 'stored', keepImports: false }));
     const mutations = [];
     const f = await fixture(page, {
       language, url: '/?view=media',
@@ -2999,6 +2916,7 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
     });
     await expect(page.locator('.media-list-card')).toHaveCount(2);
     await expect(page.locator('.media-list-card strong').first()).toHaveText('Bundle');
+    await page.locator('.media-list-card').first().click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(2);
     await expect(page.locator('[data-media-action="select-member"][data-media-target="two"]')).toHaveText('extras/two.flac');
     await page.locator('#media-filter').fill('extras');
@@ -3016,153 +2934,23 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(1);
     await expect(page.locator('.media-detail-header h2')).toHaveText('one.mp4');
-    await expect(page.locator('[data-media-action="keep-group"]')).toHaveText(language === 'en' ? 'Keep folder & import' : '保留文件夹并入库');
-    items = items.map(item => item.id === 'one' ? { ...item, contentState: 'missing' } : item);
-    await expect(page.locator('.media-storage-details .inline-alert')).toBeVisible();
-    await expect(page.locator('[data-media-action="keep-group"]')).toBeDisabled();
-    items = items.map(item => item.id === 'one' ? { ...item, contentState: 'ready' } : item);
-    await expect(page.locator('[data-media-action="keep-group"]')).toBeEnabled();
+    await expect(page.locator('[data-media-action="keep-group"]')).toHaveCount(0);
     expect(mutations[0]).toEqual({ path: '/api/media-library/two/delete', scope: 'file' });
-    await page.locator('[data-media-action="keep-group"]').click();
-    await expect(page.locator('[data-media-action="keep-group"]')).toBeDisabled();
-    expect(mutations[1]).toEqual({ path: '/api/media-library/one/decision', scope: 'group' });
-    items[0].storageState = 'stored';
-    await expect(page.locator('[data-media-action="request-delete-group"]')).toBeEnabled({ timeout: 10000 });
     await requestMediaDeletion(page, 'group');
     await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'images and documents' : '图片和文档');
     await page.locator('[data-media-action="cancel-group-delete"]').click();
-    expect(mutations).toHaveLength(2);
+    expect(mutations).toHaveLength(1);
     await requestMediaDeletion(page, 'group');
     await page.locator('[data-media-action="delete-group"]').click();
     await expect(page.locator('.media-list-card')).toHaveCount(1);
     await expect(page.locator('.media-detail-header h2')).toHaveText('single.mp4');
-    expect(mutations[2]).toEqual({ path: '/api/media-library/one/delete', scope: 'group' });
+    expect(mutations[1]).toEqual({ path: '/api/media-library/one/delete', scope: 'group' });
     await requestMediaDeletion(page);
     await page.locator('[data-media-action="delete"]').click();
     await expect(page.locator('.media-list-card')).toHaveCount(0);
-    expect(mutations[3]).toEqual({ path: '/api/media-library/single/delete', scope: 'file' });
+    expect(mutations[2]).toEqual({ path: '/api/media-library/single/delete', scope: 'file' });
     expect(f.calls.filter(call => call.path === '/api/media-library').every(call => call.query.includes('grouped=1'))).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(f.errors).toEqual([]);
-  });
-}
-
-for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) {
-  test(`overlapping media imports explain the wait and recover automatically at ${width}px in ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    const item = { id: 'parent-film', fileName: 'movie.mp4', contentState: 'ready', previewState: 'pending',
-      decision: 'undecided', deleteState: 'active', storageState: 'staged', keepImports: true, importBlocked: true };
-    let decisions = 0, race = true;
-    const f = await fixture(page, {
-      language, url: '/?view=media',
-      mediaLibrary: (route, url) => {
-        if (url.pathname.endsWith('/decision')) {
-          decisions++;
-          if (race) {
-            item.importBlocked = true;
-            return route.fulfill({ status: 409, body: 'download is in use: Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.' });
-          }
-          item.decision = 'kept'; item.storageState = 'importing';
-          return route.fulfill({ json: { decision: 'kept' } });
-        }
-        return route.fulfill({ json: url.pathname === '/api/media-library' ?
-          { items: [item] } : { status: 'pending', images: [] } });
-      },
-    });
-    const keep = page.locator('[data-media-action="keep"]');
-    const explanation = language === 'en' ? 'Wait for it to finish' : '请等待该操作完成';
-    await expect(keep).toBeDisabled();
-    await expect(page.locator('#media-storage-description')).toContainText(explanation);
-    expect(decisions).toBe(0);
-    item.importBlocked = false;
-    await expect(keep).toBeEnabled({ timeout: 10000 });
-    await keep.click();
-    await expect(page.locator('#notice[role="alert"]')).toContainText(explanation);
-    await expect(page.locator('#media-storage-description')).toContainText(explanation);
-    await expect(keep).toBeDisabled();
-    expect(decisions).toBe(1);
-    race = false;
-    item.importBlocked = false;
-    await expect(keep).toBeEnabled({ timeout: 10000 });
-    await keep.click();
-    await expect(keep).toBeDisabled();
-    await expect(keep).toHaveText(language === 'en' ? 'Importing…' : '正在入库…');
-    expect(decisions).toBe(2);
-    expect(f.errors).toEqual([]);
-  });
-}
-
-for (const [width, height] of [[1440, 900], [1440, 600], [980, 800]]) for (const language of ['en', 'zh-CN']) {
-  test(`desktop media panes fill the available height and scroll independently at ${width}x${height} in ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    const items = Array.from({ length: 60 }, (_, index) => ({
-      id: `pane-${index}`, fileName: `Movie ${index}.mp4`, contentState: 'ready',
-      previewState: 'pending', decision: 'undecided', deleteState: 'active',
-      storageState: 'staged', size: 1024000000,
-      catalog: { name: `Movie ${index}`, year: 2026, runtime: 120, summary: 'A long description with many details. '.repeat(300) },
-    }));
-    const f = await fixture(page, {
-      language, url: '/?view=media',
-      mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
-        { items, warning: 'A temporary provider warning that must remain visible above both scroll panes.' } :
-        { status: 'pending', images: [] } }),
-    });
-    const list = page.locator('#media-list'), detail = page.locator('#media-detail');
-    await expect(list.locator('.media-list-card')).toHaveCount(60);
-    const overlaps = await list.evaluate(node => [...node.children].flatMap((card, index, cards) => {
-      const bounds = card.getBoundingClientRect();
-      const content = [...card.children].map(child => child.getBoundingClientRect());
-      const previous = cards[index - 1]?.getBoundingClientRect();
-      return content.some(child => child.top < bounds.top || child.bottom > bounds.bottom) ||
-        previous && previous.bottom > bounds.top ? [index] : [];
-    }));
-    expect(overlaps).toEqual([]);
-    await detail.locator('.media-description summary').click();
-    const geometry = async () => page.evaluate(() => {
-      const list = document.querySelector('#media-list'), detail = document.querySelector('#media-detail');
-      const left = list.getBoundingClientRect(), right = detail.getBoundingClientRect();
-      const main = document.querySelector('main');
-      const bottom = main.getBoundingClientRect().bottom - parseFloat(getComputedStyle(main).paddingBottom);
-      return { height: left.height, topGap: Math.abs(left.top - right.top),
-        bottomGap: Math.abs(left.bottom - right.bottom), unusedHeight: bottom - left.bottom,
-        pageOverflow: document.documentElement.scrollHeight - innerHeight,
-        leftOverflow: list.scrollHeight - list.clientHeight, rightOverflow: detail.scrollHeight - detail.clientHeight };
-    });
-    const bounds = await geometry();
-    expect(bounds.height).toBeGreaterThan(height / 2);
-    expect(bounds.topGap).toBeLessThanOrEqual(1);
-    expect(bounds.bottomGap).toBeLessThanOrEqual(1);
-    expect(bounds.unusedHeight).toBeLessThanOrEqual(1);
-    await expect(detail).toHaveCSS('border-top-width', '0px');
-    await expect(list.locator('.media-list-card').first()).toHaveCSS('border-top-width', '0px');
-    expect(bounds.pageOverflow).toBeLessThanOrEqual(1);
-    expect(bounds.leftOverflow).toBeGreaterThan(100);
-    expect(bounds.rightOverflow).toBeGreaterThan(100);
-    await list.hover();
-    await page.mouse.wheel(0, 400);
-    await expect.poll(() => list.evaluate(node => node.scrollTop)).toBeGreaterThan(100);
-    expect(await detail.evaluate(node => node.scrollTop)).toBe(0);
-    const leftScroll = await list.evaluate(node => node.scrollTop);
-    await detail.focus();
-    await page.keyboard.press('PageDown');
-    await expect.poll(() => detail.evaluate(node => node.scrollTop)).toBeGreaterThan(100);
-    expect(await list.evaluate(node => node.scrollTop)).toBe(leftScroll);
-    for (const pane of [list, detail]) {
-      await pane.evaluate(node => { node.scrollTop = node.scrollHeight; });
-      await pane.hover();
-      await page.mouse.wheel(0, 1000);
-    }
-    expect(await page.evaluate(() => scrollY)).toBe(0);
-    const scrolls = await page.evaluate(() => ['media-list', 'media-detail'].map(id => document.getElementById(id).scrollTop));
-    const polls = f.polls();
-    await expect.poll(f.polls).toBeGreaterThan(polls);
-    expect(await page.evaluate(() => ['media-list', 'media-detail'].map(id => document.getElementById(id).scrollTop))).toEqual(scrolls);
-    await page.setViewportSize({ width, height: height + 120 });
-    expect((await geometry()).height - bounds.height).toBeCloseTo(120, 0);
-    expect((await geometry()).pageOverflow).toBeLessThanOrEqual(1);
-    await page.locator('.main-nav [data-view="movies"]').click();
-    await expect(page.locator('#media-view')).toBeHidden();
-    expect(await page.locator('#root').evaluate(node => getComputedStyle(node).overflow)).not.toBe('hidden');
     expect(f.errors).toEqual([]);
   });
 }
@@ -3171,13 +2959,13 @@ for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
   test(`media search finds names locally and preserves context at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const items = [
-      { id: 'film', fileName: 'original.mp4', catalog: { name: 'The Quiet Sea' }, locationId: 'downloads' },
-      { id: 'audio', fileName: 'Concert.FLAC', mediaType: 'audio', locationId: 'downloads' },
+      { id: 'film', fileName: 'original.mp4', catalog: { name: 'The Quiet Sea' }, locationId: 'cinema' },
+      { id: 'audio', fileName: 'Concert.FLAC', mediaType: 'audio', locationId: 'cinema' },
       { id: 'other', fileName: 'Other.mkv', locationId: 'stored' },
     ].map(item => ({ contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active', ...item }));
     const f = await fixture(page, { language, url: '/?view=media',
       mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
-        { items, locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'stored', name: 'Stored' }] } :
+        { items, locations: [{ id: 'cinema', name: 'Cinema' }, { id: 'stored', name: 'Stored' }] } :
         { status: 'pending', images: [] } }),
     });
     const search = page.getByRole('searchbox', { name: language === 'en' ? 'Search media' : '搜索媒体', exact: true });
@@ -3214,59 +3002,6 @@ for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
   });
 }
 
-for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (const source of ['files', 'catalog']) {
-  test(`opening existing media from ${source} reveals its card without resetting browsing at ${width}px in ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    const movie = browseReleases(1)[0];
-    const items = Array.from({ length: 60 }, (_, index) => ({
-      id: `existing-${index}`, fileName: `Film ${index}.mp4`, contentState: 'ready',
-      previewState: 'pending', decision: 'undecided', deleteState: 'active',
-    }));
-    const selected = items[48];
-    const f = await fixture(page, {
-      language, url: source === 'files' ? '/?view=library' : '/?view=movies',
-      state: { Capabilities: { Library: true } },
-      movies: { movies: [movie], updatedAt: new Date().toISOString() },
-      acquisitions: route => route.fulfill({ json: { titles: [{
-        catalogId: movie.id, kind: 'movie', state: 'library', itemId: selected.id,
-      }] } }),
-      library: route => route.fulfill({ json: { path: '', total: 1, items: [{
-        Name: selected.fileName, Path: selected.fileName, Ready: true,
-        Review: { ID: selected.id, State: 'preparing', Decision: selected.decision },
-      }] } }),
-      mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
-        { items } : { status: 'pending', images: [] } }),
-    });
-    async function openSelected() {
-      if (source === 'files') {
-        await page.locator('.file-actions-toggle').click();
-        await page.locator('[data-action="file-review"]').click();
-      } else {
-        await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'Already in library' : '媒体库中已有');
-        await page.locator('.movie-card-open').click();
-      }
-      await expect(page.locator('.media-detail-header h2')).toHaveText(selected.fileName);
-      await expect.poll(() => page.locator('#media-list').evaluate(list => {
-        const card = list.querySelector('.media-list-card.active').getBoundingClientRect();
-        const bounds = list.getBoundingClientRect();
-        return card.top >= bounds.top - 1 && card.bottom <= bounds.bottom + 1 &&
-          card.left >= bounds.left - 1 && card.right <= bounds.right + 1;
-      })).toBe(true);
-      expect(await page.evaluate(() => scrollY)).toBe(0);
-    }
-    await openSelected();
-    await page.locator('#media-list').evaluate(list => list.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
-    const polls = () => f.calls.filter(call => call.path === '/api/media-library').length;
-    const before = polls();
-    await expect.poll(polls, { timeout: 10000 }).toBeGreaterThan(before + 1);
-    expect(await page.locator('#media-list').evaluate(list => list.scrollTop + list.scrollLeft)).toBe(0);
-    await page.locator(`.main-nav [data-view="${source === 'files' ? 'library' : 'movies'}"]`).click();
-    await openSelected();
-    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
-    expect(f.errors).toEqual([]);
-  });
-}
-
 for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears stale location filters and never substitutes another file in ${language}`, async ({ page }) => {
   const wanted = { id: 'wanted', fileName: 'Wanted.mp4', locationId: 'downloads',
     contentState: 'ready', previewState: 'pending', decision: 'undecided', deleteState: 'active' };
@@ -3282,14 +3017,14 @@ for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears st
       { items, locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'other-root', name: 'Other location' }] } :
       { status: 'pending', images: [] } }),
   });
-  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  await expect(page.locator('.media-list-card')).toHaveCount(1);
   await page.locator('#media-filter').fill('Other');
   await page.locator('#media-location').selectOption('other-root');
   await expect(page.locator('.media-detail-header h2')).toHaveText(other.fileName);
   async function openFromFiles() {
     await page.locator('.main-nav [data-view="library"]').click();
-    await page.locator('.file-actions-toggle').click();
-    await page.locator('[data-action="file-review"]').click();
+    await page.locator('#library .file-actions-toggle').click();
+    await page.locator('[role="menuitem"][data-action="file-review"]').click();
   }
   await openFromFiles();
   await expect(page.locator('.media-detail-header h2')).toHaveText(wanted.fileName);
@@ -3297,8 +3032,8 @@ for (const language of ['en', 'zh-CN']) test(`file-to-media navigation clears st
   await expect(page.locator('#media-filter')).toHaveValue('');
   await page.locator('.main-nav [data-view="library"]').click();
   items = [other];
-  await page.locator('.file-actions-toggle').click();
-  await page.locator('[data-action="file-review"]').click();
+  await page.locator('#library .file-actions-toggle').click();
+  await page.locator('[role="menuitem"][data-action="file-review"]').click();
   await expect(page.locator('#media-status')).toHaveAttribute('role', 'alert');
   await expect(page.locator('#media-detail')).toContainText(language === 'en' ? 'Title unavailable' : '作品不可用');
   await expect(page.locator('.media-list-card.active')).toHaveCount(0);
@@ -3325,6 +3060,7 @@ async function previewFixture(page, language = 'en', imageResponse) {
       return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/><circle cx="800" cy="450" r="180" fill="#a0b8dc"/></svg>' });
     },
   });
+  await page.locator('.media-list-card').first().click();
   await expect(page.locator('.preview-open')).toHaveCount(3);
   return { ...f, preview: state };
 }
@@ -3337,8 +3073,11 @@ async function stagedMediaFixture(page, { language = 'en', audio = false, group 
     storageState: 'staged', storageError: '', decision: 'undecided', deleteState: 'active',
     locationId: 'downloads', location: 'Downloads', importGroupCount: group,
   };
-  const f = await fixture(page, { language, url: '/?view=media',
-    state: { Torrents: { completed: { InfoHash: 'completed', Ready: true, Status: 'complete' } } },
+  const f = await fixture(page, { language, url: '/?view=library',
+    state: { Capabilities: { Library: true }, Torrents: { completed: { InfoHash: 'completed', Ready: true, Status: 'complete' } } },
+    library: route => route.fulfill({ json: { total: 1, items: [{
+      Name: item.fileName, Path: item.fileName, Ready: true, Review: { ID: item.id, State: 'ready', Decision: item.decision },
+    }] } }),
     mediaLibrary: async (route, url) => {
       if (url.pathname === '/api/media-library') return route.fulfill({ json: {
         locations: [{ id: 'downloads', name: 'Downloads' }, { id: 'library-root', name: 'My library' }],
@@ -3351,203 +3090,22 @@ async function stagedMediaFixture(page, { language = 'en', audio = false, group 
         return route.fulfill({ body: 'OK' });
       }
       if (url.pathname.endsWith('/previews')) return route.fulfill({ json: { status: 'ready', images: [] } });
+      if (url.pathname.endsWith('/import')) return route.fulfill({ json: { category: 'music', title: 'Track', artist: 'Artist', album: 'Album' } });
       return route.fulfill({ body: 'OK' });
     },
   });
+  await page.locator('#library .library-file-target').click();
   await expect(page.locator('.media-detail-header h2')).toHaveText(item.fileName);
   return { ...f, item };
 }
 
-for (const language of ['en', 'zh-CN']) {
-  for (const action of ['keep', 'delete']) {
-    test(`media ${action} preserves keyboard position when the selected item leaves the list in ${language}`, async ({ page }) => {
-      const items = ['first', 'second'].map(id => ({
-        id, fileName: `${id}.mp4`, contentState: 'ready', previewState: 'ready',
-        storageState: 'stored', keepImports: false, decision: 'undecided', deleteState: 'active',
-      }));
-      const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) => {
-        if (url.pathname === '/api/media-library') return route.fulfill({ json: { items } });
-        if (url.pathname.endsWith('/decision') || url.pathname.endsWith('/delete')) {
-          items.splice(items.findIndex(item => url.pathname.includes(`/${item.id}/`)), 1);
-          return route.fulfill({ status: 204 });
-        }
-        return route.fulfill({ json: { status: 'ready', images: [] } });
-      } });
-      const control = page.locator(`[data-media-action="${action}"]`);
-      for (const remaining of [1, 0]) {
-        if (action === 'delete') {
-          await requestMediaDeletion(page);
-          await expect(page.locator('[data-media-action="cancel-delete"]')).toBeFocused();
-          await page.keyboard.press('Shift+Tab');
-          await expect(control).toBeFocused();
-          await page.keyboard.press('Enter');
-        } else {
-          await control.focus();
-          await page.keyboard.press('Enter');
-        }
-        await expect(page.locator('.media-list-card')).toHaveCount(remaining);
-        await expect(remaining ? page.locator('.media-list-card.active') : page.locator('[data-media-filter="pending"]')).toBeFocused();
-      }
-      expect(f.calls.filter(call => call.path.endsWith(action === 'keep' ? '/decision' : '/delete'))).toHaveLength(2);
-      expect(f.errors).toEqual([]);
-    });
-  }
-
-  test(`media actions respect download readiness and pending imports in ${language}`, async ({ page }) => {
-    const f = await stagedMediaFixture(page, { language, audio: true });
-    const keep = page.locator('[data-media-action="keep"]'), remove = page.locator('[data-media-action="request-delete"]');
-    f.item.contentState = 'checking';
-    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Checking file readiness' : '正在检查文件是否就绪');
-    await expect(keep).toBeDisabled();
-    await expect(remove).toBeEnabled();
-    f.item.keepImports = false;
-    await expect(keep).toBeEnabled();
-    f.item.keepImports = true;
-    f.item.contentState = 'ready';
-    await expect(keep).toBeEnabled();
-    await requestMediaDeletion(page);
-    await expect(page.locator('[data-media-action="cancel-delete"]')).toBeVisible();
-    Object.assign(f.item, { decision: 'kept', storageState: 'importing' });
-    await expect(keep).toBeDisabled();
-    await expect(remove).toBeDisabled();
-    await page.locator('[data-media-action="cancel-delete"]').click();
-    await expect(page.locator('#media-actions-toggle')).toBeFocused();
-    Object.assign(f.item, { storageState: 'error', storageError: 'Disk full' });
-    await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Disk full');
-    await expect(remove).toBeDisabled();
-    Object.assign(f.item, { storageState: 'stored', storageError: '', keepImports: false });
-    await expect(remove).toBeEnabled();
-    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
-    expect(f.errors).toEqual([]);
-  });
-
-  test(`legacy Keep reports decision-only behavior and can be undone in ${language}`, async ({ page }) => {
-    const f = await stagedMediaFixture(page, { language, audio: true, mutation: (route, item) => {
-      item.decision = JSON.parse(route.request().postData()).decision;
-      return route.fulfill({ body: 'OK' });
-    } });
-    f.item.keepImports = false;
-    const keep = page.locator('[data-media-action="keep"]');
-    await expect(keep).toHaveText(language === 'en' ? 'Mark as kept' : '标记为保留');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Files stay in the download folder' : '文件仍在下载文件夹中');
-    await expect(page.locator('#media-storage-move-help')).toHaveCount(0);
-    await keep.click();
-    await expect(keep).toHaveText(language === 'en' ? 'Review again' : '重新整理');
-    await expect(page.locator('#notice')).toContainText(language === 'en' ? 'Marked as kept.' : '已标记为保留。');
-    await keep.click();
-    await expect(keep).toHaveText(language === 'en' ? 'Mark as kept' : '标记为保留');
-    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => JSON.parse(call.body).decision)).toEqual(['kept', 'undecided']);
-    expect(f.item.storageState).toBe('staged');
-    expect(f.errors).toEqual([]);
-  });
-
-  test(`preview queue and empty Kept guidance describe actual states in ${language}`, async ({ page }) => {
-    const f = await stagedMediaFixture(page, { language });
-    f.item.previewState = 'pending';
-    f.item.previewCount = 0;
-    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Previews queued · 0/12 previews' : '等待生成截图 · 0/12 张');
-    f.item.previewState = 'running';
-    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Generating previews · 0/12 previews' : '正在生成截图 · 0/12 张');
-    await page.route('**/api/media-library?*', route => route.fulfill({ json: { items: [] } }));
-    await page.locator('[data-media-filter="kept"]').click();
-    await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'Mark as kept for media already in a library folder' : '已在媒体库文件夹中的媒体选择“标记为保留”');
-    expect(f.errors).toEqual([]);
-  });
-}
-
-for (const outcome of ['error', 'importing', 'other-control', 'other-view']) {
-  test(`media mutation focus recovery respects ${outcome}`, async ({ page }) => {
-    let release;
-    const f = await stagedMediaFixture(page, { audio: true, mutation: async (route, item) => {
-      await new Promise(resolve => { release = resolve; });
-      if (outcome === 'error') return route.fulfill({ status: 409, body: 'Import destination is unavailable' });
-      Object.assign(item, { decision: 'kept', storageState: 'importing' });
-      return route.fulfill({ status: 204 });
-    } });
-    const keep = page.locator('[data-media-action="keep"]');
-    await keep.focus();
-    await page.keyboard.press('Enter');
-    await expect.poll(() => typeof release).toBe('function');
-    const navigation = page.getByRole('button', { name: 'File manager', exact: true });
-    if (outcome === 'other-control') await navigation.focus();
-    if (outcome === 'other-view') await navigation.click();
-    release();
-    await expect(page.locator('[data-media-filter="pending"]')).toBeEnabled();
-    if (outcome === 'error') {
-      await expect(keep).toBeEnabled();
-      await expect(keep).toBeFocused();
-      await expect(page.locator('#notice')).toContainText('Import destination is unavailable');
-    } else if (outcome === 'importing') {
-      await expect(keep).toBeDisabled();
-      await expect(page.locator('.media-list-card.active')).toBeFocused();
-    } else if (outcome === 'other-control') {
-      await expect(navigation).toBeFocused();
-    } else {
-      await expect(page.locator('#media-view')).toBeHidden();
-      expect(await page.locator('#media-view').evaluate(view => view.contains(document.activeElement))).toBe(false);
-    }
-    expect(f.errors).toEqual([]);
-  });
-}
-
 for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
-  test(`Keep explicitly imports grouped staged media from the direct parent and locks repeated decisions at ${width}px in ${language}`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    let release;
-    const f = await stagedMediaFixture(page, { language, group: 3, mutation: async (route, item) => {
-      await new Promise(resolve => { release = resolve; });
-      item.decision = JSON.parse(route.request().postData()).decision;
-      item.storageState = 'importing';
-      return route.fulfill({ body: 'OK' });
-    } });
-    const keep = page.locator('[data-media-action="keep"]'), status = page.locator('#media-detail-content .media-storage-state');
-    await expect(status).toHaveText(language === 'en' ? 'In download folder' : '位于下载文件夹');
-    await expect(keep).toBeEnabled();
-    await expect(keep).toHaveText(language === 'en' ? 'Keep & import' : '保留并入库');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'all 3 audio/video files' : '全部 3 个音视频文件');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'other files stay in the download folder' : '其他文件仍留在下载文件夹');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'direct parent folder and its subtree' : '直接父文件夹及其子目录');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'preserving the parent name and subfolders' : '保留父文件夹名称及子目录结构');
-    await expect(page.locator('#media-storage-description')).not.toContainText(language === 'en' ? 'top-level' : '顶层');
-    await expect(page.locator('.media-storage-details')).toContainText(language === 'en' ? 'associated seeding stops' : '停止关联的做种');
-    await expect(page.locator('.media-storage-details')).toContainText(language === 'en' ? 'Only empty download folders' : '仅清理下载文件夹中的空文件夹');
-    await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
-    await expect(page.locator('.preview-frame')).toHaveCount(12);
-    await page.locator('#media-location-field').getByRole('combobox').click();
-    await expect(page.getByRole('option', { name: language === 'en' ? 'Download folder' : '下载文件夹', exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
-    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(0);
-    await keep.click();
-    await expect.poll(() => typeof release).toBe('function');
-    await expect(keep).toBeDisabled();
-    release();
-    await expect(status).toHaveText(language === 'en' ? 'Importing to library' : '正在入库');
-    await expect(keep).toBeDisabled();
-    await expect(keep).toHaveText(language === 'en' ? 'Importing…' : '正在入库…');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Import requested.' : '已提交入库请求');
-    f.item.keepImports = false;
-    await expect(page.locator('#media-storage-move-help')).toHaveCount(0);
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Import requested.' : '已提交入库请求');
-    await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
-    await keep.dispatchEvent('click');
-    const before = f.polls();
-    await expect.poll(f.polls).toBeGreaterThan(before);
-    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}']);
-    Object.assign(f.item, { storageState: 'stored', locationId: 'library-root', location: 'My library' });
-    await expect(status).toHaveText(language === 'en' ? 'Stored in library' : '已入库');
-    await expect(keep).toBeEnabled();
-    await expect(keep).toHaveText(language === 'en' ? 'Review again' : '重新整理');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Stored files stay in their library folder' : '不会移动已入库的文件');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(f.errors).toEqual([]);
-  });
 
   test(`staged audio plays without video previews or preview requests at ${width}px in ${language}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const f = await stagedMediaFixture(page, { language, audio: true });
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'with its direct parent folder' : '连同直接父文件夹一起移动');
-    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Files directly in the download folder move as standalone files' : '下载文件夹根目录中的文件单独移动');
-    await expect(page.locator('.media-state')).toHaveText(language === 'en' ? 'Audio ready' : '音频可播放');
+    await expect(page.locator('#media-storage-description')).toContainText(language === 'en' ? 'Only a confirmed import moves and renames media' : '只有确认入库才会移动和重命名影音');
+    await expect(page.locator('.media-import-editor')).toBeVisible();
     await expect(page.locator('#media-preview-content')).toBeHidden();
     await expect(page.locator('.preview-frame, .preview-heading, .preview-error')).toHaveCount(0);
     await page.route('**/api/media-library/staged-media/content*', route => fulfillRange(route, wavFixture(30), 'audio/wav'));
@@ -3574,80 +3132,6 @@ for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
   });
 }
 
-for (const language of ['en', 'zh-CN']) {
-  test(`Keep import failures stay explicit and stored undo does not migrate files in ${language}`, async ({ page }) => {
-    const f = await stagedMediaFixture(page, { language, audio: true });
-    const keep = page.locator('[data-media-action="keep"]'), status = page.locator('#media-detail-content .media-storage-state');
-    await keep.click();
-    await expect(keep).toBeDisabled();
-    Object.assign(f.item, { storageState: 'error', storageError: 'Destination unavailable <img>' });
-    await expect(status).toHaveText(language === 'en' ? 'Library import failed' : '入库失败');
-    await expect(page.locator('.media-storage-details [role="alert"]')).toHaveText('Destination unavailable <img>');
-    await expect(keep).toBeDisabled();
-    await expect(keep).toHaveText(language === 'en' ? 'Waiting to retry' : '等待重试');
-    await keep.dispatchEvent('click');
-    expect(f.calls.filter(call => call.path.endsWith('/decision'))).toHaveLength(1);
-    Object.assign(f.item, { storageState: 'stored', storageError: '', locationId: 'library-root', location: 'My library' });
-    await expect(status).toHaveText(language === 'en' ? 'Stored in library' : '已入库');
-    await keep.click();
-    await expect(keep).toHaveText(language === 'en' ? 'Mark as kept' : '标记为保留');
-    await expect(page.locator('#notice')).toContainText(language === 'en' ? 'Stored files have not moved' : '已入库文件的位置未改变');
-    expect(f.item.storageState).toBe('stored');
-    expect(f.item.locationId).toBe('library-root');
-    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}', '{"decision":"undecided"}']);
-    expect(f.errors).toEqual([]);
-  });
-
-  test(`failed Keep requests preserve staged review and can be retried in ${language}`, async ({ page }) => {
-    let fail = true;
-    const f = await stagedMediaFixture(page, { language, mutation: (route, item) => {
-      if (fail) return route.fulfill({ status: 503, body: 'Keep could not be saved' });
-      Object.assign(item, { decision: 'kept', storageState: 'importing' });
-      return route.fulfill({ body: 'OK' });
-    } });
-    const keep = page.locator('[data-media-action="keep"]');
-    await keep.click();
-    await expect(page.locator('#notice')).toContainText('Keep could not be saved');
-    await expect(keep).toBeEnabled();
-    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'In download folder' : '位于下载文件夹');
-    fail = false;
-    await keep.click();
-    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'Importing to library' : '正在入库');
-    await expect(keep).toBeDisabled();
-    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}', '{"decision":"kept"}']);
-    expect(f.errors).toEqual([]);
-  });
-
-  test(`Keep-triggered storage help and empty review describe downloads without auto import in ${language}`, async ({ page }) => {
-    const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: route => route.fulfill({ json: {
-      items: [], locations: [{ id: 'downloads', name: 'Downloads' }],
-    } }) });
-    await expect(page.locator('#media-detail-content')).toContainText(language === 'en' ? 'Only Keep & import moves files' : '只有选择“保留并入库”才会移动文件');
-    await page.locator('#settings-button').click();
-    await expect(page.locator('#media-storage-help')).toContainText(language === 'en' ? "entire download folder's audio/video" : '整个下载文件夹及子目录');
-    await expect(page.locator('#media-storage-help')).toContainText(language === 'en' ? 'Files directly in the download folder move as standalone files' : '下载文件夹根目录中的文件单独移动');
-    await expect(page.locator('#media-directory-settings')).toContainText(language === 'en' ? 'downloads remain available for review' : '下载文件仍可整理');
-    await expect(page.locator('#settings-form')).toContainText(language === 'en' ? 'associated seeding stops' : '停止关联的做种');
-    expect(f.errors).toEqual([]);
-  });
-
-  test(`legacy staged kept decisions wait for an explicit Keep move in ${language}`, async ({ page }) => {
-    const f = await stagedMediaFixture(page, { language, audio: true });
-    f.item.decision = 'kept';
-    const before = f.polls();
-    await expect.poll(f.polls).toBeGreaterThan(before + 1);
-    const keep = page.locator('[data-media-action="keep"]');
-    await expect(keep).toHaveText(language === 'en' ? 'Keep & import' : '保留并入库');
-    await expect(keep).toBeEnabled();
-    await expect(page.locator('#media-detail-content .media-storage-state')).toHaveText(language === 'en' ? 'In download folder' : '位于下载文件夹');
-    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(0);
-    await keep.click();
-    await expect(keep).toBeDisabled();
-    expect(f.calls.filter(call => call.path.endsWith('/decision')).map(call => call.body)).toEqual(['{"decision":"kept"}']);
-    expect(f.errors).toEqual([]);
-  });
-}
-
 for (const language of ['en', 'zh-CN']) test(`media location filter is optional, local, and preserves selection across polling in ${language}`, async ({ page }) => {
   const locations = [{ id: 'opaque-a', name: 'Cinema' }, { id: 'opaque-b', name: 'Series' }];
   const item = { contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
@@ -3670,6 +3154,7 @@ for (const language of ['en', 'zh-CN']) test(`media location filter is optional,
   await expect(page.locator('.media-list-card')).toHaveCount(1);
   await expect(page.locator('.media-list-card')).toHaveAttribute('data-media-id', 'film-b');
   await expect(page.locator('#media-count')).toHaveText('1');
+  await page.locator('[data-media-id="film-b"]').click();
   await expect(page.locator('.media-detail-header h2')).toHaveText('Film B');
   await select.selectOption('');
   await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
@@ -3697,45 +3182,6 @@ for (const language of ['en', 'zh-CN']) test(`media location filter is optional,
   expect(f.errors).toEqual([]);
 });
 
-for (const language of ['en', 'zh-CN']) test(`media location reset preserves saved review decisions and the active review filter in ${language}`, async ({ page }) => {
-  const items = [
-    { id: 'film-a', fileName: 'Film A', locationId: 'a', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' },
-    { id: 'film-b', fileName: 'Film B', locationId: 'b', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' },
-  ];
-  let locations = [{ id: 'a', name: 'Cinema' }, { id: 'b', name: 'Series' }];
-  const f = await fixture(page, { language, url: '/?view=media', mediaLibrary: (route, url) => {
-    if (url.pathname === '/api/media-library') {
-      const decision = url.searchParams.get('decision');
-      return route.fulfill({ json: { locations, items: items.filter(item => decision === 'all' || (decision === 'kept' ? item.decision === 'kept' : item.decision !== 'kept')) } });
-    }
-    if (url.pathname.endsWith('/decision')) {
-      items[1].decision = JSON.parse(route.request().postData()).decision;
-      return route.fulfill({ body: 'OK' });
-    }
-    return route.fulfill({ json: { status: 'ready', images: [] } });
-  } });
-  await expect(page.locator('#media-location-field')).toBeVisible();
-  await page.locator('[data-media-filter="all"]').click();
-  await page.locator('#media-location').selectOption('b');
-  await page.locator('[data-media-action="keep"]').click();
-  const kept = language === 'en' ? 'Review again' : '重新整理';
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
-  await page.locator('#media-location').selectOption('');
-  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
-  await page.locator('[data-media-filter="kept"]').click();
-  await page.locator('#media-location').selectOption('b');
-  locations = locations.slice(1);
-  await expect(page.locator('#media-location-field')).toBeHidden();
-  await expect(page.locator('#media-location')).toHaveValue('');
-  await expect(page.locator('[data-media-filter="kept"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'film-b');
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText(kept);
-  expect(items[1].decision).toBe('kept');
-  expect(f.calls.filter(call => call.method === 'POST').map(call => call.body)).toEqual(['{"decision":"kept"}']);
-  expect(f.errors).toEqual([]);
-});
-
 test('media location changes ignore stale preview responses and preserve the chosen root across decision filters', async ({ page }) => {
   const item = { contentState: 'ready', previewState: 'running', decision: 'undecided', deleteState: 'active' };
   let release;
@@ -3750,12 +3196,13 @@ test('media location changes ignore stale preview responses and preserve the cho
     }
     return route.fulfill({ json: { status: 'running', images: [] } });
   } });
+  await page.locator('.media-list-card').first().click();
   await expect.poll(() => typeof release).toBe('function');
   await page.locator('#media-location').selectOption('b');
   await expect(page.locator('.media-detail-header h2')).toHaveText('Film B');
   release();
   await expect(page.locator('#media-detail img[src="/old-preview.jpg"]')).toHaveCount(0);
-  await page.locator('[data-media-filter="kept"]').click();
+  await page.locator('[data-media-filter="movie"]').click();
   await expect(page.locator('#media-location')).toHaveValue('b');
   await expect(page.locator('.media-list-card')).toHaveCount(1);
   await expect(page.locator('.media-list-card')).toHaveAttribute('data-media-id', 'b-film');
@@ -3922,13 +3369,12 @@ for (const [width, height] of [[1440, 900], [1440, 600], [1440, 420], [2560, 720
     await expect(page.locator('#video')).toBeFocused();
     const playerBox = await page.locator('#player-dialog').boundingBox();
     const detailBox = await page.locator('#media-detail').boundingBox();
-    const listBox = await page.locator('#media-list').boundingBox();
+    await expect(page.locator('#media-list')).toBeHidden();
     expect(playerBox.x).toBeGreaterThanOrEqual(detailBox.x);
     expect(playerBox.x + playerBox.width).toBeLessThanOrEqual(detailBox.x + detailBox.width);
     expect(playerBox.y).toBeGreaterThanOrEqual(0);
     expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(height);
     if (width > 900) {
-      expect(playerBox.x).toBeGreaterThan(listBox.x + listBox.width);
       expect(playerBox.y).toBeLessThanOrEqual(detailBox.y + 16);
       expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(detailBox.y + detailBox.height);
       await page.locator('#media-detail').evaluate(detail => { detail.scrollTop += 160; });
@@ -4002,17 +3448,19 @@ test('review selection, filters, removal and navigation never leave mismatched p
   await expect(page.locator('.media-list-card')).toHaveCount(2);
   const wav = wavFixture(60);
   await page.route('**/api/media-library/*/content*', route => fulfillRange(route, wav, 'audio/wav'));
-  const play = () => page.locator('[data-media-action="play"]').click();
+  const play = async () => { if (!(await page.locator('#media-detail').isVisible())) await page.locator('.media-list-card').first().click(); await page.locator('[data-media-action="play"]').click(); };
   const closed = async () => {
     await expect(page.locator('#player-dialog')).toBeHidden();
     await expect(mediaTech(page)).not.toHaveAttribute('src');
     await expect(page.locator('#media-preview-content')).toBeVisible();
   };
   await play();
+  await page.locator('[data-media-action="back"]').click();
   await page.locator('[data-media-id="second-film"]').click();
   await closed();
   await play();
-  await page.locator('[data-media-filter="all"]').click();
+  await page.locator('[data-media-filter="movie"]').click();
+  await page.locator('[data-media-id="second-film"]').click();
   await closed();
   await play();
   f.preview.items = [f.preview.items[0]];
@@ -4064,7 +3512,8 @@ test('slow review media inspection does not lock selection or restart closed pla
   await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wavFixture(60), 'audio/wav'));
   await page.locator('[data-media-action="play"]').click();
   await expect.poll(() => typeof release).toBe('function');
-  await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
+  await expect(page.locator('[data-media-action="back"]')).toBeEnabled();
+  await page.locator('[data-media-action="back"]').click();
   await page.locator('[data-media-id="other-film"]').click();
   await expect(page.locator('#player-dialog')).toBeHidden();
   release();
@@ -4082,7 +3531,7 @@ test('compact review status keeps failures and discovery warnings visible until 
   await expect(page.locator('#media-status')).toHaveAttribute('role', 'alert');
   await expect(page.locator('#media-status')).toContainText('Discovery needs attention');
   f.preview.fail = true;
-  await page.locator('[data-media-filter="pending"]').click();
+  await page.locator('[data-media-filter="movie"]').click();
   await expect(page.locator('#media-status')).toContainText('Library unavailable');
   await expect(page.locator('.media-list-card')).toHaveCount(1);
   f.preview.fail = false; f.preview.warning = '';
@@ -4093,15 +3542,16 @@ test('compact review status keeps failures and discovery warnings visible until 
 
 test('video filters show loading immediately and restore the last valid view on failure', async ({ page }) => {
   const f = await previewFixture(page);
+  await page.locator('[data-media-action="back"]').click();
   let release, fail = true;
-  await page.route('**/api/media-library?decision=kept*', async route => {
+  await page.route('**/api/media-library?*', async route => {
     if (fail) {
       await new Promise(resolve => { release = resolve; });
       return route.fulfill({ status: 503, body: 'Temporarily unavailable' });
     }
     return route.fulfill({ json: { items: [{ ...f.preview.items[0], id: 'kept-video', decision: 'kept' }] } });
   });
-  const kept = page.locator('[data-media-filter="kept"]');
+  const kept = page.locator('[data-media-filter="movie"]');
   await kept.click();
   await expect(kept).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#media-status')).toContainText('Loading your library');
@@ -4110,9 +3560,9 @@ test('video filters show loading immediately and restore the last valid view on 
   await expect.poll(() => typeof release).toBe('function');
   release();
   await expect(page.locator('#media-status')).toContainText('Temporarily unavailable');
-  await expect(page.locator('[data-media-filter="pending"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-media-filter="all"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.media-list-card')).toBeVisible();
-  await expect(page.locator('.media-list-card')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.media-list-card')).toHaveAttribute('aria-pressed', 'false');
   const before = f.polls();
   await expect.poll(f.polls).toBeGreaterThan(before + 1);
   await expect(page.locator('#media-retry')).toBeVisible();
@@ -4142,7 +3592,7 @@ test('initial video load failures never claim that review is complete', async ({
   fail = false;
   await page.locator('#media-retry').click();
   await expect(page.locator('#media-status')).toBeHidden();
-  await expect(page.locator('#media-detail')).toContainText('Nothing to review');
+  await expect(page.locator('#media-detail')).toContainText('No media here yet');
   expect(f.errors).toEqual([]);
 });
 
@@ -4361,10 +3811,10 @@ for (const width of [1440, 390]) test(`video review preserves order and advances
   };
   await remove('video-19');
   await remove('video-20');
-  await page.locator('[data-media-action="keep"]').click();
-  await expect(page.locator('.media-list-card[aria-pressed="true"]')).toHaveAttribute('data-media-id', 'video-21');
+  await page.locator('[data-media-action="back"]').click();
   await page.locator('[data-media-id="video-23"]').click();
   await remove('video-22');
+  await page.locator('[data-media-action="back"]').click();
   await page.locator('[data-media-id="video-0"]').click();
   await remove('video-1');
   await page.reload();
@@ -4379,7 +3829,7 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
   let releasePoster;
   const posterGate = new Promise(resolve => { releasePoster = resolve; });
   let brokenPosterRequests = 0;
-  const items = Array.from({ length: 24 }, (_, index) => ({
+  const items = Array.from({ length: 48 }, (_, index) => ({
     id: `art-${index}`, fileName: `Video ${index}.mp4`, contentState: 'ready',
     previewState: 'running', previewCount: index < 3 ? 1 : 0, decision: 'undecided', deleteState: 'active',
     previewThumbnail: index < 3 ? `/api/media-library/art-${index}/previews/4` : undefined,
@@ -4405,10 +3855,15 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
   });
   await page.locator('[data-view="media"]').click();
   const cards = page.locator('.media-list-card');
-  await expect(cards).toHaveCount(24);
+  await expect(cards).toHaveCount(48);
   const rowSizes = () => cards.evaluateAll(nodes => nodes.map(node => ({
     id: node.dataset.mediaId, width: node.offsetWidth, height: node.offsetHeight,
   })));
+  expect(await cards.evaluateAll(nodes => nodes.every(card => {
+    const bounds = card.getBoundingClientRect(), poster = card.querySelector('.media-list-poster').getBoundingClientRect();
+    return Math.abs(poster.height - poster.width * 1.5) <= 1 && poster.bottom < bounds.bottom &&
+      card.querySelector('.media-list-copy').getBoundingClientRect().bottom <= bounds.bottom;
+  }))).toBe(true);
   const before = await rowSizes();
   releasePoster();
   for (let index = 0; index < 3; index++) {
@@ -4428,11 +3883,16 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
   await expect.poll(() => cards.nth(3).locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
   await cards.nth(4).scrollIntoViewIfNeeded();
   await expect(cards.nth(4).locator('.media-list-placeholder')).toHaveAttribute('data-tooltip', 'Preview unavailable');
-  await cards.nth(12).click();
-  await cards.nth(12).hover();
-  const scrollPosition = () => page.locator('#media-list').evaluate(list => list.scrollTop + list.scrollLeft);
+  await cards.nth(12).scrollIntoViewIfNeeded();
+  if (width > 900) await page.locator('#media-list').evaluate(list => { list.scrollTop = 0; });
+  else await page.evaluate(() => scrollTo(0, 0));
+  await cards.first().hover();
+  const scrollPosition = () => width > 900 ? page.locator('#media-list').evaluate(list => list.scrollTop) : page.evaluate(() => scrollY);
   const scrollBefore = await scrollPosition();
-  await page.mouse.wheel(width > 900 ? 0 : 300, width > 900 ? 300 : 0);
+  const available = width > 900 ? await page.locator('#media-list').evaluate(list => list.scrollHeight - list.clientHeight - list.scrollTop) :
+    await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  expect(available).toBeGreaterThan(300);
+  await page.mouse.wheel(0, 300);
   await expect.poll(scrollPosition).toBeGreaterThanOrEqual(scrollBefore + 299);
   const pollsBefore = listPolls;
   await page.locator('#media-list').evaluate(list => {
@@ -4445,13 +3905,13 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
     same: window.artCard === list.querySelector('[data-media-id="art-12"]'),
     scroll: Math.abs(list.scrollTop - window.artScroll.top) + Math.abs(list.scrollLeft - window.artScroll.left),
   }))).toEqual({ same: true, scroll: 0 });
-  await expect(cards.nth(12)).toHaveAttribute('aria-pressed', 'true');
+  await expect(cards.nth(12)).toHaveAttribute('aria-pressed', 'false');
   expect(brokenPosterRequests).toBe(1);
   expect(f.calls.some(call => call.path === '/api/media-library/art-0/previews/4')).toBe(false);
   expect(f.errors).toEqual([]);
 });
 
-for (const mobile of [false, true]) test(`media library progressively reviews, plays, keeps and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
+for (const mobile of [false, true]) test(`stored media previews, plays and safely confirms deletion (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
   if (mobile) await page.setViewportSize({ width: 390, height: 844 });
   const item = {
     id: 'media-1', fileName: 'new-film.mkv', size: 2147483648,
@@ -4495,22 +3955,22 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
   await page.getByRole('button', { name: 'Media library', exact: true }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media-library').length).toBeGreaterThan(0);
   await expect(page.locator('.media-list-card')).toContainText('New Film');
+  await page.locator('.media-list-card').click();
   await expect(page.locator('.preview-frame')).toHaveCount(12);
   await expect(page.locator('.preview-frame img')).toHaveCount(2);
   await expect(page.locator('#media-detail')).toContainText('Film Director');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.locator('[data-media-action="keep"]').focus();
+  await page.locator('[data-media-action="play"]').focus();
   await page.evaluate(() => { window.originalPreview = document.querySelector('.preview-frame img'); });
   const reads = f.calls.filter(call => call.path === '/api/media-library').length;
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media-library').length).toBeGreaterThan(reads);
-  await expect(page.locator('[data-media-action="keep"]')).toBeFocused();
+  await expect(page.locator('[data-media-action="play"]')).toBeFocused();
   expect(await page.evaluate(() => window.originalPreview === document.querySelector('.preview-frame img'))).toBe(true);
   await page.locator('[data-media-action="play"]').click();
   await expect(page.locator('#player-dialog')).toBeVisible();
   expect(f.calls.some(call => call.path === '/api/media/info' && call.query === '?itemId=media-1')).toBe(true);
   if (mobile) await page.locator('#player-close').click();
-  await page.getByRole('button', { name: 'Mark as kept', exact: true }).click();
-  expect(f.calls.some(call => call.path.endsWith('/decision') && call.body?.includes('"kept"'))).toBe(true);
+  expect(f.calls.some(call => call.path.endsWith('/decision'))).toBe(false);
   await requestMediaDeletion(page);
   await expect(page.getByRole('button', { name: 'Delete permanently', exact: true })).toBeVisible();
   await page.locator('[data-media-action="cancel-delete"]').click();
@@ -4520,52 +3980,46 @@ for (const mobile of [false, true]) test(`media library progressively reviews, p
   await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
   await expect(page.locator('.media-list-card')).toHaveCount(0);
   expect(f.calls.some(call => call.path.endsWith('/delete') && call.method === 'DELETE')).toBe(true);
-  await page.getByRole('button', { name: 'Explore movies & TV', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Movies & TV', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: 'Open file manager', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'File manager', exact: true })).toHaveAttribute('aria-current', 'page');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
 test('media library ignores stale filters and locks actions during slow mutations', async ({ page }) => {
-  let releaseList, releaseDecision;
-  let holdPending = true;
-  const item = { id: 'kept', fileName: 'film.mp4', contentState: 'ready', previewState: 'ready',
-    decision: 'kept', deleteState: 'active', catalog: { name: 'Kept film' } };
+  let releaseList, releaseDeletion, first = true, deleted = false;
+  const item = { id: 'stored', fileName: 'film.mp4', contentState: 'ready', previewState: 'ready',
+    decision: 'kept', deleteState: 'active', catalog: { name: 'Stored film' } };
   const f = await fixture(page, { mediaLibrary: async (route, url) => {
     if (url.pathname === '/api/media-library') {
-      if (url.searchParams.get('decision') === 'pending' && holdPending) {
-        await new Promise(resolve => { releaseList = resolve; });
-        return route.fulfill({ json: { items: [] } });
-      }
-      return route.fulfill({ json: { items: [item] } });
+      if (first) { first = false; await new Promise(resolve => { releaseList = resolve; }); return route.fulfill({ json: { items: [] } }); }
+      return route.fulfill({ json: { items: deleted ? [] : [item] } });
     }
-    if (url.pathname.endsWith('/decision')) {
-      await new Promise(resolve => { releaseDecision = resolve; });
-      item.decision = 'undecided';
-      return route.fulfill({ json: { decision: 'undecided' } });
+    if (url.pathname.endsWith('/delete')) {
+      await new Promise(resolve => { releaseDeletion = resolve; });
+      deleted = true; return route.fulfill({ status: 204 });
     }
     return route.fulfill({ json: { status: 'ready', images: [] } });
   } });
-  await page.getByRole('button', { name: 'File manager', exact: true }).click();
-  await page.locator('[data-view="media"]').click();
-  await expect.poll(() => !!releaseList).toBe(true);
-  await page.locator('[data-media-filter="kept"]').click();
-  await expect(page.locator('.media-list-card')).toContainText('Kept film');
-  holdPending = false;
+  await page.locator('.main-nav [data-view="media"]').click();
+  await expect.poll(() => typeof releaseList).toBe('function');
+  await page.locator('[data-media-filter="movie"]').click();
+  await expect(page.locator('.media-list-card')).toContainText('Stored film');
   releaseList();
-  await page.locator('[data-media-action="keep"]').click();
-  await expect.poll(() => !!releaseDecision).toBe(true);
-  // Advance beyond the real polling interval while the mutation remains unresolved.
+  await page.locator('.media-list-card').click();
+  await requestMediaDeletion(page);
+  await page.locator('[data-media-action="delete"]').click();
+  await expect.poll(() => typeof releaseDeletion).toBe('function');
   await page.waitForTimeout(3300);
-  await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="delete"]')).toBeDisabled();
   await expect(page.locator('[data-media-action="request-delete"]')).toBeDisabled();
   await expect(page.locator('[data-media-filter="all"]')).toBeDisabled();
-  expect(f.calls.filter(call => call.path.endsWith('/decision'))).toHaveLength(1);
-  releaseDecision();
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText('Mark as kept');
-  await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
+  expect(f.calls.filter(call => call.path.endsWith('/delete'))).toHaveLength(1);
+  releaseDeletion();
+  await expect(page.locator('.media-list-card')).toHaveCount(0);
+  await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
   expect(f.errors).toEqual([]);
 });
-for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reconciles a stalled ${action} without replaying it`, async ({ page }) => {
+for (const action of ['retry', 'delete']) test(`Videos recovers and reconciles a stalled ${action} without replaying it`, async ({ page }) => {
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = milliseconds => timeout(milliseconds === 60000 ? 600 : milliseconds);
@@ -4582,14 +4036,14 @@ for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reco
     }
     if (route.request().method() !== 'GET') {
       mutated = true;
-      if (action === 'keep') items[0].decision = 'kept';
-      else if (action === 'retry') items[0].previewState = 'running';
+      if (action === 'retry') items[0].previewState = 'running';
       else items = [];
       await new Promise(resolve => { releaseMutation = resolve; });
       return route.fulfill({ status: 204 });
     }
     return route.fulfill({ json: { status: items[0]?.previewState || 'ready', error: 'Preview generation failed', images: [] } });
   } });
+  await page.locator('.media-list-card').click();
   if (action === 'delete') await requestMediaDeletion(page);
   await page.locator(`[data-media-action="${action}"]`).click();
   await expect.poll(() => !!releaseMutation).toBe(true);
@@ -4598,7 +4052,6 @@ for (const action of ['keep', 'retry', 'delete']) test(`Videos recovers and reco
   await expect(page.locator('[data-media-filter="all"]')).toBeDisabled();
   releaseList();
   await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
-  if (action === 'keep') await expect(page.locator('[data-media-action="keep"]')).toHaveText('Review again');
   if (action === 'retry') await expect(page.locator('[data-media-action="retry"]')).toHaveCount(0);
   if (action === 'delete') await expect(page.locator('.media-list-card')).toHaveCount(0);
   expect(f.calls.filter(call => call.path.startsWith('/api/media-library/') && call.method !== 'GET')).toHaveLength(1);
@@ -4616,7 +4069,7 @@ for (const language of ['en', 'zh-CN']) test(`media retry keeps stale mutations 
     if (recovering) await new Promise(resolve => { release = resolve; });
     return route.fulfill(recovering ? { json: { items: null } } : { status: 503, body: 'Library offline' });
   });
-  const actions = ['keep', 'request-delete', 'retry'].map(action => page.locator(`[data-media-action="${action}"]`));
+  const actions = ['request-delete', 'retry'].map(action => page.locator(`[data-media-action="${action}"]`));
   await expect(page.locator('#media-status')).toContainText('Library offline', { timeout: 10000 });
   for (const action of actions) await expect(action).toBeDisabled();
   recovering = true;
@@ -4654,35 +4107,35 @@ test('Videos keeps mutations disabled when reconciliation fails but allows expli
   });
   let release, failList = false, recovering = false;
   const recoveries = [];
-  const item = { id: 'film', fileName: 'film.mp4', contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active' };
+  const item = { id: 'film', fileName: 'film.mp4', contentState: 'ready', previewState: 'error', decision: 'undecided', deleteState: 'active' };
   const f = await fixture(page, { url: '/?view=media', mediaLibrary: async (route, url) => {
     if (url.pathname === '/api/media-library') {
       if (recovering) await new Promise(resolve => { recoveries.push(resolve); });
       return route.fulfill(failList ?
         { status: 503, body: 'Storage unavailable' } : { json: { items: [item] } });
     }
-    if (url.pathname.endsWith('/decision')) {
+    if (url.pathname.endsWith('/previews') && route.request().method() === 'POST') {
       failList = true;
-      item.decision = 'kept';
+      item.previewState = 'running';
       await new Promise(resolve => { release = resolve; });
       return route.fulfill({ status: 204 });
     }
-    return route.fulfill({ json: { status: 'ready', images: [] } });
+    return route.fulfill({ json: { status: item.previewState, error: 'Preview generation failed', images: [] } });
   } });
-  await page.locator('[data-media-action="keep"]').click();
+  await page.locator('.media-list-card').click();
+  await page.locator('[data-media-action="retry"]').click();
   await expect(page.locator('#media-status')).toContainText('Storage unavailable');
   await expect(page.locator('[data-media-filter="all"]')).toBeEnabled();
-  await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="retry"]')).toBeDisabled();
   await expect(page.locator('[data-media-action="request-delete"]')).toBeDisabled();
   failList = false;
   recovering = true;
   await page.locator('#media-retry').click();
   await expect.poll(() => recoveries.length).toBeGreaterThan(0);
-  await expect(page.locator('[data-media-action="keep"]')).toBeDisabled();
+  await expect(page.locator('[data-media-action="retry"]')).toBeDisabled();
   recovering = false;
   for (const resume of recoveries) resume();
-  await expect(page.locator('[data-media-action="keep"]')).toBeEnabled();
-  await expect(page.locator('[data-media-action="keep"]')).toHaveText('Review again');
+  await expect(page.locator('[data-media-action="retry"]')).toHaveCount(0);
   release();
   expect(f.errors).toEqual([]);
 });

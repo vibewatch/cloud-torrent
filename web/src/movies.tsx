@@ -84,11 +84,12 @@ export function validTitleStatus(value: unknown): value is AcquisitionTitleStatu
       value.state === 'downloading' && typeof value.infoHash === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.infoHash) ||
       value.state === 'deleting' || value.state === 'other-directory') &&
     (value.itemId === undefined || typeof value.itemId === 'string') &&
-    (value.infoHash === undefined || typeof value.infoHash === 'string');
+    (value.infoHash === undefined || typeof value.infoHash === 'string') &&
+    (value.storageState == null || value.storageState === 'staged' || value.storageState === 'stored');
 }
 
 function titleStatusLabel(status: AcquisitionTitleStatus): string {
-  return status.state === 'library' ? t('Already in library') : status.state === 'deleting' ? t('Deleting…') :
+  return status.state === 'library' ? status.storageState === 'staged' ? t('Downloaded · inspect files') : t('Already in library') : status.state === 'deleting' ? t('Deleting…') :
     status.state === 'other-directory' ? t('Original folder is not enabled') : t('Downloading');
 }
 

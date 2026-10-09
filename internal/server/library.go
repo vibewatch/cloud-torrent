@@ -309,9 +309,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 	incomplete := m.incompleteMediaUnits()
 	byPath := make(map[string]*libraryItem, len(files))
 	for index := range files {
-		if !files[index].Directory {
-			byPath[files[index].Path] = &files[index]
-		}
+		byPath[files[index].Path] = &files[index]
 	}
 	for _, item := range m.items {
 		name, owner := item.Path, item.DownloadDirectory
@@ -319,10 +317,11 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 			name, owner = item.Archive.SourcePath, item.Archive.SourceDirectory
 		}
 		file := byPath[name]
-		if file == nil || owner != directory || item.DeleteState != "active" || !m.visibleInLibrary(item) || incomplete[mediaUnitID(item)] {
+		if owner != directory || item.DeleteState != "active" || !m.visibleInLibrary(item) || incomplete[mediaUnitID(item)] ||
+			file == nil && item.DownloadDirectory != directory {
 			continue
 		}
-		if item.Archive != nil && (file.Size != item.Size || !file.Modified.Equal(item.Archive.SourceModifiedAt)) {
+		if file != nil && item.Archive != nil && (file.Size != item.Size || !file.Modified.Equal(item.Archive.SourceModifiedAt)) {
 			continue
 		}
 		state := "preparing"
@@ -330,9 +329,37 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 			state = "missing"
 		} else if item.PreviewState == "error" {
 			state = "error"
-		} else if file.Ready && item.ContentState == "ready" && item.PreviewState == "ready" {
+		} else if (file == nil || file.Ready) && item.ContentState == "ready" && item.PreviewState == "ready" {
 			state = "ready"
 		}
-		file.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+		if file != nil {
+			file.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+		}
+		for parent := path.Dir(name); validDownloadPath(parent); parent = path.Dir(parent) {
+			folder := byPath[parent]
+			if folder == nil || !folder.Directory || !folder.Ready {
+				continue
+			}
+			previous := mediaLibraryItem{}
+			if folder.Review != nil {
+				previous = m.items[folder.Review.ID]
+			}
+			if folder.Review == nil || preferredMediaRepresentative(item, previous) {
+				folder.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+			}
+		}
 	}
+}
+
+func preferredMediaRepresentative(item, previous mediaLibraryItem) bool {
+	if isVideoPath(item.Path) != isVideoPath(previous.Path) {
+		return isVideoPath(item.Path)
+	}
+	if depth, previousDepth := strings.Count(item.Path, "/"), strings.Count(previous.Path, "/"); depth != previousDepth {
+		return depth < previousDepth
+	}
+	if item.Size != previous.Size {
+		return item.Size > previous.Size
+	}
+	return item.ID < previous.ID
 }

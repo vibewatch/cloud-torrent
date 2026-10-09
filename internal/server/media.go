@@ -41,10 +41,11 @@ type mediaStream struct {
 }
 
 type mediaInfo struct {
-	Duration    float64       `json:"duration"`
-	Format      string        `json:"format"`
-	Streams     []mediaStream `json:"streams"`
-	Transcoding bool          `json:"transcoding"`
+	Tags        map[string]string `json:"-"`
+	Duration    float64           `json:"duration"`
+	Format      string            `json:"format"`
+	Streams     []mediaStream     `json:"streams"`
+	Transcoding bool              `json:"transcoding"`
 }
 
 type mediaOptions struct {
@@ -231,14 +232,19 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			} `json:"disposition"`
 		} `json:"streams"`
 		Format struct {
-			Duration string `json:"duration"`
-			Name     string `json:"format_name"`
+			Duration string            `json:"duration"`
+			Name     string            `json:"format_name"`
+			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(output.data, &raw); err != nil {
 		return mediaInfo{}, errors.New("invalid media inspection response")
 	}
 	info := mediaInfo{Format: raw.Format.Name, Transcoding: true, Streams: []mediaStream{}}
+	info.Tags = make(map[string]string, len(raw.Format.Tags))
+	for key, value := range raw.Format.Tags {
+		info.Tags[strings.ToLower(key)] = value
+	}
 	if raw.Format.Duration != "" {
 		duration, err := strconv.ParseFloat(raw.Format.Duration, 64)
 		if err != nil || math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {

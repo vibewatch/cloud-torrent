@@ -107,13 +107,13 @@ const operationKey = ({ action, hash, path, source }: Action) => hash ? `torrent
 const busy = (data: Action) => pending.has(operationKey(data)) || (!!(data.hash || data.action?.startsWith('bulk-')) && pending.has('bulk'));
 let playbackReturnScroll = 0;
 const player = new Player(() => state, open => {
-  const review = activeView === 'media';
+  const review = activeView === 'media' || mediaLibraryView.inspection;
   const panel = $('player-dialog');
   const host = review && open ? $('media-player-slot') : $('library-workspace');
   if (panel.parentElement !== host) host.prepend(panel);
   if (open && !review && !$('library-workspace').classList.contains('playing')) playbackReturnScroll = scrollY;
   $('library-workspace').classList.toggle('playing', open && !review);
-  $('library-workspace').hidden = review || !open && activeView !== 'library';
+  $('library-workspace').hidden = activeView !== 'library' && (review || !open);
   mediaLibraryView.renderDetail();
   if (!open && !review && matchMedia('(max-width: 700px)').matches && activeView === 'library') {
     requestAnimationFrame(() => window.scrollTo({ top: playbackReturnScroll, behavior: 'instant' }));
@@ -169,6 +169,10 @@ function report(error: unknown, panel?: HTMLElement) {
 }
 mediaLibraryView = new MediaLibraryView(player, notice, report, response =>
   confirmEmptyParents([response], document.querySelector<HTMLElement>('.main-nav [data-view="media"]')!));
+document.addEventListener('file-media-imported', () => {
+  libraryNeedsRefresh = true;
+  if (activeView === 'library') void reloadLibrary();
+});
 function renderTorrents() {
   if (activeView !== 'overview') return;
   const entries = Object.entries(state.Torrents || {}).filter(([, torrent]) => !downloadFinished(torrent));
@@ -438,6 +442,7 @@ function restoreFolderControls(path: string) {
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
   closeInstanceStatus();
+  mediaLibraryView.leaveInspection();
   if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
   mediaLibraryView.closePreview();
   mediaLibraryView.actionMenus.close();
@@ -631,10 +636,15 @@ async function mutate(url: string, body?: BodyInit, method = 'POST', onSuccess?:
   if (paginatedLibrary() && activeView === 'library') await reloadLibrary();
   return response;
 }
-function openExistingTitle(status: AcquisitionTitleStatus): void {
+async function openExistingTitle(status: AcquisitionTitleStatus): Promise<void> {
   if (status.state === 'library' && status.itemId) {
-    mediaLibraryView.selectItem(status.itemId);
-    navigate('media');
+    if (status.storageState === 'staged') {
+      navigate('library');
+      await mediaLibraryView.inspect(status.itemId);
+    } else {
+      mediaLibraryView.selectItem(status.itemId);
+      navigate('media');
+    }
   } else if (status.state === 'downloading') {
     navigate('overview');
     const transfer = document.querySelector<HTMLElement>(`#torrents article[data-key="${CSS.escape(status.infoHash || '')}"]`);
@@ -796,10 +806,10 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
-  if (action === 'file-review') {
+  if (action === 'file-review' || action === 'file-import') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
-    mediaLibraryView.selectItem(catalogId);
-    navigate('media');
+    await mediaLibraryView.inspect(catalogId, target.dataset.folder === 'true');
+    if (action === 'file-import') document.querySelector<HTMLElement>('.media-import-editor')?.scrollIntoView({ block: 'start' });
     return;
   }
   if (action === 'file-select') {
@@ -858,7 +868,7 @@ document.addEventListener('click', async event => {
     await movieView.refreshTitles();
     if (movieView.titlesError) { report(new Error(movieView.titlesError)); return; }
     const status = movieView.titles.get(`${catalogKind}:${catalogId}`);
-    if (status) openExistingTitle(status);
+    if (status) await openExistingTitle(status);
     else movieView.openDetails(catalogId!, catalogKind, target);
     return;
   }
@@ -996,7 +1006,7 @@ document.addEventListener('click', async event => {
       movieView.anotherVersions.delete(`${status.kind}:${status.catalogId}`);
       movieView.render();
       movieView.renderDetails();
-      openExistingTitle(status);
+      await openExistingTitle(status);
       if (status.state === 'library' || status.state === 'downloading') {
         notice(t('Opened the existing title. Use Download another version for a different release.'));
       }

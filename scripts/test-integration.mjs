@@ -128,7 +128,9 @@ try {
     '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fra', '-metadata:s:s:0', 'language=eng',
     join(downloads, 'compatible movie.mkv')]);
   await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-t', '16',
-    '-c:a', 'flac', '-threads', '1', join(downloads, 'music.flac')]);
+    '-c:a', 'flac', '-threads', '1', '-metadata', 'title=Tagged Song', '-metadata', 'artist=Fixture Artist',
+    '-metadata', 'album=Fixture Album', '-metadata', 'track=2/10', '-metadata', 'disc=1/2', join(downloads, 'music.flac')]);
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, 'Demo.Show.S00E01.1080p.WEB-DL.x264-GROUP.mp4'));
   const titleFile = 'duplicate title fixture.mp4', titleID = 'tt9999999';
   await mkdir(library);
   await mkdir(secondLibrary);
@@ -150,7 +152,7 @@ try {
   await copyFile(join(downloads, 'native movie #1.mp4'), join(keepSource, 'extras', 'interview.mp4'));
   await copyFile(join(work, 'captions.srt'), join(keepSource, 'feature.en.srt'));
   await writeFile(join(keepSource, 'notes.txt'), 'This document stays in downloads.');
-  environment.E2E_KEEP_FIXTURE = JSON.stringify({ source: keepSource, destination: join(secondLibrary, 'keep folder #1') });
+  environment.E2E_KEEP_FIXTURE = JSON.stringify({ source: keepSource, library: secondLibrary, destination: join(secondLibrary, 'Movies/Feature (2026)') });
   const archiveFile = 'archive feature.mp4';
   await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, archiveFile));
   const archiveBytes = await readFile(join(downloads, archiveFile)), pieceLength = 65536, pieces = [];

@@ -88,7 +88,7 @@ export function AppShell() {
         </div>
         <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
         <h3 id="media-storage-title">{t("Library folders")}</h3>
-        <p id="media-storage-help" className="muted">{t("Review downloaded audio and video in the media library first. Keep folder & import moves the entire download folder's audio/video and matching subtitles into the default library location, preserving its name and subfolders. Other files stay in downloads. Files directly in the download folder move as standalone files.")}</p>
+        <p id="media-storage-help" className="muted">{t("Inspect completed audio and video in File manager, preview organized names, then import into Movies, TV or Music. Only media and matching subtitles move; other files stay in downloads.")}</p>
         <p className="muted">{t("After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.")}</p>
         <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
         <p id="media-storage-safety" className="muted">{t("Use absolute library paths outside configuration and download folders, with no overlap between locations. Changing the default does not move existing media. Removing a location does not delete files.")}</p>
@@ -140,7 +140,7 @@ export function AppShell() {
         </div>
       </div>
       <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
-      <p className="transfer-filter-help">{t("Review downloaded audio and video in the media library. Keep & import moves files into a library folder; the file manager shows the server download folder. ")}<button className="text-button" data-action="open-media-library">{t("Open media library")}</button>{' · '}<button className="text-button" data-action="open-library">{t("Open file manager")}</button></p>
+      <p className="transfer-filter-help">{t("Completed downloads are inspected and imported from File manager. Media library contains only stored media.")}{' '}<button className="text-button" data-action="open-library">{t("Open file manager")}</button></p>
       <div id="torrents" className="rows"></div>
       <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button></div>
     </section>
@@ -222,6 +222,7 @@ export function AppShell() {
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
         <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No downloaded files yet")}</h3><p id="library-empty-description">{t("Completed downloads appear here automatically.")}</p></div>
       </section>
+      <section id="file-media-inspector" className="file-media-inspector" aria-label={t("Inspect media")} hidden></section>
     </div>
 
     <section id="discover-view" className="panel" hidden>
@@ -257,11 +258,12 @@ export function AppShell() {
 
     <section id="media-view" className="media-review" hidden>
       <div className="media-review-heading">
-        <h2 className="sr-only">{t("Media library")}</h2>
+        <h2>{t("Media library")}</h2>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
-          <button className="small active" type="button" data-media-filter="pending">{t("To review")}</button>
-          <button className="small" type="button" data-media-filter="kept">{t("Kept")}</button>
-          <button className="small" type="button" data-media-filter="all">{t("All")}</button>
+          <button className="small active" type="button" data-media-filter="all">{t("All")}</button>
+          <button className="small" type="button" data-media-filter="movie">{t("Movies")}</button>
+          <button className="small" type="button" data-media-filter="series">{t("TV Series")}</button>
+          <button className="small" type="button" data-media-filter="music">{t("Music")}</button>
         </div>
         <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
         <div className="media-search">
@@ -274,13 +276,13 @@ export function AppShell() {
           <Select id="media-location" aria-label={t("Storage location")}><option value="">{t("All locations")}</option></Select>
         </label>
       </div>
-      <div className="media-feedback">
+      <div id="media-feedback" className="media-feedback">
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
-        <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")}>
+        <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")} hidden>
           <div id="media-player-slot" hidden></div>
           <div id="media-detail-content"></div>
           <div id="media-preview-content"></div>

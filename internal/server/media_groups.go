@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 )
@@ -10,6 +11,9 @@ import (
 func mediaUnitPath(item mediaLibraryItem) string {
 	if !validDownloadPath(item.Path) {
 		return ""
+	}
+	if item.LibraryGroup != "" {
+		return item.LibraryGroup
 	}
 	return strings.SplitN(item.Path, "/", 2)[0]
 }
@@ -44,12 +48,13 @@ func (m *mediaLibraryManager) listGrouped(decision, query string) []mediaLibrary
 	for index := range items {
 		item := &items[index]
 		item.GroupID = mediaUnitID(*item)
-		item.GroupName = mediaUnitPath(*item)
-		item.GroupFolder = item.GroupName != "" && item.GroupName != item.Path
+		unit := mediaUnitPath(*item)
+		item.GroupName = path.Base(unit)
+		item.GroupFolder = unit != "" && unit != item.Path
 		item.GroupMemberName = item.FileName
 		if item.GroupFolder {
-			item.GroupMemberName = strings.TrimPrefix(item.Path, item.GroupName+"/")
-			item.ImportBlocked = item.KeepImports && m.importBlockedFor(*item, item.GroupName)
+			item.GroupMemberName = strings.TrimPrefix(item.Path, unit+"/")
+			item.ImportBlocked = item.KeepImports && m.importBlockedFor(*item, unit)
 		}
 		if incomplete[item.GroupID] {
 			continue

@@ -27,8 +27,13 @@ test.describe('real integrated media server', () => {
     expect(externalRequests).toEqual([]);
   });
   async function open(page, name) {
-    await page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) })
-      .getByRole('button', { name: 'Play' }).locator('.row-title').click();
+    const target = page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) }).locator('.library-file-target');
+    const inspection = await target.getAttribute('data-action') === 'file-review';
+    await target.locator('.row-title').click();
+    if (inspection) {
+      await expect(page.locator('#file-media-inspector')).toBeVisible();
+      await page.locator('[data-media-action="play"]').click();
+    }
     await expect(page.locator('#player-title')).toHaveText(name);
   }
   async function playAndAdvance(page) {
@@ -433,7 +438,7 @@ test.describe('real integrated media server', () => {
     await page.reload();
     await expect(page.locator('#library > .library-entry')).toHaveCount(100);
   });
-  test('existing local videos automatically receive twelve real previews and persist review decisions', async ({ page, request }) => {
+  test('stored videos automatically receive twelve real previews and preserve gallery identity', async ({ page, request }) => {
     test.setTimeout(180000);
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
     let stored;
@@ -447,7 +452,7 @@ test.describe('real integrated media server', () => {
     await expect(card).toBeVisible();
     await card.click();
     await expect(page.locator('.media-detail-header h2')).toHaveText('native movie #1.mp4');
-    await expect(page.locator('#media-detail .eyebrow')).toHaveText('VIDEO');
+    await expect(page.locator('#media-detail .eyebrow')).toHaveText('MOVIE');
     await expect(card.locator('.media-state')).toHaveText('12 previews ready', { timeout: 95000 });
     await expect(page.locator('.preview-frame img')).toHaveCount(12);
     await expect.poll(() => page.locator('.preview-frame img').evaluateAll(images =>
@@ -502,17 +507,11 @@ test.describe('real integrated media server', () => {
     await page.locator('#player-close').click();
     await expect(page.locator('#media-preview-content')).toBeVisible();
     await expect(page.locator('[data-media-action="play"]')).toBeFocused();
-    const [decisionResponse] = await Promise.all([
-      page.waitForResponse(response => response.url() === `${server}/api/media-library/${id}/decision` &&
-        response.request().method() === 'POST'),
-      page.locator('[data-media-action="keep"]').click(),
-    ]);
-    expect(decisionResponse.ok()).toBe(true);
-    const kept = await (await request.get(`${server}/api/media-library/${id}`)).json();
-    expect(kept.decision).toBe('kept');
+    await expect(page.locator('[data-media-action="keep"], .media-import-editor')).toHaveCount(0);
     await page.reload();
-    await page.locator('[data-media-filter="kept"]').click();
+    await page.locator('[data-media-filter="movie"]').click();
     await expect(page.locator(`.media-list-card[data-media-id="${id}"]`)).toContainText('native movie #1.mp4');
+    expect((await (await request.get(`${server}/api/media-library/${id}`)).json()).previewCount).toBe(12);
   });
   test('production library deletion keeps your position and loaded pages on desktop and mobile', async ({ page, request }) => {
     await page.getByRole('button', { name: 'shelf # &', exact: true }).click();
@@ -547,7 +546,7 @@ test.describe('real integrated media server', () => {
     await expect(shelf.locator('.library-entry')).toHaveCount(123);
     await expect(page.locator('#library-refresh')).toBeEnabled();
   });
-  test('completed torrent stays staged until Keep & import moves it into the chosen library without losing playback', async ({ page, request }) => {
+  test('completed torrent stays staged until File manager organizes and imports without losing playback', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_ARCHIVE_FIXTURE, 'Requires isolated archive fixture');
     const fixture = JSON.parse(process.env.E2E_ARCHIVE_FIXTURE);
@@ -577,21 +576,36 @@ test.describe('real integrated media server', () => {
       return status;
     }, { timeout: 30000, intervals: [100, 250, 500] }).toBe(200);
     const id = item.id;
-    const kept = await request.post(`${server}/api/media-library/${id}/decision`, { data: { decision: 'kept' } });
-    expect(kept.ok()).toBe(true);
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await expect(page.locator(`.media-list-card[data-media-id="${id}"]`)).toHaveCount(0);
+    await page.getByRole('button', { name: 'File manager', exact: true }).click();
+    await page.locator(`#library [data-id="${id}"].library-file-target`).click();
+    const editor = page.locator('.media-import-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Archive Feature');
+    await editor.getByLabel('Release year', { exact: true }).fill('2026');
+    await editor.getByLabel('Resolution', { exact: true }).fill('1080p');
+    await editor.getByLabel('Source', { exact: true }).fill('WEB-DL');
+    await editor.getByLabel('Codec', { exact: true }).fill('x264');
+    await editor.getByRole('button', { name: 'Preview destination names', exact: true }).click();
+    const target = 'Movies/Archive Feature (2026)/Archive.Feature.2026.1080p.WEB-DL.x264.mp4';
+    await expect(page.locator('.media-import-plan')).toContainText(target);
+    await expect(stat(join(fixture.secondLibrary, target))).rejects.toMatchObject({ code: 'ENOENT' });
+    await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
     await expect.poll(async () => {
       const response = await request.get(`${server}/api/media-library`);
       item = (await response.json()).items.find(entry => entry.id === id);
       return item?.storageState;
     }, { timeout: 70000, intervals: [1000] }).toBe('stored');
     expect(item.location).toBe('Second library');
+    expect(item.fileName).toBe('Archive.Feature.2026.1080p.WEB-DL.x264.mp4');
+    expect((await stat(join(fixture.secondLibrary, target))).size).toBeGreaterThan(0);
     const content = await request.get(`${server}/api/media-library/${item.id}/content`, { headers: { Range: 'bytes=0-63' } });
     expect(content.status()).toBe(206);
     expect((await content.body()).length).toBe(64);
     await expect.poll(async () => (await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`)).status(),
       { timeout: 15000 }).toBe(404);
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    await page.locator('[data-media-filter="kept"]').click();
+    await page.locator('[data-media-filter="movie"]').click();
     await page.locator(`.media-list-card[data-media-id="${item.id}"]`).click();
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
@@ -609,7 +623,7 @@ test.describe('real integrated media server', () => {
     }).toBe(false);
     expect((await request.get(`${server}/api/media-library/${item.id}/content`)).status()).toBe(404);
   });
-  test('folder-based library imports all members, deletes individual files and then the whole folder', async ({ page, request }) => {
+  test('folder import separates movie extras and music, preserving non-media and scoped deletion', async ({ page, request }) => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_KEEP_FIXTURE, 'Requires isolated parent-folder fixtures');
     const fixture = JSON.parse(process.env.E2E_KEEP_FIXTURE);
@@ -619,42 +633,58 @@ test.describe('real integrated media server', () => {
     expect(video).toMatchObject({ storageState: 'staged', importGroupCount: 3 });
     expect(audio).toMatchObject({ mediaType: 'audio', previewState: 'not-applicable', storageState: 'staged' });
     await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
-    await page.getByRole('button', { name: 'Media library', exact: true }).click();
-    await page.locator('.media-list-card').filter({ has: page.getByText('keep folder #1', { exact: true }) }).click();
+    await page.locator('#library [data-key="keep folder #1"] > .row .file-actions-toggle').click();
+    await page.getByRole('menuitem', { name: 'Organize & import', exact: true }).click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(3);
     await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
     await page.locator('#player-close').click();
-    const [kept] = await Promise.all([
-      page.waitForResponse(response => response.url().includes(`/api/media-library/${audio.id}/decision?scope=group`) && response.request().method() === 'POST'),
-      page.locator('[data-media-action="keep-group"]').click(),
-    ]);
-    expect(kept.ok()).toBe(true);
+    await page.locator(`[data-media-action="select-member"][data-media-target="${video.id}"]`).click();
+    const editor = page.locator('.media-import-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Feature');
+    await editor.getByLabel('Release year', { exact: true }).fill('2026');
+    await editor.getByRole('button', { name: 'Preview destination names', exact: true }).click();
+    await expect(page.locator('.media-import-plan li')).toHaveCount(4);
+    await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
     await expect.poll(async () => {
       const list = (await (await request.get(`${server}/api/media-library`)).json()).items;
       return [video, audio].every(previous => list.some(item => item.id === previous.id &&
         item.storageState === 'stored' && item.decision === 'kept'));
     }, { timeout: 70000, intervals: [1000] }).toBe(true);
-    for (const name of ['feature.mp4', 'soundtrack.flac', 'extras/interview.mp4', 'feature.en.srt']) {
-      expect((await stat(join(fixture.destination, name))).size).toBeGreaterThan(0);
-      await expect(stat(join(fixture.source, name))).rejects.toMatchObject({ code: 'ENOENT' });
+    const movieFolder = join(fixture.library, 'Movies/Feature (2026)');
+    const musicPath = join(fixture.library, 'Music/Unknown Artist/keep folder #1/soundtrack.flac');
+    for (const [source, target] of [
+      ['feature.mp4', join(movieFolder, 'Feature.2026.mp4')],
+      ['extras/interview.mp4', join(movieFolder, 'extras/interview.mp4')],
+      ['feature.en.srt', join(movieFolder, 'Feature.2026.en.srt')],
+      ['soundtrack.flac', musicPath],
+    ]) {
+      expect((await stat(target)).size).toBeGreaterThan(0);
+      await expect(stat(join(fixture.source, source))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
-    await expect(stat(join(fixture.destination, 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(join(movieFolder, 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     const content = await request.get(`${server}/api/media-library/${audio.id}/content`);
     expect(content.ok()).toBe(true);
     expect(content.headers()['content-type']).toContain('audio/flac');
-    await page.locator('[data-media-filter="kept"]').click();
-    await page.locator('.media-list-card').filter({ has: page.getByText('keep folder #1', { exact: true }) }).click();
-    await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator('[data-media-filter="music"]').click();
+    await page.locator(`[data-media-id="${audio.id}"]`).click();
     await page.locator('#media-actions-toggle').click();
     await page.locator('[data-media-action="request-delete"]').click();
-    await page.locator('[data-media-action="delete"]').click();
+    await Promise.all([
+      page.waitForResponse(response => response.url().includes(`/api/media-library/${audio.id}/delete`) && response.request().method() === 'DELETE'),
+      page.locator('[data-media-action="delete"]').click(),
+    ]);
+    await expect(stat(musicPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(page.locator('#confirm-dialog')).toBeVisible();
+    await page.locator('#confirm-cancel').click();
+    expect((await stat(join(movieFolder, 'Feature.2026.mp4'))).size).toBeGreaterThan(0);
+    expect((await stat(join(movieFolder, 'extras/interview.mp4'))).size).toBeGreaterThan(0);
+    await page.locator('[data-media-filter="movie"]').click();
+    await page.locator(`[data-media-id="${video.id}"]`).click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(2);
-    await expect(stat(join(fixture.destination, 'soundtrack.flac'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await stat(join(fixture.destination, 'feature.mp4'))).size).toBeGreaterThan(0);
-    expect((await stat(join(fixture.destination, 'extras/interview.mp4'))).size).toBeGreaterThan(0);
     await page.locator('#media-actions-toggle').click();
     await page.locator('[data-media-action="request-delete-group"]').click();
     await expect(page.locator('#media-detail .inline-alert')).toContainText('images and documents');
@@ -663,9 +693,59 @@ test.describe('real integrated media server', () => {
       page.locator('[data-media-action="delete-group"]').click(),
     ]);
     expect(folderDeletion.ok()).toBe(true);
-    await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(movieFolder)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (await page.locator('#confirm-dialog').isVisible()) await page.locator('#confirm-cancel').click();
     expect(await readFile(join(fixture.source, 'notes.txt'), 'utf8')).toBe('This document stays in downloads.');
   });
+  test('music inspection reads embedded tags and imports an album track without previews', async ({ page, request }) => {
+    test.setTimeout(120000);
+    let item;
+    await expect.poll(async () => {
+      item = (await (await request.get(`${server}/api/media-library?storage=staged`)).json()).items.find(entry => entry.fileName === 'music.flac');
+      return item?.contentState;
+    }, { timeout: 75000 }).toBe('ready');
+    await page.locator(`#library .library-file-target[data-id="${item.id}"]`).click();
+    const editor = page.locator('.media-import-editor');
+    await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Tagged Song');
+    await expect(editor.getByLabel('Artist', { exact: true })).toHaveValue('Fixture Artist');
+    await expect(editor.getByLabel('Album', { exact: true })).toHaveValue('Fixture Album');
+    await expect(editor.getByLabel('Track number', { exact: true })).toHaveValue('2');
+    await expect(editor.getByLabel('Disc number', { exact: true })).toHaveValue('1');
+    await expect(page.locator('.preview-frame')).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Preview destination names', exact: true }).click();
+    await expect(page.locator('.media-import-plan')).toContainText('Music/Fixture Artist/Fixture Album/Disc 01/02 - Tagged Song.flac');
+    await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
+    await expect.poll(async () => (await (await request.get(`${server}/api/media-library/${item.id}`)).json()).storageState,
+      { timeout: 75000 }).toBe('stored');
+    const stored = await (await request.get(`${server}/api/media-library/${item.id}`)).json();
+    expect(stored).toMatchObject({ id: item.id, mediaType: 'audio', libraryCategory: 'music', fileName: '02 - Tagged Song.flac' });
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator('[data-media-filter="music"]').click();
+    await expect(page.locator(`[data-media-id="${item.id}"]`)).toContainText('Fixture Album');
+  });
+
+  test('TV inspection preserves Season 00 and removes the release group', async ({ page, request }) => {
+    test.setTimeout(120000);
+    let item;
+    await expect.poll(async () => {
+      item = (await (await request.get(`${server}/api/media-library?storage=staged`)).json()).items.find(entry => entry.fileName === 'Demo.Show.S00E01.1080p.WEB-DL.x264-GROUP.mp4');
+      return item?.contentState;
+    }, { timeout: 75000 }).toBe('ready');
+    await page.locator(`#library .library-file-target[data-id="${item.id}"]`).click();
+    const editor = page.locator('.media-import-editor');
+    await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Demo Show');
+    await expect(editor.getByLabel('Season', { exact: true })).toHaveValue('0');
+    await expect(editor.getByLabel('Episode', { exact: true })).toHaveValue('1');
+    await editor.getByRole('button', { name: 'Preview destination names', exact: true }).click();
+    await expect(page.locator('.media-import-plan')).toContainText('TV/Demo Show/Season 00/Demo.Show.S00E01.1080p.WEB-DL.x264.mp4');
+    await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
+    await expect.poll(async () => (await (await request.get(`${server}/api/media-library/${item.id}`)).json()).storageState,
+      { timeout: 75000 }).toBe('stored');
+    await page.getByRole('button', { name: 'Media library', exact: true }).click();
+    await page.locator('[data-media-filter="series"]').click();
+    await expect(page.locator(`[data-media-id="${item.id}"]`)).toContainText('Demo Show');
+  });
+
   test('background synchronization removes externally deleted media and closes its player', async ({ page, request }) => {
     test.setTimeout(180000);
     test.skip(!process.env.E2E_SYNC_FIXTURE, 'Requires the isolated synchronization fixture.');

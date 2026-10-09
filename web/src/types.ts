@@ -5,6 +5,7 @@ export interface AcquisitionTitleStatus {
   state: 'downloading' | 'library' | 'deleting' | 'other-directory';
   itemId?: string;
   infoHash?: string;
+  storageState?: 'staged' | 'stored';
 }
 export interface Release {
   id: string;
@@ -106,6 +107,9 @@ export interface AppState {
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
+  libraryCategory?: 'movie' | 'series' | 'music';
+  libraryTitle?: string;
+  organization?: MediaOrganization;
   mediaType?: 'audio' | 'video';
   storageState?: 'staged' | 'importing' | 'stored' | 'error';
   storageError?: string;
@@ -129,6 +133,30 @@ export interface MediaItem {
   decision: string;
   deleteState: string;
   catalog?: Release;
+}
+export interface MediaOrganization {
+  category: 'movie' | 'series' | 'music';
+  title: string;
+  year?: number;
+  season?: number;
+  episode?: number;
+  episodeTitle?: string;
+  resolution?: string;
+  source?: string;
+  codec?: string;
+  audio?: string;
+  artist?: string;
+  album?: string;
+  track?: number;
+  disc?: number;
+}
+export interface MediaImportPlan {
+  naming: MediaOrganization;
+  scope: 'file' | 'parent' | 'folder';
+  destination: string;
+  files: { id: string; source: string; target: string; category: string }[];
+  subtitles?: MediaImportPlan['files'];
+  token: string;
 }
 export interface MediaLocation { id: string; name: string }
 export interface MediaStream {

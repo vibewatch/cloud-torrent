@@ -59,7 +59,7 @@ func (m *mediaLibraryManager) archiveWorker(ctx context.Context) {
 		m.mu.Lock()
 		m.archiveError = ""
 		if err != nil {
-			m.archiveError = "Some kept media could not be moved. Check the destination and free space; library import will retry."
+			m.archiveError = "Some media could not be imported. Check the destination and free space; library import will retry."
 			log.Printf("Archive completed media: %v", err)
 		}
 		m.mu.Unlock()
@@ -244,6 +244,10 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 	archived.Close()
 	previous := current
 	current.DownloadDirectory, current.Path, current.DeletePath = plan.Directory, plan.Path, plan.Path
+	current.FileName = path.Base(plan.Path)
+	if current.LibraryCategory != "" {
+		current.LibraryGroup = organizedMediaGroup(plan.Path)
+	}
 	current.FileModifiedAt = archivedInfo.ModTime()
 	current.UpdatedAt = time.Now().UTC()
 	m.items[id] = current
@@ -593,7 +597,8 @@ func (m *mediaLibraryManager) archiveSubtitles(ctx context.Context, plan *mediaA
 				return nil, err
 			}
 			subtitles = append(subtitles, archiveSubtitle{
-				SourcePath: name, Path: path.Join(path.Dir(plan.Path), entry.Name()),
+				SourcePath: name, Path: path.Join(path.Dir(plan.Path),
+					strings.TrimSuffix(path.Base(plan.Path), path.Ext(plan.Path))+strings.TrimPrefix(entry.Name(), stem)),
 				Temporary: path.Join(path.Dir(plan.Path), ".archive-"+randomID()), Size: info.Size(), ModifiedAt: info.ModTime(),
 			})
 		}

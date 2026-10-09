@@ -1,0 +1,91 @@
+import { expect } from '@playwright/test';
+
+export const initialState = () => ({
+  Config: { AutoStart: true, DisableEncryption: false, DownloadDirectory: './downloads', EnableUpload: true, EnableSeeding: false, IncomingPort: 50007, MaxActiveDownloads: 0, CompletedRetentionHours: 0 },
+  Torrents: {
+    abc: { InfoHash: 'abc', Name: 'Open movie <img src=x onerror=alert(1)>', Loaded: true, Downloaded: 500, Size: 1000, Started: true, Percent: 50, DownloadRate: 1024, Files: [{ Path: 'films/unfinished.mkv', Size: 1000, Started: true, Percent: 50 }] },
+  },
+  Downloads: { Name: 'downloads', Directory: true, Children: [
+    { Name: 'films', Directory: true, Children: [{ Name: 'unfinished.mkv', Size: 500 }, { Name: 'movie #1.mp4', Size: 2000 }] },
+    { Name: 'song.mp3', Size: 2000 }, { Name: 'notes.txt', Size: 100 },
+  ] },
+  Stats: { Title: 'Test cloud', Version: '1.0', Runtime: 'go1.26', System: { set: true, cpu: 4.5, diskUsed: 1024, diskTotal: 4096, memoryUsed: 1024, memoryTotal: 4096, goMemory: 200, goRoutines: 12 } },
+  Storage: { ConfigDirectory: '/server/config' },
+  Media: { Available: false },
+});
+
+export const initialSearchOptions = () => ({
+  providers: [
+    { id: 'archive', name: 'Internet Archive', categories: [2000, 3000, 8000] },
+    { id: 'nyaa', name: 'Nyaa', categories: [5070] },
+    { id: 'yts', name: 'YTS', categories: [2000] },
+  ],
+  categories: [{ id: 2000, name: 'Movies' }, { id: 3000, name: 'Audio' }, { id: 5070, name: 'Anime' }, { id: 8000, name: 'Other' }],
+});
+
+export async function fixture(page, options = {}) {
+  const state = initialState(), calls = [], errors = [];
+  if (options.language) await page.addInitScript(language => {
+    if (!localStorage.getItem('cloud-torrent.language')) localStorage.setItem('cloud-torrent.language', language);
+  }, options.language);
+  Object.assign(state, options.state);
+  if (options.media) state.Media.Available = true;
+  let polls = 0;
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/**', async route => {
+    const req = route.request(), url = new URL(req.url());
+    calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
+    if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
+    if (url.pathname === '/api/acquisitions' && req.method() === 'GET') {
+      return options.acquisitions ? options.acquisitions(route, url) : route.fulfill({ json: { titles: [] } });
+    }
+    if (url.pathname === '/api/torrent/files') {
+      if (options.transferFilesRequest) return options.transferFilesRequest(route, url);
+      const hash = url.searchParams.get('hash');
+      return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
+    }
+    if (url.pathname === '/api/library' && options.library) return options.library(route, url);
+    if (url.pathname === '/api/media/info') return options.mediaInfo ? options.mediaInfo(route, url) : route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English', browserCaptions: true }] } });
+    if (url.pathname === '/api/media/subtitles') return options.subtitles ? options.subtitles(route, url) :
+      route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nEmbedded subtitle fixture\n' });
+    if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
+    if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
+    if (url.pathname === '/api/search/options') {
+      if (typeof options.searchOptions === 'function') return options.searchOptions(route);
+      return route.fulfill({ json: options.searchOptions || initialSearchOptions() });
+    }
+    if (url.pathname === '/api/search') {
+      if (typeof options.search === 'function') return options.search(route, url);
+      return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });
+    }
+    if (url.pathname === '/api/movies') {
+      if (typeof options.movies === 'function') return options.movies(route, url);
+      return route.fulfill({ json: options.movies || { movies: [], updatedAt: new Date().toISOString() } });
+    }
+    if (url.pathname === '/api/series') {
+      if (typeof options.series === 'function') return options.series(route, url);
+      return route.fulfill({ json: options.series || { series: [], updatedAt: new Date().toISOString() } });
+    }
+    if (url.pathname === '/api/catalog/downloads') {
+      if (typeof options.catalogDownloads === 'function') return options.catalogDownloads(route, url);
+      return route.fulfill({ json: options.catalogDownloads || { downloads: [], searchQuery: '' } });
+    }
+    if (url.pathname === '/api/catalog/refresh') {
+      if (options.catalogRefresh) return options.catalogRefresh(route, url);
+      return route.fulfill({ json: { available: true, running: false, queued: false, outcome: '' } });
+    }
+    if (url.pathname === '/api/catalog/metadata') {
+      if (typeof options.catalogMetadata === 'function') return options.catalogMetadata(route, url);
+      return route.fulfill({ json: options.catalogMetadata || { available: false, metadata: {} } });
+    }
+    if (url.pathname.startsWith('/api/media-library') && options.mediaLibrary) {
+      return options.mediaLibrary(route, url);
+    }
+    if (options.mutation && req.method() === 'POST') return options.mutation(route, url, state);
+    return route.fulfill({ body: 'OK' });
+  });
+  await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
+  await page.goto(options.url || '/?view=overview');
+  await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
+  return { state, calls, errors, polls: () => polls };
+}
