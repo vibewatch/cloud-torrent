@@ -701,6 +701,46 @@ test.describe('real integrated media server', () => {
       expect((await stat(join(fixture.source, source))).size).toBeGreaterThan(0);
     }
   });
+  test('single-format import copies shared subtitles without taking the remaining download dependency', async ({ request }) => {
+    test.setTimeout(120000);
+    test.skip(!process.env.E2E_SHARED_FIXTURE, 'Requires isolated shared-subtitle fixtures');
+    const fixture = JSON.parse(process.env.E2E_SHARED_FIXTURE);
+    const folder = fixture.source, stem = fixture.stem;
+    const originalSubtitle = await readFile(join(folder, stem + '.en.srt'));
+    let primary, sibling;
+    await expect.poll(async () => {
+      const listed = (await (await request.get(`${server}/api/media-library`)).json()).items;
+      primary = listed.find(item => item.fileName === stem + '.mp4');
+      sibling = listed.find(item => item.fileName === stem + '.mkv');
+      return primary?.contentState === 'ready' && sibling?.contentState === 'ready';
+    }, { timeout: 70000, intervals: [1000] }).toBe(true);
+    const preview = await request.get(`${server}/api/media-library/${primary.id}/import?scope=file`);
+    expect(preview.ok()).toBe(true);
+    const plan = await preview.json();
+    expect(plan.files).toHaveLength(1);
+    expect(plan.subtitles).toHaveLength(1);
+    const imported = await request.post(`${server}/api/media-library/${primary.id}/import`, {
+      data: { scope: plan.scope, naming: plan.naming, token: plan.token },
+    });
+    expect(imported.ok()).toBe(true);
+    await expect.poll(async () => {
+      const listed = (await (await request.get(`${server}/api/media-library`)).json()).items;
+      return listed.find(item => item.id === primary.id)?.storageState;
+    }, { timeout: 70000, intervals: [1000] }).toBe('stored');
+    await expect.poll(async () => {
+      try { await stat(join(folder, stem + '.mp4')); return false; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; return true; }
+    }, { timeout: 20000 }).toBe(true);
+    expect((await stat(join(folder, stem + '.mkv'))).size).toBeGreaterThan(0);
+    expect(await readFile(join(folder, stem + '.en.srt'))).toEqual(originalSubtitle);
+    expect(await readFile(join(plan.destination, plan.subtitles[0].target))).toEqual(originalSubtitle);
+    const deleted = await request.delete(`${server}/api/media-library/${primary.id}/delete?scope=file`);
+    expect(deleted.status()).toBe(204);
+    expect((await stat(join(folder, stem + '.mkv'))).size).toBeGreaterThan(0);
+    expect(await readFile(join(folder, stem + '.en.srt'))).toEqual(originalSubtitle);
+    const remaining = (await (await request.get(`${server}/api/media-library`)).json()).items.find(item => item.id === sibling.id);
+    expect(remaining).toMatchObject({ storageState: 'staged', decision: 'undecided' });
+  });
   test('music inspection reads embedded tags and imports an album track without previews', async ({ page, request }) => {
     test.setTimeout(120000);
     let item;

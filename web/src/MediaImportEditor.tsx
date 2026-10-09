@@ -144,8 +144,8 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
             if (value === 'file' || value === 'parent' || value === 'folder') { setScope(value); setPlan(undefined); setError(''); }
           }}>
             <option value="file">{t('Selected file and matching subtitles')}</option>
-            <option value="parent">{t('Media in the containing folder')}</option>
-            {folderScope && <option value="folder">{t('Media in the whole download folder')}</option>}
+            <option value="parent">{t('Eligible media in the containing folder')}</option>
+            {folderScope && <option value="folder">{t('Eligible media in the whole download folder')}</option>}
           </select></label>
         </div>
         <p className="muted">{t('Video filenames use dots, include the movie year or SxxExx, and omit the release group.')}</p>
@@ -155,6 +155,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
     {error && <p className="inline-alert error" role="alert">{error}</p>}
     {plan && <div className="media-import-plan">
       <p><strong>{t('Destination')}</strong> <span>{plan.destination}</span></p>
+      {!!plan.subtitles?.length && <p className="muted">{t('Matching subtitles are included. Shared copies stay in downloads while another media file still uses them.')}</p>}
       <ul>{[...plan.files, ...(plan.subtitles || [])].map(file => <li key={`${file.id}:${file.source}`}><span>{file.source}</span><span aria-hidden="true">→</span><strong>{file.target}</strong></li>)}</ul>
       {!!plan.skipped?.length && <div className="media-import-skipped">
         <h4>{t('Left in downloads')}</h4>

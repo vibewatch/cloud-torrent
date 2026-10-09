@@ -466,6 +466,13 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 		if sourceInfo.Size() != subtitle.Size || !sourceInfo.ModTime().Equal(subtitle.ModifiedAt) {
 			return errors.New("subtitle source changed; it was not removed")
 		}
+		shared, err := sourceSubtitleShared(plan.SourceDirectory, subtitle.SourcePath)
+		if err != nil {
+			return err
+		}
+		if shared {
+			continue
+		}
 		if !deleting {
 			archived, archivedInfo, err := openMediaFile(plan.Directory, subtitle.Path)
 			if archived != nil {
@@ -502,6 +509,37 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 	}
 	m.reviewRevision++
 	return nil
+}
+
+func sourceSubtitleShared(directory, name string) (bool, error) {
+	root, err := openDownloadRoot(directory, name)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	folder, err := root.Open(path.Dir(name))
+	if err != nil {
+		return false, err
+	}
+	defer folder.Close()
+	for {
+		entries, readErr := folder.ReadDir(128)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return false, readErr
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !isAudioVideoPath(entry.Name()) {
+				continue
+			}
+			stem := strings.TrimSuffix(entry.Name(), path.Ext(entry.Name()))
+			if strings.HasPrefix(path.Base(name), stem+".") {
+				return true, nil
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return false, nil
+		}
+	}
 }
 
 func publishArchivedVideo(ctx context.Context, source *os.File, info os.FileInfo, directory, name, temporary string) error {

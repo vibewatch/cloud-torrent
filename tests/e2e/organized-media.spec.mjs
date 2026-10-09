@@ -64,6 +64,26 @@ async function inspect(page, folder = false) {
 }
 
 for (const language of ['en', 'zh-CN']) {
+  test(`import scope and shared subtitle hint explain selective movement (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    const f = await organizedFixture(page, { language, folder: true, importRequest: (route, url, main) =>
+      route.fulfill({ json: { naming: main.organization, scope: 'folder', destination: '/media',
+        files: [{ id: main.id, source: main.fileName, target: 'Movies/The Matrix (1999)/The.Matrix.1999.mkv', category: 'movie' }],
+        subtitles: [{ id: main.id, source: 'The.Matrix.en.srt', target: 'Movies/The Matrix (1999)/The.Matrix.1999.en.srt', category: 'movie' }],
+        token: 'a'.repeat(64) } }) });
+    await inspect(page, true);
+    const scope = page.locator('.media-import-fields select').last();
+    await expect(scope.locator('option[value="folder"]')).toHaveText(language === 'en' ?
+      'Eligible media in the whole download folder' : '整个下载文件夹中符合条件的影音');
+    await page.locator('.media-import-editor button[type="submit"]').click();
+    await expect(page.locator('.media-import-plan')).toContainText(language === 'en' ?
+      'Shared copies stay in downloads' : '原字幕副本会保留');
+    await expect(page.locator('.media-import-plan > ul li')).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(f.errors).toEqual([]);
+  });
+
   test(`folder preview explains excluded files without importing them (${language})`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 844 });
     const f = await organizedFixture(page, { language, folder: true, importRequest: (route, url, main) =>

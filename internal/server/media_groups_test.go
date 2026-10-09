@@ -62,13 +62,13 @@ func TestGroupedMediaListsWholeFoldersAndStandaloneFiles(t *testing.T) {
 	}
 	item.ContentState = "acquiring"
 	m.items[item.ID] = item
-	if items := m.listGrouped("all", "Bundle"); len(items) != 0 {
-		t.Fatalf("unfinished folder visible: %+v", items)
+	if items := m.listGrouped("all", "Bundle"); len(items) != 1 || items[0].FileName != "two.flac" {
+		t.Fatalf("completed sibling must remain visible without exposing unfinished media: %+v", items)
 	}
 	files := []libraryItem{{Path: "Bundle/extras/two.flac", Ready: true}, {Path: "standalone.mp4", Ready: true}}
 	m.annotateReviews(s.engine.Config().DownloadDirectory, files)
-	if files[0].Review != nil || files[1].Review == nil {
-		t.Fatal("file-manager links bypassed incomplete-folder visibility")
+	if files[0].Review == nil || files[1].Review == nil {
+		t.Fatal("unfinished siblings blocked completed-file inspection")
 	}
 }
 
@@ -105,10 +105,12 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"Bundle/main.mp4", "Bundle/main.en.srt"} {
+	for _, name := range []string{"Movies/Fixture main (2026)/Fixture.main.2026.mp4", "Movies/Fixture main (2026)/Fixture.main.2026.en.srt"} {
 		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
-			t.Fatal("folder hierarchy lost:", err)
+			t.Fatal("legacy folder request bypassed canonical naming:", err)
 		}
+	}
+	for _, name := range []string{"Bundle/main.mp4", "Bundle/main.en.srt"} {
 		if _, err := os.Stat(filepath.Join(download, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("media source not moved:", err)
 		}

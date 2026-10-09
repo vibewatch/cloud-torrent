@@ -59,6 +59,23 @@ var organizationAudio = regexp.MustCompile(`(?i)\b(DD[P+]?[257]\.[01]|DTS(?:-HD(
 var organizationTrack = regexp.MustCompile(`^(\d{1,3})[ ._-]+(.+)$`)
 var organizationClipDate = regexp.MustCompile(`(?:^|[ ._-])(?:\d{2}|\d{4})[._-](?:0[1-9]|1[0-2])[._-](?:0[1-9]|[12]\d|3[01])(?:[ ._-]|$)`)
 var organizationExtraName = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:sample|trailer|teaser|featurette)(?:$|[ ._-]+(?:2160p|1080p|720p|480p|WEB|BluRay|x264|x265)\b)`)
+var organizationSeasonFolder = regexp.MustCompile(`(?i)^(?:season[ ._-]*|s)\d{1,2}$`)
+
+func seriesTitleFromFolder(directory string) string {
+	for directory != "." && directory != "/" {
+		name := path.Base(directory)
+		if organizationSeasonFolder.MatchString(name) {
+			directory = path.Dir(directory)
+			continue
+		}
+		switch strings.ToLower(name) {
+		case "tv", "series", "tv series", "downloads", "download", "videos", "video", "pack", "bundle", "episodes", "season", "seasons":
+			return ""
+		}
+		return name
+	}
+	return ""
+}
 
 func nonFeatureVideo(item mediaLibraryItem) bool {
 	for _, directory := range strings.Split(strings.ToLower(path.Dir(item.Path)), "/") {
@@ -179,7 +196,7 @@ func suggestMediaOrganization(item mediaLibraryItem) mediaOrganization {
 		naming.Episode, _ = strconv.Atoi(match[2])
 		naming.Title = strings.Trim(stem[:strings.Index(strings.ToLower(stem), strings.ToLower(match[0]))], " ._-")
 		if naming.Title == "" {
-			naming.Title = path.Base(path.Dir(item.Path))
+			naming.Title = seriesTitleFromFolder(path.Dir(item.Path))
 		}
 		remainder := stem[strings.Index(strings.ToLower(stem), strings.ToLower(match[0]))+len(match[0]):]
 		boundary := len(remainder)

@@ -153,6 +153,13 @@ try {
   await copyFile(join(work, 'captions.srt'), join(keepSource, 'feature.en.srt'));
   await writeFile(join(keepSource, 'notes.txt'), 'This document stays in downloads.');
   environment.E2E_KEEP_FIXTURE = JSON.stringify({ source: keepSource, library: secondLibrary, destination: join(secondLibrary, 'Movies/Feature (2026)') });
+  const sharedSource = join(downloads, 'shared subtitle fixture');
+  const sharedStem = 'Shared.Film.2026.1080p';
+  await mkdir(sharedSource);
+  await copyFile(join(downloads, 'native movie #1.mp4'), join(sharedSource, sharedStem + '.mp4'));
+  await copyFile(join(downloads, 'compatible movie.mkv'), join(sharedSource, sharedStem + '.mkv'));
+  await writeFile(join(sharedSource, sharedStem + '.en.srt'), '1\n00:00:00,000 --> 00:00:15,000\nShared subtitle\n');
+  environment.E2E_SHARED_FIXTURE = JSON.stringify({ source: sharedSource, library: secondLibrary, stem: sharedStem });
   const archiveFile = 'archive feature.mp4';
   await copyFile(join(downloads, 'native movie #1.mp4'), join(downloads, archiveFile));
   const archiveBytes = await readFile(join(downloads, archiveFile)), pieceLength = 65536, pieces = [];

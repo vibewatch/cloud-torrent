@@ -82,6 +82,9 @@ within a group. Progressive disclosure must not hide recovery errors or warnings
 Legacy API mutation scopes and in-flight import reservations remain compatible.
 Downloading/checking records remain internal ownership state, not media-library
 entries or file-manager review links. Completed media need not wait for previews.
+Completed members remain inspectable even when other members in their download
+folder are unfinished. Apply readiness per file; a folder-level action still
+requires that folder to be ready. Catalog links use the same completed-file rule.
 Successful discovery removes confirmed missing completed media records and their
 generated previews, never sibling files. Preserve records on failed/cancelled
 scans or inaccessible roots, and prevent retained torrents or stale preview jobs
@@ -99,6 +102,14 @@ include them and their source fingerprints in confirmation tokens. Explicit Musi
 imports remain separate. Legacy mutation routes must not bypass eligibility.
 Move only eligible media and matching subtitles;
 preserve other downloads and existing stored filenames.
+Use the [download and import contract](README.md#download-and-import-contract)
+as the shared lifecycle specification. Legacy explicit Keep requests must run
+the same preview/token/canonical-naming planner as new imports; no separate
+original-name importer may create new reservations. Persisted kept flags are
+not import intent. Generic season/download folders are not TV title identity.
+Within a batch, identical-source subtitles may share a destination; different
+sources colliding at the same target remain errors. Preserve source subtitles
+while another original media file uses them, including after single-file imports.
 
 ### Application boundaries and recovery contracts
 

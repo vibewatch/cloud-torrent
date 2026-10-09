@@ -26,22 +26,10 @@ func mediaUnitID(item mediaLibraryItem) string {
 	return stableMediaItemID("media-unit", item.DownloadDirectory+"\x00"+unit)
 }
 
-// Caller holds m.mu.
-func (m *mediaLibraryManager) incompleteMediaUnits() map[string]bool {
-	incomplete := make(map[string]bool)
-	for _, item := range m.items {
-		if item.DeleteState != "deleted" && item.ContentState != "ready" && item.ContentState != "missing" {
-			incomplete[mediaUnitID(item)] = true
-		}
-	}
-	return incomplete
-}
-
 func (m *mediaLibraryManager) listGrouped(decision, query string) []mediaLibraryItem {
 	items := m.list("all", "")
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	incomplete := m.incompleteMediaUnits()
 	decisionMatches := make(map[string]bool)
 	queryMatches := make(map[string]bool)
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -55,9 +43,6 @@ func (m *mediaLibraryManager) listGrouped(decision, query string) []mediaLibrary
 		if item.GroupFolder {
 			item.GroupMemberName = strings.TrimPrefix(item.Path, unit+"/")
 			item.ImportBlocked = item.KeepImports && m.importBlockedFor(*item, unit)
-		}
-		if incomplete[item.GroupID] {
-			continue
 		}
 		if decision == "all" || decision == "pending" && item.Decision == "undecided" || decision == "kept" && item.Decision == "kept" {
 			decisionMatches[item.GroupID] = true

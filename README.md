@@ -266,6 +266,34 @@ Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
 work. Browser history preserves the selected destination and folder path.
 Downloads provides separate links to the media library and file manager.
 
+### Download and import contract
+
+This is the shared contract for UI actions, APIs and background workers.
+Downloading a file, identifying a title and importing it are separate operations.
+Extensions and technical labels identify candidates, not proof of a real film;
+review the contents and the complete naming plan before confirming an import.
+
+| Stage | Required behavior |
+| --- | --- |
+| Store and select | Configuration, Downloads and media roots are separate absolute, non-overlapping directories, including after resolving symlinks. Catalog title/episode IDs protect against accidental duplicate acquisitions; another version requires an explicit choice. Repeated seeds are deduplicated by torrent identity. Review/file selection and pause/resume preserve the user's selected files. |
+| Download | Download any valid selected torrent files into the absolute download root, preserving original names and hierarchy. Movie/TV eligibility never deletes or filters unrelated download contents. Reject invalid metadata paths before storage side effects. Queueing, pausing, selection and task retention do not organize files. |
+| Verify | Torrent files are ready only when their required pieces are verified. Selected-task completion and whole-torrent completion are distinct; received bytes or a displayed 100% are not verification. Independently copied files first need unchanged size and modification time across discovery observations; initial discovery alone does not mark them ready. |
+| Inspect | File manager shows all download files. Completed media can be inspected independently of unfinished siblings, while unfinished media stays out of inspection/gallery responses. With media tooling available, videos receive twelve previews and audio has no video previews. Inspection, preview generation, playback and subtitle loading never import or rename files. |
+| Identify | Movies require a confirmed title and four-digit year; TV requires a meaningful show title and season/episode, including Season 00. Catalog/release identity can propose batch candidates, but generic season/download folder names are not show titles. Unknown selected films/episodes need explicit metadata confirmation. Clips, samples, trailers and extras are excluded. Music imports are explicit, audio-only and separate. |
+| Plan and confirm | File, containing-folder and top-level-download-folder scopes select only eligible media, never blindly move all contents. The read-only preview shows exact destinations, matching subtitles and exclusions. Confirmation binds category, scope, source identities and destination; changes require a fresh preview. Legacy explicit Keep requests retain their scope semantics but use this same canonical planner, reject missing identity and internally confirm its freshly computed token. Background scans and undecided/kept flags alone cannot start a move. |
+| Publish and clean | Persist reservations first. Publish complete media and matching subtitles without overwriting existing targets; retain source media until every selected batch file is durably published. A batch can share one subtitle destination for the same source. Keep source subtitle copies while another download media file uses them. Release associated completed torrent ownership before removing source media; do not interrupt unfinished selected transfers to reclaim their files. Prune only empty source directories. Errors retain recoverable state, stay visible and retry from the existing reservation. |
+| Manage stored media | New imports use canonical `Movies`, `TV` or `Music` paths. The media library contains stored media, grouped by movie/show/album. IDs, metadata and previews survive import. Remove missing records only after a successful accessible scan. Changing settings, scanning or upgrading must not silently rename/reorganize existing independent library files. |
+| Remove | Removing a download task keeps its files. Saving to a device copies content. File and whole-folder deletion are separate, explicitly confirmed destructive actions; folder deletion includes non-media. Deleting one stored media file preserves sibling files and shared subtitle dependencies. |
+
+```text
+Download -> verified file -> inspect/identify -> read-only naming plan
+         -> explicit confirmation -> durable reservation -> publication
+         -> safe source cleanup -> stored library item
+```
+
+Excluded files remain in Downloads unchanged. Existing independently placed
+library content remains usable; this contract is not an automatic data migration.
+
 ### Inspect, organize and import from File manager
 
 Settings stores `MediaDirectories` as an array of `{ "Name": "...", "Path": "..." }`
@@ -335,9 +363,13 @@ Music/Artist/Album/Disc 01/02 - Song.flac
 
 Video filenames consistently use dots. Movies require a four-digit year; TV
 uses `SxxExx`, including Season 00 specials. Missing required metadata must be
-entered, not guessed. Movie part numbers and multi-episode identifiers survive
+entered, not guessed. A bare episode code can use a meaningful show folder, but
+`Season 01`, `TV`, `Downloads` or a generic bundle cannot stand in for the show name.
+Movie part numbers and multi-episode identifiers survive
 renaming. Matching subtitles receive the same new stem, preserving language and
-forced/default suffixes. Existing stored files are not automatically renamed.
+forced/default suffixes. Shared source subtitles stay in Downloads while another
+media file still uses them; one batch can share a single destination subtitle
+when the source is identical. Existing stored files are not automatically renamed.
 Movie/TV imports move only identified feature films or episodes, plus matching
 subtitles. Clips, samples, trailers, featurettes and audio stay in Downloads;
 the naming preview lists excluded media and its reasons. Batch siblings require
@@ -364,7 +396,10 @@ use a complete, synced copy published without replacing existing files.
 Interrupted copies retry from persisted reservations and validate existing
 destination content before reuse. Only after every selected media file in the
 group is durably published are source files removed and associated completed
-torrents stopped, including seeding. Incomplete media in the group blocks import.
+torrents stopped, including seeding. Incomplete selected media blocks import,
+including eligible siblings in a batch; an unfinished selected torrent sharing
+the source also blocks moving it. Unfinished siblings do not hide completed
+files from inspection.
 Failures retain sources, show an import error and retry after a minute.
 Metadata, item IDs and all twelve previews survive the move. Import progress and
 failures remain explicit; submitting an import is not the same as completing it.
@@ -376,7 +411,10 @@ including images and documents; its separate confirmation states the scope.
 sidecars, preserving sibling media. Both operations preserve other folders and
 locations. Pending import/deletion reservations cannot be bypassed.
 The grouped API uses `grouped=1` and explicit `scope=group` / `scope=file` for
-mutations; older API clients retain their existing operation semantics.
+mutations; older API clients retain their existing scopes and explicit intent,
+but all new imports now use the canonical planner rather than preserving old
+destination folder/file names. Unidentified legacy requests require the naming
+preview workflow.
 
 On upgrade from automatic importing, recorded automatic archives are restored
 to their original download paths before discovery or new imports run. A private
