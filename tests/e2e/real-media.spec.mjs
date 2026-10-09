@@ -93,7 +93,15 @@ test.describe('real integrated media server', () => {
     expect(response.headers()['cache-control']).toBe('no-store');
     const report = await response.json();
     expect(report.health.Ready).toBe(true);
-    for (const check of ['catalog', 'media-library', 'previews']) expect(report.health.Checks[check]).toBe(true);
+    for (const check of ['state', 'configuration', 'catalog', 'media-library', 'previews']) expect(report.health.Checks[check]).toBe(true);
+    if (process.env.E2E_SYNC_FIXTURE) {
+      const { configuration } = JSON.parse(process.env.E2E_SYNC_FIXTURE);
+      const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+      expect(state.Config.StateDirectory).toBeUndefined();
+      const saved = JSON.parse(await readFile(join(configuration, 'state', 'state.json'), 'utf8'));
+      expect(saved.downloadDirectory).toBe(state.Config.DownloadDirectory);
+      await expect(stat(join(state.Config.DownloadDirectory, '.cloud-torrent', 'state.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
     expect(report.http.Total).toBeGreaterThan(0);
     expect(report.http.Panics).toBe(0);
     expect(report.playback.Available).toBe(true);
@@ -560,6 +568,12 @@ test.describe('real integrated media server', () => {
       data: Buffer.from(fixture.torrent, 'base64'), headers: { 'Content-Type': 'application/octet-stream' },
     });
     expect(added.ok()).toBe(true);
+    if (process.env.E2E_SYNC_FIXTURE) {
+      const { configuration } = JSON.parse(process.env.E2E_SYNC_FIXTURE);
+      const persisted = JSON.parse(await readFile(join(configuration, 'state', 'state.json'), 'utf8'));
+      expect(persisted.torrents.some(entry => entry.infoHash === fixture.hash)).toBe(true);
+      expect(persisted.downloadDirectory).toBe(state.Config.DownloadDirectory);
+    }
     let item;
     await expect.poll(async () => {
       const response = await request.get(`${server}/api/media-library`);

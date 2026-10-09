@@ -119,6 +119,13 @@ including after resolving symlink aliases. New defaults are sibling `config`,
 persisting them; never silently ignore an existing legacy configuration or move
 user files merely because a storage setting changes. Preserve media IDs, review
 decisions, timestamps and previews when explicitly relocating an existing root.
+Persistent engine state belongs in `config/state`, derived from ConfigPath and
+excluded from editable configuration JSON. Keep piece-verification caches scoped
+to the download root, and lock the state directory against concurrent writers.
+Legacy migration must validate and durably publish all known state files before
+source cleanup, journal interrupted work, refuse conflicts and leave content,
+unrelated files and same-volume deletion quarantine untouched. Catalog storage
+must remain within the configuration tree; never fall back to another root.
 
 The application is a domain-organized monolith, not separate services.
 `internal/server` and `web/src/app.tsx` remain composition/coordinator layers;

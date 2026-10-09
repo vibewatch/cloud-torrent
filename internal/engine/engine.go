@@ -27,6 +27,7 @@ type Engine struct {
 	workers         sync.WaitGroup
 	maintenance     sync.WaitGroup
 	cacheDir        string
+	stateLock       *os.File
 	client          *torrent.Client
 	storage         *validatedStorage
 	config          Config
@@ -57,7 +58,7 @@ func (e *Engine) Ready() bool {
 	return e.client != nil && !e.closed
 }
 
-func (e *Engine) Configure(c Config) error {
+func (e *Engine) Configure(c Config) (err error) {
 	e.mut.Lock()
 	defer e.mut.Unlock()
 	if e.closed {
@@ -66,11 +67,21 @@ func (e *Engine) Configure(c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	if strings.TrimSpace(c.StateDirectory) == "" {
+		return errors.New("torrent state directory must not be empty")
+	}
 	root, err := filepath.Abs(c.DownloadDirectory)
 	if err != nil {
 		return err
 	}
 	c.DownloadDirectory = filepath.Clean(root)
+	c.StateDirectory, err = filepath.Abs(c.StateDirectory)
+	if err != nil {
+		return fmt.Errorf("torrent state directory: %w", err)
+	}
+	if containsPath(c.DownloadDirectory, c.StateDirectory) || containsPath(c.StateDirectory, c.DownloadDirectory) {
+		return errors.New("torrent state and download directories must be separate")
+	}
 	c.MediaDirectories = slices.Clone(c.MediaDirectories)
 	if e.client != nil && e.config.Equal(c) {
 		return nil
@@ -104,13 +115,34 @@ func (e *Engine) Configure(c Config) error {
 	if len(e.ts) != 0 && c.DownloadDirectory != e.config.DownloadDirectory {
 		return errors.New("remove torrents before changing the download directory")
 	}
-	cacheDir, err := prepareStateDirectory(c.DownloadDirectory)
+	if e.client != nil && c.StateDirectory != e.config.StateDirectory {
+		return errors.New("restart before changing the torrent state directory")
+	}
+	if err := os.MkdirAll(c.DownloadDirectory, 0750); err != nil {
+		return fmt.Errorf("create download directory: %w", err)
+	}
+	cacheDir, err := prepareStateDirectory(c.StateDirectory)
 	if err != nil {
 		return err
 	}
+	if e.stateLock == nil {
+		e.stateLock, err = acquireStateLock(cacheDir)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, e.stateLock.Close())
+				e.stateLock = nil
+			}
+		}()
+	}
 	var records, previousRecords []savedTorrent
 	if e.client == nil {
-		records, err = loadState(cacheDir)
+		if err := migrateLegacyState(cacheDir, c.DownloadDirectory); err != nil {
+			return fmt.Errorf("migrate torrent state: %w", err)
+		}
+		records, err = loadState(cacheDir, c.DownloadDirectory)
 	} else {
 		if err := e.reconcileAliasesLocked(); err != nil {
 			return err
@@ -120,9 +152,6 @@ func (e *Engine) Configure(c Config) error {
 			err = e.saveLocked()
 		}
 		records = previousRecords
-		if err == nil && c.DownloadDirectory != e.config.DownloadDirectory {
-			records, err = loadState(cacheDir)
-		}
 	}
 	if err != nil {
 		return err
@@ -164,14 +193,38 @@ func (e *Engine) Configure(c Config) error {
 		}
 		return err
 	}
+	if !hadClient {
+		if err := e.saveLocked(); err != nil {
+			return errors.Join(err, e.closeClientLocked())
+		}
+	}
 	return nil
 }
 
 func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) error {
+	pieceDirectory, err := preparePieceStateDirectory(cacheDir, c.DownloadDirectory)
+	if err != nil {
+		return fmt.Errorf("prepare piece verification state: %w", err)
+	}
+	for _, name := range legacyStateFiles[1:] {
+		path := filepath.Join(pieceDirectory, filepath.Base(name))
+		if info, err := os.Lstat(path); err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("piece verification state must be a regular file: %s", path)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	completion, err := storage.NewDefaultPieceCompletionForDir(pieceDirectory)
+	if err != nil {
+		return fmt.Errorf("open persistent piece verification state: %w", err)
+	}
 	// Keep stable paths for partial downloads, file ownership and media access.
 	data := &validatedStorage{ClientImplCloser: storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir: c.DownloadDirectory,
-		UsePartFiles:  generics.Some(false),
+		ClientBaseDir:   c.DownloadDirectory,
+		UsePartFiles:    generics.Some(false),
+		PieceCompletion: completion,
 	})}
 	clientConfig := c.clientConfig()
 	clientConfig.DefaultStorage = data
@@ -272,6 +325,10 @@ func (e *Engine) Close() error {
 	e.mut.Unlock()
 	e.workers.Wait()
 	e.maintenance.Wait()
+	if e.stateLock != nil {
+		err = errors.Join(err, e.stateLock.Close())
+		e.stateLock = nil
+	}
 	return err
 }
 
@@ -771,7 +828,8 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 		path = filepath.Join(e.config.DownloadDirectory, path)
 	}
 	path = filepath.Clean(path)
-	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) {
+	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
+	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
 		return true, nil
 	}
 	for _, t := range e.ts {
@@ -877,7 +935,8 @@ func (e *Engine) FileBusy(path string) bool {
 		path = filepath.Join(e.config.DownloadDirectory, path)
 	}
 	path = filepath.Clean(path)
-	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) {
+	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
+	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
 		return true
 	}
 	for _, t := range e.ts {

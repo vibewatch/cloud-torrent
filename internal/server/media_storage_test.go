@@ -63,7 +63,11 @@ func TestMediaDirectoriesValidateAndPersist(t *testing.T) {
 	}
 	var stored engine.Config
 	data, err := os.ReadFile(s.ConfigPath)
-	if err != nil || json.Unmarshal(data, &stored) != nil || !stored.Equal(s.engine.Config()) {
+	if err != nil || json.Unmarshal(data, &stored) != nil {
+		t.Fatalf("configuration not durable: %s, %v", data, err)
+	}
+	stored.StateDirectory = filepath.Join(filepath.Dir(s.ConfigPath), "state")
+	if !stored.Equal(s.engine.Config()) {
 		t.Fatalf("configuration not durable: %s, %v", data, err)
 	}
 	alias := filepath.Join(t.TempDir(), "alias")

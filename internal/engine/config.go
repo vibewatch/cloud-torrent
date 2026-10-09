@@ -19,6 +19,7 @@ type Config struct {
 	AutoStart               bool
 	DisableEncryption       bool
 	DownloadDirectory       string
+	StateDirectory          string           `json:"-"`
 	MediaDirectories        []MediaDirectory `json:",omitzero"`
 	DefaultMediaDirectory   string
 	EnableUpload            bool

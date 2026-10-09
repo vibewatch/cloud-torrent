@@ -31,16 +31,13 @@ type savedTorrent struct {
 }
 
 type savedState struct {
-	Version  int            `json:"version"`
-	Torrents []savedTorrent `json:"torrents"`
+	Version           int            `json:"version"`
+	DownloadDirectory string         `json:"downloadDirectory,omitempty"`
+	Torrents          []savedTorrent `json:"torrents"`
 }
 
-func prepareStateDirectory(root string) (string, error) {
-	if err := os.MkdirAll(root, 0750); err != nil {
-		return "", err
-	}
-	dir := filepath.Join(root, ".cloud-torrent")
-	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+func prepareStateDirectory(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
 	info, err := os.Lstat(dir)
@@ -50,15 +47,15 @@ func prepareStateDirectory(root string) (string, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("torrent state directory must be a real directory")
 	}
+	if err := syncStateDirectory(filepath.Dir(dir)); err != nil {
+		return "", err
+	}
 	return dir, nil
 }
 
-func loadState(dir string) ([]savedTorrent, error) {
+func loadState(dir, downloadDirectory string) ([]savedTorrent, error) {
 	path := filepath.Join(dir, "state.json")
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, errors.New("torrent state must be a regular file")
-	}
-	data, err := os.ReadFile(path)
+	data, err := readStateFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -71,6 +68,24 @@ func loadState(dir string) ([]savedTorrent, error) {
 	}
 	if state.Version != 1 && state.Version != 2 {
 		return nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
+	}
+	if state.DownloadDirectory == "" {
+		data, err := readStateFile(filepath.Join(dir, migrationFile))
+		if err == nil {
+			var migration stateMigration
+			if err := json.Unmarshal(data, &migration); err != nil {
+				return nil, fmt.Errorf("read migration binding: %w", err)
+			}
+			if err := validateMigration(migration); err != nil {
+				return nil, err
+			}
+			state.DownloadDirectory = migration.DownloadDirectory
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && len(state.Torrents) != 0 {
+		return nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
 	}
 	return state.Torrents, nil
 }
@@ -184,24 +199,11 @@ func (e *Engine) saveLocked() error {
 	if err := validateRecords(records); err != nil {
 		return err
 	}
-	// Keep the replacement on the same filesystem so rename is atomic.
-	file, err := os.CreateTemp(e.cacheDir, ".state-")
+	data, err := json.Marshal(savedState{Version: 2, DownloadDirectory: e.config.DownloadDirectory, Torrents: records})
 	if err != nil {
 		return err
 	}
-	name := file.Name()
-	defer os.Remove(name)
-	if err = json.NewEncoder(file).Encode(savedState{Version: 2, Torrents: records}); err == nil {
-		err = file.Sync()
-	}
-	err = errors.Join(err, file.Close())
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(name, filepath.Join(e.cacheDir, "state.json")); err != nil {
-		return err
-	}
-	return nil
+	return writeStateFile(e.cacheDir, "state.json", append(data, '\n'), true)
 }
 
 func validateInfo(data []byte) error {

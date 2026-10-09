@@ -24,7 +24,7 @@ func TestAsyncMetadataCannotInitializeReservedStorage(t *testing.T) {
 	requireOK(t, err)
 	hash := metainfo.HashBytes(data)
 	requireOK(t, engine.NewMagnet("magnet:?xt=urn:btih:"+hash.HexString()))
-	statePath := filepath.Join(config.DownloadDirectory, ".cloud-torrent", "state.json")
+	statePath := filepath.Join(config.StateDirectory, "state.json")
 	before, err := os.ReadFile(statePath)
 	requireOK(t, err)
 	engine.mut.Lock()

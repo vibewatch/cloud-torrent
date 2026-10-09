@@ -68,7 +68,7 @@ func (s *Server) health() healthReport {
 			type storageCheck struct{ name, directory, message string }
 			checks := []storageCheck{
 				{"downloads", config.DownloadDirectory, "The download directory is missing or not accessible for reading and writing."},
-				{"state", filepath.Join(config.DownloadDirectory, ".cloud-torrent"), "Torrent state cannot be saved. Check the download volume's permissions and free space."},
+				{"state", config.StateDirectory, "Torrent state cannot be saved. Check the configuration volume's permissions and free space."},
 				{"configuration", filepath.Dir(s.ConfigPath), "Server settings cannot be saved. Check the configuration volume's permissions and free space."},
 			}
 			if s.CatalogPath != "" {

@@ -73,7 +73,7 @@ func TestReviewHybridPendingAliasesSurviveRestart(t *testing.T) {
 		requireOK(t, e.StopTorrent(hash))
 	}
 	requireOK(t, e.Close())
-	records, err := loadState(e.cacheDir)
+	records, err := loadState(e.cacheDir, e.config.DownloadDirectory)
 	requireOK(t, err)
 	requireOK(t, validateRecords(records))
 	restored := testEngine(t, config)

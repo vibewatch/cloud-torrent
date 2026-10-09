@@ -226,6 +226,7 @@ export default {
   'Reference: {0}': '请求编号：{0}',
   'Internal server error': '服务器内部错误',
   'The catalog storage directory is not accessible for reading and writing.': '影视列表存储位置无法读写。',
+  "Torrent state cannot be saved. Check the configuration volume's permissions and free space.": '无法保存下载任务状态，请检查配置存储卷的权限和可用空间。',
   'Review decisions cannot be saved. Check the media library volume.': '无法保存保留状态，请检查媒体库存储卷。',
   'Preview storage is not accessible for reading and writing.': '预览图存储位置无法读写。',
   "Application initialization failed: {0}": "应用初始化失败：{0}",

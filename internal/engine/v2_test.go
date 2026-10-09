@@ -129,7 +129,7 @@ func TestV2MetadataSelectionsAndStableHybridIdentities(t *testing.T) {
 			if len(e.GetTorrents()) != 1 || e.GetTorrents()[hash] == nil {
 				t.Fatal("metadata changed or duplicated the original v2 identity")
 			}
-			records, err := loadState(e.cacheDir)
+			records, err := loadState(e.cacheDir, e.config.DownloadDirectory)
 			requireOK(t, err)
 			requireOK(t, validateRecords(records))
 			restoredSpec, err := records[0].spec()
@@ -213,7 +213,7 @@ func TestV2LoopbackTransferAndRestart(t *testing.T) {
 				}
 			}
 			requireOK(t, download.Close())
-			records, err := loadState(download.cacheDir)
+			records, err := loadState(download.cacheDir, download.config.DownloadDirectory)
 			requireOK(t, err)
 			persisted, err := records[0].spec()
 			requireOK(t, err)

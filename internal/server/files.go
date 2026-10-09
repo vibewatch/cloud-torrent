@@ -147,12 +147,14 @@ func overlapsPath(file, name string) bool {
 }
 
 func quarantineDownload(root *os.Root, name string) (string, error) {
-	if err := root.Mkdir(deletingDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
-	info, err := root.Lstat(deletingDirectory)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("download cleanup directory is not a real directory")
+	for _, directory := range []string{".cloud-torrent", deletingDirectory} {
+		if err := root.Mkdir(directory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		info, err := root.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("download cleanup directory is not a real directory")
+		}
 	}
 	for range 3 {
 		var value [16]byte

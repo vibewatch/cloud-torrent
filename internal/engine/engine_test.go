@@ -52,7 +52,7 @@ func freePort(t testing.TB) int {
 }
 
 func testConfig(t testing.TB) Config {
-	return Config{DownloadDirectory: testDirectory(t), IncomingPort: freePort(t)}
+	return Config{DownloadDirectory: testDirectory(t), StateDirectory: filepath.Join(testDirectory(t), "state"), IncomingPort: freePort(t)}
 }
 
 func testEngine(t testing.TB, c Config) *Engine {
@@ -281,7 +281,7 @@ func TestMetadataArrivalDoesNotRestartPausedMagnet(t *testing.T) {
 	if !snapshot.Loaded || snapshot.Started || underlying.Files()[0].Priority() != torrent.PiecePriorityNone {
 		t.Fatal("metadata arrival restarted a paused magnet")
 	}
-	records, err := loadState(e.cacheDir)
+	records, err := loadState(e.cacheDir, e.config.DownloadDirectory)
 	requireOK(t, err)
 	if len(records) != 1 || len(records[0].MetaInfo) == 0 {
 		t.Fatal("received magnet metadata was not persisted")
@@ -350,7 +350,7 @@ func TestReconfigurePreservesStateAndRollsBack(t *testing.T) {
 	}
 }
 
-func TestChangingDirectoryRestoresItsOwnState(t *testing.T) {
+func TestChangingDownloadDirectoryDoesNotSwitchConfigurationState(t *testing.T) {
 	destination := testConfig(t)
 	stored := testEngine(t, destination)
 	spec := testSpec(t)
@@ -364,7 +364,8 @@ func TestChangingDirectoryRestoresItsOwnState(t *testing.T) {
 	busy, err := net.Listen("tcp4", "0.0.0.0:0")
 	requireOK(t, err)
 	defer busy.Close()
-	bad := destination
+	bad := original
+	bad.DownloadDirectory = destination.DownloadDirectory
 	bad.IncomingPort = busy.Addr().(*net.TCPAddr).Port
 	if err := e.Configure(bad); err == nil {
 		t.Fatal("occupied destination port was accepted")
@@ -372,10 +373,15 @@ func TestChangingDirectoryRestoresItsOwnState(t *testing.T) {
 	if !e.Config().Equal(original) || len(e.GetTorrents()) != 0 {
 		t.Fatal("rollback restored destination torrents into the original directory")
 	}
-	requireOK(t, e.Configure(destination))
-	snapshot := e.GetTorrents()[hash]
-	if snapshot == nil || !snapshot.Loaded || !snapshot.Files[1].Started || snapshot.Files[0].Started {
-		t.Fatal("switching directories discarded the destination's saved torrent state")
+	changed := original
+	changed.DownloadDirectory = destination.DownloadDirectory
+	requireOK(t, e.Configure(changed))
+	if len(e.GetTorrents()) != 0 || e.Config().StateDirectory != original.StateDirectory {
+		t.Fatal("changing download storage switched persistent session identity")
+	}
+	restored := testEngine(t, destination)
+	if snapshot := restored.GetTorrents()[hash]; snapshot == nil || !snapshot.Files[1].Started || snapshot.Files[0].Started {
+		t.Fatal("another configuration's saved session was modified")
 	}
 }
 
@@ -507,7 +513,7 @@ func TestHybridMagnetIdentitySurvivesRestart(t *testing.T) {
 
 func TestCorruptStateAndSymlinkAreRejected(t *testing.T) {
 	c := testConfig(t)
-	dir, err := prepareStateDirectory(c.DownloadDirectory)
+	dir, err := prepareStateDirectory(c.StateDirectory)
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(dir, "state.json"), []byte("{"), 0600))
 	e := New()
@@ -516,7 +522,7 @@ func TestCorruptStateAndSymlinkAreRejected(t *testing.T) {
 		t.Fatal("corrupt state ignored")
 	}
 	requireOK(t, os.Remove(filepath.Join(dir, "state.json")))
-	requireOK(t, os.Remove(dir))
+	requireOK(t, os.Rename(dir, dir+".real"))
 	requireOK(t, os.Symlink(testDirectory(t), dir))
 	if err := e.Configure(c); err == nil {
 		e.Close()
@@ -547,7 +553,7 @@ func TestStateFailureDoesNotChangeSelection(t *testing.T) {
 		t.Fatal("automatic torrent removal was not rolled back")
 	}
 	e.mut.Lock()
-	e.cacheDir = filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
+	e.cacheDir = e.config.StateDirectory
 	e.mut.Unlock()
 }
 
@@ -603,7 +609,7 @@ func TestConcurrentOperationsAndClose(t *testing.T) {
 	if err := e.StartTorrent(hash); err == nil {
 		t.Fatal("closed engine accepted operation")
 	}
-	data, err := os.ReadFile(filepath.Join(c.DownloadDirectory, ".cloud-torrent", "state.json"))
+	data, err := os.ReadFile(filepath.Join(c.StateDirectory, "state.json"))
 	requireOK(t, err)
 	var state savedState
 	requireOK(t, json.Unmarshal(data, &state))

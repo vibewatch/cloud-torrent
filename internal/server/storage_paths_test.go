@@ -18,7 +18,8 @@ func TestInitialStorageUsesSeparateAbsoluteDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.DownloadDirectory != filepath.Join(base, "downloads") || config.MediaDirectories[0].Path != filepath.Join(base, "media") {
+	if config.DownloadDirectory != filepath.Join(base, "downloads") || config.MediaDirectories[0].Path != filepath.Join(base, "media") ||
+		config.StateDirectory != filepath.Join(base, "config", "state") {
 		t.Fatalf("unexpected defaults: %+v", config)
 	}
 	if err := normalizeMediaDirectories(&config, filepath.Dir(s.ConfigPath)); err != nil {
@@ -31,6 +32,75 @@ func TestInitialStorageUsesSeparateAbsoluteDirectories(t *testing.T) {
 	}
 }
 
+func TestCatalogStorageMustStayInsideConfigurationDirectory(t *testing.T) {
+	base := t.TempDir()
+	configuration := filepath.Join(base, "config")
+	if err := os.MkdirAll(configuration, 0700); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(base, "downloads")
+	if err := os.MkdirAll(external, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(configuration, "external")
+	if err := os.Symlink(external, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(external, "catalog.json"), filepath.Join(alias, "catalog.json")} {
+		s := &Server{ConfigPath: filepath.Join(configuration, "cloud-torrent.json"), CatalogPath: path}
+		if _, err := s.initialConfiguration(); err == nil {
+			t.Fatalf("catalog escaped configuration directory: %s", path)
+		}
+	}
+	s := &Server{ConfigPath: filepath.Join(configuration, "cloud-torrent.json"), CatalogPath: filepath.Join(configuration, "custom.json")}
+	if _, err := s.initialConfiguration(); err != nil {
+		t.Fatal(err)
+	}
+	outsideAlias := filepath.Join(external, "catalog.json")
+	if err := os.Symlink(filepath.Join(configuration, "custom.json"), outsideAlias); err != nil {
+		t.Fatal(err)
+	}
+	// Resolve an outside alias before publication can replace the alias itself.
+	if err := os.WriteFile(filepath.Join(configuration, "custom.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.CatalogPath = outsideAlias
+	if _, err := s.initialConfiguration(); err != nil || s.CatalogPath != filepath.Join(configuration, "custom.json") {
+		t.Fatalf("catalog publication retained an outside alias: %s, %v", s.CatalogPath, err)
+	}
+	if err := os.Symlink(outsideAlias, filepath.Join(configuration, releaseCatalogFile)); err != nil {
+		t.Fatal(err)
+	}
+	s.CatalogPath = ""
+	if _, err := s.initialConfiguration(); err != nil || s.CatalogPath != filepath.Join(configuration, "custom.json") {
+		t.Fatalf("default catalog alias was not resolved inside configuration: %s, %v", s.CatalogPath, err)
+	}
+}
+
+func TestRuntimeTorrentStatePathIsDerivedAndNotUserConfiguration(t *testing.T) {
+	s := testServer(t)
+	config := s.engine.Config()
+	expected := filepath.Join(filepath.Dir(s.ConfigPath), "state")
+	if config.StateDirectory != expected {
+		t.Fatalf("state path = %s, want %s", config.StateDirectory, expected)
+	}
+	data, err := os.ReadFile(s.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "StateDirectory") {
+		t.Fatal("runtime state path became an editable configuration field")
+	}
+	entries, err := os.ReadDir(config.DownloadDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == ".cloud-torrent" || strings.HasPrefix(entry.Name(), ".torrent.") {
+			t.Fatalf("fresh installation put metadata in downloads: %s", entry.Name())
+		}
+	}
+}
 func TestInitialStorageFlagsAndSavedConfigurationPrecedence(t *testing.T) {
 	base := t.TempDir()
 	s := &Server{

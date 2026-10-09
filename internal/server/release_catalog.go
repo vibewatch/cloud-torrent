@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/user"
 	"path/filepath"
 	"sync"
 	"time"
@@ -43,38 +42,7 @@ func (s *Server) releaseCatalogPath() string {
 	if path == "" {
 		path = "cloud-torrent.json"
 	}
-	directory := filepath.Dir(path)
-	if directoryWritable(directory) {
-		return filepath.Join(directory, releaseCatalogFile)
-	}
-	if cache, err := os.UserCacheDir(); err == nil {
-		directory = filepath.Join(cache, "cloud-torrent")
-		if ensureDirectoryWritable(directory) {
-			return filepath.Join(directory, releaseCatalogFile)
-		}
-	}
-	if current, err := user.Current(); err == nil && current.HomeDir != "" {
-		directory = filepath.Join(current.HomeDir, ".cache", "cloud-torrent")
-		if ensureDirectoryWritable(directory) {
-			return filepath.Join(directory, releaseCatalogFile)
-		}
-	}
-	return filepath.Join(".", releaseCatalogFile)
-}
-
-func ensureDirectoryWritable(directory string) bool {
-	return os.MkdirAll(directory, 0o755) == nil && directoryWritable(directory)
-}
-
-func directoryWritable(directory string) bool {
-	probe, err := os.CreateTemp(directory, ".cloud-torrent-catalog-write-test-*")
-	if err != nil {
-		return false
-	}
-	name := probe.Name()
-	closeErr := probe.Close()
-	removeErr := os.Remove(name)
-	return closeErr == nil && removeErr == nil
+	return filepath.Join(filepath.Dir(path), releaseCatalogFile)
 }
 
 func (s *Server) loadReleaseCatalog() error {

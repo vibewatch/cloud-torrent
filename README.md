@@ -69,10 +69,36 @@ For example:
 ```
 The initial download/media flags (or `DOWNLOAD_DIRECTORY` / `MEDIA_DIRECTORY`)
 apply to new configurations; saved settings take precedence. Configure named media
-locations and an explicit default import location in Settings. Torrent metadata and file selections
-are stored in `downloads/.cloud-torrent/state.json`; preserve this hidden
-directory when moving or backing up downloads. Remove managed torrents before
-changing download directories; any saved session in the destination is restored.
+locations and an explicit default import location in Settings. All persistent
+application data belongs in the configuration directory: settings, catalog
+snapshots, library/review/import records, previews, and torrent session state.
+Torrent metadata, selections, queue order and transfer counters are stored in
+`config/state/state.json`; piece-verification databases live under
+`config/state/pieces/<download-root-id>/`. Verification caches are isolated by
+download root so changing a path cannot trust another directory's files.
+The state path is derived from `--config-path`, not an additional user setting.
+Back up the configuration directory separately from downloaded and stored media.
+Remove managed torrents before changing download directories. A download path
+change never loads an unrelated session from that directory; saved tasks are
+bound to their original download root and startup rejects mismatched paths.
+
+On the first upgraded startup, with the old server stopped, a guarded migration
+copies `downloads/.cloud-torrent/state.json` and the known `.torrent.db` /
+`.torrent.bolt.db` databases (including SQLite sidecars) into configuration
+storage. It validates the session and checks every copy before removing sources.
+`config/state/legacy-migration.json` allows interrupted copying or cleanup to
+resume safely. Conflicting destinations, corrupt state, symlinks and files that
+change during migration cause explicit startup errors; no state is discarded or
+silently replaced. Only one engine may use a configuration state directory.
+Keep the configuration directory writable: there is no persistent-state fallback
+to Downloads, the working directory or the user's cache.
+
+Downloaded content and unrelated hidden files are not moved. Temporary deletion
+quarantine remains in `.cloud-torrent/deleting` on each content volume for atomic
+renames, and large temporary playback/transcoding caches remain temporary rather
+than becoming configuration backups. Before downgrading to an older server,
+stop the service and explicitly restore the session and matching verification
+databases to their legacy locations; an older binary cannot read the new layout.
 
 For a legacy installation, stop the server and move its settings, catalog
 snapshots, `media-library.json` and `media-previews/` into the configuration
@@ -735,9 +761,12 @@ the local snapshot every five minutes. Newly seen items are marked in the
 browser.
 
 The verified catalog is stored locally as `media-catalog.json` beside the
-configured `cloud-torrent.json` when that directory is writable, otherwise
-under the current user's cache directory. `--catalog-path` selects an explicit
-location. The snapshot is loaded at startup, remains available when upstream
+configured `cloud-torrent.json`. `--catalog-path` may select a different catalog
+file inside the configuration directory; paths outside it, including symlink
+escapes, are rejected. Library records and previews remain beside that catalog,
+within configuration storage. Unavailable storage or an invalid saved catalog
+causes an explicit startup error, never a fallback to another directory.
+The snapshot is loaded at startup, remains available when upstream
 services are offline, and is atomically refreshed by a background job at
 startup and every 24 hours after a successful collection. `/api/movies` and `/api/series` therefore serve the
 local snapshot directly; their `updatedAt` value reports the last successful

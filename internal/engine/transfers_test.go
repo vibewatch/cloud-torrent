@@ -165,7 +165,7 @@ func TestBulkSelectionPersistenceAndRollback(t *testing.T) {
 	if !os.SameFile(beforeFile, afterFile) {
 		t.Fatal("idempotent operation rewrote state")
 	}
-	records, err := loadState(cache)
+	records, err := loadState(cache, c.DownloadDirectory)
 	requireOK(t, err)
 	if len(records) != 2 || !records[0].Started || !records[1].Started {
 		t.Fatal("bulk operation was not saved as a whole")
@@ -423,7 +423,7 @@ func TestLoopbackUploadsPersistAcrossReconfigurationAndRestart(t *testing.T) {
 	if restored.GetTorrents()[hash].Uploaded != after.Uploaded {
 		t.Fatal("restart lost or double-counted uploads")
 	}
-	records, err := loadState(restored.cacheDir)
+	records, err := loadState(restored.cacheDir, seedConfig.DownloadDirectory)
 	requireOK(t, err)
 	if len(records) != 1 || records[0].Uploaded != after.Uploaded {
 		t.Fatal("upload checkpoint not persisted")

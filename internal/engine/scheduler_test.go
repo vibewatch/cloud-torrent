@@ -316,7 +316,7 @@ func TestCompletedRetentionRemovesRecordButKeepsFiles(t *testing.T) {
 
 func TestVersionOneStateMigratesQueueOrder(t *testing.T) {
 	config := testConfig(t)
-	cache, err := prepareStateDirectory(config.DownloadDirectory)
+	cache, err := prepareStateDirectory(config.StateDirectory)
 	requireOK(t, err)
 	spec := singleFileSpec(t, "legacy", 3)
 	record := savedTorrent{

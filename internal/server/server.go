@@ -140,8 +140,11 @@ func (s *Server) Run(version string) error {
 	defer stop()
 	s.CatalogPath = s.releaseCatalogPath()
 	log.Printf("Local media catalog: %s", s.CatalogPath)
+	if err := probeWritableDirectory(filepath.Dir(s.CatalogPath)); err != nil {
+		return fmt.Errorf("catalog storage: %w", err)
+	}
 	if err := s.loadReleaseCatalog(); err != nil {
-		log.Printf("Load local media catalog: %v", err)
+		return fmt.Errorf("load local media catalog: %w", err)
 	}
 	s.mediaLibrary, err = newMediaLibraryManager(s)
 	if err != nil {
@@ -261,6 +264,7 @@ func (s *Server) reconfigure(c engine.Config) error {
 		return fmt.Errorf("download directory: %w", err)
 	}
 	c.DownloadDirectory = dir
+	c.StateDirectory = filepath.Join(filepath.Dir(s.ConfigPath), "state")
 	if err := c.Validate(); err != nil {
 		return err
 	}

@@ -64,13 +64,24 @@ func TestCatalogDownloadsWithoutSavedOptionsReturnsEmptyArray(t *testing.T) {
 	}
 }
 
-func TestReleaseCatalogFallsBackFromUnavailableConfigDirectory(t *testing.T) {
+func TestReleaseCatalogNeverFallsBackFromUnavailableConfigDirectory(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	s := &Server{ConfigPath: filepath.Join(t.TempDir(), "missing", "cloud-torrent.json")}
-	expected := filepath.Join(cache, "cloud-torrent", releaseCatalogFile)
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{ConfigPath: filepath.Join(blocked, "cloud-torrent.json")}
+	expected := filepath.Join(filepath.Dir(s.ConfigPath), releaseCatalogFile)
 	if path := s.releaseCatalogPath(); path != expected {
 		t.Fatalf("catalog path = %q, want %q", path, expected)
+	}
+	s.movies, s.series = []movieRelease{}, []movieRelease{}
+	if err := s.saveReleaseCatalog(); err == nil {
+		t.Fatal("unavailable configuration storage silently succeeded")
+	}
+	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
+		t.Fatalf("catalog escaped to user cache: %v, %v", entries, err)
 	}
 	s.CatalogPath = filepath.Join(t.TempDir(), "custom.json")
 	if path := s.releaseCatalogPath(); path != s.CatalogPath {

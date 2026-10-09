@@ -36,7 +36,7 @@ func TestHealthProbeAuthenticationAndDetails(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &health) != nil || !health.Ready || !health.Checks["state"] || health.Status != "ok" {
 		t.Fatalf("health diagnostics: %d %s", w.Code, w.Body)
 	}
-	for _, directory := range []string{s.engine.Config().DownloadDirectory, filepath.Join(s.engine.Config().DownloadDirectory, ".cloud-torrent"), filepath.Dir(s.ConfigPath)} {
+	for _, directory := range []string{s.engine.Config().DownloadDirectory, s.engine.Config().StateDirectory, filepath.Dir(s.ConfigPath)} {
 		entries, err := os.ReadDir(directory)
 		if err != nil {
 			t.Fatal(err)
@@ -76,6 +76,29 @@ func TestReadinessDetectsUnwritableConfigurationAndClosedEngine(t *testing.T) {
 	}
 }
 
+func TestReadinessProbesConfigurationStateInsteadOfDownloadMetadata(t *testing.T) {
+	s := testServer(t)
+	config := s.engine.Config()
+	if err := os.MkdirAll(filepath.Join(config.DownloadDirectory, ".cloud-torrent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(config.StateDirectory, config.StateDirectory+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateHealth()
+	health := s.health()
+	if health.Ready || health.Checks["state"] || !health.Checks["downloads"] ||
+		!strings.Contains(strings.Join(health.Warnings, " "), "configuration volume") {
+		t.Fatalf("state failure was attributed to downloads: %+v", health)
+	}
+	if err := os.Rename(config.StateDirectory+".saved", config.StateDirectory); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateHealth()
+	if !s.health().Ready {
+		t.Fatal("state recovery was not recognized")
+	}
+}
 func TestLowDiskIsWarningNotRestartLoop(t *testing.T) {
 	s := testServer(t)
 	s.statsMu.Lock()
