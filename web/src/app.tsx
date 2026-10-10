@@ -806,10 +806,9 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
-  if (action === 'file-review' || action === 'file-import') {
+  if (action === 'file-review') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
     await mediaLibraryView.inspect(catalogId, target.dataset.folder === 'true');
-    if (action === 'file-import') document.querySelector<HTMLElement>('.media-import-editor')?.scrollIntoView({ block: 'start' });
     return;
   }
   if (action === 'file-select') {

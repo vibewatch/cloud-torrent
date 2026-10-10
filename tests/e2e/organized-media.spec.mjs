@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { fixture } from './fixtures.mjs';
 
 const image = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/></svg>';
-export async function organizedFixture(page, { language = 'en', audio = false, folder = false, importRequest, suggest, count = 3 } = {}) {
+export async function organizedFixture(page, { language = 'en', audio = false, folder = false, importRequest, suggest, count = 3, downloadCount = 1 } = {}) {
   const main = {
     id: 'staged', fileName: audio ? '02 - Song.flac' : 'The.Matrix.1999.1080p.BluRay.x264-SPARKS.mkv',
     mediaType: audio ? 'audio' : 'video', libraryCategory: audio ? 'music' : 'movie',
@@ -11,7 +11,10 @@ export async function organizedFixture(page, { language = 'en', audio = false, f
     organization: audio ? { category: 'music', title: 'Song', artist: 'Artist', album: 'Album', track: 2 } :
       { category: 'movie', title: 'The Matrix', year: 1999, resolution: '1080p', source: 'BluRay', codec: 'x264' },
   };
-  const items = [main, ...Array.from({ length: count }, (_, i) => ({
+  const downloads = [main, ...Array.from({ length: downloadCount - 1 }, (_, i) => ({
+    ...main, id: `staged-${i + 1}`, fileName: `Download.${i + 1}.2026.1080p.BluRay.x264.mkv`,
+  }))];
+  const items = [...downloads, ...Array.from({ length: count }, (_, i) => ({
     ...main, id: `stored-${i}`, fileName: `Stored ${i}.${i === 2 ? 'flac' : 'mp4'}`,
     storageState: 'stored', locationId: 'library-root', location: 'Main library', organization: undefined,
     mediaType: i === 2 ? 'audio' : 'video', libraryCategory: i === 2 ? 'music' : i === 1 ? 'series' : 'movie',
@@ -20,10 +23,11 @@ export async function organizedFixture(page, { language = 'en', audio = false, f
   let suggested = false;
   const f = await fixture(page, {
     language, url: '/?view=library', state: { Capabilities: { Library: true }, Torrents: {} },
-    library: route => route.fulfill({ json: { path: '', total: 1, items: [{
-      Name: folder ? 'Bundle' : main.fileName, Path: folder ? 'Bundle' : main.fileName, Ready: true, Directory: folder,
-      Review: { ID: main.id, State: 'ready', Decision: main.decision },
-    }] } }),
+    library: route => route.fulfill({ json: { path: '', total: downloads.length, items: downloads.map((item, index) => ({
+      Name: folder ? index === 0 ? 'Bundle' : `Bundle ${index + 1}` : item.fileName,
+      Path: folder ? index === 0 ? 'Bundle' : `Bundle ${index + 1}` : item.fileName, Ready: true, Directory: folder,
+      Review: { ID: item.id, State: 'ready', Decision: item.decision },
+    })) } }),
     mediaLibrary: (route, url) => {
       if (url.pathname === '/api/media-library') return route.fulfill({ json: {
         items, locations: [{ id: 'library-root', name: 'Main library' }],
@@ -57,10 +61,45 @@ export async function organizedFixture(page, { language = 'en', audio = false, f
 async function inspect(page, folder = false) {
   if (folder) {
     await page.locator('#library .file-actions-toggle').click();
-    await page.locator('[data-action="file-import"]').click();
+    await page.locator('[data-action="file-review"]').click();
   } else await page.locator('#library .library-file-target').click();
   await expect(page.locator('#file-media-inspector')).toBeVisible();
   await expect(page.locator('#library-view')).toBeHidden();
+}
+
+for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (const folder of [false, true]) {
+  test(`file manager has one selected import workflow, not repeated ${folder ? 'folder' : 'file'} prompts at ${width}px (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const f = await organizedFixture(page, { language, folder, downloadCount: 6 });
+    const importTitle = language === 'en' ? 'Organize & import' : '整理并入库';
+    const inspectLabel = language === 'en' ? 'Inspect media' : '检查影音';
+    const menus = page.locator('#library .file-action-list');
+    await expect(page.locator('#library > .library-entry')).toHaveCount(6);
+    await expect(page.locator('[data-action="file-import"]')).toHaveCount(0);
+    await expect(page.getByText(importTitle, { exact: true })).toHaveCount(0);
+    await expect(page.locator('.file-action-list:visible')).toHaveCount(0);
+    // Closed menus also stay hidden without the browser's native popover styling.
+    await menus.evaluateAll(nodes => nodes.forEach(node => node.removeAttribute('popover')));
+    await expect(page.locator('.file-action-list:visible')).toHaveCount(0);
+    await menus.evaluateAll(nodes => nodes.forEach(node => node.setAttribute('popover', 'auto')));
+    const triggers = page.locator('#library .file-actions-toggle');
+    await triggers.first().click();
+    await expect(page.locator('.file-action-list:visible')).toHaveCount(1);
+    await expect(page.getByRole('menuitem', { name: inspectLabel, exact: true })).toBeVisible();
+    await expect(page.getByText(importTitle, { exact: true })).toHaveCount(0);
+    await triggers.nth(1).focus();
+    await triggers.nth(1).press('Enter');
+    await expect(page.locator('.file-action-list:visible')).toHaveCount(1);
+    await page.getByRole('menuitem', { name: inspectLabel, exact: true }).click();
+    await expect(page.locator('#file-media-inspector')).toBeVisible();
+    await expect(page.locator('.media-import-editor')).toHaveCount(1);
+    await expect(page.getByRole('heading', { name: importTitle, exact: true })).toHaveCount(1);
+    await expect(page.locator('.media-import-fields select').last()).toHaveValue(folder ? 'folder' : 'file');
+    await expect(page.locator('.file-action-list:visible')).toHaveCount(0);
+    expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
 }
 
 for (const language of ['en', 'zh-CN']) {

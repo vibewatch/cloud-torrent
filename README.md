@@ -334,7 +334,9 @@ compatible, but the interface no longer uses Keep/review decisions as library vi
 
 Audio and video are reviewed in place in the download directory. Completion,
 preview generation and playback never move files. Click completed media in **File
-manager** to inspect it, or choose **Organize & import** from its action menu.
+manager** to inspect it, or choose **Inspect media** from its action menu.
+Only the selected file's inspection page shows **Organize & import**; the file
+list does not repeat import prompts on every file and folder.
 Edit the suggested metadata, choose the selected file, its containing folder, or
 the whole download folder, then **Preview destination names**. Only **Confirm
 import** requests the move. Editing a field invalidates the preview; a changed

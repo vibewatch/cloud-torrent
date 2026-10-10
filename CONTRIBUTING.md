@@ -36,6 +36,8 @@ Downloads are server-side tasks; Save to device copies a file to the browser.
 Remove download task retains files; Delete files is destructive; Cancel never
 means Keep. Organize & import / 整理并入库 belongs to File manager; Preview destination
 names / 预览入库名称 is read-only, and only Confirm import / 确认入库 requests a move.
+Show the import form only in the selected media's inspection page, not as
+repeated shortcuts in every file/folder action menu.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
 actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.

@@ -648,7 +648,7 @@ test.describe('real integrated media server', () => {
     expect(audio).toMatchObject({ mediaType: 'audio', previewState: 'not-applicable', storageState: 'staged' });
     await expect(stat(fixture.destination)).rejects.toMatchObject({ code: 'ENOENT' });
     await page.locator('#library [data-key="keep folder #1"] > .row .file-actions-toggle').click();
-    await page.getByRole('menuitem', { name: 'Organize & import', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Inspect media', exact: true }).click();
     await expect(page.locator('.media-members .media-member')).toHaveCount(3);
     await page.locator(`[data-media-action="select-member"][data-media-target="${audio.id}"]`).click();
     await page.locator('[data-media-action="play"]').click();

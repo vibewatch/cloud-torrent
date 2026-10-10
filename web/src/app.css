@@ -378,7 +378,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .file-actions { flex: 0 0 auto; max-width: 100%; }
 .file-actions-toggle { width: 44px; height: 44px; border: 0; padding: 0; border-radius: var(--radius-control); background: transparent; font-size: var(--glyph-large); }
 .file-actions-toggle:hover, .file-actions:has(:popover-open) > button { background: var(--surface-soft); }
-.file-action-list { position: fixed; inset: auto; margin: 0; border: var(--border-width) solid var(--line-strong); border-radius: var(--radius-control); padding: var(--menu-padding); color: var(--ink); background: var(--menu-background); box-shadow: var(--shadow-menu); overflow: auto; overscroll-behavior: contain; }
+.file-action-list { display: none; position: fixed; inset: auto; margin: 0; border: var(--border-width) solid var(--line-strong); border-radius: var(--radius-control); padding: var(--menu-padding); color: var(--ink); background: var(--menu-background); box-shadow: var(--shadow-menu); overflow: auto; overscroll-behavior: contain; }
 .file-action-list:popover-open { display: grid; gap: var(--menu-item-gap); }
 .file-action-list [role="menuitem"] { min-height: var(--control-height); min-width: 0; padding: var(--menu-item-padding); white-space: normal; overflow-wrap: anywhere; border: 0; border-radius: var(--radius-item); justify-content: flex-start; background: transparent; }
 .file-action-list [role="menuitem"]:hover, .file-action-list [role="menuitem"]:focus-visible { background: var(--surface-soft); }
