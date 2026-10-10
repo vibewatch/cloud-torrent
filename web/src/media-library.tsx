@@ -655,7 +655,7 @@ export class MediaLibraryView {
         {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
         {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
         {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
-        <details className="media-file-details" key={item.id}>
+        <details className="media-file-details" key={`storage:${item.id}`}>
           <summary>{t('File & storage details')}</summary>
           <dl>
             <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
@@ -672,14 +672,14 @@ export class MediaLibraryView {
         </details>
       </div>
       {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
-        <MediaImportEditor key={item.id} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
+        <MediaImportEditor key={`import:${item.id}`} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
           onImported={() => { this.notice(t('Library import requested.')); void this.load(true); document.dispatchEvent(new Event('file-media-imported')); }} />}
       {this.inspection && item.storageState === 'stored' && <p className="inline-alert success">
         {t('Import complete. This media is now in your library.')} {' '}
         <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
       </p>}
       {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
-      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description" key={item.id}>
+      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description" key={`description:${item.id}`}>
         <summary>{t('Details')}</summary>
         {genres && <p className="media-detail-genres">{genres}</p>}
         {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { fixture } from './fixtures.mjs';
 
 const image = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/></svg>';
-export async function organizedFixture(page, { language = 'en', audio = false, folder = false, importRequest, suggest, count = 3, downloadCount = 1 } = {}) {
+export async function organizedFixture(page, { language = 'en', audio = false, folder = false, importRequest, suggest, count = 3, downloadCount = 1, metadata = false } = {}) {
   const main = {
     id: 'staged', fileName: audio ? '02 - Song.flac' : 'The.Matrix.1999.1080p.BluRay.x264-SPARKS.mkv',
     mediaType: audio ? 'audio' : 'video', libraryCategory: audio ? 'music' : 'movie',
@@ -10,6 +10,8 @@ export async function organizedFixture(page, { language = 'en', audio = false, f
     decision: 'undecided', deleteState: 'active', storageState: 'staged', locationId: 'downloads',
     organization: audio ? { category: 'music', title: 'Song', artist: 'Artist', album: 'Album', track: 2 } :
       { category: 'movie', title: 'The Matrix', year: 1999, resolution: '1080p', source: 'BluRay', codec: 'x264' },
+    ...(metadata ? { catalog: { name: 'The Matrix', kind: 'movie', year: 1999, genres: ['Action'],
+      summary: 'A film introduction.', stars: ['An actor'], director: ['A director'] } } : {}),
   };
   const downloads = [main, ...Array.from({ length: downloadCount - 1 }, (_, i) => ({
     ...main, id: `staged-${i + 1}`, fileName: `Download.${i + 1}.2026.1080p.BluRay.x264.mkv`,
@@ -70,7 +72,7 @@ async function inspect(page, folder = false) {
 for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (const folder of [false, true]) {
   test(`file manager has one selected import workflow, not repeated ${folder ? 'folder' : 'file'} prompts at ${width}px (${language})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    const f = await organizedFixture(page, { language, folder, downloadCount: 6 });
+    const f = await organizedFixture(page, { language, folder, downloadCount: 6, metadata: true });
     const importTitle = language === 'en' ? 'Organize & import' : '整理并入库';
     const inspectLabel = language === 'en' ? 'Inspect media' : '检查影音';
     const menus = page.locator('#library .file-action-list');
@@ -92,10 +94,21 @@ for (const width of [390, 1440]) for (const language of ['en', 'zh-CN']) for (co
     await expect(page.locator('.file-action-list:visible')).toHaveCount(1);
     await page.getByRole('menuitem', { name: inspectLabel, exact: true }).click();
     await expect(page.locator('#file-media-inspector')).toBeVisible();
+    await expect(page.locator('.preview-frame img')).toHaveCount(12);
     await expect(page.locator('.media-import-editor')).toHaveCount(1);
     await expect(page.getByRole('heading', { name: importTitle, exact: true })).toHaveCount(1);
     await expect(page.locator('.media-import-fields select').last()).toHaveValue(folder ? 'folder' : 'file');
     await expect(page.locator('.file-action-list:visible')).toHaveCount(0);
+    const title = page.locator('.media-import-editor input').first();
+    await title.fill('User edited title');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.locator('#media-actions-toggle').click();
+      await page.locator('[data-media-action="request-delete"]').click();
+      await page.locator('[data-media-action="cancel-delete"]').click();
+      await expect(page.locator('.media-import-editor')).toHaveCount(1);
+      await expect(page.locator('.media-description')).toHaveCount(1);
+      await expect(title).toHaveValue('User edited title');
+    }
     expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(f.errors).toEqual([]);
