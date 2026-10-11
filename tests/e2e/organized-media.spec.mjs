@@ -209,6 +209,14 @@ for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
     await expect(editor.locator('select').first().locator('option')).toHaveCount(2);
     expect(await editor.locator('select').first().locator('option')
       .evaluateAll(options => options.map(option => option.value))).toEqual(['movie', 'series']);
+    const scope = editor.locator('select').last();
+    const scopeControl = scope.locator('..').locator('.custom-select-button');
+    await scope.evaluate(select => select.focus());
+    await expect(scopeControl).toBeFocused();
+    await scope.locator('..').click({ position: { x: 10, y: 8 } });
+    await expect(scopeControl).toBeFocused();
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.locator('.preview-frame img')).toHaveCount(12);
     await expect(page.locator('.main-nav [data-view="library"]')).toHaveAttribute('aria-current', 'page');
     const year = editor.getByLabel(language === 'en' ? 'Release year' : '发行年份', { exact: true });
@@ -264,6 +272,7 @@ for (const language of ['en', 'zh-CN']) {
     await expect(page.locator('.media-import-plan')).toHaveCount(0);
     await page.locator('[data-media-action="back"]').click();
     await expect(page.locator('#library-view')).toBeVisible();
+    await expect(page.locator('#library .file-actions-toggle')).toBeFocused();
     await expect(page.locator('#media-view')).toBeHidden();
     expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
     expect(f.errors).toEqual([]);
@@ -277,6 +286,8 @@ for (const language of ['en', 'zh-CN']) {
     await inspect(page);
     await expect(page.locator('.media-import-editor [role="alert"]')).toContainText('Tag reader offline');
     await expect(page.locator('.media-import-editor select').first()).toBeDisabled();
+    await expect(page.locator('.media-import-editor')).not.toContainText(language === 'en' ? 'Video filenames' : '视频文件名');
+    await expect(page.locator('.media-import-editor')).toContainText(language === 'en' ? 'Music is organized by artist and album' : '音乐按艺术家和专辑整理');
     expect(await page.locator('.media-import-editor select').first().locator('option')
       .evaluateAll(options => options.map(option => option.value))).toEqual(['music']);
     await expect(page.locator('.preview-frame')).toHaveCount(0);

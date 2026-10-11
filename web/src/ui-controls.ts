@@ -104,6 +104,13 @@ class CustomSelect {
   readonly observer: MutationObserver;
   private readonly ownsWrapper: boolean;
   private readonly syncListener = (): void => this.sync();
+  private readonly focusListener = (): void => this.button.focus({ preventScroll: true });
+  private readonly clickListener = (event: MouseEvent): void => {
+    event.preventDefault();
+    if (this.button.disabled) return;
+    this.focusListener();
+    this.toggle();
+  };
   active = 0;
   query = '';
   queryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -143,6 +150,8 @@ class CustomSelect {
     });
     select.addEventListener('change', this.syncListener);
     select.addEventListener('custom-select-sync', this.syncListener);
+    select.addEventListener('focus', this.focusListener);
+    select.addEventListener('click', this.clickListener);
     this.resizeObserver = new ResizeObserver(() => { if (openSelect === this) this.position(); });
     this.resizeObserver.observe(this.button);
     this.resizeObserver.observe(this.list);
@@ -164,6 +173,8 @@ class CustomSelect {
     this.observer.disconnect();
     this.select.removeEventListener('change', this.syncListener);
     this.select.removeEventListener('custom-select-sync', this.syncListener);
+    this.select.removeEventListener('focus', this.focusListener);
+    this.select.removeEventListener('click', this.clickListener);
     this.button.remove();
     if (this.ownsWrapper) this.wrapper.remove();
     this.list.remove();
@@ -248,7 +259,10 @@ class CustomSelect {
     choices.forEach((choice, index) => choice.classList.toggle('active', index === this.active));
     if (openSelect !== this) { this.button.removeAttribute('aria-activedescendant'); return; }
     const active = choices[this.active];
-    if (!active || active.getAttribute('aria-disabled') === 'true' || active.hidden) return;
+    if (!active || active.getAttribute('aria-disabled') === 'true' || active.hidden) {
+      this.button.removeAttribute('aria-activedescendant');
+      return;
+    }
     this.button.setAttribute('aria-activedescendant', active.id);
     if (scroll) active.scrollIntoView({ block: 'nearest' });
   }
@@ -306,7 +320,7 @@ class CustomSelect {
       this.query = `${this.query}${event.key}`.toLowerCase();
       clearTimeout(this.queryTimer);
       this.queryTimer = setTimeout(() => { this.query = ''; }, 600);
-      const match = [...this.select.options].findIndex(option => !optionDisabled(option) &&
+      const match = [...this.select.options].findIndex(option => !optionDisabled(option) && !option.hidden &&
         (option.textContent || '').trim().toLowerCase().startsWith(this.query));
       if (match >= 0) {
         if (openSelect !== this) this.open();

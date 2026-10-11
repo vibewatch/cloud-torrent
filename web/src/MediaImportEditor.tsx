@@ -148,7 +148,8 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
             {folderScope && <option value="folder">{t('Eligible media in the whole download folder')}</option>}
           </select></label>
         </div>
-        <p className="muted">{t('Video filenames use dots, include the movie year or SxxExx, and omit the release group.')}</p>
+        <p className="muted">{audio ? t('Music is organized by artist and album, with track numbers when available.') :
+          t('Video filenames use dots, include the movie year or SxxExx, and omit the release group.')}</p>
         <button type="submit" className="secondary">{busy ? t('Loading…') : t('Preview destination names')}</button>
       </fieldset>
     </form>

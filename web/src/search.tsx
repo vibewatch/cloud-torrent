@@ -156,6 +156,8 @@ export class SearchView {
     requiredElement('search-reset').addEventListener('click', () => {
       this.category.value = '';
       this.category.dispatchEvent(new Event('custom-select-sync'));
+      this.sort.value = 'provider';
+      this.sort.dispatchEvent(new Event('custom-select-sync'));
       requiredElement<HTMLInputElement>('search-provider-filter').value = '';
       this.filterProviders();
       this.selectProviders(true);

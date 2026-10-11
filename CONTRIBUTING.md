@@ -40,6 +40,10 @@ Show the import form only in the selected media's inspection page, not as
 repeated shortcuts in every file/folder action menu.
 Use distinct role-and-item React keys for import and metadata sections; preview
 refreshes must preserve one editor and the user's naming draft.
+Enhanced selects must forward native label activation and focus to the visible
+control, and keyboard navigation must skip hidden and disabled choices.
+Reset search filters restores categories, providers and loaded-result ordering.
+Import naming guidance must describe the selected media type.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
 actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.

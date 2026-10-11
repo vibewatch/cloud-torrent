@@ -1025,10 +1025,12 @@ test.describe('UI task clarity', () => {
     await expect(page.locator('#search-provider-filter')).toHaveValue('');
     await expect(page.locator('#search-provider-none')).toHaveText('Clear all');
     await page.locator('#search-category').selectOption('100401');
+    await page.locator('#search-sort').selectOption('seeders');
     await page.locator('#search-provider-filter').fill('nyaa');
     await page.locator('#search-provider-none').click();
     await page.locator('#search-reset').click();
     await expect(page.locator('#search-category')).toHaveValue('');
+    await expect(page.locator('#search-sort')).toHaveValue('provider');
     await expect(page.locator('#search-provider-filter')).toHaveValue('');
     expect(await page.locator('#search-provider-list input:checked').count()).toBe(4);
     expect(f.errors).toEqual([]);
@@ -5294,6 +5296,36 @@ test('custom selects and tooltips replace native browser controls accessibly', a
   await expect(remove).not.toHaveAttribute('title');
   await expect(remove).toHaveText('Delete');
   await expect(page.locator('[title]')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+for (const language of ['en', 'zh-CN']) test(`custom select labels focus the visible keyboard control (${language})`, async ({ page }) => {
+  const f = await fixture(page, { language, url: '/?view=discover' });
+  const control = page.locator('[aria-controls="custom-search-category-list"]');
+  await expect(control).toBeEnabled();
+  await page.locator('label[for="search-category"]').click();
+  await expect(control).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#custom-search-category-list')).toBeVisible();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#search-category')).toHaveValue('8000');
+  await expect(control).toBeFocused();
+  await page.locator('#search-category').evaluate(select => select.focus());
+  await expect(control).toBeFocused();
+  expect(f.errors).toEqual([]);
+});
+test('custom select typeahead skips hidden choices and retains a valid active option', async ({ page }) => {
+  const f = await fixture(page, { url: '/?view=library' });
+  await page.locator('#library-sort option[value="name"]').evaluate(option => { option.hidden = true; });
+  const control = page.locator('[aria-controls="custom-library-sort-list"]');
+  await control.click();
+  await control.press('End');
+  const active = await control.getAttribute('aria-activedescendant');
+  await control.press('n');
+  await expect(control).toHaveAttribute('aria-activedescendant', active);
+  await control.press('Enter');
+  await expect(page.locator('#library-sort')).toHaveValue('size');
+  await expect(page.locator('#custom-library-sort-list')).toBeHidden();
   expect(f.errors).toEqual([]);
 });
 test('deep library folders stay usable on narrow mobile screens', async ({ page }) => {
