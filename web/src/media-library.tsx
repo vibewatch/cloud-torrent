@@ -2,7 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
 import { bytes, errorMessage, fileKind, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { MediaItem, MediaLocation, Release } from './types.js';
+import type { MediaImportPlan, MediaItem, MediaLocation, Release } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
@@ -206,6 +206,7 @@ export class MediaLibraryView {
   mutationNeedsRefresh = false;
   listSignature = '';
   private revealedSelection = '';
+  private pendingImports = new Map<string, Set<string>>();
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
   actionMenus: ReturnType<typeof initializeActionMenus>;
@@ -264,6 +265,11 @@ export class MediaLibraryView {
       void this.loadPreviews();
     });
     this.detail.addEventListener('click', event => { void this.action(event); });
+    document.addEventListener('before-language-change', event => {
+      if (!this.pendingImports.size) return;
+      event.preventDefault();
+      this.notice(t('Wait for the import to finish before changing language.'));
+    });
     window.setInterval(() => {
       if (!document.hidden && (!requiredElement('media-view').hidden || this.inspection)) void this.load(true);
     }, POLL_INTERVAL);
@@ -428,7 +434,8 @@ export class MediaLibraryView {
     requiredElement('library-view').hidden = true;
     this.detail.hidden = false;
     await this.load();
-    if (this.inspection && this.inspectionId === id) this.detail.focus({ preventScroll: true });
+    if (this.inspection && this.inspectionId === id &&
+      (document.activeElement === this.inspectionAnchor || document.activeElement === document.body)) this.detail.focus({ preventScroll: true });
   }
 
   leaveInspection(): void {
@@ -453,6 +460,43 @@ export class MediaLibraryView {
 
   closePlayer(): void {
     if (this.player.itemId) this.player.close(false);
+  }
+
+  private importRequestPending(item: LibraryItem): boolean {
+    if (!this.pendingImports.size) return false;
+    const groupId = item.groupId || item.id;
+    const members = this.items.filter(member => (member.groupId || member.id) === groupId);
+    return [...this.pendingImports].some(([pendingGroup, ids]) =>
+      pendingGroup === groupId || ids.has(item.id) || members.some(member => ids.has(member.id)));
+  }
+
+  private async importFiles(item: LibraryItem, plan: MediaImportPlan): Promise<void> {
+    const groupId = item.groupId || item.id;
+    if (this.importRequestPending(item) || this.working || this.loadError || this.mutationNeedsRefresh) {
+      throw new Error(t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.'));
+    }
+    this.pendingImports.set(groupId, new Set([item.id, ...plan.files.map(file => file.id)]));
+    this.armedDelete = '';
+    this.armedGroupDelete = '';
+    this.renderDetail();
+    const signal = AbortSignal.timeout(60000);
+    try {
+      await request(`/api/media-library/${encodeURIComponent(item.id)}/import`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: plan.scope, naming: plan.naming, token: plan.token }), signal,
+      });
+      this.notice(t('Library import requested.'));
+      document.dispatchEvent(new Event('file-media-imported'));
+    } catch (error) {
+      if (signal.aborted) this.report(new Error(t('The request timed out. Refreshing the library to check its result.')));
+      else if (!this.inspection || this.selected !== item.id || this.selectedItem()?.storageState !== 'staged') this.report(error);
+      throw error;
+    } finally {
+      this.pendingImports.delete(groupId);
+      this.mutationNeedsRefresh = true;
+      await this.load(false, true);
+      this.renderDetail();
+    }
   }
 
   syncPlayback(): void {
@@ -573,6 +617,9 @@ export class MediaLibraryView {
         renderInto(this.content, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
           <h3>{this.loading ? t('Loading your library…') : t('Could not load media')}</h3>
           {!this.loading && <p>{t('Retry to load your media. Nothing has been changed.')}</p>}
+          <button type="button" className="text-button" data-media-action={this.inspection || this.detailOpen ? 'back' : 'files'} disabled={this.working}>
+            {this.inspection ? t('Back to files') : this.detailOpen ? t('Back to media library') : t('Open file manager')}
+          </button>
         </div>);
         return;
       }
@@ -585,7 +632,8 @@ export class MediaLibraryView {
       return;
     }
     const unavailable = item.deleteState !== 'active' || this.working;
-    const cannotMutate = unavailable || !!this.loadError || this.mutationNeedsRefresh;
+    const pendingImport = this.importRequestPending(item);
+    const cannotMutate = unavailable || !!this.loadError || this.mutationNeedsRefresh || pendingImport;
     const genres = (item.catalog?.genres || []).map(name => t(name)).join(' · ');
     const previews = this.previews.get(item.id);
     const playing = this.player.itemId === item.id;
@@ -673,7 +721,7 @@ export class MediaLibraryView {
       </div>
       {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
         <MediaImportEditor key={`import:${item.id}`} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
-          onImported={() => { this.notice(t('Library import requested.')); void this.load(true); document.dispatchEvent(new Event('file-media-imported')); }} />}
+          onImport={plan => this.importFiles(item, plan)} />}
       {this.inspection && item.storageState === 'stored' && <p className="inline-alert success">
         {t('Import complete. This media is now in your library.')} {' '}
         <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
@@ -836,7 +884,7 @@ export class MediaLibraryView {
       (target && !target.disabled ? target : this.list.querySelector<HTMLButtonElement>('.media-list-card.active'))?.focus({ preventScroll: true });
       return;
     }
-    if (this.loadError || this.mutationNeedsRefresh || item.deleteState !== 'active') return;
+    if (this.loadError || this.mutationNeedsRefresh || this.importRequestPending(item) || item.deleteState !== 'active') return;
     if (action === 'request-delete-group' || action === 'delete-group') {
       if (!group?.folder || group.members.some(member => mediaImportPending(member) || member.importBlocked || member.deleteState !== 'active')) return;
     }

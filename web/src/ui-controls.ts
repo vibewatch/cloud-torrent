@@ -112,6 +112,7 @@ class CustomSelect {
     this.toggle();
   };
   active = 0;
+  private activeOption?: HTMLOptionElement;
   query = '';
   queryTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -196,12 +197,14 @@ class CustomSelect {
     const describedBy = this.select.getAttribute('aria-describedby');
     if (describedBy) this.button.setAttribute('aria-describedby', describedBy);
     else this.button.removeAttribute('aria-describedby');
-    this.renderOptions();
+    this.renderOptions(openSelect === this);
     if (disabled && openSelect === this) this.close();
     else if (openSelect === this) this.position();
   }
 
-  renderOptions(): void {
+  renderOptions(preserveActive = false): void {
+    const active = preserveActive && this.activeOption?.isConnected && !optionDisabled(this.activeOption) && !this.activeOption.hidden ?
+      [...this.select.options].indexOf(this.activeOption) : -1;
     const fragment = document.createDocumentFragment();
     let group: string | undefined;
     [...this.select.options].forEach((option, index) => {
@@ -221,7 +224,7 @@ class CustomSelect {
     this.list.replaceChildren(fragment);
     const selected = this.list.querySelector<HTMLElement>(`[data-index="${this.select.selectedIndex}"]:not([aria-disabled="true"]):not([hidden])`);
     const firstEnabled = this.list.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"]):not([hidden])');
-    this.active = Number((selected || firstEnabled)?.dataset.index ?? 0);
+    this.active = active >= 0 ? active : Number((selected || firstEnabled)?.dataset.index ?? 0);
     this.highlight();
   }
 
@@ -260,9 +263,11 @@ class CustomSelect {
     if (openSelect !== this) { this.button.removeAttribute('aria-activedescendant'); return; }
     const active = choices[this.active];
     if (!active || active.getAttribute('aria-disabled') === 'true' || active.hidden) {
+      this.activeOption = undefined;
       this.button.removeAttribute('aria-activedescendant');
       return;
     }
+    this.activeOption = this.select.options[this.active];
     this.button.setAttribute('aria-activedescendant', active.id);
     if (scroll) active.scrollIntoView({ block: 'nearest' });
   }

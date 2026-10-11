@@ -44,6 +44,8 @@ export default {
   'Review the destination names before moving files. Other files stay in downloads.': '移动前请检查入库名称，其他文件仍留在下载目录。',
   'Video filenames use dots, include the movie year or SxxExx, and omit the release group.': '视频文件名统一用点号分隔，包含电影年份或 SxxExx 季集编号，不保留发布组名称。',
   'Music is organized by artist and album, with track numbers when available.': '音乐按艺术家和专辑整理，有曲目编号时会包含编号。',
+  'Finish or leave media inspection before changing language.': '请先完成或离开影音检查，再切换语言。',
+  'Wait for the import to finish before changing language.': '请等待入库完成后再切换语言。',
   'Import completed audio and video from File manager to build your media library.': '在文件管理中检查并入库已完成的影音，建立你的媒体库。',
   'Only a confirmed import moves and renames media. Other files stay in downloads.': '只有确认入库才会移动和重命名影音，其他文件仍留在下载目录。',
   'Stored media is managed here. New imports start in File manager.': '这里管理已入库影音，新内容请从文件管理入库。',

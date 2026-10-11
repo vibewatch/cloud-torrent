@@ -42,6 +42,11 @@ Use distinct role-and-item React keys for import and metadata sections; preview
 refreshes must preserve one editor and the user's naming draft.
 Enhanced selects must forward native label activation and focus to the visible
 control, and keyboard navigation must skip hidden and disabled choices.
+Polling must preserve the active option in an open select when it still exists.
+Slow inspection loads must not steal focus from an edited naming field; loading
+and failed inspections must retain a working Back action.
+Block language reloads while import names are edited or a request is pending,
+with a notice explaining how to finish or leave inspection.
 Reset search filters restores categories, providers and loaded-result ordering.
 Import naming guidance must describe the selected media type.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
@@ -50,7 +55,13 @@ highlights. Preserve internal route names and API state values when changing cop
 Preserve legacy decision APIs without exposing their obsolete workflow in the UI.
 Distinguish queued preview work from running work.
 Import requires ready media, and unfinished imports block both decisions and
-deletion. After a media action removes its item, preserve keyboard position on
+deletion, including confirmed moves still awaiting their POST response.
+Pending move locks follow stable item identities into new storage groups and
+protect other members from competing folder deletion.
+Reconcile a finished or ambiguous move before re-enabling mutations.
+Confirmed POST requests belong to the media controller, not the naming editor;
+leaving inspection must not cancel their tracking or hide a late failure.
+After a media action removes its item, preserve keyboard position on
 the next selected card (or the active filter if empty), without stealing focus
 from another control or view.
 Opening completed staged media from File manager or Movies & TV uses file inspection;

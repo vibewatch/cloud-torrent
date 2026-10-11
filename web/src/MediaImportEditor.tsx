@@ -27,8 +27,9 @@ export function validPlan(value: unknown): value is MediaImportPlan {
       typeof file === 'object' && file !== null && ['id', 'source', 'target', 'category'].every(key => typeof file[key] === 'string'));
 }
 
-export function MediaImportEditor({ item, audio, folderScope, disabled, onImported }: {
-  item: Omit<MediaItem, 'catalog'> & { catalog?: Partial<Release> }; audio: boolean; folderScope: boolean; disabled: boolean; onImported: () => void;
+export function MediaImportEditor({ item, audio, folderScope, disabled, onImport }: {
+  item: Omit<MediaItem, 'catalog'> & { catalog?: Partial<Release> }; audio: boolean; folderScope: boolean; disabled: boolean;
+  onImport: (plan: MediaImportPlan) => Promise<void>;
 }) {
   const [naming, setNaming] = useState<MediaOrganization>(item.organization || {
     category: audio ? 'music' : item.catalog?.kind === 'series' ? 'series' : 'movie',
@@ -39,8 +40,18 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
   const [plan, setPlan] = useState<MediaImportPlan>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const controller = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const beforeLanguageChange = (event: Event) => {
+      if (event.defaultPrevented || !busy && !dirty) return;
+      event.preventDefault();
+      document.dispatchEvent(new CustomEvent('player-notice', { detail: t('Finish or leave media inspection before changing language.') }));
+    };
+    document.addEventListener('before-language-change', beforeLanguageChange);
+    return () => document.removeEventListener('before-language-change', beforeLanguageChange);
+  }, [busy, dirty]);
   useEffect(() => {
     if (!audio) return;
     const controller = new AbortController();
@@ -57,6 +68,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
   }, [item.id, audio]);
 
   function change<K extends keyof MediaOrganization>(key: K, value: MediaOrganization[K]) {
+    setDirty(true);
     setNaming(previous => ({ ...previous, [key]: value }));
     setPlan(undefined);
     setError('');
@@ -90,12 +102,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
     setBusy(true);
     setError('');
     try {
-      await request(`/api/media-library/${encodeURIComponent(item.id)}/import`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: plan.scope, naming: plan.naming, token: plan.token }),
-        signal: AbortSignal.any([current.signal, AbortSignal.timeout(60000)]),
-      });
-      if (!current.signal.aborted) onImported();
+      await onImport(plan);
     } catch (error) {
       if (!current.signal.aborted) { setError(errorMessage(error)); setPlan(undefined); }
     } finally { if (!current.signal.aborted) setBusy(false); }
@@ -141,7 +148,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
           </>}
           <label>{t('Files to import')}<select value={scope} onChange={event => {
             const value = event.target.value;
-            if (value === 'file' || value === 'parent' || value === 'folder') { setScope(value); setPlan(undefined); setError(''); }
+            if (value === 'file' || value === 'parent' || value === 'folder') { setDirty(true); setScope(value); setPlan(undefined); setError(''); }
           }}>
             <option value="file">{t('Selected file and matching subtitles')}</option>
             <option value="parent">{t('Eligible media in the containing folder')}</option>
