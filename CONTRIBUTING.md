@@ -49,6 +49,9 @@ Block language reloads while import names are edited or a request is pending,
 with a notice explaining how to finish or leave inspection.
 Reset search filters restores categories, providers and loaded-result ordering.
 Import naming guidance must describe the selected media type.
+Leaving Movies & TV must cancel its poster requests so slow images cannot
+occupy every HTTP connection and block the next screen's API requests.
+Returning restores lazy poster loading; cancellation is not an image failure.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
 actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.

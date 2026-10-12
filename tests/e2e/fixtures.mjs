@@ -62,6 +62,7 @@ export async function fixture(page, options = {}) {
       if (typeof options.movies === 'function') return options.movies(route, url);
       return route.fulfill({ json: options.movies || { movies: [], updatedAt: new Date().toISOString() } });
     }
+    if (url.pathname === '/api/movies/poster' && options.posters) return options.posters(route, url);
     if (url.pathname === '/api/series') {
       if (typeof options.series === 'function') return options.series(route, url);
       return route.fulfill({ json: options.series || { series: [], updatedAt: new Date().toISOString() } });

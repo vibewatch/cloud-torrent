@@ -139,6 +139,7 @@ export class MovieView {
   titlesTask?: Promise<void>;
   anotherVersions = new Set<string>();
   failedPosters = new Set<string>();
+  private postersVisible = false;
   storageWarning = '';
   status = requiredElement('movies-status');
   wall = requiredElement('movie-wall');
@@ -232,6 +233,13 @@ export class MovieView {
     this.syncFilters();
     this.render();
     void this.load();
+  }
+
+  setVisible(visible: boolean): void {
+    if (visible === this.postersVisible) return;
+    this.postersVisible = visible;
+    this.render();
+    this.renderDetails();
   }
 
   syncFilters(): void {
@@ -382,10 +390,10 @@ export class MovieView {
     this.selected = movie;
     loadChineseMetadata([movie], this.metadataUpdated, false, true);
     this.anchor = anchor;
-    this.renderDetails();
     document.documentElement.style.setProperty('--movie-scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
     document.documentElement.classList.add('movie-dialog-open');
     this.dialog.showModal();
+    this.renderDetails();
     this.dialog.scrollTop = 0;
     requiredElement('movie-detail-close').focus({ preventScroll: true });
     void this.loadDownloads(id, kind);
@@ -394,7 +402,9 @@ export class MovieView {
   closeDetails(restore = true): void {
     if (!this.dialog.open) return;
     this.dialog.close();
+    this.renderDetails();
     this.selected = null;
+    renderInto(this.detailBody, null);
     this.season = null;
     this.anotherVersions.clear();
     document.documentElement.classList.remove('movie-dialog-open');
@@ -455,11 +465,15 @@ export class MovieView {
 
   poster(movie: Release, lazy = true, children?: ReactNode): ReactNode {
     const poster = movie.poster || '';
+    const visible = this.postersVisible && (lazy || this.dialog.open);
     return <div className="movie-poster">
       <div className="movie-poster-placeholder" aria-hidden="true">{movie.kind === 'series' ? t('TV') : t('Film')}</div>
       {/^\/api\/movies\/poster\?id=/.test(poster) && !this.failedPosters.has(poster) &&
-        <img src={poster} alt="" loading={lazy ? 'lazy' : 'eager'} referrerPolicy="no-referrer" data-poster={poster}
-          onError={() => { this.failedPosters.add(poster); this.render(); this.renderDetails(); }} />}
+        <img src={visible ? poster : undefined} alt="" loading={lazy ? 'lazy' : 'eager'} referrerPolicy="no-referrer" data-poster={poster}
+          onError={event => {
+            if (event.currentTarget.getAttribute('src') !== poster) return;
+            this.failedPosters.add(poster); this.render(); this.renderDetails();
+          }} />}
       {children}
     </div>;
   }

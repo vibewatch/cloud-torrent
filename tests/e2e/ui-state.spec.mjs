@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { fixture } from './fixtures.mjs';
+import { createServer } from 'node:http';
+import { fixture, initialSearchOptions } from './fixtures.mjs';
 import { organizedFixture } from './organized-fixtures.mjs';
 
 for (const width of [320, 1440]) for (const language of ['en', 'zh-CN']) {
@@ -302,3 +303,72 @@ test('import completion replaces an older in-flight library poll before unlockin
   expect(f.calls.filter(call => call.method === 'DELETE')).toEqual([]);
   expect(f.errors).toEqual([]);
 });
+
+for (const language of ['en', 'zh-CN']) for (const details of [false, true]) {
+  test(`leaving slow movie posters frees HTTP connections for search filters (${language}, details: ${details})`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 1440, height: 844 });
+    let posterRequests = 0, searchRequests = 0, releasePosters = false;
+    const posters = new Set();
+    const image = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#30405a"/></svg>';
+    const server = createServer(async (request, response) => {
+      const url = new URL(request.url, baseURL);
+      if (url.pathname === '/api/movies/poster') {
+        posterRequests++;
+        if (releasePosters) {
+          response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(image);
+        } else {
+          posters.add(response);
+          response.on('close', () => posters.delete(response));
+        }
+        return;
+      }
+      if (url.pathname === '/api/search/options') {
+        searchRequests++;
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(initialSearchOptions()));
+        return;
+      }
+      try {
+        const upstream = await fetch(url);
+        response.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream' });
+        response.end(Buffer.from(await upstream.arrayBuffer()));
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const movies = Array.from({ length: 12 }, (_, index) => ({
+        id: `poster-${index}`, name: `Film ${index}`, year: 2026, searchQuery: `Film ${index}`, published: new Date().toISOString(),
+        poster: `/api/movies/poster?id=poster-${index}&kind=movie`,
+      }));
+      const f = await fixture(page, { language, url: `http://127.0.0.1:${server.address().port}/?view=movies`,
+        movies: { movies, updatedAt: new Date().toISOString() }, posters: route => route.continue(),
+        searchOptions: route => route.continue() });
+      await expect.poll(() => posters.size).toBe(6);
+      if (details) {
+        await page.locator('.movie-card-open').first().click();
+        await expect(page.locator('#movie-dialog')).toBeVisible();
+        await page.locator('#movie-detail-close').click();
+        await expect(page.locator('#movie-dialog')).toBeHidden();
+        await expect(page.locator('#movie-detail-body img')).toHaveCount(0);
+      }
+      const before = posterRequests;
+      await page.locator('[data-view="discover"]').click();
+      await expect(page.locator('[aria-controls="custom-search-category-list"]')).toBeEnabled({ timeout: 5000 });
+      await expect.poll(() => posters.size).toBe(0);
+      expect(searchRequests).toBe(1);
+      await expect(page.locator('#search-options-retry')).toBeHidden();
+      releasePosters = true;
+      await page.locator('[data-view="movies"]').click();
+      await expect(page.locator('#movie-wall img[data-poster]')).toHaveCount(12);
+      await expect.poll(() => posterRequests).toBeGreaterThan(before);
+      await expect.poll(() => page.locator('#movie-wall img[data-poster]').evaluateAll(images =>
+        images.every(image => image.complete && image.naturalWidth > 0))).toBe(true);
+      expect(f.calls.filter(call => call.method !== 'GET')).toEqual([]);
+      expect(f.errors).toEqual([]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+}

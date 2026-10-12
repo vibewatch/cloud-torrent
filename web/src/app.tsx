@@ -462,6 +462,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
   }
   for (const view of ['overview', 'movies', 'discover', 'media', 'library']) $(`${view}-view`).hidden = activeView !== view;
+  movieView.setVisible(activeView === 'movies');
   $('settings-dialog').hidden = activeView !== 'settings';
   $('settings-button').classList.toggle('active', activeView === 'settings');
   if (activeView === 'settings') {
