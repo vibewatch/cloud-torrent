@@ -320,11 +320,18 @@ for (const language of ['en', 'zh-CN']) for (const details of [false, true]) {
           posters.add(response);
           response.on('close', () => posters.delete(response));
         }
+
         return;
       }
       if (url.pathname === '/api/search/options') {
         searchRequests++;
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(initialSearchOptions()));
+        return;
+      }
+      if (url.pathname === '/api/catalog/downloads') {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          downloads: [{ name: 'Film 1080p', magnet: `magnet:?xt=urn:btih:${'a'.repeat(40)}`, provider: 'Fixture' }],
+        }));
         return;
       }
       try {
@@ -343,11 +350,14 @@ for (const language of ['en', 'zh-CN']) for (const details of [false, true]) {
       }));
       const f = await fixture(page, { language, url: `http://127.0.0.1:${server.address().port}/?view=movies`,
         movies: { movies, updatedAt: new Date().toISOString() }, posters: route => route.continue(),
+        catalogDownloads: route => route.continue(),
         searchOptions: route => route.continue() });
       await expect.poll(() => posters.size).toBe(6);
       if (details) {
         await page.locator('.movie-card-open').first().click();
         await expect(page.locator('#movie-dialog')).toBeVisible();
+        await expect(page.locator('.movie-download-row')).toContainText('Film 1080p', { timeout: 3000 });
+        await expect(page.locator('.movie-download-row [data-action="catalog-add"]')).toBeEnabled();
         await page.locator('#movie-detail-close').click();
         await expect(page.locator('#movie-dialog')).toBeHidden();
         await expect(page.locator('#movie-detail-body img')).toHaveCount(0);
@@ -370,5 +380,36 @@ for (const language of ['en', 'zh-CN']) for (const details of [false, true]) {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     }
+  });
+}
+
+for (const language of ['en', 'zh-CN']) {
+  test(`failed covers can be retried without losing download choices (${language})`, async ({ page }) => {
+    let recover = false;
+    const image = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#30405a"/></svg>';
+    const movie = { id: 'tt0000001', name: 'Recoverable cover', year: 2026, published: new Date().toISOString(),
+      searchQuery: 'Recoverable cover 2026', poster: '/api/movies/poster?id=tt0000001&kind=movie' };
+    const f = await fixture(page, { language, url: '/?view=movies',
+      movies: { movies: [movie], updatedAt: new Date().toISOString() },
+      posters: route => route.fulfill(recover ? { contentType: 'image/svg+xml', body: image } :
+        { status: 502, body: 'Movie poster is unavailable' }),
+      catalogDownloads: { downloads: [{ name: 'Recovered movie 1080p', magnet: `magnet:?xt=urn:btih:${'a'.repeat(40)}` }] },
+    });
+    const retry = page.locator('#movies-posters-retry');
+    await expect(retry).toBeVisible();
+    await expect(page.locator('#movies-status')).toContainText(language === 'en' ? 'Some covers could not be loaded.' : '部分封面加载失败。');
+    recover = true;
+    await retry.click();
+    const cover = page.locator('#movie-wall img');
+    await expect.poll(() => cover.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await expect(retry).toBeHidden();
+    await page.locator('.movie-card-open').click();
+    await expect(page.locator('.movie-download-row')).toContainText('Recovered movie 1080p');
+    await expect(page.locator('.movie-download-row [data-action="catalog-add"]')).toBeEnabled();
+    await expect.poll(() => page.locator('#movie-detail-body img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await page.locator('#movie-detail-close').click();
+    await expect.poll(() => cover.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    expect(f.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(f.errors).toEqual([]);
   });
 }

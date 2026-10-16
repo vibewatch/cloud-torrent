@@ -52,6 +52,10 @@ Import naming guidance must describe the selected media type.
 Leaving Movies & TV must cancel its poster requests so slow images cannot
 occupy every HTTP connection and block the next screen's API requests.
 Returning restores lazy poster loading; cancellation is not an image failure.
+Opening title details also suspends wall posters, leaving HTTP connections for
+the selected cover and torrent options. Failed covers need an explicit retry.
+Poster fallback lookups must verify the exact IMDb identity, retain strict
+provider/redirect allowlists and image limits, and stop when clients cancel.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
 actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.

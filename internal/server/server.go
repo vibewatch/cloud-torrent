@@ -81,6 +81,8 @@ type Server struct {
 	providerSlotsOnce        sync.Once
 	providerSlots            chan struct{}
 	moviesMu                 sync.Mutex
+	posterMu                 sync.Mutex
+	posterFallbacks          map[string]moviePosterSource
 	catalogRefreshMu         sync.Mutex
 	catalogSavePending       bool
 	catalogScheduleMu        sync.Mutex

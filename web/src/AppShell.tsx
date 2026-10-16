@@ -318,9 +318,11 @@ export function AppShell() {
         </div>
       </div>
       <div id="movies-status" className="movies-status muted" role="status">{t("Loading new releases…")}</div>
+      <div id="movies-posters-feedback" className="movie-more-action" hidden><button id="movies-posters-retry" type="button" className="secondary">{t("Retry covers")}</button></div>
       <p id="movies-results" className="sr-only" role="status"></p>
       <div id="movie-wall" className="movie-wall"></div>
       <div className="movie-more-action"><button id="movies-show-more" className="secondary" type="button" hidden>{t("Show more")}</button></div>
+      <p id="movies-cover-credit" className="movie-more-action muted" hidden>{t("Additional TV covers from")}{" "}<a href="https://www.tvmaze.com" target="_blank" rel="noopener noreferrer">{t("TVmaze")}</a></p>
       <div id="movies-empty" className="empty" hidden>
         <span aria-hidden="true">☆</span>
         <h3 id="movies-empty-title">{t("No releases available yet")}</h3>

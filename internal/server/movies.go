@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -160,20 +160,23 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchProviderTimeout)
 	defer cancel()
-	data, headers, status, err := s.fetchProviderData(
-		ctx, source, maxMoviePoster, "yts.gg", "img.yts.gg", "images.metahub.space", "live.metahub.space",
-	)
-	if err != nil || status != http.StatusOK {
+	kind := "movie"
+	if r.URL.Query().Get("kind") == "series" {
+		kind = "series"
+	}
+	data, headers, err := s.fetchMoviePoster(ctx, ids[0], kind, source)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		log.Printf("Movie poster %q (%s): %v", ids[0], kind, err)
 		http.Error(w, "Movie poster is unavailable", http.StatusBadGateway)
 		return
 	}
-	contentType, _, err := mime.ParseMediaType(headers.Get("Content-Type"))
-	if err != nil || (contentType != "image/jpeg" && contentType != "image/png" &&
-		contentType != "image/webp" && contentType != "image/avif") {
-		http.Error(w, "Invalid movie poster", http.StatusBadGateway)
-		return
+	w.Header().Set("Content-Type", headers.Get("Content-Type"))
+	if source := headers.Get("X-Poster-Source"); source != "" {
+		w.Header().Set("X-Poster-Source", source)
 	}
-	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	if value := headers.Get("ETag"); value != "" {
 		w.Header().Set("ETag", value)

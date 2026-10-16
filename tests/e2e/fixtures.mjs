@@ -62,7 +62,11 @@ export async function fixture(page, options = {}) {
       if (typeof options.movies === 'function') return options.movies(route, url);
       return route.fulfill({ json: options.movies || { movies: [], updatedAt: new Date().toISOString() } });
     }
-    if (url.pathname === '/api/movies/poster' && options.posters) return options.posters(route, url);
+    if (url.pathname === '/api/movies/poster') {
+      if (options.posters) return options.posters(route, url);
+      return route.fulfill({ contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#30405a"/></svg>' });
+    }
     if (url.pathname === '/api/series') {
       if (typeof options.series === 'function') return options.series(route, url);
       return route.fulfill({ json: options.series || { series: [], updatedAt: new Date().toISOString() } });

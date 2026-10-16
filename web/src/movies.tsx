@@ -166,6 +166,11 @@ export class MovieView {
     };
     requiredElement('movies-refresh').addEventListener('click', () => { void this.refreshCatalog(); });
     requiredElement('movies-retry').addEventListener('click', () => { void this.load(true); });
+    requiredElement('movies-posters-retry').addEventListener('click', () => {
+      this.failedPosters.clear();
+      this.render();
+      this.renderDetails();
+    });
     requiredElement('movies-more-filters').addEventListener('click', () => {
       const options = requiredElement('movies-filter-options');
       options.hidden = !options.hidden;
@@ -393,6 +398,7 @@ export class MovieView {
     document.documentElement.style.setProperty('--movie-scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
     document.documentElement.classList.add('movie-dialog-open');
     this.dialog.showModal();
+    this.render();
     this.renderDetails();
     this.dialog.scrollTop = 0;
     requiredElement('movie-detail-close').focus({ preventScroll: true });
@@ -407,6 +413,7 @@ export class MovieView {
     renderInto(this.detailBody, null);
     this.season = null;
     this.anotherVersions.clear();
+    this.render();
     document.documentElement.classList.remove('movie-dialog-open');
     document.documentElement.style.removeProperty('--movie-scrollbar-width');
     if (restore && this.anchor?.isConnected) this.anchor.focus({ preventScroll: true });
@@ -465,7 +472,7 @@ export class MovieView {
 
   poster(movie: Release, lazy = true, children?: ReactNode): ReactNode {
     const poster = movie.poster || '';
-    const visible = this.postersVisible && (lazy || this.dialog.open);
+    const visible = this.postersVisible && (lazy ? !this.dialog.open : this.dialog.open);
     return <div className="movie-poster">
       <div className="movie-poster-placeholder" aria-hidden="true">{movie.kind === 'series' ? t('TV') : t('Film')}</div>
       {/^\/api\/movies\/poster\?id=/.test(poster) && !this.failedPosters.has(poster) &&
@@ -602,7 +609,8 @@ export class MovieView {
       t`Catalog updated ${new Date(updated).toLocaleString(language())} · refreshed daily` : '';
     this.status.textContent = [this.titlesError, error || (refreshing ? t('Checking for new releases…') :
       refreshWarning ? `${refreshWarning}${nextAttempt ? ` ${t`Next check: ${nextAttempt}`}` : ''}` :
-      !this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning].filter(Boolean).join(' ');
+      !this.loadedKinds.has(this.kind) ? t('Loading new releases…') : ''), this.storageWarning,
+      this.failedPosters.size ? t('Some covers could not be loaded.') : ''].filter(Boolean).join(' ');
     this.status.hidden = !this.status.textContent;
     this.status.setAttribute('role', error || refreshWarning || this.storageWarning ? 'alert' : 'status');
     this.status.classList.toggle('catalog-warning', !!error || !!refreshWarning || !!this.storageWarning);
@@ -612,6 +620,8 @@ export class MovieView {
     refresh.dataset.tooltip = this.catalogRefresh.coolingDown && refreshState?.nextManualAt ?
       t`Check again after ${new Date(refreshState.nextManualAt).toLocaleTimeString(language())}` : t('Check for new releases');
     requiredElement('movies-retry').hidden = !error;
+    requiredElement('movies-posters-feedback').hidden = !this.failedPosters.size || this.dialog.open;
+    requiredElement('movies-cover-credit').hidden = this.kind !== 'series';
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
     requiredElement('movies-filter-label').textContent = extraFilters ? t`Filters (${extraFilters})` : t('Filters');

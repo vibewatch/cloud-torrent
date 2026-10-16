@@ -821,6 +821,14 @@ exact `SxxExx` episode when broader or fresher choices are needed.
 Escape, the close button, or clicking the backdrop dismisses the dialog and
 returns to the same card and scroll position.
 
+Slow wall covers pause while title details are open so they cannot block the
+selected cover or download choices. Covers use Cinemeta's image service, with
+an automatic exact-IMDb fallback to the original YTS movie cover or
+[TVmaze](https://www.tvmaze.com) TV cover when that service is unavailable.
+TVmaze's API data is provided under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Provider failures remain recoverable through **Retry covers**; no extra API key
+or setting is required.
+
 The header's **English / 中文** selector switches the interface, including
 navigation, settings, file actions, discovery filters, accessibility labels,
 and player controls. The preference is saved in this browser; without a saved
