@@ -142,7 +142,7 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) (result catalogRe
 	defer s.catalogRefreshMu.Unlock()
 	parent, finish := s.operation(parent, "catalog.refresh")
 	defer func() { finish(result.err()) }()
-	ctx, cancel := context.WithTimeout(parent, releaseRefreshTimeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(parent, catalogProviderRequest{}, true), releaseRefreshTimeout)
 	defer cancel()
 	now := time.Now()
 	var movies, series []movieRelease

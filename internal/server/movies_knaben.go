@@ -128,10 +128,11 @@ func (s *Server) fetchRecentKnabenMovies(ctx context.Context, year, offset int) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.acquireProviderSlot(ctx); err != nil {
+	release, err := s.acquireProviderRequest(ctx)
+	if err != nil {
 		return nil, err
 	}
-	defer s.releaseProviderSlot()
+	defer release()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, knabenAPI, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

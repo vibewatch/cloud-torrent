@@ -80,6 +80,8 @@ type Server struct {
 	searchSlots              chan struct{}
 	providerSlotsOnce        sync.Once
 	providerSlots            chan struct{}
+	catalogProviderSlotsOnce sync.Once
+	catalogProviderSlots     chan struct{}
 	moviesMu                 sync.Mutex
 	posterMu                 sync.Mutex
 	posterFallbacks          map[string]moviePosterSource

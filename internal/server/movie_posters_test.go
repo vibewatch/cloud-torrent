@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestMoviePosterFallbackAndReuse(t *testing.T) {
@@ -131,5 +133,54 @@ func TestCanceledPosterDoesNotStartFallbackLookup(t *testing.T) {
 	}
 	if len(s.posterFallbacks) != 0 || len(s.providerSlots) != 0 {
 		t.Fatal("canceled request retained fallback state or provider capacity")
+	}
+}
+
+func TestCatalogCollectionLeavesCapacityForInteractivePosters(t *testing.T) {
+	s := testServer(t)
+	started := make(chan struct{}, maxProviderRequests)
+	finish := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), catalogProviderRequest{}, true))
+	var workers sync.WaitGroup
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "catalog.example" {
+			started <- struct{}{}
+			select {
+			case <-finish:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body: io.NopCloser(strings.NewReader("cover fixture"))}, nil
+	})}
+	defer func() {
+		cancel()
+		close(finish)
+		workers.Wait()
+		if len(s.providerSlots) != 0 || len(s.catalogProviderSlots) != 0 {
+			t.Error("provider capacity leaked after collection cancellation")
+		}
+	}()
+	for range maxProviderRequests {
+		workers.Go(func() {
+			_, _, _, _ = s.fetchProviderData(ctx, "https://catalog.example/feed", 1024, "catalog.example")
+		})
+	}
+	for range maxCatalogProviderRequests {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("catalog requests did not reach their budget")
+		}
+	}
+	foreground, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	data, _, err := s.fetchMoviePoster(foreground, "tt0000001", "movie", "https://images.metahub.space/cover.jpg")
+	if err != nil || string(data) != "cover fixture" {
+		t.Fatalf("background collection starved an interactive cover: %q %v", data, err)
+	}
+	if len(s.providerSlots) != maxCatalogProviderRequests || len(s.catalogProviderSlots) != maxCatalogProviderRequests {
+		t.Fatal("catalog requests exceeded the reserved background budget")
 	}
 }

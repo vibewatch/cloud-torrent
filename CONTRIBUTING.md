@@ -56,6 +56,8 @@ Opening title details also suspends wall posters, leaving HTTP connections for
 the selected cover and torrent options. Failed covers need an explicit retry.
 Poster fallback lookups must verify the exact IMDb identity, retain strict
 provider/redirect allowlists and image limits, and stop when clients cancel.
+Background catalog collection may use at most half of the shared provider
+capacity; reserve the remainder for interactive covers, metadata and searches.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
 actions or staged-content views. Video snapshots are automatically sampled, not selected
 highlights. Preserve internal route names and API state values when changing copy.

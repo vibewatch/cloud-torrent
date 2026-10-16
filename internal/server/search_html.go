@@ -58,10 +58,11 @@ func (s *Server) fetchProviderData(
 	limit int64,
 	hosts ...string,
 ) ([]byte, http.Header, int, error) {
-	if err := s.acquireProviderSlot(ctx); err != nil {
+	release, err := s.acquireProviderRequest(ctx)
+	if err != nil {
 		return nil, nil, 0, err
 	}
-	defer s.releaseProviderSlot()
+	defer release()
 	if !exactProviderURL(address, hosts...) {
 		return nil, nil, 0, errors.New("invalid provider URL")
 	}

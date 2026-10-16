@@ -15,16 +15,19 @@ import (
 )
 
 const (
-	searchPageSize         = 20
-	maxSearchResponseBytes = 4 << 20
-	maxSearchXMLDepth      = 32
-	maxSearchXMLTokens     = 100000
-	maxSearchTextLength    = 8192
-	maxSearchURLLength     = 8192
-	searchProviderTimeout  = 15 * time.Second
-	maxConcurrentSearches  = 4
-	maxProviderRequests    = 12
+	searchPageSize             = 20
+	maxSearchResponseBytes     = 4 << 20
+	maxSearchXMLDepth          = 32
+	maxSearchXMLTokens         = 100000
+	maxSearchTextLength        = 8192
+	maxSearchURLLength         = 8192
+	searchProviderTimeout      = 15 * time.Second
+	maxConcurrentSearches      = 4
+	maxProviderRequests        = 12
+	maxCatalogProviderRequests = maxProviderRequests / 2
 )
+
+type catalogProviderRequest struct{}
 
 type searchResult struct {
 	infoHash   string
@@ -185,6 +188,36 @@ func (s *Server) acquireProviderSlot(ctx context.Context) error {
 
 func (s *Server) releaseProviderSlot() {
 	<-s.providerSlots
+}
+
+func (s *Server) acquireProviderRequest(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	catalog, _ := ctx.Value(catalogProviderRequest{}).(bool)
+	if catalog {
+		// Leave half the provider budget available to interactive requests.
+		s.catalogProviderSlotsOnce.Do(func() {
+			s.catalogProviderSlots = make(chan struct{}, maxCatalogProviderRequests)
+		})
+		select {
+		case s.catalogProviderSlots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := s.acquireProviderSlot(ctx); err != nil {
+		if catalog {
+			<-s.catalogProviderSlots
+		}
+		return nil, err
+	}
+	return func() {
+		s.releaseProviderSlot()
+		if catalog {
+			<-s.catalogProviderSlots
+		}
+	}, nil
 }
 
 func deduplicateSearchResults(results []searchResult) []searchResult {
