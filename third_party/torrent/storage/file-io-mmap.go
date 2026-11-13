@@ -44,11 +44,10 @@ func init() {
 }
 
 type mmapFileIo struct {
-	mu sync.RWMutex
-	// We could automatically expire fileMmaps by using weak.Pointers? Currently, the store never
-	// relinquishes its extra ref so we never clean up anyway.
-	paths  map[string]*fileMmap
-	closed bool
+	mu        sync.RWMutex
+	paths     map[string]*fileMmap
+	completed map[string]bool
+	closed    bool
 }
 
 func (me *mmapFileIo) Close() error {
@@ -58,8 +57,35 @@ func (me *mmapFileIo) Close() error {
 		me.closeName(name)
 	}
 	me.paths = nil
+	me.completed = nil
 	me.closed = true
 	return nil
+}
+
+func (me *mmapFileIo) setFileComplete(name string, complete bool) error {
+	me.mu.Lock()
+	defer me.mu.Unlock()
+	if err := me.closedErr(); err != nil {
+		return err
+	}
+	if !complete {
+		delete(me.completed, name)
+		return nil
+	}
+	v := me.paths[name]
+	if v != nil && v.writable {
+		if err := msync(v.m, 0, len(v.m)); err != nil {
+			return err
+		}
+	}
+	g.MakeMapIfNil(&me.completed)
+	me.completed[name] = true
+	if v == nil {
+		return nil
+	}
+	// Drop only the cache reference; readers keep the mapping alive until Close.
+	delete(me.paths, name)
+	return v.dec()
 }
 
 func (me *mmapFileIo) closedErr() error {
@@ -175,8 +201,7 @@ func (me *mmapFileIo) openReadOnly(name string) (_ *mmapSharedFileHandle, err er
 		err = fmt.Errorf("mapping file: %w", err)
 		return
 	}
-	v = me.addNewMmap(name, mm, false, f)
-	return newMmapFile(v), nil
+	return me.addNewMmap(name, mm, false, f), nil
 }
 
 func (me *mmapFileIo) openForWrite(name string, size int64) (_ fileWriter, err error) {
@@ -223,7 +248,7 @@ func (me *mmapFileIo) openForWrite(name string, size int64) (_ fileWriter, err e
 		return
 	}
 	closeFile = false
-	return newMmapFile(me.addNewMmap(name, mm, true, f)), nil
+	return me.addNewMmap(name, mm, true, f), nil
 }
 
 func newMmapFile(f *fileMmap) *mmapSharedFileHandle {
@@ -244,17 +269,21 @@ func newMmapFile(f *fileMmap) *mmapSharedFileHandle {
 	return ret
 }
 
-func (me *mmapFileIo) addNewMmap(name string, mm mmap.MMap, writable bool, f *os.File) *fileMmap {
+func (me *mmapFileIo) addNewMmap(name string, mm mmap.MMap, writable bool, f *os.File) *mmapSharedFileHandle {
 	v := &fileMmap{
 		m:        mm,
 		f:        f,
 		writable: writable,
 	}
-	// One for the store, one for the caller.
 	v.refs.Store(1)
+	handle := newMmapFile(v)
+	if me.completed[name] {
+		_ = v.dec()
+		return handle
+	}
 	g.MakeMapIfNil(&me.paths)
 	g.MapMustAssignNew(me.paths, name, v)
-	return v
+	return handle
 }
 
 var _ fileIo = (*mmapFileIo)(nil)

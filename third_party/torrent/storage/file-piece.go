@@ -179,7 +179,7 @@ func (me *filePieceImpl) MarkComplete() (err error) {
 		}
 	}
 	for f := range me.pieceFiles() {
-		res := me.allFilePiecesComplete(f)
+		res := me.t.allFilePiecesComplete(f)
 		if res.Err != nil {
 			err = res.Err
 			return
@@ -192,21 +192,29 @@ func (me *filePieceImpl) MarkComplete() (err error) {
 			err = fmt.Errorf("error promoting part file %q: %w", f.safeOsPath, err)
 			return
 		}
+		if me.t.client.opts.ReleaseCompletedFiles {
+			if err = me.t.releaseCompletedFile(f); err != nil {
+				err = fmt.Errorf("releasing completed file %q: %w", f.safeOsPath, err)
+				return
+			}
+		}
 	}
 	return
 }
 
-func (me *filePieceImpl) allFilePiecesComplete(f file) (ret g.Result[bool]) {
+func (me *fileTorrentImpl) allFilePiecesComplete(f file) (ret g.Result[bool]) {
 	next, stop := iter.Pull(GetPieceCompletionRange(
-		me.t.pieceCompletion(),
-		me.t.infoHash,
+		me.pieceCompletion(),
+		me.infoHash,
 		f.beginPieceIndex(),
 		f.endPieceIndex(),
 	))
 	defer stop()
 	for p := f.beginPieceIndex(); p < f.endPieceIndex(); p++ {
 		cmpl, ok := next()
-		panicif.False(ok)
+		if !ok {
+			return
+		}
 		if cmpl.Err != nil {
 			ret.Err = fmt.Errorf("error getting completion for piece %d: %w", p, cmpl.Err)
 			return
@@ -219,6 +227,19 @@ func (me *filePieceImpl) allFilePiecesComplete(f file) (ret g.Result[bool]) {
 	panicif.True(ok)
 	ret.SetOk(true)
 	return
+}
+
+func (me *fileTorrentImpl) releaseCompletedFile(f file) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	res := me.allFilePiecesComplete(f)
+	if res.Err != nil {
+		return res.Err
+	}
+	if !res.Ok {
+		return nil
+	}
+	return me.io.setFileComplete(f.safeOsPath, true)
 }
 
 func (me *filePieceImpl) MarkNotComplete() (err error) {
@@ -280,11 +301,19 @@ func (me *filePieceImpl) exclRenameIfExists(from, to string) (renamed bool, err 
 }
 
 func (me *filePieceImpl) onFileNotComplete(f file) (err error) {
-	if !me.partFiles() {
+	if !me.t.client.opts.ReleaseCompletedFiles && !me.partFiles() {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if me.t.client.opts.ReleaseCompletedFiles {
+		if err = me.t.io.setFileComplete(f.safeOsPath, false); err != nil {
+			return
+		}
+	}
+	if !me.partFiles() {
+		return
+	}
 	f.race++
 	_, err = me.exclRenameIfExists(f.safeOsPath, f.partFilePath())
 	if err != nil {

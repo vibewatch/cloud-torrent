@@ -30,7 +30,10 @@ type NewFileClientOpts struct {
 	// startup, and keep the rest in memory.
 	PieceCompletion PieceCompletion
 	UsePartFiles    g.Option[bool]
-	Logger          *slog.Logger
+	// Flush and release cached handles/mappings once every piece of a file is verified.
+	// Completed files remain readable on demand without retaining idle resources.
+	ReleaseCompletedFiles bool
+	Logger                *slog.Logger
 }
 
 // The specific part-files option or the default.
@@ -110,6 +113,15 @@ func (fs *fileClientImpl) OpenTorrent(
 		if err != nil {
 			err = fmt.Errorf("setting completion from part files: %w", err)
 			return
+		}
+	}
+	if fs.opts.ReleaseCompletedFiles {
+		for i := range files {
+			f := t.file(i)
+			if err := t.releaseCompletedFile(f); err != nil {
+				_ = t.Close()
+				return TorrentImpl{}, fmt.Errorf("releasing completed file %q: %w", f.safeOsPath, err)
+			}
 		}
 	}
 	return TorrentImpl{

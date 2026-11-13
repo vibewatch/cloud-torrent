@@ -40,6 +40,7 @@ func TestClassicFileIoOpenForReadBorrowsWriterHandle(t *testing.T) {
 
 	writer, err := ioImpl.openForWrite(filePath, 0)
 	qt.Assert(t, qt.IsNil(err))
+	defer writer.Close()
 	_, err = writer.WriteAt([]byte("hello"), 0)
 	qt.Assert(t, qt.IsNil(err))
 

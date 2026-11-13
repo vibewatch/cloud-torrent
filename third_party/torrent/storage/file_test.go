@@ -3,16 +3,99 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
+	g "github.com/anacrolix/generics"
 	"github.com/anacrolix/missinggo/v2"
 	"github.com/go-quicktest/qt"
 
 	"github.com/anacrolix/torrent/metainfo"
 )
+
+func TestReleaseCompletedFilesWaitsForBoundaryPiecesAndSurvivesRestore(t *testing.T) {
+	testFileIoImplementations(t, func(t *testing.T, backend fileIo) {
+		base := t.TempDir()
+		completion := NewMapPieceCompletion()
+		client := NewFileOpts(NewFileClientOpts{
+			ClientBaseDir: base, UsePartFiles: g.Some(false),
+			PieceCompletion: completion, ReleaseCompletedFiles: true,
+		})
+		t.Cleanup(func() { _ = client.Close() })
+		info := &metainfo.Info{
+			Name: "shared", PieceLength: 4, Pieces: make([]byte, 40),
+			Files: []metainfo.FileInfo{
+				{Path: []string{"first.bin"}, Length: 3},
+				{Path: []string{"second.bin"}, Length: 5},
+			},
+		}
+		store, err := client.OpenTorrent(context.Background(), info, metainfo.Hash{})
+		qt.Assert(t, qt.IsNil(err))
+		t.Cleanup(func() { _ = store.Close() })
+		impl := store.Piece(info.Piece(0)).(*filePieceImpl).t
+		qt.Assert(t, qt.IsNil(impl.io.Close()))
+		impl.io = backend
+		for i, data := range []string{"abcd", "efgh"} {
+			_, err := store.Piece(info.Piece(i)).WriteAt([]byte(data), 0)
+			qt.Assert(t, qt.IsNil(err))
+		}
+		firstName := filepath.Join(base, "shared", "first.bin")
+		secondName := filepath.Join(base, "shared", "second.bin")
+		firstFD := cachedStorageFile(backend, firstName)
+		secondFD := cachedStorageFile(backend, secondName)
+		qt.Assert(t, qt.IsNotNil(firstFD))
+		qt.Assert(t, qt.IsNotNil(secondFD))
+
+		qt.Assert(t, qt.IsNil(store.Piece(info.Piece(0)).MarkComplete()))
+		_, err = firstFD.Stat()
+		qt.Assert(t, qt.IsTrue(errors.Is(err, os.ErrClosed)))
+		_, err = secondFD.Stat()
+		qt.Assert(t, qt.IsNil(err))
+		qt.Assert(t, qt.Equals(cachedStorageFile(backend, secondName), secondFD))
+		qt.Assert(t, qt.IsNil(store.Piece(info.Piece(1)).MarkComplete()))
+		_, err = secondFD.Stat()
+		qt.Assert(t, qt.IsTrue(errors.Is(err, os.ErrClosed)))
+
+		for i, want := range []string{"abcd", "efgh"} {
+			var data bytes.Buffer
+			_, err := store.Piece(info.Piece(i)).(io.WriterTo).WriteTo(&data)
+			qt.Assert(t, qt.IsNil(err))
+			qt.Assert(t, qt.Equals(data.String(), want))
+		}
+		qt.Assert(t, qt.IsNil(cachedStorageFile(backend, firstName)))
+		qt.Assert(t, qt.IsNil(cachedStorageFile(backend, secondName)))
+		piece := store.Piece(info.Piece(0))
+		qt.Assert(t, qt.IsNil(piece.MarkNotComplete()))
+		_, err = piece.WriteAt([]byte("abcd"), 0)
+		qt.Assert(t, qt.IsNil(err))
+		firstFD = cachedStorageFile(backend, firstName)
+		secondFD = cachedStorageFile(backend, secondName)
+		qt.Assert(t, qt.IsNotNil(firstFD))
+		qt.Assert(t, qt.IsNotNil(secondFD))
+		qt.Assert(t, qt.IsNil(piece.MarkComplete()))
+		for _, fd := range []*os.File{firstFD, secondFD} {
+			_, err = fd.Stat()
+			qt.Assert(t, qt.IsTrue(errors.Is(err, os.ErrClosed)))
+		}
+		qt.Assert(t, qt.IsNil(store.Close()))
+
+		restored, err := client.OpenTorrent(context.Background(), info, metainfo.Hash{})
+		qt.Assert(t, qt.IsNil(err))
+		t.Cleanup(func() { _ = restored.Close() })
+		restoredIO := restored.Piece(info.Piece(0)).(*filePieceImpl).t.io
+		for i, want := range []string{"abcd", "efgh"} {
+			var data bytes.Buffer
+			_, err := restored.Piece(info.Piece(i)).(io.WriterTo).WriteTo(&data)
+			qt.Assert(t, qt.IsNil(err))
+			qt.Assert(t, qt.Equals(data.String(), want))
+		}
+		qt.Assert(t, qt.IsNil(cachedStorageFile(restoredIO, firstName)))
+		qt.Assert(t, qt.IsNil(cachedStorageFile(restoredIO, secondName)))
+	})
+}
 
 func TestShortFile(t *testing.T) {
 	td := t.TempDir()

@@ -6,12 +6,31 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 )
 
 type classicFileIo struct {
-	mu      sync.Mutex
-	writers map[string]*os.File
-	closed  bool
+	mu        sync.Mutex
+	writers   map[string]*classicFile
+	completed map[string]bool
+	closed    bool
+}
+
+type classicFile struct {
+	*os.File
+	refs atomic.Int32
+}
+
+func (f *classicFile) release() error {
+	if f.refs.Add(-1) == 0 {
+		return f.File.Close()
+	}
+	return nil
+}
+
+func (f *classicFile) borrow() classicFileWriter {
+	f.refs.Add(1)
+	return classicFileWriter{f.File, sync.OnceValue(f.release)}
 }
 
 func newClassicFileIo() fileIo {
@@ -23,11 +42,34 @@ func (me *classicFileIo) Close() error {
 	defer me.mu.Unlock()
 	var err error
 	for name, f := range me.writers {
-		err = errors.Join(err, f.Close())
+		err = errors.Join(err, f.release())
 		delete(me.writers, name)
 	}
+	me.completed = nil
 	me.closed = true
 	return err
+}
+
+func (me *classicFileIo) setFileComplete(name string, complete bool) error {
+	me.mu.Lock()
+	defer me.mu.Unlock()
+	if err := me.closedErr(); err != nil {
+		return err
+	}
+	if !complete {
+		delete(me.completed, name)
+		return nil
+	}
+	if writer, ok := me.writers[name]; ok {
+		if err := writer.Sync(); err != nil {
+			return err
+		}
+	}
+	if me.completed == nil {
+		me.completed = make(map[string]bool)
+	}
+	me.completed[name] = true
+	return me.closeWriterLocked(name)
 }
 
 func (me *classicFileIo) rename(from, to string) error {
@@ -70,7 +112,8 @@ func (me *classicFileIo) openForRead(name string) (fileReader, error) {
 		return nil, err
 	}
 	if writer, ok := me.writers[name]; ok {
-		return &classicBorrowedFileReader{f: writer}, nil
+		borrowed := writer.borrow()
+		return &classicBorrowedFileReader{f: borrowed.File, close: borrowed.Close}, nil
 	}
 	f, err := os.Open(name)
 	return classicFileReader{f}, err
@@ -83,17 +126,22 @@ func (me *classicFileIo) openForWrite(p string, size int64) (f fileWriter, err e
 		return nil, err
 	}
 	if cached, ok := me.writers[p]; ok {
-		return classicFileWriter{cached}, nil
+		return cached.borrow(), nil
 	}
-	cached, err := openFileExtra(p, os.O_RDWR)
+	fh, err := openFileExtra(p, os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
-	if me.writers == nil {
-		me.writers = make(map[string]*os.File)
+	cached := &classicFile{File: fh}
+	if me.completed[p] {
+		return cached.borrow(), nil
 	}
+	if me.writers == nil {
+		me.writers = make(map[string]*classicFile)
+	}
+	cached.refs.Store(1)
 	me.writers[p] = cached
-	return classicFileWriter{cached}, nil
+	return cached.borrow(), nil
 }
 
 func (me *classicFileIo) closeWriterLocked(name string) error {
@@ -105,7 +153,7 @@ func (me *classicFileIo) closeWriterLocked(name string) error {
 		return nil
 	}
 	delete(me.writers, name)
-	return f.Close()
+	return f.release()
 }
 
 func (me *classicFileIo) closedErr() error {
@@ -117,10 +165,11 @@ func (me *classicFileIo) closedErr() error {
 
 type classicFileWriter struct {
 	*os.File
+	close func() error
 }
 
-func (classicFileWriter) Close() error {
-	return nil
+func (c classicFileWriter) Close() error {
+	return c.close()
 }
 
 type classicFileReader struct {
@@ -128,11 +177,7 @@ type classicFileReader struct {
 }
 
 func (c classicFileReader) writeToN(w io.Writer, n int64) (written int64, err error) {
-	lw := limitWriter{
-		rem: n,
-		w:   w,
-	}
-	return c.File.WriteTo(&lw)
+	return io.Copy(w, io.LimitReader(c.File, n))
 }
 
 func (c classicFileReader) seekDataOrEof(offset int64) (ret int64, err error) {
@@ -147,12 +192,13 @@ func (c classicFileReader) seekDataOrEof(offset int64) (ret int64, err error) {
 // This is intentionally only used for openForRead, not shared readers, so the
 // borrowed handle lifetime stays scoped to storage-internal operations.
 type classicBorrowedFileReader struct {
-	f   *os.File
-	pos int64
+	f     *os.File
+	pos   int64
+	close func() error
 }
 
 func (c *classicBorrowedFileReader) Close() error {
-	return nil
+	return c.close()
 }
 
 func (c *classicBorrowedFileReader) Read(p []byte) (n int, err error) {

@@ -29,6 +29,7 @@ type fileIo interface {
 	openForWrite(name string, size int64) (fileWriter, error)
 	flush(name string, offset, nbytes int64) error
 	rename(from, to string) error
+	setFileComplete(name string, complete bool) error
 }
 
 type sharableReader interface {

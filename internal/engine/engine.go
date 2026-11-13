@@ -222,9 +222,10 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 	}
 	// Keep stable paths for partial downloads, file ownership and media access.
 	data := &validatedStorage{ClientImplCloser: storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir:   c.DownloadDirectory,
-		UsePartFiles:    generics.Some(false),
-		PieceCompletion: completion,
+		ClientBaseDir:         c.DownloadDirectory,
+		UsePartFiles:          generics.Some(false),
+		PieceCompletion:       completion,
+		ReleaseCompletedFiles: true,
 	})}
 	clientConfig := c.clientConfig()
 	clientConfig.DefaultStorage = data

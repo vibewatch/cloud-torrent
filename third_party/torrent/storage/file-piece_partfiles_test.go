@@ -41,6 +41,10 @@ func (me *trackingFileIo) Close() error {
 	return nil
 }
 
+func (me *trackingFileIo) setFileComplete(string, bool) error {
+	panic("unexpected setFileComplete")
+}
+
 func (me *trackingFileIo) closeWriters() (closedPaths []string, remaining int, err error) {
 	return nil, 0, nil
 }
