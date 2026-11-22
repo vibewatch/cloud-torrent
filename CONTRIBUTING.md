@@ -95,7 +95,7 @@ cache it only for the current playback and preserve it across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
-lives in the logo-triggered native popover, not a header row or page footer.
+lives in the header-action **Status** native popover, while the brand link returns home.
 Keep it keyboard accessible and update its values without moving navigation.
 The grouped media view uses `grouped=1`: downloads use top-level ownership folders,
 while organized stored groups use movie/show/album paths, never category roots.

@@ -318,6 +318,9 @@ test('completed catalog title opens staged inspection, not a stored library item
   await page.locator('.main-nav [data-view="movies"]').click();
   await expect(page.locator('.movie-card')).toContainText('Downloaded · inspect files');
   await page.locator('.movie-card-open').click();
+  const inspectButton = page.locator('#movie-dialog [data-action="catalog-existing"]');
+  await expect(inspectButton).toHaveText('Inspect downloaded file');
+  await inspectButton.click();
   await expect(page.locator('#file-media-inspector')).toBeVisible();
   await expect(page.locator('.media-import-editor')).toBeVisible();
   await expect(page.locator('#media-view')).toBeHidden();

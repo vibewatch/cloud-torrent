@@ -15,20 +15,24 @@ export function AppShell() {
   <header className="app-header">
     <div className="header-inner">
       <div className="brand">
-        <button id="instance-status-toggle" type="button" className="brand-status-button" popoverTarget="instance-status"
-          aria-label={t("Server status")} aria-expanded="false" aria-controls="instance-status">
-          <span className="brand-mark" aria-hidden="true">☁</span>
-        </button>
+        <a className="brand-mark-link" href="/" tabIndex={-1} aria-hidden="true">
+          <span className="brand-mark">☁</span>
+        </a>
         <a id="instance-title" className="instance-title" href="/" aria-label={t("Cloud Torrent home")}>{t("Cloud Torrent")}</a>
       </div>
       <nav className="main-nav" aria-label={t("Main navigation")}>
-        <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
         <button className="nav active" data-view="movies" aria-current="page" aria-label={t("Movies & TV")}><span className="nav-icon">{actionIcon('browse')}</span><span className="nav-label">{t("Movies & TV")}</span><span className="nav-label-compact" aria-hidden="true">{t("Discover")}</span></button>
         <button className="nav" data-view="discover" aria-label={t("Search torrents")}><span className="nav-icon">{actionIcon('search')}</span><span className="nav-label">{t("Search torrents")}</span><span className="nav-label-compact" aria-hidden="true">{t("Search")}</span></button>
-        <button className="nav" data-view="overview"><span className="nav-icon">{actionIcon('download')}</span><span>{t("Downloads")}</span></button>
+        <button className="nav" data-view="overview" aria-label={t("Downloads")}><span className="nav-icon">{actionIcon('download')}</span><span className="nav-label">{t("Downloads")}</span><span className="nav-label-compact" aria-hidden="true">{t("Downloads")}</span><span id="nav-download-badge" className="nav-badge" aria-hidden="true" hidden>0</span></button>
         <button className="nav" data-view="library" aria-label={t("File manager")}><span className="nav-icon">{actionIcon('folder')}</span><span className="nav-label">{t("File manager")}</span><span className="nav-label-compact" aria-hidden="true">{t("Files")}</span></button>
+        <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
       </nav>
       <div className="header-actions">
+        <button id="instance-status-toggle" type="button" className="status-trigger" popoverTarget="instance-status"
+          aria-label={t("Server status")} title={t("Server status")} aria-expanded="false" aria-controls="instance-status">
+          <span id="instance-status-dot" className="status-dot" aria-hidden="true" />
+          <span className="status-trigger-label">{t("Status")}</span>
+        </button>
         <LanguageSwitch />
         <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}<span className="settings-label">{t("Settings")}</span></button>
       </div>
@@ -70,28 +74,34 @@ export function AppShell() {
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <form id="settings-form">
         <div className="panel-heading"><div><p className="eyebrow">{t("CONFIGURATION")}</p><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
-        <h3>{t("Storage and downloads")}</h3>
-        <p className="muted">{t("Use absolute paths for three separate folders: configuration, downloads and media. Configuration files must not be inside download or media folders.")}</p>
-        <div className="settings-grid">
-          <label htmlFor="config-storage-directory">{t("Configuration folder")}<input id="config-storage-directory" readOnly aria-describedby="config-storage-help" /></label>
-          <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
-          <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
-          <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
-          <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
-          <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+        <div className="settings-card">
+          <h3>{t("Downloads & queue")}</h3>
+          <div className="settings-grid">
+            <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
+            <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+            <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+            <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
+            <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+          </div>
+          <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
+          <div className="settings-checks">
+            <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+            <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
+            <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+          </div>
         </div>
-        <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
-        <div className="settings-checks">
-          <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
-          <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
-          <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+        <div className="settings-card">
+          <h3>{t("Storage & media library")}</h3>
+          <p className="muted">{t("Use separate absolute folders for configuration, downloads and media.")}</p>
+          <div className="settings-grid">
+            <label htmlFor="config-storage-directory"><span>{t("Configuration folder")}</span><small aria-hidden="true">{t(" · read-only")}</small><input id="config-storage-directory" className="readonly-input" readOnly aria-describedby="config-storage-help" /></label>
+          </div>
+          <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
+          <h3 id="media-storage-title">{t("Library folders")}</h3>
+          <p id="media-storage-help" className="muted">{t("Destination folders for organized Movies, TV Series and Music imports.")}</p>
+          <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
+          <p id="media-storage-safety" className="muted">{t("Use non-overlapping absolute paths outside configuration and downloads. Removing a location does not delete files.")}</p>
         </div>
-        <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
-        <h3 id="media-storage-title">{t("Library folders")}</h3>
-        <p id="media-storage-help" className="muted">{t("Inspect completed audio and video in File manager, preview organized names, then import into Movies, TV or Music. Only media and matching subtitles move; other files stay in downloads.")}</p>
-        <p className="muted">{t("After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.")}</p>
-        <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
-        <p id="media-storage-safety" className="muted">{t("Use absolute library paths outside configuration and download folders, with no overlap between locations. Changing the default does not move existing media. Removing a location does not delete files.")}</p>
         <details className="settings-advanced">
           <summary>{t("Advanced connection settings")}</summary>
           <div className="settings-grid">
@@ -132,7 +142,14 @@ export function AppShell() {
 
     <section id="overview-view" className="panel">
       <div className="section-heading">
-        <div><p className="eyebrow">{t("ACTIVITY")}</p><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
+        <div className="transfer-heading-copy">
+          <div><p className="eyebrow">{t("ACTIVITY")}</p><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
+          <div className="transfer-scope-switch" role="group" aria-label={t("Transfer status")}>
+            <button type="button" className="small active" data-transfer-scope="active" aria-pressed="true">{t("Active")}</button>
+            <button type="button" className="small" data-transfer-scope="completed" aria-pressed="false">{t("Completed")}</button>
+            <button type="button" className="small" data-transfer-scope="all" aria-pressed="false">{t("All")}</button>
+          </div>
+        </div>
         <div className="toolbar transfer-toolbar">
           <label className="search-field"><span className="sr-only">{t("Filter torrents")}</span><input id="torrent-filter" type="search" placeholder={t("Filter transfers…")} /></label><button id="torrent-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
           <button id="resume-all" className="small" data-action="bulk-start" disabled>{t("Resume all")}</button>
@@ -140,7 +157,6 @@ export function AppShell() {
         </div>
       </div>
       <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
-      <p className="transfer-filter-help">{t("Completed downloads are inspected and imported from File manager. Media library contains only stored media.")}{' '}<button className="text-button" data-action="open-library">{t("Open file manager")}</button></p>
       <div id="torrents" className="rows"></div>
       <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button></div>
     </section>
@@ -234,7 +250,7 @@ export function AppShell() {
           <legend className="sr-only">{t("Search filters")}</legend>
           <div className="search-filter-bar">
             <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
-            <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort loaded results")}</label><Select id="search-sort"><option value="provider">{t("Provider order")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
+            <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort by")}</label><Select id="search-sort"><option value="provider">{t("Relevance")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
             <button id="search-reset" type="button" className="small secondary">{t("Reset filters")}</button>
           </div>
           <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
@@ -243,7 +259,6 @@ export function AppShell() {
             <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="small secondary" aria-label={t("Clear provider filter")} hidden>{t("Clear filter")}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button></div>
             <p id="search-provider-match-status" className="search-filter-help" role="status" hidden></p>
             <div id="search-provider-list" className="search-provider-list"></div>
-            <p className="search-filter-help">{t("All categories applies no category exclusions. The Category menu also includes provider-specific categories and subcategories.")}</p>
           </details>
         </fieldset>
       </form>

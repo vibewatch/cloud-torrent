@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { t } from './i18n';
 import { actionIcon, type ActionIcon } from './icons';
-import { awaitingArchive, bytes, clamp, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, clamp, downloadFinished, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
 import type { Configuration, Torrent, TorrentFile } from './types';
 
 interface Props {
@@ -52,35 +52,42 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
       clamp(Number(torrent.SelectedDownloaded) / Number(torrent.SelectedSize) * 100) : clamp(torrent.Percent);
     const status = torrentStatusCode(torrent, config);
     const archiveOnly = awaitingArchive(torrent);
-    const complete = ['complete', 'selected-complete', 'seeding'].includes(status);
+    const finished = downloadFinished(torrent);
+    const complete = finished || ['complete', 'selected-complete', 'seeding'].includes(status);
     const retryable = !!torrent.Error || torrent.Status === 'error';
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? torrentFiles.length;
     const selectedSize = torrentFiles.reduce((size, file) => size + (selection.has(file.Path) ? Number(file.Size) || 0 : 0), 0);
+    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
+    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
+    const showToggle = !archiveOnly && (!finished || !!config.EnableSeeding || retryable);
     const smallButton = (label: string, action: string, style = 'small secondary', disabled = false) =>
       <button type="button" className={style} data-action={action} data-hash={hash} disabled={disabled || busy({ hash, action })}>{label}</button>;
-    return <article key={hash} data-key={hash}>
+    return <article key={hash} data-key={hash} className={finished ? 'transfer-finished' : undefined}>
       <div className="row">
         <div className="row-icon" data-status={status} aria-hidden="true">{complete ? '✓' : status === 'error' || status === 'archive-error' ? '!' : status === 'paused' ? 'Ⅱ' : status === 'downloading' ? '↓' : '…'}</div>
         <div className="row-main">
           <span className="row-title">{torrent.Name || hash}</span>
           <div className="row-meta">
             <span className="status-pill" data-status={status}>{torrentStatus(torrent, config)}</span>
-            <span>{unknownSize ? t('Size unknown') : `${bytes(selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded)} / ${bytes(selectedTarget ? torrent.SelectedSize : torrent.Size)}${selectedTarget ? t(' selected') : ''}`}</span>
-            {!unknownSize && <span>{progress.toFixed(1)}%</span>}
-            <span>↓ {bytes(torrent.DownloadRate)}/s</span>
-            {torrent.UploadRate != null && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
-            {torrent.Uploaded != null && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
-            {(torrent.ActivePeers != null || torrent.TotalPeers != null) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
-            {!archiveOnly && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
+            <span>{unknownSize ? t('Size unknown') : finished && Number(targetBytes) > 0 ?
+              `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` :
+              `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
+            {!unknownSize && !finished && <span>{progress.toFixed(1)}%</span>}
+            {(!finished || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
+            {torrent.UploadRate != null && (!finished || Number(torrent.UploadRate) > 0) && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
+            {torrent.Uploaded != null && (!finished || Number(torrent.Uploaded) > 0) && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
+            {(torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
+            {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
           </div>
-          <progress max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />
+          {!finished && <progress max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
           {torrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
           {archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error &&
             <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
         </div>
         <div className="row-actions">
+          {finished && !archiveOnly && <Action label={t('Open in File manager')} icon="folder" action="torrent-open-files" hash={hash} primary disabled={busy({ hash })} />}
           {!archiveOnly && (torrent.Review ? fileState?.error && <Action label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
-            <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary disabled={busy({ hash })} />)}
+            showToggle && <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}
           <Action label={torrent.Review ? t('Cancel download') : t('Remove download task')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>

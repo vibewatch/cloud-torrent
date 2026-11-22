@@ -950,7 +950,7 @@ test.describe('UI task clarity', () => {
     const f = await fixture(page, { state });
     await page.locator('#add-review').setChecked(review);
     const submit = page.locator('#add-form button[type="submit"]');
-    await expect(submit).toHaveText(review ? 'Choose files' : auto ? 'Start download' : 'Add paused');
+    await expect(submit).toHaveText(review ? 'Choose files' : 'Add torrent');
     await page.locator('#torrent-source').fill('magnet:?xt=urn:btih:1111111111111111111111111111111111111111');
     await submit.click();
     await expect.poll(() => f.calls.some(call => call.path === '/api/magnet')).toBe(true);
@@ -1593,7 +1593,7 @@ test('magnet, URL, multiple files, torrent controls, and per-file controls use A
   const f = await fixture(page);
   for (const source of ['magnet:?xt=urn:btih:abc', 'https://example.org/a.torrent']) {
     await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill(source);
-    await page.getByRole('button', { name: 'Start download', exact: true }).click();
+    await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
     await expect(page.locator('#add-dialog')).toBeVisible();
     await expect(page.getByLabel('Magnet link or HTTP(S) torrent URL')).toHaveValue('');
   }
@@ -2089,13 +2089,17 @@ for (const language of ['en', 'zh-CN']) test(`title protection opens kept conten
       { items: [item] } : { status: 'pending', images: [] } }),
   });
   await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'Already in library' : '媒体库中已有');
+  await expect(page.locator('.movie-card .movie-search-action')).toHaveCount(0);
   await page.locator('.movie-card-open').click();
+  await expect(page.locator('#movie-dialog [data-action="catalog-existing"]')).toBeVisible();
+  await expect(page.locator('#movie-dialog [data-action="catalog-add"]')).toHaveCount(0);
+  await page.locator('#movie-dialog [data-action="catalog-existing"]').click();
   await expect(page.locator('#media-view')).toBeVisible();
   await expect(page.locator('#media-detail')).toContainText(movie.name);
   expect(f.calls.some(call => call.path === '/api/media-library' && call.query.includes('decision=all'))).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')).toHaveLength(0);
   await page.locator('.main-nav [data-view="movies"]').click();
-  await page.locator('.movie-card [data-action="catalog-details"]').click();
+  await page.locator('.movie-card-open').click();
   await expect(page.locator('#movie-dialog [data-action="catalog-existing"]')).toBeVisible();
   await expect(page.locator('#movie-dialog [data-action="catalog-add"]')).toHaveCount(0);
   await page.locator('#movie-dialog [data-action="catalog-another"]').click();
@@ -2141,6 +2145,7 @@ test('title protection never substitutes an unrelated video when the selected co
   });
   await expect(page.locator('.movie-card')).toContainText('Already in library');
   await page.locator('.movie-card-open').click();
+  await page.locator('#movie-dialog [data-action="catalog-existing"]').click();
   await expect(page.locator('#media-status')).toContainText('This title is no longer available');
   await expect(page.locator('#media-detail')).toContainText('Title unavailable');
   await expect(page.locator('[data-media-action="play"]')).toHaveCount(0);
@@ -2801,7 +2806,7 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('#media-detail .inline-alert')).toContainText(language === 'en' ? 'media and its associated files' : '此媒体及关联文件');
   await page.locator('[data-media-action="cancel-delete"]').click();
   await page.locator('.main-nav [data-view="library"]').click();
-  await expect(page.locator('#library')).toContainText(language === 'en' ? 'Previews ready' : '截图已就绪');
+  await expect(page.locator('#library')).not.toContainText(language === 'en' ? 'Previews not ready' : '截图尚未就绪');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -3224,12 +3229,14 @@ for (const width of [1440, 390, 320]) for (const language of ['en', 'zh-CN']) {
       await expect(button).toHaveCSS('font-size', '14px');
     }
     await expect(page.locator('#media-status')).toBeHidden();
-    await expect(page.locator('.media-detail-summary')).toBeHidden();
+    await expect(page.locator('.media-detail-summary')).toBeVisible();
+    await expect(page.locator('.media-detail-credits').last()).toContainText('Film Director');
     const header = await page.locator('.app-header').boundingBox();
     expect((await page.locator('.media-review-layout').boundingBox()).y - header.y - header.height).toBeLessThan(140);
     await page.locator('.media-description summary').click();
+    await expect(page.locator('.media-detail-summary')).toBeHidden();
+    await page.locator('.media-description summary').click();
     await expect(page.locator('.media-detail-summary')).toBeVisible();
-    await expect(page.locator('.media-detail-credits').last()).toContainText('Film Director');
     await page.locator('.media-description summary').click();
     await page.screenshot({ path: test.info().outputPath(`review-${width}-${language}.png`) });
     const opener = page.locator('[data-preview-index="4"] button');
@@ -4380,7 +4387,7 @@ test('search filters scope providers and categories and preserve pagination cont
   const first = new URLSearchParams(queries[0]);
   expect(first.getAll('provider')).toEqual(['archive', 'yts']);
   expect(first.get('category')).toBe('2000');
-  await page.getByLabel('Sort loaded results', { exact: true }).selectOption('seeders');
+  await page.getByLabel('Sort by', { exact: true }).selectOption('seeders');
   await expect(page.locator('#search-results .row-title').first()).toHaveText('A release');
   await page.getByRole('searchbox', { name: 'Search torrents', exact: true }).fill('unsubmitted query');
   await page.locator('#search-more').click();
@@ -5229,7 +5236,7 @@ test('library file details do not trigger downloads and multiselect deletion is 
   expect(attempts).toBe(3);
   expect(f.errors).toEqual([]);
 });
-test('completed downloads disappear without deleting data and verification remains visible', async ({ page }) => {
+test('completed downloads remain accessible via scope filters without deleting data and verification remains visible', async ({ page }) => {
   const f = await fixture(page, { state: { Torrents: {
     done: { InfoHash: 'done', Name: 'Done', Loaded: true, Started: true, Ready: true, SelectedReady: true, Status: 'seeding' },
     checking: { InfoHash: 'checking', Name: 'Checking', Loaded: true, Started: true, Ready: false, SelectedReady: false, Percent: 100, Status: 'checking' },
@@ -5237,8 +5244,16 @@ test('completed downloads disappear without deleting data and verification remai
   await expect(page.locator('#torrent-count')).toHaveText('1');
   await expect(page.locator('#torrents')).not.toContainText('Done');
   await expect(page.locator('#torrents')).toContainText('Checking');
+  await page.locator('[data-transfer-scope="all"]').click();
+  await expect(page.locator('#torrent-count')).toHaveText('2');
+  await expect(page.locator('#torrents article').first()).toContainText('Checking');
+  await expect(page.locator('#torrents')).toContainText('Done');
+  await page.locator('[data-transfer-scope="active"]').click();
   Object.assign(f.state.Torrents.checking, { Ready: true, SelectedReady: true, Status: 'complete' });
   await expect(page.locator('#torrents article')).toHaveCount(0);
+  await page.locator('[data-transfer-scope="completed"]').click();
+  await expect(page.locator('#torrent-count')).toHaveText('2');
+  await expect(page.locator('#torrents article')).toHaveCount(2);
   expect(f.calls.some(call => call.method === 'DELETE' || call.path === '/api/torrent')).toBe(false);
   await page.getByRole('button', { name: 'File manager', exact: true }).click();
   await expect(page.locator('#library')).toContainText('song.mp3');
@@ -5381,8 +5396,8 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
     const f = await fixture(page, { language, url: '/?view=library&path=films',
       mediaLibrary: route => route.fulfill({ json: { items: [] } }) });
     const nav = page.getByRole('navigation', { name: language === 'en' ? 'Main navigation' : '主导航' });
-    const labels = language === 'en' ? ['Media library', 'Movies & TV', 'Search torrents', 'Downloads', 'File manager'] :
-      ['媒体库', '影视发现', '种子搜索', '下载', '文件管理器'];
+    const labels = language === 'en' ? ['Movies & TV', 'Search torrents', 'Downloads', 'File manager', 'Media library'] :
+      ['影视发现', '种子搜索', '下载', '文件管理器', '媒体库'];
     await expect(nav.locator('button')).toHaveCount(5);
     await expect(page.locator('.app-header #version, .app-header #connection, .header-status')).toHaveCount(0);
     const status = page.locator('#instance-status');
@@ -5442,22 +5457,22 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 1100, 1024, 9
     }
     await expect(page.locator('.collection-tabs, #collection-heading')).toHaveCount(0);
     await expect(nav.locator('[aria-current="page"]')).toHaveAttribute('data-view', 'library');
-    await expect(page).toHaveTitle(`${labels[4]} · Test cloud`);
-    await nav.getByRole('button', { name: labels[0], exact: true }).click();
+    await expect(page).toHaveTitle(`${labels[3]} · Test cloud`);
+    await nav.getByRole('button', { name: labels[4], exact: true }).click();
     await expect(page.locator('#media-view')).toBeVisible();
     await expect(page.locator('#library-workspace')).toBeHidden();
     await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
     await expect(nav.locator('[aria-current="page"]')).toHaveAttribute('data-view', 'media');
-    await expect(page).toHaveTitle(`${labels[0]} · Test cloud`);
+    await expect(page).toHaveTitle(`${labels[4]} · Test cloud`);
     await page.goBack();
     await expect(page.locator('#library-view')).toBeVisible();
     await expect(page).toHaveURL(/view=library.*path=films/);
-    await expect(page).toHaveTitle(`${labels[4]} · Test cloud`);
+    await expect(page).toHaveTitle(`${labels[3]} · Test cloud`);
     await page.goForward();
     await expect(page.locator('#media-view')).toBeVisible();
-    await nav.getByRole('button', { name: labels[1], exact: true }).click();
+    await nav.getByRole('button', { name: labels[0], exact: true }).click();
     await expect(page.locator('#movies-view')).toBeVisible();
-    await expect(page).toHaveTitle(`${labels[1]} · Test cloud`);
+    await expect(page).toHaveTitle(`${labels[0]} · Test cloud`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(f.errors).toEqual([]);
   });
@@ -5993,9 +6008,9 @@ test('form API errors remain visible beside the inline form', async ({ page }) =
   await fixture(page);
   await page.route('**/api/magnet', route => route.fulfill({ status: 400, body: 'Invalid magnet hash' }));
   await page.getByLabel('Magnet link or HTTP(S) torrent URL').fill('magnet:?bad');
-  await page.getByRole('button', { name: 'Start download', exact: true }).click();
+  await page.getByRole('button', { name: 'Add torrent', exact: true }).click();
   await expect(page.locator('#add-dialog').getByRole('alert')).toHaveText('Invalid magnet hash');
-  await expect(page.getByRole('button', { name: 'Start download', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Add torrent', exact: true })).toBeEnabled();
 });
 test('HLS fatal errors are explicit and never trigger a fallback loop', async ({ page }) => {
   const f = await fixture(page, { media: true });

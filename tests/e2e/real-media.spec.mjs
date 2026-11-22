@@ -54,10 +54,12 @@ test.describe('real integrated media server', () => {
     const card = page.locator(`.movie-card[data-key="movie:${fixture.id}"]`);
     await expect(card).toContainText('Already in library');
     await card.locator('.movie-card-open').click();
+    await expect(page.locator('#movie-dialog')).toBeVisible();
+    await page.locator('[data-action="catalog-existing"]').click();
     await expect(page.locator('#media-detail')).toContainText('Title protection fixture');
     expect(posts).toHaveLength(0);
     await page.locator('.main-nav [data-view="movies"]').click();
-    await card.locator('[data-action="catalog-details"]').click();
+    await card.locator('.movie-card-open').click();
     await expect(page.locator('[data-action="catalog-add"]')).toHaveCount(0);
     await page.locator('[data-action="catalog-another"]').click();
     await page.locator('[data-action="catalog-review"]').click();
@@ -82,6 +84,7 @@ test.describe('real integrated media server', () => {
     await page.locator('.main-nav [data-view="movies"]').click();
     await expect(card).toContainText('Downloading');
     await card.locator('.movie-card-open').click();
+    await page.locator('[data-action="catalog-existing"]').click();
     await expect(page.locator('#overview-view')).toBeVisible();
     expect((await request.post(`${server}/api/torrent`, { data: `delete:${status.infoHash}` })).status()).toBe(200);
   });
@@ -461,7 +464,7 @@ test.describe('real integrated media server', () => {
     await card.click();
     await expect(page.locator('.media-detail-header h2')).toHaveText('native movie #1.mp4');
     await expect(page.locator('#media-detail .eyebrow')).toHaveText('MOVIE');
-    await expect(card.locator('.media-state')).toHaveText('12 previews ready', { timeout: 95000 });
+    await expect(page.locator('[data-preview-status]')).toHaveText('12 of 12 ready', { timeout: 95000 });
     await expect(page.locator('.preview-frame img')).toHaveCount(12);
     await expect.poll(() => page.locator('.preview-frame img').evaluateAll(images =>
       images.filter(image => image.complete && image.naturalWidth > 0).length)).toBe(12);
@@ -597,6 +600,7 @@ test.describe('real integrated media server', () => {
     const editor = page.locator('.media-import-editor');
     await editor.getByLabel('Title', { exact: true }).fill('Archive Feature');
     await editor.getByLabel('Release year', { exact: true }).fill('2026');
+    await editor.locator('.media-import-tags summary').click();
     await editor.getByLabel('Resolution', { exact: true }).fill('1080p');
     await editor.getByLabel('Source', { exact: true }).fill('WEB-DL');
     await editor.getByLabel('Codec', { exact: true }).fill('x264');

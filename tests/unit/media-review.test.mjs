@@ -78,9 +78,9 @@ test('file-manager audio labels do not promise video previews or another torrent
       Review: { ID: 'audio', State: 'preparing', Decision: 'undecided' } }],
     ready: (_path, fallback) => fallback, busy: () => false,
   }));
-  assert.match(render(true), /Audio ready/);
+  assert.match(render(true), /Inspect media/);
   assert.match(render(true), /Save to device/);
-  assert.doesNotMatch(render(true), /Previews not ready/);
+  assert.doesNotMatch(render(true), /Previews|Downloading or verifying/);
   assert.match(render(false), /Downloading or verifying/);
   assert.doesNotMatch(render(false), /Audio ready|Save to device/);
 });

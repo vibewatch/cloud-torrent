@@ -39,35 +39,39 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
   const [scope, setScope] = useState<MediaImportPlan['scope']>(folderScope ? 'folder' : 'file');
   const [plan, setPlan] = useState<MediaImportPlan>();
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [loadingTags, setLoadingTags] = useState(audio);
+  const [previewing, setPreviewing] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [dirty, setDirty] = useState(false);
   const controller = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
     const beforeLanguageChange = (event: Event) => {
-      if (event.defaultPrevented || !busy && !dirty) return;
+      if (event.defaultPrevented || (!importing && !previewing && !loadingTags && !dirty && !plan)) return;
       event.preventDefault();
       document.dispatchEvent(new CustomEvent('player-notice', { detail: t('Finish or leave media inspection before changing language.') }));
     };
     document.addEventListener('before-language-change', beforeLanguageChange);
     return () => document.removeEventListener('before-language-change', beforeLanguageChange);
-  }, [busy, dirty]);
+  }, [importing, previewing, loadingTags, dirty, plan]);
   useEffect(() => {
     if (!audio) return;
-    const controller = new AbortController();
-    setBusy(true);
+    const tagController = new AbortController();
+    setLoadingTags(true);
     request(`/api/media-library/${encodeURIComponent(item.id)}/import?suggest=1`, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35000)]),
+      signal: AbortSignal.any([tagController.signal, AbortSignal.timeout(35000)]),
     }).then(response => response.json()).then((value: unknown) => {
       if (!validNaming(value)) throw new Error(t('Invalid import plan.'));
-      if (!controller.signal.aborted) setNaming(value);
+      if (!tagController.signal.aborted) setNaming(value);
     }).catch(error => {
-      if (!controller.signal.aborted) setError(t('Music tags could not be read. Check the names before importing.') + ' ' + errorMessage(error));
-    }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
-    return () => controller.abort();
+      if (!tagController.signal.aborted) setError(t('Music tags could not be read. Check the names before importing.') + ' ' + errorMessage(error));
+    }).finally(() => { if (!tagController.signal.aborted) setLoadingTags(false); });
+    return () => tagController.abort();
   }, [item.id, audio]);
 
   function change<K extends keyof MediaOrganization>(key: K, value: MediaOrganization[K]) {
+    controller.current?.abort();
+    setPreviewing(false);
     setDirty(true);
     setNaming(previous => ({ ...previous, [key]: value }));
     setPlan(undefined);
@@ -75,11 +79,11 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
   }
   async function preview(event: FormEvent) {
     event.preventDefault();
-    if (busy || disabled) return;
+    if (previewing || importing || loadingTags || disabled) return;
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
-    setBusy(true);
+    setPreviewing(true);
     setError('');
     setPlan(undefined);
     try {
@@ -93,19 +97,22 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
       if (!current.signal.aborted) setPlan(value);
     } catch (error) {
       if (!current.signal.aborted) setError(errorMessage(error));
-    } finally { if (!current.signal.aborted) setBusy(false); }
+    } finally {
+      if (!current.signal.aborted && controller.current === current) setPreviewing(false);
+    }
   }
   async function importFiles() {
-    if (!plan || busy || disabled) return;
+    if (!plan || importing || loadingTags || previewing || disabled) return;
+    controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
-    setBusy(true);
+    setImporting(true);
     setError('');
     try {
       await onImport(plan);
     } catch (error) {
       if (!current.signal.aborted) { setError(errorMessage(error)); setPlan(undefined); }
-    } finally { if (!current.signal.aborted) setBusy(false); }
+    } finally { if (!current.signal.aborted) setImporting(false); }
   }
   const textField = (label: string, key: TextNamingField, required = false) => <label>
     {label}<input value={String(naming[key] || '')} maxLength={100} required={required}
@@ -115,12 +122,16 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
     {label}<input type="number" value={key === 'season' ? naming[key] ?? 0 : naming[key] || ''} min={min} max={max} step={1} required={required}
       onChange={event => change(key, event.target.value === '' ? 0 : Number(event.target.value))} />
   </label>;
+  const techSummary = [naming.resolution, naming.source, naming.codec, naming.audio].filter(Boolean).join(' · ');
+  const locked = importing || loadingTags || disabled;
   return <section className="media-import-editor" aria-labelledby="media-import-title">
-    <h3 id="media-import-title">{t('Organize & import')}</h3>
-    <p className="muted">{t('Review the destination names before moving files. Other files stay in downloads.')}</p>
-    {!audio && <p className="muted">{t('Only identified movies and TV episodes are imported. Clips, extras and audio stay in downloads. Confirm missing movie or episode details for the selected file.')}</p>}
+    <div className="media-import-header">
+      <h3 id="media-import-title">{t('Organize & import')}</h3>
+      <p className="muted">{audio ? t('Music is organized by artist and album, with track numbers when available.') :
+        t('Video filenames use dots, include the movie year or SxxExx, and omit the release group.')}</p>
+    </div>
     <form onSubmit={event => { void preview(event); }}>
-      <fieldset disabled={busy || disabled}>
+      <fieldset disabled={locked || previewing}>
         <legend className="sr-only">{t('Import naming')}</legend>
         <div className="media-import-fields">
           <label>{t('Category')}<select value={naming.category} disabled={audio} onChange={event => {
@@ -138,26 +149,36 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
             {numberField(t('Episode'), 'episode', 1, 999, true)}
             {textField(t('Episode title'), 'episodeTitle')}
           </>}
-          {naming.category !== 'music' && <>
-            {textField(t('Resolution'), 'resolution')}{textField(t('Source'), 'source')}{textField(t('Codec'), 'codec')}
-            {textField(t('Audio format'), 'audio')}
-          </>}
           {naming.category === 'music' && <>
             {textField(t('Artist'), 'artist', true)}{textField(t('Album'), 'album', true)}
             {numberField(t('Track number'), 'track', 1, 999)}{numberField(t('Disc number'), 'disc', 1, 99)}
           </>}
           <label>{t('Files to import')}<select value={scope} onChange={event => {
             const value = event.target.value;
-            if (value === 'file' || value === 'parent' || value === 'folder') { setDirty(true); setScope(value); setPlan(undefined); setError(''); }
+            if (value === 'file' || value === 'parent' || value === 'folder') {
+              controller.current?.abort();
+              setPreviewing(false);
+              setDirty(true);
+              setScope(value);
+              setPlan(undefined);
+              setError('');
+            }
           }}>
             <option value="file">{t('Selected file and matching subtitles')}</option>
             <option value="parent">{t('Eligible media in the containing folder')}</option>
             {folderScope && <option value="folder">{t('Eligible media in the whole download folder')}</option>}
           </select></label>
         </div>
-        <p className="muted">{audio ? t('Music is organized by artist and album, with track numbers when available.') :
-          t('Video filenames use dots, include the movie year or SxxExx, and omit the release group.')}</p>
-        <button type="submit" className="secondary">{busy ? t('Loading…') : t('Preview destination names')}</button>
+        {naming.category !== 'music' && <details className="media-import-tags">
+          <summary><span>{t('Technical tags')}</span><span className="muted">{techSummary || t('None detected')}</span></summary>
+          <div className="media-import-fields">
+            {textField(t('Resolution'), 'resolution')}{textField(t('Source'), 'source')}{textField(t('Codec'), 'codec')}
+            {textField(t('Audio format'), 'audio')}
+          </div>
+        </details>}
+        <div className="media-import-form-actions">
+          <button type="submit" className={plan ? 'secondary' : 'primary'}>{previewing || loadingTags ? t('Loading…') : t('Preview destination names')}</button>
+        </div>
       </fieldset>
     </form>
     {error && <p className="inline-alert error" role="alert">{error}</p>}
@@ -169,7 +190,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
         <h4>{t('Left in downloads')}</h4>
         <ul>{plan.skipped.map(file => <li key={file.source}><span>{file.source}</span><span>{t(file.reason)}</span></li>)}</ul>
       </div>}
-      <button type="button" className="primary" onClick={() => { void importFiles(); }} disabled={busy || disabled}>{busy ? t('Importing…') : t('Confirm import')}</button>
+      <button type="button" className="primary" onClick={() => { void importFiles(); }} disabled={locked || previewing}>{importing ? t('Importing…') : t('Confirm import')}</button>
     </div>}
   </section>;
 }

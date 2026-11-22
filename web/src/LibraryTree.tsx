@@ -31,8 +31,11 @@ export function LibraryTree(props: Props) {
         const date = Date.parse(file.Modified || '');
         const playable = !file.Directory && isMedia(itemPath);
         const review = file.Review;
-        const reviewLabel = review?.Decision === 'kept' ? t('Kept') : fileType === 'audio' ? isReady ? t('Audio ready') : t('Downloading or verifying') : review?.State === 'ready' ? t('Previews ready') :
-          review?.State === 'error' ? t('Preview failed') : t('Previews not ready');
+        const reviewLabel = !isReady ? '' :
+          review?.Decision === 'kept' ? t('Kept') :
+          fileType === 'audio' ? '' :
+          review?.State === 'error' ? t('Preview failed') :
+          review && review.State !== 'ready' ? t('Previews not ready') : '';
         const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady ? 'file-review' : playable && isReady ? 'play' : 'file-details';
         return <div key={itemPath} className="library-entry" data-key={itemPath}>
           <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}`} style={{ '--tree-depth': depth } as React.CSSProperties}>
@@ -49,9 +52,9 @@ export function LibraryTree(props: Props) {
                   {playable && isReady && <span className="library-play-indicator">{actionIcon('play')}</span>}
                 </span>
                 <span className="row-main"><span className="row-title" title={file.Name}>{file.Name}</span>
-                  <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${size}`}</span>
+                  <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${bytes(file.Size)}`}</span>
                   {!isReady && <span className="not-ready library-readiness">{t('Downloading or verifying')}</span>}
-                  {review && <span className="library-readiness muted">{reviewLabel}</span>}
+                  {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}
                 </span>
               </span>
               <span className="library-column library-modified">{Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '—'}</span>

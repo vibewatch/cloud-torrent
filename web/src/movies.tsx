@@ -474,7 +474,10 @@ export class MovieView {
     const poster = movie.poster || '';
     const visible = this.postersVisible && (lazy ? !this.dialog.open : this.dialog.open);
     return <div className="movie-poster">
-      <div className="movie-poster-placeholder" aria-hidden="true">{movie.kind === 'series' ? t('TV') : t('Film')}</div>
+      <div className="movie-poster-placeholder" aria-hidden="true">
+        <span>{movie.kind === 'series' ? t('TV') : t('Film')}</span>
+        {!children && <strong>{movie.name}</strong>}
+      </div>
       {/^\/api\/movies\/poster\?id=/.test(poster) && !this.failedPosters.has(poster) &&
         <img src={visible ? poster : undefined} alt="" loading={lazy ? 'lazy' : 'eager'} referrerPolicy="no-referrer" data-poster={poster}
           onError={event => {
@@ -565,7 +568,9 @@ export class MovieView {
       <div className="movie-detail-downloads" data-key="downloads" key="downloads">
         {titleStatus && <div className="movie-detail-actions">
           <strong role="status">{titleStatusLabel(titleStatus)}</strong>
-          {this.button(titleStatus.state === 'library' ? t('Open in media library') : t('View download'), 'catalog-existing',
+          {this.button(titleStatus.state === 'library' ?
+            (titleStatus.storageState === 'staged' ? t('Inspect downloaded file') : t('Open in media library')) :
+            t('View download'), 'catalog-existing',
             { id: movie.id, kind: movie.kind }, 'primary', { disabled: !['library', 'downloading'].includes(titleStatus.state) })}
           {titleStatus.state === 'other-directory' && <p>{t('Enable the original download or library folder in Settings to open this title.')}</p>}
           {!anotherVersion && this.button(t('Download another version'), 'catalog-another',
@@ -637,8 +642,8 @@ export class MovieView {
       const titleStatus = !season ? this.titles.get(releaseKey(movie)) : undefined;
       const poster = this.poster(movie, true, <>
         <div className="movie-card-badges">
-          {titleStatus && <span className="movie-new">{titleStatusLabel(titleStatus)}</span>}
-          {Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
+          {titleStatus ? <span className={`movie-new${titleStatus.state === 'library' ? ' movie-owned' : ''}`}>{titleStatusLabel(titleStatus)}</span> :
+            Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
           <span className="movie-published">{movieDate(movie.published)}</span>
         </div>
         <div className="movie-overlay">
@@ -650,10 +655,10 @@ export class MovieView {
         </div>
       </>);
       const label = `${movie.name}${movie.kind === 'series' ? ` ${seasonLabel(movie)}` : ` (${movie.year})`}`;
+      const statusSuffix = titleStatus ? ` · ${titleStatusLabel(titleStatus)}` : '';
       return <article className="movie-card" data-key={releaseKey(movie)} key={releaseKey(movie)}>
-        {this.button(poster, movie.kind === 'series' ? 'catalog-season' : titleStatus && ['library', 'downloading'].includes(titleStatus.state) ? 'catalog-existing' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
-          { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : titleStatus ? titleStatusLabel(titleStatus) : t('Details for')} ${label}`, 'aria-haspopup': titleStatus ? undefined : 'dialog' })}
-        {titleStatus && this.button(t('Torrent options'), 'catalog-details', { id: movie.id, kind: movie.kind }, 'small secondary')}
+        {this.button(poster, movie.kind === 'series' ? 'catalog-season' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
+          { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : t('Details for')} ${label}${statusSuffix}`, 'aria-haspopup': 'dialog' })}
       </article>;
     }));
     loadChineseMetadata(filtered.slice(0, visible), this.metadataUpdated);

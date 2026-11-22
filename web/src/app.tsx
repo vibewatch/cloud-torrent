@@ -40,7 +40,7 @@ headerObserver.observe(document.querySelector('.settings-actions')!);
 const instanceStatus = $('instance-status'), instanceStatusToggle = $('instance-status-toggle');
 function positionInstanceStatus() {
   if (instanceStatus.matches(':popover-open')) {
-    positionPopover(instanceStatus, instanceStatusToggle, { align: 'start', prefer: 'below', maxWidth: 360 });
+    positionPopover(instanceStatus, instanceStatusToggle, { align: 'end', prefer: 'below', maxWidth: 360 });
   }
 }
 function closeInstanceStatus() {
@@ -76,7 +76,8 @@ let settingsSaved = false;
 let mediaDraft = mediaSettings({});
 let settingsReturn: { view: string; scroll: number } | undefined;
 type View = 'overview' | 'library' | 'media' | 'movies' | 'discover' | 'settings';
-let activeView: View = 'movies', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
+type TransferScope = 'all' | 'active' | 'completed';
+let activeView: View = 'movies', transferScope: TransferScope = 'active', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let libraryRefreshedAt = 0;
 let transferRequestSequence = 0;
@@ -175,11 +176,29 @@ document.addEventListener('file-media-imported', () => {
 });
 function renderTorrents() {
   if (activeView !== 'overview') return;
-  const entries = Object.entries(state.Torrents || {}).filter(([, torrent]) => !downloadFinished(torrent));
+  const allEntries = Object.entries(state.Torrents || {}).sort(([, left], [, right]) =>
+    Number(downloadFinished(left)) - Number(downloadFinished(right)));
+  const unfinishedEntries = allEntries.filter(([, torrent]) => !downloadFinished(torrent));
+  const completedEntries = allEntries.filter(([, torrent]) => downloadFinished(torrent));
+  const entries = transferScope === 'active' ? unfinishedEntries :
+    transferScope === 'completed' ? completedEntries : allEntries;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-transfer-scope]')) {
+    const scope = button.dataset.transferScope as TransferScope | undefined;
+    const selected = scope === transferScope;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+    const count = scope === 'active' ? unfinishedEntries.length :
+      scope === 'completed' ? completedEntries.length : allEntries.length;
+    const base = scope === 'active' ? t('Active') : scope === 'completed' ? t('Completed') : t('All');
+    button.setAttribute('aria-label', base);
+    button.textContent = allEntries.length > 0 ? `${base} (${count})` : base;
+  }
   const expanded = new Set([...$('torrents').children].filter(row => row.querySelector<HTMLDetailsElement>('.torrent-files')?.open).map(row => row.getAttribute('data-key')!));
   const bulkBusy = pending.has('bulk') || [...pending].some(key => key.startsWith('torrent:'));
-  $('resume-all').disabled = bulkBusy || !entries.some(([, torrent]) => !awaitingArchive(torrent) && !torrent.Review && (!torrent.Started || retryable(torrent)));
-  $('pause-all').disabled = bulkBusy || !entries.some(([, torrent]) => !awaitingArchive(torrent) && torrent.Started);
+  $('resume-all').hidden = transferScope === 'completed';
+  $('pause-all').hidden = transferScope === 'completed';
+  $('resume-all').disabled = bulkBusy || !unfinishedEntries.some(([, torrent]) => !awaitingArchive(torrent) && !torrent.Review && (!torrent.Started || retryable(torrent)));
+  $('pause-all').disabled = bulkBusy || !unfinishedEntries.some(([, torrent]) => !awaitingArchive(torrent) && torrent.Started);
   const query = $('torrent-filter').value.trim().toLowerCase();
   const filtered = entries.filter(([key, torrent]) => (torrent.Name || key).toLowerCase().includes(query));
   const shown = filtered.length;
@@ -212,12 +231,20 @@ function renderTorrents() {
     if (lazyTransferFiles() && torrent.Review && torrent.Loaded && !transferFiles.has(hash)) loadTorrentFiles(hash);
   }
   $('torrent-empty').hidden = shown > 0;
-  text('torrent-empty-title', entries.length ? t('No matching transfers') : t('Nothing downloading yet'));
-  text('torrent-empty-description', entries.length ? t('Try a different filter or clear it to see all transfers.') : t('Paste a link, choose a .torrent file, or search public indexes.'));
-  $('empty-search').hidden = entries.length > 0;
+  const emptyFiltered = !!query || (allEntries.length > 0 && entries.length === 0);
+  text('torrent-empty-title', emptyFiltered ?
+    (query ? t('No matching transfers') : transferScope === 'active' ? t('No active downloads') : t('No completed downloads')) :
+    t('Nothing downloading yet'));
+  text('torrent-empty-description', emptyFiltered ?
+    (query ? t('Try a different filter or clear it to see all transfers.') :
+      transferScope === 'active' ? t('Completed downloads remain available under All and Completed.') :
+      t('Finished transfers will appear here once verification completes.')) :
+    t('Paste a link, choose a .torrent file, or search public indexes.'));
+  $('empty-search').hidden = allEntries.length > 0;
   $('torrent-filter-clear').hidden = !query;
   text('torrent-count', query ? t`${shown} of ${entries.length}` : entries.length);
-  const hiddenTransfers = !!query && shown < entries.length;
+  const hiddenTransfers = transferScope !== 'completed' && !!query &&
+    unfinishedEntries.some(([key, torrent]) => !(torrent.Name || key).toLowerCase().includes(query));
   $('torrent-filter-help').hidden = !hiddenTransfers;
   for (const control of [$('resume-all'), $('pause-all')]) {
     if (hiddenTransfers) control.setAttribute('aria-describedby', 'torrent-filter-help');
@@ -502,8 +529,7 @@ function restoreNavigation() {
   navigate(params.get('view') || 'movies', params.get('path') || '', false);
 }
 function renderAdd() {
-  text('add-submit', $('add-review').checked ? t('Choose files') :
-    !stateLoaded ? t('Add torrent') : state.Config.AutoStart ? t('Start download') : t('Add paused'));
+  text('add-submit', $('add-review').checked ? t('Choose files') : t('Add torrent'));
 }
 function render() {
   renderAdd();
@@ -512,11 +538,19 @@ function render() {
   const speed = `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`;
   const active = torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
     (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length;
+  const unfinished = torrents.filter(torrent => !downloadFinished(torrent)).length;
+  const completed = torrents.length - unfinished;
   text('stat-speed', speed);
   text('instance-download-speed', speed);
   text('stat-active', active);
   text('instance-active-downloads', active);
-  text('stat-total', t`${torrents.filter(torrent => !downloadFinished(torrent)).length} unfinished downloads`);
+  text('stat-total', completed > 0 ? t('{0} unfinished · {1} completed', unfinished, completed) : t`${unfinished} unfinished downloads`);
+  const navBadge = $('nav-download-badge');
+  navBadge.hidden = unfinished === 0;
+  text('nav-download-badge', unfinished);
+  const statusDot = $('instance-status-dot');
+  const degraded = !!(state.Health?.Warnings?.length || state.Health?.Status === 'degraded');
+  statusDot.classList.toggle('warning', degraded);
   text('stat-storage', '—');
   text('instance-free-space', '—');
   text('stat-disk', t('Statistics unavailable'));
@@ -618,10 +652,12 @@ function poll(fresh = false): Promise<void> {
         }
       }
       text('connection', t('Connected')); $('connection').classList.add('online'); $('retry').hidden = true;
+      $('instance-status-dot').classList.add('online'); $('instance-status-dot').classList.remove('offline');
       $('connection').removeAttribute('title');
       $('connection').removeAttribute('data-tooltip');
     } catch (error) {
       text('connection', t('Offline')); $('connection').classList.remove('online'); $('retry').hidden = false;
+      $('instance-status-dot').classList.remove('online'); $('instance-status-dot').classList.add('offline');
       $('connection').title = t`Retrying automatically. ${errorMessage(error)}`;
     } finally {
       pollTask = null;
@@ -807,6 +843,28 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
+  if (action === 'torrent-open-files') {
+    const torrent = state.Torrents?.[hash];
+    if (torrent && lazyTransferFiles() && !transferFiles.get(hash)?.loaded) {
+      try { await loadTorrentFiles(hash); } catch { /* fall back to root download folder */ }
+    }
+    const files = torrent ? torrentFiles(hash, torrent) : [];
+    const first = files[0]?.Path || '';
+    const candidate = first.includes('/') ? first.split('/')[0] : '';
+    let targetPath = '';
+    if (candidate) {
+      if (!paginatedLibrary()) {
+        if (currentFolder(candidate)) targetPath = candidate;
+      } else {
+        try {
+          await request(`/api/library?path=${encodeURIComponent(candidate)}&limit=1`, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+          targetPath = candidate;
+        } catch { targetPath = ''; }
+      }
+    }
+    navigate('library', targetPath);
+    return;
+  }
   if (action === 'file-review') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
     await mediaLibraryView.inspect(catalogId, target.dataset.folder === 'true');
@@ -1080,6 +1138,15 @@ document.addEventListener('visibilitychange', () => {
 });
 $('torrent-filter').addEventListener('input', renderTorrents);
 $('torrent-filter-clear').addEventListener('click', () => { $('torrent-filter').value = ''; renderTorrents(); $('torrent-filter').focus(); });
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-transfer-scope]')) {
+  button.addEventListener('click', () => {
+    const next = button.dataset.transferScope;
+    if (next === 'all' || next === 'active' || next === 'completed') {
+      transferScope = next;
+      renderTorrents();
+    }
+  });
+}
 function searchLibrary() {
   clearTimeout(fileSearchTimer);
   library.invalidate();

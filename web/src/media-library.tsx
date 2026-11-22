@@ -44,7 +44,7 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
 function MediaMembers({ group, selected, disabled }: {
   group: ReturnType<typeof mediaGroups>[number]; selected: string; disabled: boolean;
 }) {
-  const [open, setOpen] = useState(group.members.length <= 3);
+  const [open, setOpen] = useState(group.members.length > 1 && group.members.length <= 3);
   return <details className="media-group media-folder-files" open={open}
     onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t('Files in this folder')} <span className="muted">{group.members.length}</span></summary>
@@ -57,14 +57,25 @@ function MediaMembers({ group, selected, disabled }: {
   </details>;
 }
 
-function LibraryArtwork({ poster, preview }: { poster?: string; preview?: string }) {
+function MediaDescription({ defaultOpen, children }: { defaultOpen: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return <details className="media-description" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t('Details')}</summary>
+    {children}
+  </details>;
+}
+
+function LibraryArtwork({ poster, preview, label, kind }: { poster?: string; preview?: string; label: string; kind?: string }) {
   const [failed, setFailed] = useState<string[]>([]);
   const source = [poster, preview].find(url => url && !failed.includes(url));
   return <span className={`media-list-poster${source && source !== poster ? ' media-list-preview' : ''}`}>
     {source ? <img key={source} src={source} alt="" loading="lazy"
       onError={() => setFailed(previous => [...previous, source])} /> :
       <span className="media-list-placeholder" aria-hidden="true"
-        title={failed.length ? t('Preview unavailable') : undefined}>▶</span>}
+        title={failed.length ? t('Preview unavailable') : undefined}>
+        {kind && <span className="media-placeholder-kind">{kind}</span>}
+        <span className="media-placeholder-title">{label}</span>
+      </span>}
   </span>;
 }
 
@@ -78,6 +89,9 @@ function facts(item: LibraryItem): string {
   const year = item.organization?.year || catalog?.year;
   const episode = item.organization?.episode || catalog?.episode;
   const season = item.organization?.season ?? catalog?.season ?? 0;
+  if (item.organization?.artist) values.push(item.organization.artist);
+  if (item.organization?.album) values.push(item.organization.album);
+  else if (mediaIsAudio(item) && item.groupFolder && item.groupName && item.groupName !== title(item)) values.push(item.groupName);
   if (year) values.push(String(year));
   if ((item.libraryCategory === 'series' || catalog?.kind === 'series') && episode && episode > 0) {
     values.push(`S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`);
@@ -554,20 +568,29 @@ export class MediaLibraryView {
     const rows = groups.map(group => {
       const original = group.members.find(member => member.id === this.selected) || group.members[0];
       const item = { ...original, catalog: localizedRelease(original.catalog) };
+      const single = group.members.length === 1;
+      const isSeries = item.libraryCategory === 'series' || item.catalog?.kind === 'series';
+      const isAudio = mediaIsAudio(item);
+      const countLabel = isSeries ? t('{0} episodes', group.members.length) :
+        isAudio ? t('{0} tracks', group.members.length) : t('{0} media files', group.members.length);
+      const year = item.organization?.year || item.catalog?.year;
+      const status = item.contentState === 'missing' ? t('File unavailable') :
+        item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
+        isAudio || item.previewState === 'ready' ? '' :
+        item.previewState === 'error' ? t('Preview failed') :
+        item.previewState === 'running' ? t`Generating previews · ${item.previewCount || 0}/12 previews` :
+        t`Previews queued · ${item.previewCount || 0}/12 previews`;
       return {
         key: group.id, active: group.members.some(member => member.id === this.selected),
-        id: item.id, title: group.folder ? group.name : title(original),
-        description: group.folder ? t('{0} media files', group.members.length) : facts(item), poster: item.catalog?.poster,
-        preview: mediaIsAudio(item) ? undefined : item.previewThumbnail,
+        id: item.id, title: single ? title(original) : (group.folder ? group.name : title(original)),
+        kind: isAudio ? t('Music') : isSeries ? t('TV Series') : t('Movies'),
+        description: single ? facts(item) : [isAudio ? item.organization?.artist || '' : '', year ? String(year) : '', countLabel].filter(Boolean).join(' · '),
+        poster: item.catalog?.poster,
+        preview: isAudio ? undefined : item.previewThumbnail,
         previewState: item.previewState,
-        storageState: item.storageState, storageStatus: mediaStorageStatus(item),
-        status: item.contentState === 'missing' ? t('File unavailable') :
-          item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
-          mediaIsAudio(item) ? t('Audio ready') :
-          item.previewState === 'ready' ? t('12 previews ready') :
-            item.previewState === 'error' ? t('Preview failed') :
-              item.previewState === 'running' ? t`Generating previews · ${item.previewCount || 0}/12 previews` :
-                t`Previews queued · ${item.previewCount || 0}/12 previews`,
+        storageState: item.storageState,
+        storageStatus: item.storageState && item.storageState !== 'stored' ? mediaStorageStatus(item) : '',
+        status,
       };
     });
     const signature = JSON.stringify([this.selected, this.working, rows]);
@@ -575,11 +598,11 @@ export class MediaLibraryView {
       renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.active ? ' active' : ''}`}
         data-media-id={row.id} data-key={row.key} key={row.key} disabled={this.working}
         aria-pressed={row.active} aria-controls="media-detail">
-        <LibraryArtwork poster={row.poster} preview={row.preview} />
+        <LibraryArtwork poster={row.poster} preview={row.preview} label={row.title} kind={row.kind} />
         <span className="media-list-copy">
           <strong>{row.title}</strong>
           {row.description && <small>{row.description}</small>}
-          <span className={`media-state ${row.previewState}`}>{row.status}</span>
+          {row.status && <span className={`media-state ${row.previewState}`}>{row.status}</span>}
           {row.storageStatus && <span className="media-storage-state" data-state={row.storageState}>{row.storageStatus}</span>}
         </span>
       </button>));
@@ -643,12 +666,15 @@ export class MediaLibraryView {
     const keepImports = mediaKeepImports(item);
     const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
     const folder = !!group?.folder;
+    const multiMember = !!group && group.members.length > 1;
     const groupPending = !!group?.members.some(mediaImportPending);
     const groupBlocked = !!group?.members.some(member => member.importBlocked || member.deleteState !== 'active');
     const groupUnready = keepImports && !!group?.members.some(member => member.contentState !== 'ready');
     const groupDeleteArmed = this.armedGroupDelete === group?.id;
     const fileDeleteBlocked = cannotMutate || importing || groupPending;
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
+    const locationLabel = item.location && !(item.locationId === 'downloads' && item.storageState === 'staged') ?
+      (item.locationId === 'downloads' ? t('Download folder') : item.location) : '';
     renderInto(this.content, <Fragment key={group?.id || item.id}>
       <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
       <header className="media-detail-header">
@@ -675,7 +701,7 @@ export class MediaLibraryView {
           </div>
         </div>
       </header>
-      {folder && <p className="media-selected-file"><span>{t('Selected file')}</span>
+      {multiMember && <p className="media-selected-file"><span>{t('Selected file')}</span>
         <strong title={item.groupMemberName || item.fileName}>{item.groupMemberName || item.fileName}</strong></p>}
       {(groupDeleteArmed || this.armedDelete === item.id) && <section className="media-delete-confirmation" aria-label={t('Confirm deletion')}>
         <p className="inline-alert warning">
@@ -693,9 +719,9 @@ export class MediaLibraryView {
         </div>
       </section>}
       <div className="media-storage-details">
-        {(storageStatus || item.location) && <div className="media-storage-overview">
+        {(storageStatus || locationLabel) && <div className="media-storage-overview">
           {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
-          {item.location && <span className="muted">{item.locationId === 'downloads' ? t('Download folder') : item.location}</span>}
+          {locationLabel && <span className="muted">{locationLabel}</span>}
         </div>}
         {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
           {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
@@ -727,17 +753,18 @@ export class MediaLibraryView {
         <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
       </p>}
       {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
-      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) && <details className="media-description" key={`description:${item.id}`}>
-        <summary>{t('Details')}</summary>
-        {genres && <p className="media-detail-genres">{genres}</p>}
-        {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
-        {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
-        {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
-        {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
-        {!!item.catalog?.director?.length && <p className="media-detail-credits">
-          <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
-        </p>}
-      </details>}
+      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) &&
+        <MediaDescription key={`description:${item.id}:${this.inspection ? 'inspect' : 'stored'}:${multiMember ? 'multi' : 'single'}`}
+          defaultOpen={!this.inspection && !multiMember}>
+          {genres && <p className="media-detail-genres">{genres}</p>}
+          {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
+          {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
+          {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
+          {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
+          {!!item.catalog?.director?.length && <p className="media-detail-credits">
+            <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
+          </p>}
+        </MediaDescription>}
       {metadataNotice(item.catalog, () => {
         loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
         loadChineseEpisode(item.catalog, this.metadataUpdated, true);

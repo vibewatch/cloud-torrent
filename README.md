@@ -203,7 +203,7 @@ access to a local GitHub login.
 
 Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
 files anywhere in the browser window. New torrents follow the automatic-start
-setting; Quick Add shows **Start download** or **Add paused** accordingly.
+setting; Quick Add shows **Add torrent** (or **Choose files** when **Choose files first** is enabled).
 Enable **Choose files first**, or use **Choose files** on a search result, to
 fetch metadata without downloading file data. The transfer expands automatically
 when its file list is ready; select the files inline and start them together.
@@ -234,9 +234,9 @@ as slots become available. Pausing and resuming a transfer moves it to the end
 of the queue. Resume all skips transfers still awaiting file review.
 Filtering shows the visible count and explicitly warns that **Resume all** and
 **Pause all** also affect unfinished downloads hidden by the text filter.
-Verified completed downloads automatically leave the Downloads page; their files
-and torrent records remain available and configured seeding continues. Bulk
-pause/resume leaves these completed torrents alone.
+Downloads defaults to the **Active** scope tab, while **Completed** and **All**
+let you inspect finished transfers and open their files directly; configured
+seeding continues in the background. Bulk pause/resume leaves these completed torrents alone.
 Status labels and markers distinguish paused, waiting, verifying and failed
 transfers from completed ones; receiving 100% is not itself a completion marker.
 
@@ -279,15 +279,16 @@ verification.
 
 ## Media library and file manager
 
-The top-level navigation separates **Media library**, **Movies & TV**, **Search torrents**,
-**Downloads**, and **File manager**. Media library is the first destination and
-shows only stored media in a full-width **Movies / TV Series / Music** gallery.
+The top-level navigation follows the media lifecycle: **Movies & TV**, **Search torrents**,
+**Downloads**, **File manager**, and **Media library**. Movies & TV (formerly Catalog/Browse)
+discovers current movie and TV releases and is the first destination and default landing page.
+Downloads displays an active-transfer badge count and provides **Active**, **Completed**, and **All** scope tabs.
 File manager independently manages all downloaded files and folders; there is
-no shared Files/Videos tab bar. Movies & TV (formerly Catalog/Browse) discovers current
-movie and TV releases and remains the default landing page.
+no shared Files/Videos tab bar. Media library shows only stored media in a full-width
+**Movies / TV Series / Music** gallery.
 
-On phones, navigation labels shorten to **Library**, **Discover**, **Search**,
-**Downloads**, and **Files**; accessible names and page titles retain the full names.
+On phones, navigation labels shorten to **Discover**, **Search**, **Downloads**,
+**Files**, and **Library**; accessible names and page titles retain the full names.
 Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
 work. Browser history preserves the selected destination and folder path.
 Downloads provides separate links to the media library and file manager.
@@ -353,8 +354,9 @@ screen height and scrolls without a sidebar. Mobile uses a responsive card grid.
 The header stays focused on navigation, with no separate
 status row or page footer.
 Version, connection, resource usage and runtime details are available from the
-**Server status** popover opened by the top-left logo; they do not occupy the
-navigation header. Its values continue updating while open, and Escape or a
+**Server status** popover opened by the **Status** indicator in the top-right header actions,
+while the top-left brand always returns to the default home view.
+Its values continue updating while open, and Escape or a
 click outside closes it without interrupting work.
 During playback, the player floats at the top of the detail view and fits its
 available height, keeping the picture and controls visible while details scroll
