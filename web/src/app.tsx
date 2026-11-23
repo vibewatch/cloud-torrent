@@ -978,8 +978,9 @@ document.addEventListener('click', async event => {
       if (target.dataset.ready === 'false' || !fileReady(path)) throw new Error(t('This file is not ready. Wait for the download and verification to finish.'));
       const playlist = libraryFiles(path).filter(file => isMedia(file.path) && fileReady(file.path, file.Ready !== false)).map(file => file.path);
       if (!playlist.includes(path)) playlist.push(path);
+      const opener = target.closest('.file-actions')?.querySelector<HTMLElement>('.file-actions-toggle') || target;
       if (activeView !== 'library') navigate('library', path.split('/').slice(0, -1).join('/'));
-      await player.open(path, playlist, true, target);
+      await player.open(path, playlist, true, opener);
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents?unfinished=1', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'review-open') {
       const details = target.closest('article')?.querySelector<HTMLDetailsElement>('.torrent-files');

@@ -165,6 +165,7 @@
   --shadow-icon: 0 1px 2px rgb(0 0 0 / 80%);
   --selection-menu-shadow: inset 2px 0 var(--accent-hover);
   --selection-row-shadow: inset 3px 0 var(--accent);
+  --player-active-indicator: inset 0 -2px 0 var(--accent-hover);
   --danger-ring: 0 0 0 2px var(--red-soft);
   --blur-overlay: 6px;
   --blur-header: 18px;

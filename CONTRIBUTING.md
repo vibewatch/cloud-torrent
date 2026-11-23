@@ -96,8 +96,12 @@ Preview navigation must not leave keyboard focus on a disabled boundary button.
 On desktop, gallery and full-page detail each fill the available viewport and own
 their scrolling; mobile uses a responsive grid and normal page flow.
 Media playback sticks above the detail content and is bounded by the view's
-available height, including controls and status messages. Opening or scrolling
-desktop playback must not scroll the page; closing preserves previews and focus.
+available height, including controls, status messages, and fixed mobile bottom
+navigation clearance. Opening or scrolling desktop playback must not scroll the
+page; closing preserves previews and focus. Entering fullscreen must host
+`.player-heading` inside `#video` so top-bar actions remain interactive in the
+browser top layer, and captions must clear the active control bar. Multi-member
+groups expose Previous/Next and seamless member switching during playback.
 Subtitle selection is browser-rendered and must never call compatible preparation
 or send a burn-in subtitle index. Extract supported embedded text independently;
 cache it only for the current playback and preserve it across audio/HLS resets.

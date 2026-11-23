@@ -6966,3 +6966,154 @@ test('an already expired conversion does not block compatible playback', async (
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(2);
   expect(f.errors).toEqual([]);
 });
+
+test('fullscreen player keeps top heading interactive, lifts captions above controls, and styles single timeline tooltip', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = await keyboardPlayer(page, { media: true });
+  await expect(page.locator('#video')).toHaveAttribute('data-control-rows', '1');
+  const timeline = page.locator('#video .vjs-progress-holder');
+  await timeline.hover();
+  await expect(page.locator('#video .vjs-play-progress .vjs-time-tooltip')).toHaveCSS('display', 'none');
+  await expect(page.locator('#player-subtitle-option')).toHaveAttribute('data-active', 'false');
+  await page.locator('#player-caption-upload').setInputFiles({
+    name: 'dialogue.vtt',
+    mimeType: 'text/vtt',
+    buffer: Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:30.000\nReadable cinema subtitle\n'),
+  });
+  await expect(page.locator('#player-subtitle-option')).toHaveAttribute('data-active', 'true');
+  const activeTrackBottom = await page.locator('#video .vjs-text-track-display').evaluate(node => parseFloat(getComputedStyle(node).bottom));
+  expect(activeTrackBottom).toBeGreaterThanOrEqual(72);
+  await page.evaluate(() => document.getElementById('player-dialog').classList.add('controls-idle'));
+  await expect.poll(() => page.locator('#video .vjs-text-track-display').evaluate(node => parseFloat(getComputedStyle(node).bottom))).toBeLessThanOrEqual(30);
+  await page.evaluate(() => document.getElementById('player-dialog').classList.remove('controls-idle'));
+
+  await page.locator('#video').focus();
+  await page.keyboard.press('f');
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
+  expect(await page.evaluate(() => document.getElementById('video')?.contains(document.querySelector('.player-heading')))).toBe(true);
+  const closeHit = await page.locator('#player-close').evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+  expect(closeHit).toBe(true);
+  await page.locator('#player-close').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+  expect(await page.evaluate(() => document.getElementById('player-dialog')?.contains(document.querySelector('.player-heading')))).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+test('media library multi-episode group supports previous, next, seamless member switching, and landscape mobile clearance', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const items = [
+    {
+      id: 'ep-1',
+      fileName: 'Show.S01E01.mp4',
+      mediaType: 'video',
+      contentState: 'ready',
+      previewState: 'ready',
+      previewCount: 1,
+      decision: 'kept',
+      deleteState: 'active',
+      storageState: 'stored',
+      groupId: 'show-s1',
+      groupName: 'Show (Season 1)',
+      groupFolder: true,
+      groupMemberName: 'Show.S01E01.mp4',
+      libraryCategory: 'series',
+      libraryTitle: 'Show',
+      organization: { category: 'series', title: 'Show', season: 1, episode: 1 },
+      catalog: { name: 'Show', kind: 'series', year: 2026, season: 1, episode: 1 },
+    },
+    {
+      id: 'ep-2',
+      fileName: 'Show.S01E02.mp4',
+      mediaType: 'video',
+      contentState: 'ready',
+      previewState: 'ready',
+      previewCount: 1,
+      decision: 'kept',
+      deleteState: 'active',
+      storageState: 'stored',
+      groupId: 'show-s1',
+      groupName: 'Show (Season 1)',
+      groupFolder: true,
+      groupMemberName: 'Show.S01E02.mp4',
+      libraryCategory: 'series',
+      libraryTitle: 'Show',
+      organization: { category: 'series', title: 'Show', season: 1, episode: 2 },
+      catalog: { name: 'Show', kind: 'series', year: 2026, season: 1, episode: 2 },
+    },
+  ];
+  const f = await fixture(page, {
+    url: '/?view=media',
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') return route.fulfill({ json: { items } });
+      if (url.pathname.endsWith('/previews')) return route.fulfill({ json: { status: 'ready', images: [{ index: 1, url: '/api/media-library/ep-1/previews/1' }] } });
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#30405a"/></svg>' });
+    },
+  });
+  await page.route('**/api/media-library/*/content*', route => fulfillRange(route, wavFixture(12), 'audio/wav'));
+  await page.locator('.media-list-card').first().click();
+  await page.locator('[data-media-action="play"]').click();
+  await expect(page.locator('#player-title')).toHaveText('Show · S01E01');
+  await expect(page.locator('#player-prev')).toBeVisible();
+  await expect(page.locator('#player-prev')).toBeDisabled();
+  await expect(page.locator('#player-next')).toBeEnabled();
+
+  await page.locator('#player-next').click();
+  await expect(page.locator('#player-title')).toHaveText('Show · S01E02');
+  await expect(page.locator('.media-selected-file strong')).toHaveText('Show.S01E02.mp4');
+  await expect(page.locator('#player-prev')).toBeEnabled();
+  await expect(page.locator('#player-next')).toBeDisabled();
+
+  await page.locator('[data-media-action="select-member"][data-media-target="ep-1"]').click();
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await expect(page.locator('#player-title')).toHaveText('Show · S01E01');
+  await mediaTech(page).evaluate(video => video.dispatchEvent(new Event('ended')));
+  await expect(page.locator('#player-title')).toHaveText('Show · S01E02');
+
+  await page.setViewportSize({ width: 667, height: 320 });
+  await page.evaluate(() => document.getElementById('player-dialog').scrollIntoView({ behavior: 'instant', block: 'start' }));
+  const [playerBox, navBox] = await Promise.all([
+    page.locator('#player-dialog').boundingBox(),
+    page.locator('.main-nav').boundingBox(),
+  ]);
+  expect(playerBox.y).toBeGreaterThanOrEqual(0);
+  expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(navBox.y);
+  expect(f.errors).toEqual([]);
+});
+
+test('file manager action menu offers direct side-by-side playback when primary row opens inspection', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = await fixture(page, {
+    url: '/?view=library',
+    state: { Capabilities: { Library: true }, Torrents: {} },
+    library: route => route.fulfill({ json: {
+      path: '',
+      total: 1,
+      items: [{
+        Name: 'Cinema.Sample.mp4',
+        Path: 'Cinema.Sample.mp4',
+        Size: 1024 * 1024,
+        Ready: true,
+        Directory: false,
+        Review: { ID: 'staged-cinema', State: 'ready', Decision: 'undecided' },
+      }],
+    } }),
+  });
+  await page.route('**/download/Cinema.Sample.mp4*', route => fulfillRange(route, wavFixture(10), 'audio/wav'));
+  const row = page.locator('#library [data-key="Cinema.Sample.mp4"]');
+  await expect(row.locator('.library-file-target')).toHaveAttribute('data-action', 'file-review');
+  const toggle = row.locator('.file-actions-toggle');
+  await toggle.click();
+  await page.getByRole('menuitem', { name: 'Play', exact: true }).click();
+  await expect(page.locator('#library-workspace')).toHaveClass(/playing/);
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await expect(page.locator('#player-title')).toHaveText('Cinema.Sample.mp4');
+  await page.locator('#player-close').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect(toggle).toBeFocused();
+  expect(f.errors).toEqual([]);
+});
+

@@ -11,8 +11,19 @@ import { MediaImportEditor, validNaming } from './MediaImportEditor';
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
   itemId: string | null;
+  opener?: HTMLElement | null;
+  autoplayRequested?: boolean;
+  media?: { paused(): boolean };
   close(restoreFocus?: boolean): void;
-  openItem(id: string, title: string, force: boolean, anchor?: HTMLElement, fileName?: string, mediaType?: 'audio' | 'video'): Promise<void>;
+  openItem(
+    id: string,
+    title: string,
+    force: boolean,
+    anchor?: HTMLElement,
+    fileName?: string,
+    mediaType?: 'audio' | 'video',
+    groupPlaylist?: { itemIds: string[]; onSelect: (nextItemId: string, autoplay: boolean) => void },
+  ): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
 interface PreviewResponse { status: string; error?: string; images: PreviewImage[] }
@@ -92,6 +103,17 @@ function LibraryDetailPoster({ poster }: { poster?: string }) {
 function title(item: LibraryItem): string {
   if (item.libraryTitle && item.libraryTitle.trim().toLowerCase() !== item.catalog?.name?.trim().toLowerCase()) return item.libraryTitle;
   return localizedRelease(item.catalog)?.name || item.libraryTitle || item.fileName || t('Untitled media');
+}
+
+function playbackTitle(item: LibraryItem, multiMember: boolean): string {
+  const base = title(item);
+  const episode = item.organization?.episode || item.catalog?.episode;
+  const season = item.organization?.season ?? item.catalog?.season ?? 0;
+  if (multiMember && (item.libraryCategory === 'series' || item.catalog?.kind === 'series') && episode && episode > 0) {
+    const code = `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+    return base.includes(code) ? base : `${base} · ${code}`;
+  }
+  return base;
 }
 
 function facts(item: LibraryItem): string {
@@ -484,6 +506,38 @@ export class MediaLibraryView {
 
   closePlayer(): void {
     if (this.player.itemId) this.player.close(false);
+  }
+
+  private async playMember(item: LibraryItem, autoplay: boolean, anchor?: HTMLElement | null): Promise<void> {
+    const group = mediaGroups(this.items).find(candidate => candidate.members.some(member => member.id === item.id));
+    const readyMembers = (group?.members || [item]).filter(member => member.contentState === 'ready' && member.deleteState === 'active');
+    const multiMember = !!group && group.members.length > 1;
+    try {
+      await this.player.openItem(
+        item.id,
+        playbackTitle(item, multiMember),
+        autoplay,
+        anchor || undefined,
+        item.fileName,
+        mediaIsAudio(item) ? 'audio' : 'video',
+        readyMembers.length > 1 ? {
+          itemIds: readyMembers.map(member => member.id),
+          onSelect: (nextItemId, nextAutoplay) => {
+            const next = this.items.find(member => member.id === nextItemId && member.contentState === 'ready' && member.deleteState === 'active');
+            if (!next) return;
+            this.selected = next.id;
+            this.armedGroupDelete = '';
+            this.armedDelete = '';
+            this.closePreview();
+            this.previewController?.abort();
+            void this.playMember(next, nextAutoplay, this.player.opener);
+            void this.loadPreviews();
+          },
+        } : undefined,
+      );
+    } catch (error) {
+      this.report(error);
+    }
   }
 
   private importRequestPending(item: LibraryItem): boolean {
@@ -897,15 +951,21 @@ export class MediaLibraryView {
       const target = this.items.find(member => member.id === control.dataset.mediaTarget);
       if (!target) return;
       this.actionMenus.close();
+      const wasPlaying = !!this.player.itemId;
+      const resumeAutoplay = wasPlaying && (!this.player.media?.paused() || !!this.player.autoplayRequested);
       if (target.id !== this.selected) {
-        this.closePlayer();
+        if (!wasPlaying || target.contentState !== 'ready' || target.deleteState !== 'active') this.closePlayer();
         this.closePreview();
         this.previewController?.abort();
       }
       this.selected = target.id;
       this.armedGroupDelete = '';
       this.armedDelete = '';
-      this.render();
+      if (wasPlaying && target.id !== this.player.itemId && target.contentState === 'ready' && target.deleteState === 'active') {
+        void this.playMember(target, resumeAutoplay, control);
+      } else {
+        this.render();
+      }
       void this.loadPreviews();
       this.detail.querySelector<HTMLButtonElement>(`[data-media-action="select-member"][data-media-target="${CSS.escape(target.id)}"]`)?.focus({ preventScroll: true });
       return;
@@ -917,8 +977,7 @@ export class MediaLibraryView {
       if (this.player.itemId === item.id) this.player.close();
       else {
         this.closePreview();
-        try { await this.player.openItem(item.id, title(item), true, control, item.fileName, mediaIsAudio(item) ? 'audio' : 'video'); }
-        catch (error) { this.report(error); }
+        await this.playMember(item, true, control);
       }
       return;
     }
