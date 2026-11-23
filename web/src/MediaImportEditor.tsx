@@ -114,7 +114,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
       if (!current.signal.aborted) { setError(errorMessage(error)); setPlan(undefined); }
     } finally { if (!current.signal.aborted) setImporting(false); }
   }
-  const textField = (label: string, key: TextNamingField, required = false) => <label>
+  const textField = (label: string, key: TextNamingField, required = false, wide = false) => <label className={wide ? 'media-import-field-wide' : undefined}>
     {label}<input value={String(naming[key] || '')} maxLength={100} required={required}
       onChange={event => change(key, event.target.value)} />
   </label>;
@@ -142,7 +142,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
               <option value="movie">{t('Movies')}</option><option value="series">{t('TV Series')}</option>
             </>}
           </select></label>
-          {textField(t('Title'), 'title', true)}
+          {textField(t('Title'), 'title', true, true)}
           {naming.category !== 'music' && numberField(t('Release year'), 'year', 1888, 2200, naming.category === 'movie')}
           {naming.category === 'series' && <>
             {numberField(t('Season'), 'season', 0, 99, true)}
@@ -153,7 +153,7 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
             {textField(t('Artist'), 'artist', true)}{textField(t('Album'), 'album', true)}
             {numberField(t('Track number'), 'track', 1, 999)}{numberField(t('Disc number'), 'disc', 1, 99)}
           </>}
-          <label>{t('Files to import')}<select value={scope} onChange={event => {
+          <label className="media-import-field-wide">{t('Files to import')}<select value={scope} onChange={event => {
             const value = event.target.value;
             if (value === 'file' || value === 'parent' || value === 'folder') {
               controller.current?.abort();

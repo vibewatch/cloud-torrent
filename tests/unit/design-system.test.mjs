@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SegmentedControl, SwitchField } from '../../web/src/controls.tsx';
+import { actionIcon, fileIcon } from '../../web/src/icons.tsx';
 
 test('application typography uses semantic tokens rather than per-component sizes', async () => {
   const css = await readFile(new URL('../../web/src/app.css', import.meta.url), 'utf8');
@@ -80,3 +81,25 @@ test('setting switches retain native checkbox form semantics and label associati
   assert.match(html, /type="checkbox" role="switch" name="AutoStart"/);
   assert.match(html, /aria-hidden="true"/);
 });
+
+test('all action and file SVG icon subpaths start inside the 24x24 viewBox', () => {
+  const actions = ['folder', 'browse', 'library', 'search', 'preferences', 'close', 'previous', 'next',
+    'audio', 'captions', 'addCaptions', 'compatible', 'settings', 'play', 'download', 'delete', 'pause', 'resume', 'retry'];
+  const files = ['folder', 'movie.mkv', 'song.flac', 'cover.jpg', 'pack.zip', 'sub.srt', 'item.torrent', 'readme.txt', 'data.bin'];
+  const markups = [
+    ...actions.map(name => [name, renderToStaticMarkup(actionIcon(name))]),
+    ...files.map(name => [name, renderToStaticMarkup(fileIcon(name, name === 'folder'))]),
+    ['folder-open', renderToStaticMarkup(fileIcon('folder', true, true))],
+  ];
+  for (const [name, svg] of markups) {
+    const subpaths = [...svg.matchAll(/<path d="([^"]+)"/g)].map(match => match[1]);
+    assert.ok(subpaths.length > 0, `Missing paths for ${name}`);
+    for (const path of subpaths) {
+      const start = path.match(/^[Mm]\s*(-?\d+(?:\.\d+)?)[ ,](-?\d+(?:\.\d+)?)/);
+      assert.ok(start, `Unparseable path start in ${name}: ${path}`);
+      const x = Number(start[1]), y = Number(start[2]);
+      assert.ok(x >= 0 && x <= 24 && y >= 0 && y <= 24, `Out-of-bounds subpath start (${x}, ${y}) in ${name}: ${path}`);
+    }
+  }
+});
+

@@ -29,7 +29,7 @@ const actionPaths = {
   settings: ['M4 7h16M4 17h16', 'M9 4v6M15 14v6'],
   play: ['m9 7 8 5-8 5z'],
   download: ['M12 4v11', 'm7.5 10.5 4.5 4.5 4.5-4.5', 'M5 20h14'],
-  delete: ['M4 7h16', 'M9 7V4h6v3', 'm-8 0 1 13h10l1-13', 'M10 11v5M14 11v5'],
+  delete: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v5M14 11v5'],
   pause: ['M8 6v12M16 6v12'],
   resume: ['m9 7 8 5-8 5z'],
   retry: ['M19 8a8 8 0 1 0 1 6', 'M19 3v5h-5'],

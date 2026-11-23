@@ -79,8 +79,18 @@ function LibraryArtwork({ poster, preview, label, kind }: { poster?: string; pre
   </span>;
 }
 
+function LibraryDetailPoster({ poster }: { poster?: string }) {
+  const [loaded, setLoaded] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  if (!poster || failed === poster) return null;
+  return <span className={`movie-poster media-detail-poster${loaded === poster ? ' is-loaded' : ' is-loading'}`} aria-hidden="true">
+    <img key={poster} src={poster} alt="" loading="eager" decoding="async"
+      onLoad={() => setLoaded(poster)} onError={() => setFailed(poster)} />
+  </span>;
+}
+
 function title(item: LibraryItem): string {
-  if (item.libraryTitle && item.libraryTitle !== item.catalog?.name) return item.libraryTitle;
+  if (item.libraryTitle && item.libraryTitle.trim().toLowerCase() !== item.catalog?.name?.trim().toLowerCase()) return item.libraryTitle;
   return localizedRelease(item.catalog)?.name || item.libraryTitle || item.fileName || t('Untitled media');
 }
 
@@ -680,97 +690,104 @@ export class MediaLibraryView {
       loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
       loadChineseEpisode(item.catalog, this.metadataUpdated, true);
     });
+    const showDetailPoster = this.detailOpen && !this.inspection && !playing && !!item.catalog?.poster;
+    const secondaryPlay = playing || (this.inspection && item.storageState === 'staged');
     renderInto(this.content, <Fragment key={group?.id || item.id}>
       <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
-      <header className="media-detail-header">
-        <div>
-          <p className="eyebrow sr-only">{audio ? t('Audio') : item.libraryCategory === 'series' || item.catalog?.kind === 'series' ? t('TV SERIES') : item.libraryCategory === 'movie' || item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
-          <h2>{selectedTitle}</h2>
-          <p className="media-detail-facts">{facts(item)}</p>
-        </div>
-        <div className="media-command-bar">
-          <div className="media-detail-actions">
-            <button type="button" className="primary" data-media-action="play"
-              aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
-              disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
-          </div>
-          <div className="file-actions">
-            <button id="media-actions-toggle" type="button" className="file-actions-toggle"
-              aria-label={t('Media actions')} aria-haspopup="menu" aria-expanded="false" popoverTarget="media-actions-menu" disabled={this.working}>⋯</button>
-            <div id="media-actions-menu" className="file-action-list" popover="auto" role="menu" aria-label={t('Media actions')}>
-              <button type="button" className="danger" role="menuitem" data-media-action="request-delete"
-                disabled={fileDeleteBlocked}>{folder ? t('Delete selected file') : t('Delete files')}</button>
-              {folder && <button type="button" className="danger" role="menuitem" data-media-action="request-delete-group"
-                disabled={folderDeleteBlocked}>{t('Delete entire folder')}</button>}
+      <div className={showDetailPoster ? 'media-detail-hero' : undefined}>
+        {showDetailPoster && <LibraryDetailPoster poster={item.catalog?.poster} />}
+        <div className="media-detail-overview">
+          <header className="media-detail-header">
+            <div>
+              <p className="eyebrow sr-only">{audio ? t('Audio') : item.libraryCategory === 'series' || item.catalog?.kind === 'series' ? t('TV SERIES') : item.libraryCategory === 'movie' || item.catalog?.kind === 'movie' ? t('MOVIE') : t('VIDEO')}</p>
+              <h2>{selectedTitle}</h2>
+              <p className="media-detail-facts">{facts(item)}</p>
             </div>
+            <div className="media-command-bar">
+              <div className="media-detail-actions">
+                <button type="button" className={secondaryPlay ? 'secondary' : 'primary'} data-media-action="play"
+                  aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
+                  disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
+              </div>
+              <div className="file-actions">
+                <button id="media-actions-toggle" type="button" className="file-actions-toggle"
+                  aria-label={t('Media actions')} aria-haspopup="menu" aria-expanded="false" popoverTarget="media-actions-menu" disabled={this.working}>⋯</button>
+                <div id="media-actions-menu" className="file-action-list" popover="auto" role="menu" aria-label={t('Media actions')}>
+                  <button type="button" className="danger" role="menuitem" data-media-action="request-delete"
+                    disabled={fileDeleteBlocked}>{folder ? t('Delete selected file') : t('Delete files')}</button>
+                  {folder && <button type="button" className="danger" role="menuitem" data-media-action="request-delete-group"
+                    disabled={folderDeleteBlocked}>{t('Delete entire folder')}</button>}
+                </div>
+              </div>
+            </div>
+          </header>
+          {multiMember && <p className="media-selected-file"><span>{t('Selected file')}</span>
+            <strong title={item.groupMemberName || item.fileName}>{item.groupMemberName || item.fileName}</strong></p>}
+          {(groupDeleteArmed || this.armedDelete === item.id) && <section className="media-delete-confirmation" aria-label={t('Confirm deletion')}>
+            <p className="inline-alert warning">
+              <strong>{groupDeleteArmed ? group?.name : item.groupMemberName || item.fileName}</strong>{' '}
+              {groupDeleteArmed ? t('Permanently delete this entire folder, including all media, subtitles, images and documents? Linked download tasks will also be removed. This cannot be undone.') :
+                folder ? t('Permanently delete this file? Other media in this folder will stay. Linked download tasks will also be removed. This cannot be undone.') :
+                  t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
+            </p>
+            <div className="media-confirm-actions">
+              <button type="button" className="danger" data-media-action={groupDeleteArmed ? 'delete-group' : 'delete'}
+                disabled={groupDeleteArmed ? folderDeleteBlocked : fileDeleteBlocked}>
+                {groupDeleteArmed ? t('Delete folder permanently') : t('Delete permanently')}
+              </button>
+              <button type="button" data-media-action={groupDeleteArmed ? 'cancel-group-delete' : 'cancel-delete'} disabled={this.working}>{t('Cancel')}</button>
+            </div>
+          </section>}
+          <div className="media-storage-details">
+            {(storageStatus || locationLabel) && <div className="media-storage-overview">
+              {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
+              {locationLabel && <span className="muted">{locationLabel}</span>}
+            </div>}
+            {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
+              {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
+            </p>}
+            {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
+            {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
+            {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
+            <details className="media-file-details" key={`storage:${item.id}`}>
+              <summary>{t('File & storage details')}</summary>
+              <dl>
+                <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
+                {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
+                <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
+              </dl>
+              <p id="media-storage-description" className="muted">
+              {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
+                item.storageState === 'stored' ? t('Stored media is managed here. New imports start in File manager.') :
+                importing ? t('Import requested. Files remain available while they are moved to the library.') :
+                t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
+              </p>
+              {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
+            </details>
           </div>
-        </div>
-      </header>
-      {multiMember && <p className="media-selected-file"><span>{t('Selected file')}</span>
-        <strong title={item.groupMemberName || item.fileName}>{item.groupMemberName || item.fileName}</strong></p>}
-      {(groupDeleteArmed || this.armedDelete === item.id) && <section className="media-delete-confirmation" aria-label={t('Confirm deletion')}>
-        <p className="inline-alert warning">
-          <strong>{groupDeleteArmed ? group?.name : item.groupMemberName || item.fileName}</strong>{' '}
-          {groupDeleteArmed ? t('Permanently delete this entire folder, including all media, subtitles, images and documents? Linked download tasks will also be removed. This cannot be undone.') :
-            folder ? t('Permanently delete this file? Other media in this folder will stay. Linked download tasks will also be removed. This cannot be undone.') :
-              t('Permanently delete this media and its associated files? Linked download tasks will also be removed. This cannot be undone.')}
-        </p>
-        <div className="media-confirm-actions">
-          <button type="button" className="danger" data-media-action={groupDeleteArmed ? 'delete-group' : 'delete'}
-            disabled={groupDeleteArmed ? folderDeleteBlocked : fileDeleteBlocked}>
-            {groupDeleteArmed ? t('Delete folder permanently') : t('Delete permanently')}
-          </button>
-          <button type="button" data-media-action={groupDeleteArmed ? 'cancel-group-delete' : 'cancel-delete'} disabled={this.working}>{t('Cancel')}</button>
-        </div>
-      </section>}
-      <div className="media-storage-details">
-        {(storageStatus || locationLabel) && <div className="media-storage-overview">
-          {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
-          {locationLabel && <span className="muted">{locationLabel}</span>}
-        </div>}
-        {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
-          {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
-        </p>}
-        {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
-        {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
-        {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
-        <details className="media-file-details" key={`storage:${item.id}`}>
-          <summary>{t('File & storage details')}</summary>
-          <dl>
-            <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
-            {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
-            <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
-          </dl>
-          <p id="media-storage-description" className="muted">
-          {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
-            item.storageState === 'stored' ? t('Stored media is managed here. New imports start in File manager.') :
-            importing ? t('Import requested. Files remain available while they are moved to the library.') :
-            t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
-          </p>
-          {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
-        </details>
-      </div>
-      {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
-        <MediaImportEditor key={`import:${item.id}`} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
-          onImport={plan => this.importFiles(item, plan)} />}
-      {this.inspection && item.storageState === 'stored' && <p className="inline-alert success">
-        {t('Import complete. This media is now in your library.')} {' '}
-        <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
-      </p>}
-      {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
-      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length || !!chineseNotice) &&
-        <MediaDescription key={`description:${item.id}:${this.inspection ? 'inspect' : 'stored'}:${multiMember ? 'multi' : 'single'}`}
-          defaultOpen={!this.inspection && !multiMember}>
-          {genres && <p className="media-detail-genres">{genres}</p>}
-          {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
-          {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
-          {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
-          {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
-          {!!item.catalog?.director?.length && <p className="media-detail-credits">
-            <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
+          {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
+            <MediaImportEditor key={`import:${item.id}`} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
+              onImport={plan => this.importFiles(item, plan)} />}
+          {this.inspection && item.storageState === 'stored' && <p className="inline-alert success">
+            {t('Import complete. This media is now in your library.')} {' '}
+            <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
           </p>}
-          {chineseNotice}
-        </MediaDescription>}
+          {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
+          {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length || !!chineseNotice) &&
+            <MediaDescription key={`description:${item.id}:${this.inspection ? 'inspect' : 'stored'}:${multiMember ? 'multi' : 'single'}`}
+              defaultOpen={!this.inspection && !multiMember}>
+              {genres && <p className="media-detail-genres">{genres}</p>}
+              {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
+              {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
+              {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
+              {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
+              {!!item.catalog?.director?.length && <p className="media-detail-credits">
+                <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
+              </p>}
+              {chineseNotice}
+            </MediaDescription>}
+        </div>
+      </div>
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">

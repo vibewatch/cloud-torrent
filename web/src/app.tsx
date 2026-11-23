@@ -867,7 +867,7 @@ document.addEventListener('click', async event => {
     navigate('library', targetPath);
     return;
   }
-  if (action === 'file-review') {
+  if (action === 'file-review' || action === 'folder-review') {
     if (!catalogId) { report(new Error(t('Review item is unavailable. Refresh the library.'))); return; }
     await mediaLibraryView.inspect(catalogId, target.dataset.folder === 'true');
     return;

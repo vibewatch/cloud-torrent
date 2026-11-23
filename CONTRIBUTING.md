@@ -42,6 +42,9 @@ Use distinct role-and-item React keys for import and metadata sections; preview
 refreshes must preserve one editor and the user's naming draft.
 Enhanced selects must forward native label activation and focus to the visible
 control, and keyboard navigation must skip hidden and disabled choices.
+Video.js popup menus (`.vjs-menu-content`) must use manual top-layer popovers so
+fixed navigation and size-contained panels cannot obscure or offset them.
+All icon SVG subpaths must start inside the `24x24` `viewBox`.
 Polling must preserve the active option in an open select when it still exists.
 Slow inspection loads must not steal focus from an edited naming field; loading
 and failed inspections must retain a working Back action.

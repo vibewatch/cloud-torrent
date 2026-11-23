@@ -344,3 +344,33 @@ test('slow naming preview is canceled when inspection is left', async ({ page })
   expect(f.calls.filter(call => call.method !== 'GET')).toHaveLength(0);
   expect(f.errors).toEqual([]);
 });
+
+test('folder ready-to-import pill opens inspection in one click and preserves stored detail CTA hierarchy', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = await organizedFixture(page, { folder: true, metadata: true });
+  f.main.catalog.poster = '/api/media-library/staged/previews/1';
+  const quickInspect = page.locator('#library .library-import-action');
+  await expect(quickInspect).toHaveText('Ready to import');
+  await expect(quickInspect).toHaveCSS('font-size', '14px');
+  await quickInspect.click();
+  await expect(page.locator('#file-media-inspector')).toBeVisible();
+  await expect(page.locator('.media-import-fields select').last()).toHaveValue('folder');
+  await expect(page.locator('#file-media-inspector [data-media-action="play"]')).toHaveClass(/\bsecondary\b/);
+  await expect(page.locator('.media-import-editor button[type="submit"]')).toHaveClass(/\bprimary\b/);
+  await page.locator('.media-import-editor button[type="submit"]').click();
+  await page.getByRole('button', { name: 'Confirm import', exact: true }).click();
+  await page.locator('[data-media-action="open-stored"]').click();
+  await expect(page.locator('#media-detail .media-detail-poster img')).toBeVisible();
+  await expect(page.locator('#media-detail [data-media-action="play"]')).toHaveClass(/\bprimary\b/);
+  await page.locator('#media-detail [data-media-action="play"]').click();
+  await expect(page.locator('#media-detail [data-media-action="play"]')).toHaveClass(/\bsecondary\b/);
+  const rate = page.locator('#video .vjs-playback-rate > button');
+  const speedMenu = page.locator('#video .vjs-playback-rate .vjs-menu-content');
+  await rate.click();
+  await expect(speedMenu).toBeVisible();
+  const rateBox = await rate.boundingBox();
+  const menuBox = await speedMenu.boundingBox();
+  expect(Math.abs((menuBox.x + menuBox.width / 2) - (rateBox.x + rateBox.width / 2))).toBeLessThan(40);
+  expect(f.errors).toEqual([]);
+});
+

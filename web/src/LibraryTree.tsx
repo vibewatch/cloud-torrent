@@ -38,6 +38,7 @@ export function LibraryTree(props: Props) {
           review?.State === 'error' ? t('Preview failed') :
           review && review.State !== 'ready' ? t('Previews not ready') : '';
         const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady ? 'file-review' : playable && isReady ? 'play' : 'file-details';
+        const quickFolderInspect = importReady && file.Directory && !selecting && !!review;
         return <div key={itemPath} className="library-entry" data-key={itemPath}>
           <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}`} style={{ '--tree-depth': depth } as React.CSSProperties}>
             <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
@@ -50,9 +51,9 @@ export function LibraryTree(props: Props) {
                 <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
                 {selecting && <span className="file-selection-mark" aria-hidden="true">{selected.has(itemPath) ? '✓' : '○'}</span>}
                 <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
-                  {playable && isReady && <span className="library-play-indicator">{actionIcon('play')}</span>}
+                  {action === 'play' && <span className="library-play-indicator">{actionIcon('play')}</span>}
                 </span>
-                <span className="row-main"><span className="row-title-line"><span className="row-title" title={file.Name}>{file.Name}</span>{importReady && <span className="badge library-import-badge">{t('Ready to import')}</span>}</span>
+                <span className="row-main"><span className="row-title-line"><span className="row-title" title={file.Name}>{file.Name}</span>{importReady && !quickFolderInspect && <span className="badge library-import-badge">{t('Ready to import')}</span>}</span>
                   <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${bytes(file.Size)}`}</span>
                   {!isReady && <span className="not-ready library-readiness">{t('Downloading or verifying')}</span>}
                   {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}
@@ -61,6 +62,8 @@ export function LibraryTree(props: Props) {
               <span className="library-column library-modified">{Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '—'}</span>
               <span className="library-column library-kind">{kind}</span><span className="library-column library-size">{size}</span>
             </button>
+            {quickFolderInspect && <button type="button" className="small library-import-action" data-action="folder-review"
+              data-id={review.ID} data-folder="true" aria-label={`${t('Inspect media')}: ${file.Name}`}>{t('Ready to import')}</button>}
             {!selecting && <div className="file-actions" data-key="actions">
               <button type="button" className="file-actions-toggle" aria-label={t`Actions for ${file.Name}`} aria-haspopup="menu" popoverTarget={menuID}>⋯</button>
               <div id={menuID} className="file-action-list" popover="auto" role="menu" aria-label={t`Actions for ${file.Name}`}>

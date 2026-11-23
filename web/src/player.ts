@@ -240,29 +240,45 @@ export class Player {
     };
     // Video.js rebuilds menus after source resets and caption changes.
     this.menuObserver = new MutationObserver(records => {
-      if (records.some(record => record.type === 'childList' ||
-        record.target instanceof Element && record.target.matches('.vjs-menu, .vjs-menu-button-popup'))) positionMenus();
+      if (records.some(record => record.target instanceof Element && record.target.matches('.vjs-menu, .vjs-menu-button-popup'))) {
+        this.positionMenus();
+      } else if (records.some(record => record.type === 'childList')) {
+        positionMenus();
+      }
     });
     this.menuObserver.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', positionMenus);
     document.addEventListener('scroll', positionMenus, { capture: true, passive: true });
     window.visualViewport?.addEventListener('resize', positionMenus);
     window.visualViewport?.addEventListener('scroll', positionMenus);
-    document.addEventListener('fullscreenchange', positionMenus);
+    document.addEventListener('fullscreenchange', () => this.positionMenus());
     this.menuResizeObserver = new ResizeObserver(positionMenus);
     this.menuResizeObserver.observe(root);
     this.media.on('playerresize', positionMenus);
     window.addEventListener('pagehide', () => this.cleanup());
   }
 
+  private hideMenus(): void {
+    for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
+      const menu = control.querySelector<HTMLElement>('.vjs-menu-content');
+      if (menu?.matches(':popover-open')) menu.hidePopover();
+    }
+  }
+
   positionMenus(): void {
-    if (this.panel.hidden) return;
+    if (this.panel.hidden) { this.hideMenus(); return; }
     const root = componentElement(this.media);
     root.dataset.controlLayout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 850 ? 'compact' : 'wide';
     root.dataset.controlRows = root.clientWidth <= 850 && (!this.panel.classList.contains('audio-only') || !$('tracks').hidden) ? '2' : '1';
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
       const menu = control.querySelector<HTMLElement>('.vjs-menu-content');
-      if (!menu || (!control.classList.contains('vjs-hover') && !menu.parentElement?.classList.contains('vjs-lock-showing'))) continue;
+      if (!menu) continue;
+      if (!menu.parentElement?.classList.contains('vjs-lock-showing')) {
+        if (menu.matches(':popover-open')) menu.hidePopover();
+        continue;
+      }
+      if (menu.popover !== 'manual') menu.popover = 'manual';
+      if (!menu.matches(':popover-open')) menu.showPopover();
       positionPopover(menu, control, { align: 'center', maxHeight: 280 });
     }
   }
@@ -585,6 +601,7 @@ export class Player {
   }
 
   cleanup(): void {
+    this.hideMenus();
     $('shortcuts').hidden = true;
     $('shortcuts-toggle').setAttribute('aria-expanded', 'false');
     this.lastSaved = 0; this.savePosition(); ++this.generation;
