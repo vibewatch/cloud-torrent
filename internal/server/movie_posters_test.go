@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -182,5 +183,69 @@ func TestCatalogCollectionLeavesCapacityForInteractivePosters(t *testing.T) {
 	}
 	if len(s.providerSlots) != maxCatalogProviderRequests || len(s.catalogProviderSlots) != maxCatalogProviderRequests {
 		t.Fatal("catalog requests exceeded the reserved background budget")
+	}
+}
+
+func TestConcurrentMoviePostersCoalesceAndReferenceCountCancellation(t *testing.T) {
+	s := testServer(t)
+	var upstream atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if upstream.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body: io.NopCloser(strings.NewReader("shared-cover"))}, nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+
+	type posterResult struct {
+		data []byte
+		err  error
+	}
+	res1 := make(chan posterResult, 1)
+	res2 := make(chan posterResult, 1)
+	go func() {
+		data, _, err := s.fetchMoviePoster(ctx1, "tt0057765:0:1", "series", "https://images.metahub.space/cover.jpg")
+		res1 <- posterResult{data, err}
+	}()
+	<-started
+	go func() {
+		data, _, err := s.fetchMoviePoster(ctx2, "tt0057765:0:2", "series", "https://images.metahub.space/cover.jpg")
+		res2 <- posterResult{data, err}
+	}()
+	// Wait until the second caller joins the shared flight, then cancel the first caller.
+	deadline := time.Now().Add(time.Second)
+	for {
+		s.posterMu.Lock()
+		waiters := 0
+		for _, flight := range s.posterFlights {
+			waiters = flight.waiters
+		}
+		s.posterMu.Unlock()
+		if waiters == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel1()
+	if r := <-res1; r.err != context.Canceled {
+		t.Fatalf("first canceled caller returned %v", r.err)
+	}
+	close(release)
+	if r := <-res2; r.err != nil || string(r.data) != "shared-cover" {
+		t.Fatalf("second caller lost coalesced poster: %q %v", r.data, r.err)
+	}
+	if upstream.Load() != 1 {
+		t.Fatalf("expected 1 upstream fetch for concurrent callers, got %d", upstream.Load())
 	}
 }

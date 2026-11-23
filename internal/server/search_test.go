@@ -469,6 +469,36 @@ func TestSearchDeduplicatesMatchingInfoHashes(t *testing.T) {
 	}
 }
 
+func TestSearchGraceDeadlineCancelsHangingProvidersAfterFastResults(t *testing.T) {
+	previous := searchSlowProviderGrace
+	searchSlowProviderGrace = 60 * time.Millisecond
+	t.Cleanup(func() { searchSlowProviderGrace = previous })
+
+	s := testServer(t)
+	var canceled atomic.Bool
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "archive.org" {
+			return searchHTTPResponse(`{"response":{"numFound":1,"docs":[{"identifier":"fast","title":"Fast result"}]}}`), nil
+		}
+		<-r.Context().Done()
+		canceled.Store(true)
+		return nil, r.Context().Err()
+	})}
+	start := time.Now()
+	w := request(s, "GET", "/api/search?q=example&page=1&provider=archive&provider=nyaa", "")
+	elapsed := time.Since(start)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"Fast result"`) ||
+		!strings.Contains(w.Body.String(), `"Nyaa search is unavailable"`) {
+		t.Fatalf("fast provider results or slow warning missing: %d %s", w.Code, w.Body)
+	}
+	if !canceled.Load() || elapsed > 2*time.Second {
+		t.Fatalf("hanging provider was not canceled by grace deadline: canceled=%v elapsed=%s", canceled.Load(), elapsed)
+	}
+	if len(s.providerSlots) != 0 || len(s.searchSlots) != 0 {
+		t.Fatalf("slots leaked after grace cancellation: provider=%d search=%d", len(s.providerSlots), len(s.searchSlots))
+	}
+}
+
 func TestProviderResultValidation(t *testing.T) {
 	if validMagnet("magnet:?dn=missing-hash") != "" ||
 		validHTTPSource("https://user:secret@example.com/file.torrent") != "" ||

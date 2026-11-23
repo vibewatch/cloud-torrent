@@ -18,9 +18,64 @@ type moviePosterSource struct {
 	name string
 }
 
+type moviePosterFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	data    []byte
+	headers http.Header
+	err     error
+}
+
 func (s *Server) fetchMoviePoster(ctx context.Context, id, kind, primary string) ([]byte, http.Header, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	imdb, _, _ := strings.Cut(id, ":")
 	key := kind + ":" + imdb + ":" + primary
+
+	s.posterMu.Lock()
+	flight, exists := s.posterFlights[key]
+	if exists {
+		flight.waiters++
+		s.posterMu.Unlock()
+	} else {
+		flightCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		flight = &moviePosterFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
+		if s.posterFlights == nil {
+			s.posterFlights = make(map[string]*moviePosterFlight)
+		}
+		s.posterFlights[key] = flight
+		s.posterMu.Unlock()
+		go func() {
+			defer cancel()
+			flight.data, flight.headers, flight.err = s.loadMoviePoster(flightCtx, key, imdb, kind, primary)
+			s.posterMu.Lock()
+			delete(s.posterFlights, key)
+			s.posterMu.Unlock()
+			close(flight.done)
+		}()
+	}
+
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, nil, flight.err
+		}
+		return flight.data, flight.headers.Clone(), nil
+	case <-ctx.Done():
+		s.posterMu.Lock()
+		flight.waiters--
+		if flight.waiters == 0 {
+			delete(s.posterFlights, key)
+			flight.cancel()
+		}
+		s.posterMu.Unlock()
+		return nil, nil, ctx.Err()
+	}
+}
+
+func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary string) ([]byte, http.Header, error) {
 	s.posterMu.Lock()
 	cached, ok := s.posterFallbacks[key]
 	s.posterMu.Unlock()

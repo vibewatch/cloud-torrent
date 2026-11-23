@@ -32,7 +32,7 @@ func PublicIP(ip netip.Addr) bool {
 }
 
 func DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	return dialPublic(ctx, network, address, net.DefaultResolver.LookupNetIP, dialer.DialContext)
 }
 

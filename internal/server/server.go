@@ -85,6 +85,7 @@ type Server struct {
 	moviesMu                 sync.Mutex
 	posterMu                 sync.Mutex
 	posterFallbacks          map[string]moviePosterSource
+	posterFlights            map[string]*moviePosterFlight
 	catalogRefreshMu         sync.Mutex
 	catalogSavePending       bool
 	catalogScheduleMu        sync.Mutex

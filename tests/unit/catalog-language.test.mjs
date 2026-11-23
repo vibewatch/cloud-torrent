@@ -61,6 +61,36 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
     assert.equal(episodes[1].summary, 'Original introduction');
     loadChineseEpisode(episodes[1], update);
     assert.equal(calls.length, 7);
+
+    // Inactive views abort in-flight metadata requests without marking permanent errors,
+    // freeing connections immediately and allowing clean reload on return.
+    const { setChineseMetadataActive } = await import('../../web/src/catalog-language.tsx');
+    const aborted = [];
+    globalThis.fetch = async (address, options) => {
+      const query = new URL(address, 'http://localhost').searchParams;
+      const id = query.get('id');
+      calls.push(id);
+      return new Promise((resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          aborted.push(id);
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        }, { once: true });
+        pending.set(id, resolve);
+      });
+    };
+    const bgMovies = [6, 7, 8].map(id => ({ kind: 'movie', id: `tt000000${id}`, name: `Background ${id}` }));
+    loadChineseMetadata(bgMovies, update);
+    assert.deepEqual(calls.slice(-3), ['tt0000006', 'tt0000007', 'tt0000008']);
+    setChineseMetadataActive(false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(aborted, ['tt0000006', 'tt0000007', 'tt0000008']);
+    setChineseMetadataActive(true);
+    loadChineseMetadata([bgMovies[0]], update);
+    assert.equal(calls.at(-1), 'tt0000006');
+    pending.get('tt0000006')(new Response(JSON.stringify({ available: true, metadata: { name: '恢复作品' } }),
+      { headers: { 'Content-Type': 'application/json' } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(localizedRelease(bgMovies[0]).name, '恢复作品');
   } finally {
     globalThis.fetch = previousFetch;
     if (previousWindow === undefined) delete globalThis.window;

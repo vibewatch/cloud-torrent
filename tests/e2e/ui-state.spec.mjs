@@ -413,3 +413,66 @@ for (const language of ['en', 'zh-CN']) {
     expect(f.errors).toEqual([]);
   });
 }
+
+test('leaving slow Chinese metadata frees HTTP connections and owned movie dialog hides empty torrent heading', async ({ page, baseURL }) => {
+  const hangingMetadata = new Set();
+  let searchRequests = 0;
+  const movies = Array.from({ length: 12 }, (_, index) => ({
+    id: `tt90000${String(index + 1).padStart(2, '0')}`,
+    name: `Film ${index + 1}`,
+    year: 2026,
+    published: new Date(Date.now() - index * 60_000).toISOString(),
+    searchQuery: `Film ${index + 1} 2026`,
+  }));
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, baseURL);
+    if (url.pathname === '/api/catalog/metadata') {
+      hangingMetadata.add(res);
+      res.on('close', () => hangingMetadata.delete(res));
+      return;
+    }
+    if (url.pathname === '/api/search/options') {
+      searchRequests++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(initialSearchOptions()));
+      return;
+    }
+    try {
+      const upstream = await fetch(url);
+      res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream' });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    } catch (error) {
+      res.writeHead(500).end(String(error));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const f = await fixture(page, {
+      language: 'zh-CN',
+      url: `http://127.0.0.1:${server.address().port}/?view=movies`,
+      movies: { movies, updatedAt: new Date().toISOString() },
+      catalogMetadata: route => route.continue(),
+      acquisitions: route => route.fulfill({ json: { titles: [{
+        catalogId: movies[0].id, kind: 'movie', state: 'library', storageState: 'stored', itemId: 'owned-1',
+      }] } }),
+      catalogDownloads: { downloads: [{ name: 'Alt 2160p', magnet: `magnet:?xt=urn:btih:${'c'.repeat(40)}` }] },
+      searchOptions: route => route.continue(),
+    });
+    await expect.poll(() => hangingMetadata.size).toBe(3);
+    await page.locator('.movie-card-open').first().click();
+    await expect(page.locator('#movie-dialog')).toBeVisible();
+    await expect(page.locator('#movie-dialog .movie-detail-owned')).toContainText('媒体库中已有');
+    await expect(page.locator('#movie-dialog h3', { hasText: '种子资源' })).toHaveCount(0);
+    await page.locator('#movie-dialog [data-action="catalog-another"]').click();
+    await expect(page.locator('#movie-dialog h3', { hasText: '种子资源' })).toBeVisible();
+    await page.locator('#movie-detail-close').click();
+    await page.locator('[data-view="discover"]').click();
+    await expect(page.locator('[aria-controls="custom-search-category-list"]')).toBeEnabled({ timeout: 5000 });
+    await expect.poll(() => hangingMetadata.size).toBe(0);
+    expect(searchRequests).toBe(1);
+    expect(f.errors).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

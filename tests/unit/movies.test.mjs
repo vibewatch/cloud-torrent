@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterReleases, groupSeasons, validTitleStatus } from '../../web/src/movies.tsx';
+import { episodeLabel, filterReleases, groupSeasons, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
@@ -60,4 +60,20 @@ test('sorting uses full catalog without mutating provider ordering', () => {
   assert.deepEqual(filter({ sort: 'released' }), ['b', 'c', 'a', 'd']);
   assert.deepEqual(filter({ sort: 'title' }), ['a', 'b', 'c', 'd']);
   assert.deepEqual(movies.map(movie => movie.id), ['a', 'b', 'c', 'd']);
+});
+
+test('unnumbered TV specials format cleanly without undefined labels and align season covers with latest episode', () => {
+  const unnumbered = { id: 'tt0057765:0:0', kind: 'series', name: 'Match of the Day', published: '2026-09-20',
+    poster: '/api/movies/poster?id=tt0057765%3A0%3A0&kind=series' };
+  const numbered = [
+    { id: 'tt1:1:1', kind: 'series', name: 'Show', season: 1, episode: 1, published: '2026-09-01', poster: '/api/movies/poster?id=tt1%3A1%3A1&kind=series' },
+    { id: 'tt1:1:3', kind: 'series', name: 'Show', season: 1, episode: 3, published: '2026-09-10', poster: '/api/movies/poster?id=tt1%3A1%3A3&kind=series' },
+  ];
+  assert.equal(seasonLabel(unnumbered), 'Specials');
+  assert.equal(episodeLabel(unnumbered), 'Special');
+  assert.equal(episodeLabel({ ...unnumbered, episode: 2 }), 'S00E02');
+  const seasons = groupSeasons([unnumbered, ...numbered]);
+  assert.equal(seasons[0].id, 'tt0057765:0');
+  assert.equal(seasonLabel(seasons[0]), 'Specials');
+  assert.equal(seasons[1].poster, '/api/movies/poster?id=tt1%3A1%3A3&kind=series');
 });

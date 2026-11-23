@@ -221,8 +221,12 @@ func (s *Server) seriesPage(ctx context.Context, torrents []eztvTorrent, now tim
 		sort.SliceStable(item.Torrents, func(i, j int) bool {
 			return item.Torrents[i].Seeders > item.Torrents[j].Seeders
 		})
-		item.SearchQuery = strings.TrimSpace(item.Name + " " +
-			"S" + fmtEpisodeNumber(item.Season) + "E" + fmtEpisodeNumber(item.Episode))
+		if item.Season == 0 && item.Episode == 0 {
+			item.SearchQuery = strings.TrimSpace(item.Name)
+		} else {
+			item.SearchQuery = strings.TrimSpace(item.Name + " " +
+				"S" + fmtEpisodeNumber(item.Season) + "E" + fmtEpisodeNumber(item.Episode))
+		}
 		item.Variants = len(item.Torrents)
 		item.Torrents = rankedMovieTorrents(item.Torrents, 8)
 		setEpisodeID(&item)
@@ -239,6 +243,9 @@ func mergeRecentSeries(previous, incoming []movieRelease, now time.Time) []movie
 			published := parseMovieTime(item.Published)
 			if published.IsZero() || published.Before(cutoff) || published.After(now.Add(24*time.Hour)) {
 				continue
+			}
+			if item.Season == 0 && item.Episode == 0 && strings.HasSuffix(item.SearchQuery, " S00E00") {
+				item.SearchQuery = strings.TrimSpace(strings.TrimSuffix(item.SearchQuery, " S00E00"))
 			}
 			setEpisodeID(&item)
 			if old, exists := byID[item.ID]; exists {

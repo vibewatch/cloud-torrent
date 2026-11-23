@@ -73,11 +73,23 @@ export function AppShell() {
 
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <form id="settings-form">
-        <div className="panel-heading"><div><p className="eyebrow">{t("CONFIGURATION")}</p><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
+        <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
+        <div className="settings-card">
+          <h3>{t("Storage & media library")}</h3>
+          <p className="muted">{t("Use separate absolute folders for configuration, downloads and media.")}</p>
+          <div className="settings-grid">
+            <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
+            <label htmlFor="config-storage-directory"><span>{t("Configuration folder")}</span><small aria-hidden="true">{t(" · read-only")}</small><input id="config-storage-directory" className="readonly-input" readOnly aria-describedby="config-storage-help" /></label>
+          </div>
+          <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
+          <h3 id="media-storage-title">{t("Library folders")}</h3>
+          <p id="media-storage-help" className="muted">{t("Destination folders for organized Movies, TV Series and Music imports.")}</p>
+          <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
+          <p id="media-storage-safety" className="muted">{t("Use non-overlapping absolute paths outside configuration and downloads. Removing a location does not delete files.")}</p>
+        </div>
         <div className="settings-card">
           <h3>{t("Downloads & queue")}</h3>
           <div className="settings-grid">
-            <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
             <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
             <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
             <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
@@ -89,18 +101,6 @@ export function AppShell() {
             <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
             <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
           </div>
-        </div>
-        <div className="settings-card">
-          <h3>{t("Storage & media library")}</h3>
-          <p className="muted">{t("Use separate absolute folders for configuration, downloads and media.")}</p>
-          <div className="settings-grid">
-            <label htmlFor="config-storage-directory"><span>{t("Configuration folder")}</span><small aria-hidden="true">{t(" · read-only")}</small><input id="config-storage-directory" className="readonly-input" readOnly aria-describedby="config-storage-help" /></label>
-          </div>
-          <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
-          <h3 id="media-storage-title">{t("Library folders")}</h3>
-          <p id="media-storage-help" className="muted">{t("Destination folders for organized Movies, TV Series and Music imports.")}</p>
-          <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
-          <p id="media-storage-safety" className="muted">{t("Use non-overlapping absolute paths outside configuration and downloads. Removing a location does not delete files.")}</p>
         </div>
         <details className="settings-advanced">
           <summary>{t("Advanced connection settings")}</summary>
@@ -143,7 +143,7 @@ export function AppShell() {
     <section id="overview-view" className="panel">
       <div className="section-heading">
         <div className="transfer-heading-copy">
-          <div><p className="eyebrow">{t("ACTIVITY")}</p><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
+          <div><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
           <div className="transfer-scope-switch" role="group" aria-label={t("Transfer status")}>
             <button type="button" className="small active" data-transfer-scope="active" aria-pressed="true">{t("Active")}</button>
             <button type="button" className="small" data-transfer-scope="completed" aria-pressed="false">{t("Completed")}</button>
@@ -242,7 +242,7 @@ export function AppShell() {
     </div>
 
     <section id="discover-view" className="panel" hidden>
-      <div className="section-heading"><div><p className="eyebrow">{t("DISCOVER")}</p><h2>{t("Search torrents")}</h2><p>{t("Search torrent sites for films, TV, music and other files.")}</p></div></div>
+      <div className="section-heading"><div><h2>{t("Search torrents")}</h2><p>{t("Search torrent sites for films, TV, music and other files.")}</p></div></div>
       <form id="search-form" className="discover-search">
         <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search torrents")} /><button id="search-submit" className="primary" type="submit" disabled>{t("Search")}</button></div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>

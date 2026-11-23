@@ -484,7 +484,7 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
     await expect(page).toHaveTitle(language === 'en' ? 'Settings · Test cloud' : '设置 · Test cloud');
     await page.screenshot({ path: test.info().outputPath(`settings-actions-${width}-${language}.png`), animations: 'disabled' });
     await page.locator('#config-directory').focus();
-    for (const id of ['config-download-limit', 'config-upload-limit', 'config-active-limit', 'config-retention']) {
+    for (const id of ['config-storage-directory', 'add-media-directory', 'config-download-limit', 'config-upload-limit', 'config-active-limit', 'config-retention']) {
       await page.keyboard.press('Tab');
       const field = page.locator(`#${id}`);
       await expect(field).toBeFocused();

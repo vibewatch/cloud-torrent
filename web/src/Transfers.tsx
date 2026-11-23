@@ -73,9 +73,9 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
               `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` :
               `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
             {!unknownSize && !finished && <span>{progress.toFixed(1)}%</span>}
-            {(!finished || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
-            {torrent.UploadRate != null && (!finished || Number(torrent.UploadRate) > 0) && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
-            {torrent.Uploaded != null && (!finished || Number(torrent.Uploaded) > 0) && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
+            {((!finished && status === 'downloading') || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
+            {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
+            {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
             {(torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
             {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
           </div>

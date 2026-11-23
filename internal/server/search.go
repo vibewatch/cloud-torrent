@@ -27,6 +27,8 @@ const (
 	maxCatalogProviderRequests = maxProviderRequests / 2
 )
 
+var searchSlowProviderGrace = 3500 * time.Millisecond
+
 type catalogProviderRequest struct{}
 
 type searchResult struct {
@@ -111,12 +113,13 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	searchCtx, cancelSearch := context.WithTimeout(r.Context(), searchProviderTimeout)
+	defer cancelSearch()
+
 	responses := make(chan providerSearchResponse, len(providers))
 	for order, provider := range providers {
 		go func() {
-			ctx, cancel := context.WithTimeout(r.Context(), searchProviderTimeout)
-			defer cancel()
-			ctx = context.WithValue(ctx, searchCategoriesContextKey{}, selection.categories)
+			ctx := context.WithValue(searchCtx, searchCategoriesContextKey{}, selection.categories)
 			results, more, err := provider.search(ctx, query, page)
 			if provider.fixedCategory != 0 {
 				for index := range results {
@@ -132,9 +135,26 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ordered := make([]providerSearchResponse, len(providers))
-	for range providers {
-		result := <-responses
-		ordered[result.order] = result
+	var graceTimer *time.Timer
+	var grace <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+	for remaining := len(providers); remaining > 0; {
+		select {
+		case result := <-responses:
+			ordered[result.order] = result
+			remaining--
+			if result.err == nil && len(result.results) > 0 && graceTimer == nil {
+				graceTimer = time.NewTimer(searchSlowProviderGrace)
+				grace = graceTimer.C
+			}
+		case <-grace:
+			grace = nil
+			cancelSearch()
+		}
 	}
 	successes := 0
 	for order, provider := range ordered {

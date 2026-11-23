@@ -314,3 +314,30 @@ func TestSeriesMethodAndProviderFailure(t *testing.T) {
 		t.Fatalf("failed series provider returned %d", w.Code)
 	}
 }
+
+func TestUnnumberedSeriesSpecialsOmitZeroEpisodeCodeFromSearchQuery(t *testing.T) {
+	s := testServer(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			return searchHTTPResponse(`{"meta":{"name":"Match of the Day","year":"1964"}}`), nil
+		}
+		if r.URL.Query().Get("page") != "1" {
+			return searchHTTPResponse(`{"torrents":[]}`), nil
+		}
+		return searchHTTPResponse(fmt.Sprintf(`{"torrents":[{"hash":"%040x","imdb_id":"0057765",
+			"season":"0","episode":"0","title":"Match of the Day 2026 04 11 1080p","date_released_unix":%d}]}`,
+			1, now.Unix())), nil
+	})}
+	items, err := s.loadRecentSeries(t.Context(), now)
+	if err != nil || len(items) != 1 || items[0].SearchQuery != "Match of the Day" {
+		t.Fatalf("expected clean special searchQuery without S00E00, got %+v err=%v", items, err)
+	}
+	legacy := mergeRecentSeries([]movieRelease{{
+		ID: "tt0057765:0:0", Kind: "series", Name: "Match of the Day",
+		SearchQuery: "Match of the Day S00E00", Published: now.Format(time.RFC3339),
+	}}, nil, now)
+	if len(legacy) != 1 || legacy[0].SearchQuery != "Match of the Day" {
+		t.Fatalf("persisted S00E00 searchQuery was not cleaned: %+v", legacy)
+	}
+}

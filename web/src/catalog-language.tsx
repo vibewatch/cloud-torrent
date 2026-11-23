@@ -33,12 +33,28 @@ interface Entry {
   error?: unknown;
 }
 type MetadataRelease = Partial<Release>;
-interface Job { release: MetadataRelease & Pick<Release, 'id' | 'kind'>; entry: Entry; episode: boolean }
+interface Job { key: string; release: MetadataRelease & Pick<Release, 'id' | 'kind'>; entry: Entry; episode: boolean; priority: boolean }
 type SeasonCandidate = MetadataRelease & { episodes?: MetadataRelease[] };
 const entries = new Map<string, Entry>(), queue: Job[] = [];
-let active = 0;
+const inFlight = new Map<Job, { controller: AbortController; canceledByLifecycle: boolean }>();
+let active = 0, backgroundActive = true, consecutiveOutages = 0, outageUntil = 0, lastOutageError: unknown = null;
 const keyFor = (release: MetadataRelease, episode = false) =>
   episode ? `episode:${release.id}` : `${release.kind}:${release.id?.split(':')[0]}`;
+
+export function setChineseMetadataActive(enabled: boolean): void {
+  if (backgroundActive === enabled) return;
+  backgroundActive = enabled;
+  if (!enabled) {
+    for (const item of queue) entries.delete(item.key);
+    queue.length = 0;
+    for (const [, state] of inFlight) {
+      state.canceledByLifecycle = true;
+      state.controller.abort();
+    }
+    return;
+  }
+  drain();
+}
 
 export function localizedRelease<T extends MetadataRelease | undefined | null>(release: T, episode = false): T {
   if (!release || language() !== 'zh-CN') return release;
@@ -72,6 +88,11 @@ export function loadChineseEpisode(release: MetadataRelease | undefined | null, 
 export function loadChineseMetadata(releases: (SeasonCandidate | undefined | null)[], onUpdate: () => void,
   retry = false, priority = false, episode = false): void {
   if (language() !== 'zh-CN') return;
+  if (retry) {
+    consecutiveOutages = 0;
+    outageUntil = 0;
+    lastOutageError = null;
+  }
   for (const candidate of releases) {
     const release = candidate?.episodes?.at(-1) || candidate;
     if (!release?.id || release.kind !== 'movie' && release.kind !== 'series') continue;
@@ -85,13 +106,22 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
       if (entry.loading) entry.listeners.add(onUpdate);
       if (priority) {
         const index = queue.findIndex(job => job.entry === entry);
-        if (index > 0) queue.unshift(...queue.splice(index, 1));
+        if (index >= 0) {
+          queue[index].priority = true;
+          if (index > 0) queue.unshift(...queue.splice(index, 1));
+        }
+        for (const [job] of inFlight) if (job.entry === entry) job.priority = true;
       }
+      continue;
+    }
+    if (!priority && !backgroundActive) continue;
+    if (!priority && Date.now() < outageUntil && lastOutageError) {
+      entries.set(key, { loading: false, listeners: new Set(), error: lastOutageError });
       continue;
     }
     entry = { loading: true, listeners: new Set([onUpdate]) };
     entries.set(key, entry);
-    const job: Job = { release: { ...release, id: release.id, kind: release.kind }, entry, episode };
+    const job: Job = { key, release: { ...release, id: release.id, kind: release.kind }, entry, episode, priority };
     if (priority) queue.unshift(job);
     else queue.push(job);
   }
@@ -115,29 +145,55 @@ function validResponse(data: unknown): data is MetadataResponse {
 
 function drain(): void {
   while (active < 3 && queue.length) {
-    const job = queue.shift();
+    const nextIndex = backgroundActive ? 0 : queue.findIndex(item => item.priority);
+    if (nextIndex < 0) break;
+    const [job] = queue.splice(nextIndex, 1);
     if (!job) break;
     const { release, entry, episode } = job;
+    if (!job.priority && Date.now() < outageUntil && lastOutageError) {
+      entry.error = lastOutageError;
+      entry.loading = false;
+      for (const listener of entry.listeners) listener();
+      entry.listeners.clear();
+      continue;
+    }
+    const state = { controller: new AbortController(), canceledByLifecycle: false };
+    inFlight.set(job, state);
     active++;
     void (async () => {
       try {
         const response = await request(`/api/catalog/metadata?kind=${encodeURIComponent(release.kind)}&id=${encodeURIComponent(release.id)}&language=zh-CN${episode ? '&scope=episode' : ''}`, {
-          signal: AbortSignal.timeout(20000), cache: 'no-store',
+          signal: AbortSignal.any([state.controller.signal, AbortSignal.timeout(12000)]), cache: 'no-store',
         });
         const data: unknown = await response.json();
         if (!validResponse(data)) throw new Error('Invalid Chinese metadata response');
+        consecutiveOutages = 0;
+        outageUntil = 0;
+        lastOutageError = null;
         entry.metadata = data.metadata;
         entry.available = data.available;
         entry.stale = data.stale === true;
         entry.warning = typeof data.warning === 'string' ? data.warning : '';
         entry.episodeDetails = data.episodeDetails === true;
       } catch (error) {
-        entry.error = error;
-        console.warn('Chinese catalog metadata:', errorMessage(error));
+        if (state.canceledByLifecycle) {
+          entries.delete(job.key);
+        } else {
+          entry.error = error;
+          consecutiveOutages++;
+          if (consecutiveOutages >= 3) {
+            outageUntil = Date.now() + 60000;
+            lastOutageError = error;
+          }
+          console.warn('Chinese catalog metadata:', errorMessage(error));
+        }
       } finally {
+        inFlight.delete(job);
         entry.loading = false;
         active--;
-        for (const listener of entry.listeners) listener();
+        if (!state.canceledByLifecycle) {
+          for (const listener of entry.listeners) listener();
+        }
         entry.listeners.clear();
         drain();
       }

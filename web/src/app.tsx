@@ -11,6 +11,7 @@ import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFil
 import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 import { MovieView, validTitleStatus } from './movies.js';
+import { setChineseMetadataActive } from './catalog-language.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, initializeActionMenus, positionPopover } from './ui-controls.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
@@ -490,6 +491,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   }
   for (const view of ['overview', 'movies', 'discover', 'media', 'library']) $(`${view}-view`).hidden = activeView !== view;
   movieView.setVisible(activeView === 'movies');
+  setChineseMetadataActive(activeView === 'movies' || activeView === 'media' || activeView === 'library');
   $('settings-dialog').hidden = activeView !== 'settings';
   $('settings-button').classList.toggle('active', activeView === 'settings');
   if (activeView === 'settings') {

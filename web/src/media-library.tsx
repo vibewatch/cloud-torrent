@@ -608,7 +608,7 @@ export class MediaLibraryView {
       </button>));
       this.listSignature = signature;
     }
-    loadChineseMetadata(this.items.map(item => item.catalog), this.metadataUpdated);
+    if (!this.inspection) loadChineseMetadata(groups.map(group => group.members[0]?.catalog), this.metadataUpdated);
     this.renderDetail();
     this.revealSelection();
   }
@@ -633,6 +633,7 @@ export class MediaLibraryView {
     if (this.player.itemId && (this.player.itemId !== selected?.id || selected.contentState !== 'ready' || selected.deleteState !== 'active')) this.closePlayer();
     this.syncPlayback();
     const item = selected ? { ...selected, catalog: localizedRelease(selected.catalog, true) } : undefined;
+    if (selected && (this.detailOpen || this.inspection)) loadChineseMetadata([selected.catalog], this.metadataUpdated, false, true);
     if (selected) loadChineseEpisode(selected.catalog, this.metadataUpdated);
     if (!item) {
       renderInto(this.previewContent, null);
@@ -675,6 +676,10 @@ export class MediaLibraryView {
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
     const locationLabel = item.location && !(item.locationId === 'downloads' && item.storageState === 'staged') ?
       (item.locationId === 'downloads' ? t('Download folder') : item.location) : '';
+    const chineseNotice = metadataNotice(item.catalog, () => {
+      loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
+      loadChineseEpisode(item.catalog, this.metadataUpdated, true);
+    });
     renderInto(this.content, <Fragment key={group?.id || item.id}>
       <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
       <header className="media-detail-header">
@@ -753,7 +758,7 @@ export class MediaLibraryView {
         <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
       </p>}
       {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
-      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length) &&
+      {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length || !!chineseNotice) &&
         <MediaDescription key={`description:${item.id}:${this.inspection ? 'inspect' : 'stored'}:${multiMember ? 'multi' : 'single'}`}
           defaultOpen={!this.inspection && !multiMember}>
           {genres && <p className="media-detail-genres">{genres}</p>}
@@ -764,11 +769,8 @@ export class MediaLibraryView {
           {!!item.catalog?.director?.length && <p className="media-detail-credits">
             <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
           </p>}
+          {chineseNotice}
         </MediaDescription>}
-      {metadataNotice(item.catalog, () => {
-        loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
-        loadChineseEpisode(item.catalog, this.metadataUpdated, true);
-      })}
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">

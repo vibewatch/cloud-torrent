@@ -26,11 +26,12 @@ export function LibraryTree(props: Props) {
         const isReady = ready(itemPath, file.Ready !== false), expanded = library.expanded.has(itemPath);
         const menuID = `file-menu-${encodeURIComponent(itemPath)}`;
         const fileType = file.Directory ? 'folder' : fileKind(itemPath);
-        const kind = file.Directory ? t('Folder') : language() === 'en' ? fileType : t(fileType.replace(/^./, character => character.toUpperCase()));
+        const kind = file.Directory ? t('Folder') : t(fileType.replace(/^./, character => character.toUpperCase()));
         const size = file.Directory ? '—' : bytes(file.Size);
         const date = Date.parse(file.Modified || '');
         const playable = !file.Directory && isMedia(itemPath);
         const review = file.Review;
+        const importReady = isReady && !!review && review.Decision !== 'kept' && review.State === 'ready';
         const reviewLabel = !isReady ? '' :
           review?.Decision === 'kept' ? t('Kept') :
           fileType === 'audio' ? '' :
@@ -51,7 +52,7 @@ export function LibraryTree(props: Props) {
                 <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
                   {playable && isReady && <span className="library-play-indicator">{actionIcon('play')}</span>}
                 </span>
-                <span className="row-main"><span className="row-title" title={file.Name}>{file.Name}</span>
+                <span className="row-main"><span className="row-title-line"><span className="row-title" title={file.Name}>{file.Name}</span>{importReady && <span className="badge library-import-badge">{t('Ready to import')}</span>}</span>
                   <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${bytes(file.Size)}`}</span>
                   {!isReady && <span className="not-ready library-readiness">{t('Downloading or verifying')}</span>}
                   {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}

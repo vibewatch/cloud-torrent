@@ -54,8 +54,14 @@ occupy every HTTP connection and block the next screen's API requests.
 Returning restores lazy poster loading; cancellation is not an image failure.
 Opening title details also suspends wall posters, leaving HTTP connections for
 the selected cover and torrent options. Failed covers need an explicit retry.
+Leaving catalog and media views must likewise cancel in-flight Chinese metadata
+requests without marking errors, and gallery metadata loads stay scoped to
+visible stored items rather than hidden staged files.
 Poster fallback lookups must verify the exact IMDb identity, retain strict
-provider/redirect allowlists and image limits, and stop when clients cancel.
+provider/redirect allowlists and image limits, coalesce concurrent cold requests,
+and cancel upstream work only when all waiting clients disconnect.
+Unnumbered TV specials (`Season: 0, Episode: 0`) render as Specials/Special and
+omit `S00E00` from fallback search queries.
 Background catalog collection may use at most half of the shared provider
 capacity; reserve the remainder for interactive covers, metadata and searches.
 Media library shows only stored Movies, TV Series and Music, with no Keep/import
