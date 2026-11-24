@@ -61,6 +61,7 @@ interface Elements {
   'torrent-empty-title': HTMLElementTagNameMap['h3'];
   'torrent-empty-description': HTMLElementTagNameMap['p'];
   'empty-search': HTMLElementTagNameMap['button'];
+  'empty-completed': HTMLElementTagNameMap['button'];
   'library-workspace': HTMLElementTagNameMap['div'];
   'media-player-slot': HTMLElementTagNameMap['div'];
   'player-dialog': HTMLElementTagNameMap['section'];
@@ -155,6 +156,7 @@ interface Elements {
   'movies-empty-title': HTMLElementTagNameMap['h3'];
   'movies-empty-description': HTMLElementTagNameMap['p'];
   'movies-retry': HTMLElementTagNameMap['button'];
+  'movies-empty-reset': HTMLElementTagNameMap['button'];
   'version': HTMLElementTagNameMap['dd'];
   'system-details': HTMLElementTagNameMap['dd'];
   'movie-dialog': HTMLElementTagNameMap['dialog'];

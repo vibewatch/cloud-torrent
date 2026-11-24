@@ -194,13 +194,15 @@ export class MovieView {
         this.render();
       });
     }
-    requiredElement('movies-filter-reset').addEventListener('click', () => {
+    const resetFilters = (): void => {
       this.filters[this.kind] = filterDefaults();
       this.visible[this.kind] = RELEASE_BATCH_SIZE;
       this.syncFilters();
       this.render();
       requiredElement('movies-filter-query').focus();
-    });
+    };
+    requiredElement('movies-filter-reset').addEventListener('click', resetFilters);
+    requiredElement('movies-empty-reset').addEventListener('click', resetFilters);
     this.more.addEventListener('click', () => this.showMore(true));
     if ('IntersectionObserver' in window) {
       this.observer = new IntersectionObserver(entries => {
@@ -555,10 +557,13 @@ export class MovieView {
       {this.season && movie.kind === 'series' && <div className="movie-season-selector" data-key="episodes" key="episodes">
         <h3>{seasonLabel(this.season)}</h3>
         <div className="movie-episode-picker" role="group" aria-label={t('Episodes')}>
-          {this.season.episodes.map(episode => <span key={episode.id}>
-            <EpisodeButton button={this.button} episode={episode} selected={movie.id} />
-            {this.titles.get(releaseKey(episode)) && <small>{titleStatusLabel(this.titles.get(releaseKey(episode))!)}</small>}
-          </span>)}
+          {this.season.episodes.map(episode => {
+            const epStatus = this.titles.get(releaseKey(episode));
+            return <span key={episode.id}>
+              <EpisodeButton button={this.button} episode={episode} selected={movie.id} status={epStatus} />
+              {epStatus && <span className="sr-only">{titleStatusLabel(epStatus)}</span>}
+            </span>;
+          })}
         </div>
       </div>}
       <div className="movie-detail-layout" data-key={releaseKey(movie)} key={releaseKey(movie)}>
@@ -654,6 +659,7 @@ export class MovieView {
     const reset = requiredElement<HTMLButtonElement>('movies-filter-reset');
     reset.disabled = !activeFilters;
     reset.hidden = !activeFilters;
+    requiredElement('movies-empty-reset').hidden = !activeFilters || !!error;
     renderInto(this.wall, filtered.slice(0, visible).map(movie => {
       const facts = [String(movie.year)];
       if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
@@ -664,7 +670,7 @@ export class MovieView {
         <div className="movie-card-badges">
           {titleStatus ? <span className={`movie-new${titleStatus.state === 'library' ? ' movie-owned' : ''}`}>{titleStatusLabel(titleStatus)}</span> :
             Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
-          <span className="movie-published">{movieDate(movie.published)}</span>
+          {!titleStatus && <span className="movie-published">{movieDate(movie.published)}</span>}
         </div>
         <div className="movie-overlay">
           <h3>{movie.name}</h3>
@@ -700,10 +706,17 @@ export class MovieView {
   }
 }
 
-function EpisodeButton({ button, episode, selected }: { button: MovieButton; episode: Release; selected: string }): ReactNode {
+function EpisodeButton({ button, episode, selected, status }: {
+  button: MovieButton; episode: Release; selected: string; status?: AcquisitionTitleStatus;
+}): ReactNode {
   const number = episodeNumber(episode);
   const label = number > 0 ? String(number) : t('Special');
   const ariaLabel = number > 0 ? t`Episode ${number}` : t('Special');
-  return button(label, 'catalog-episode', { id: episode.id, key: episode.id }, 'movie-episode-choice',
-    { 'aria-label': ariaLabel, 'aria-pressed': episode.id === selected });
+  const statusKind = status ? (status.state === 'library' ? (status.storageState === 'staged' ? 'staged' : 'stored') : 'active') : undefined;
+  return button(label, 'catalog-episode', { id: episode.id, key: episode.id }, 'movie-episode-choice', {
+    'aria-label': ariaLabel,
+    'aria-pressed': episode.id === selected,
+    title: status ? `${ariaLabel} · ${titleStatusLabel(status)}` : undefined,
+    ...(statusKind ? { 'data-episode-status': statusKind } : {}),
+  });
 }

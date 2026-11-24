@@ -230,7 +230,10 @@ class CustomSelect {
 
   position(): void {
     if (!this.button.isConnected || !this.button.getClientRects().length) { this.close(); return; }
-    positionPopover(this.list, this.button, { align: 'start', prefer: 'below', maxHeight: 320 });
+    const inPlayer = Boolean(this.select.closest('.player-panel'));
+    positionPopover(this.list, this.button, inPlayer ?
+      { align: 'center', prefer: 'above', maxHeight: 280 } :
+      { align: 'start', prefer: 'below', maxHeight: 320 });
   }
 
   open(): void {
@@ -429,6 +432,7 @@ export function enhanceUIControls(): void {
     else if (!tooltipTarget) clearTimeout(tooltipTimer);
   });
   document.addEventListener('focusin', event => {
+    if (openSelect && event.target instanceof Node && !openSelect.wrapper.contains(event.target) && !openSelect.list.contains(event.target)) openSelect.close();
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-tooltip]') : null;
     if (target) showTooltip(target, 120);
   });
@@ -445,7 +449,7 @@ export function enhanceUIControls(): void {
   addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); }, true);
   window.visualViewport?.addEventListener('resize', () => { openSelect?.position(); hideTooltip(); });
   window.visualViewport?.addEventListener('scroll', () => { openSelect?.position(); hideTooltip(); });
-  document.addEventListener('fullscreenchange', () => hideTooltip());
+  document.addEventListener('fullscreenchange', () => { openSelect?.close(); hideTooltip(); });
   document.addEventListener('toggle', event => {
     if (event instanceof ToggleEvent && event.newState === 'closed' && openSelect &&
       event.target instanceof Node && event.target.contains(openSelect.select)) openSelect.close();

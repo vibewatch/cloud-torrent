@@ -35,7 +35,7 @@ const FileRow = memo(function FileRow({ hash, path, size, percent, started, read
       <span>{path}</span>
     </label> : <span>{path}</span>}
     <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
-      {!review && !archiveOnly && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
+      {!review && !archiveOnly && !ready && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
       {isMedia(path) && <Action label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
     </div>
   </div>;

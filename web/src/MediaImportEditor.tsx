@@ -147,10 +147,10 @@ export function MediaImportEditor({ item, audio, folderScope, disabled, onImport
           {naming.category === 'series' && <>
             {numberField(t('Season'), 'season', 0, 99, true)}
             {numberField(t('Episode'), 'episode', 1, 999, true)}
-            {textField(t('Episode title'), 'episodeTitle')}
+            {textField(t('Episode title'), 'episodeTitle', false, true)}
           </>}
           {naming.category === 'music' && <>
-            {textField(t('Artist'), 'artist', true)}{textField(t('Album'), 'album', true)}
+            {textField(t('Artist'), 'artist', true)}{textField(t('Album'), 'album', true, true)}
             {numberField(t('Track number'), 'track', 1, 999)}{numberField(t('Disc number'), 'disc', 1, 99)}
           </>}
           <label className="media-import-field-wide">{t('Files to import')}<select value={scope} onChange={event => {

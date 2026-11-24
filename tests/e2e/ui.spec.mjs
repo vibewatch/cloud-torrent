@@ -7117,3 +7117,97 @@ test('file manager action menu offers direct side-by-side playback when primary 
   expect(f.errors).toEqual([]);
 });
 
+test('empty discovery filter reset, completed downloads CTA, active media tab exit, and audio-only player controls stay ergonomic', async ({ page }) => {
+  const f = await fixture(page, {
+    url: '/?view=movies',
+    state: {
+      Torrents: {
+        done: {
+          InfoHash: 'done',
+          Name: 'Completed.Film.2026',
+          Loaded: true,
+          Downloaded: 1000,
+          Size: 1000,
+          Started: false,
+          Percent: 100,
+          Ready: true,
+          Status: 'complete',
+          Files: [{ Path: 'Completed.Film.2026.mkv', Size: 1000, Started: false, Percent: 100, Ready: true }],
+        },
+      },
+    },
+    movies: { movies: browseReleases(2), updatedAt: new Date().toISOString() },
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') {
+        return route.fulfill({ json: { items: [{
+          id: 'song-1',
+          fileName: ' Nocturne.wav ',
+          mediaType: 'audio',
+          contentState: 'ready',
+          previewState: 'not-applicable',
+          previewCount: 0,
+          decision: 'kept',
+          deleteState: 'active',
+          storageState: 'stored',
+          libraryCategory: 'music',
+          libraryTitle: 'Nocturne',
+          organization: { category: 'music', title: 'Nocturne', artist: 'Soloist', album: 'Recital' },
+        }] } });
+      }
+      return route.fulfill({ json: { status: 'not-applicable', images: [] } });
+    },
+  });
+  await page.route('**/api/media-library/*/content*', route => fulfillRange(route, wavFixture(10), 'audio/wav'));
+
+  // 1. Movies & TV empty filter reset
+  await expect(page.locator('#movie-wall .movie-card')).toHaveCount(2);
+  await page.locator('#movies-filter-query').fill('zzzz-no-match-query');
+  await expect(page.locator('#movies-empty')).toBeVisible();
+  await expect(page.locator('#movies-empty-reset')).toBeVisible();
+  await page.locator('#movies-empty-reset').click();
+  await expect(page.locator('#movies-empty')).toBeHidden();
+  await expect(page.locator('#movie-wall .movie-card')).toHaveCount(2);
+
+  // 2. Downloads Active (0) -> View completed downloads CTA + no Stop button on verified completed file
+  await page.locator('.main-nav [data-view="overview"]').click();
+  await expect(page.locator('#empty-completed')).toBeVisible();
+  await page.locator('#empty-completed').click();
+  await expect(page.locator('[data-transfer-scope="completed"]')).toHaveAttribute('aria-pressed', 'true');
+  const completedRow = page.locator('#torrents article[data-key="done"]');
+  await expect(completedRow).toBeVisible();
+  await completedRow.locator('.torrent-files summary').click();
+  await expect(completedRow.locator('.torrent-file')).toHaveCount(1);
+  await expect(completedRow.locator('[data-action="file-toggle"]')).toHaveCount(0);
+
+  // 3. Media library active category tab exits detail view + audio-only player polish
+  await page.locator('.main-nav [data-view="media"]').click();
+  await page.locator('[data-media-filter="music"]').click();
+  await page.locator('.media-list-card').first().click();
+  await expect(page.locator('#media-detail')).toBeVisible();
+
+  await page.locator('[data-media-action="play"]').click();
+  await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
+  await expect(page.locator('#video .vjs-fullscreen-control')).toBeHidden();
+  await page.locator('#player-shortcuts-toggle').click();
+  await expect(page.locator('#player-shortcuts')).toBeVisible();
+  await expect(page.locator('#player-shortcuts .player-video-only')).toBeHidden();
+  const [shortcutsBox, barBox] = await Promise.all([
+    page.locator('#player-shortcuts').boundingBox(),
+    page.locator('#video .vjs-control-bar').boundingBox(),
+  ]);
+  expect(shortcutsBox.y + shortcutsBox.height).toBeLessThanOrEqual(barBox.y + 1);
+  await page.locator('#player-close').click();
+
+  await page.locator('[data-media-filter="music"]').click();
+  await expect(page.locator('#media-detail')).toBeHidden();
+  await expect(page.locator('#media-list')).toBeVisible();
+
+  // 4. 320px mobile bottom navigation fits without horizontal text overflow
+  await page.setViewportSize({ width: 320, height: 568 });
+  const navOverflows = await page.locator('.main-nav .nav').evaluateAll(buttons =>
+    buttons.some(btn => btn.scrollWidth > btn.clientWidth + 1));
+  expect(navOverflows).toBe(false);
+  expect(f.errors).toEqual([]);
+});
+
+

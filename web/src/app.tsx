@@ -242,6 +242,7 @@ function renderTorrents() {
       t('Finished transfers will appear here once verification completes.')) :
     t('Paste a link, choose a .torrent file, or search public indexes.'));
   $('empty-search').hidden = allEntries.length > 0;
+  $('empty-completed').hidden = !!query || transferScope !== 'active' || completedEntries.length === 0;
   $('torrent-filter-clear').hidden = !query;
   text('torrent-count', query ? t`${shown} of ${entries.length}` : entries.length);
   const hiddenTransfers = transferScope !== 'completed' && !!query &&
@@ -556,8 +557,8 @@ function render() {
   text('stat-storage', '—');
   text('instance-free-space', '—');
   text('stat-disk', t('Statistics unavailable'));
-  text('stat-cpu', sys.set ? `${clamp(sys.cpu).toFixed(1)}% CPU` : '—');
-  text('stat-memory', sys.set ? t`${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)} memory` : t('Statistics unavailable'));
+  text('stat-cpu', sys.set ? `${clamp(sys.cpu).toFixed(1)}%` : '—');
+  text('stat-memory', sys.set ? `${bytes(sys.memoryUsed)} / ${bytes(sys.memoryTotal)}` : t('Statistics unavailable'));
   const diskFree = sys.diskFree ?? state.Health?.DiskFree ?? (sys.set ? Math.max(0, Number(sys.diskTotal) - Number(sys.diskUsed)) : null);
   if (diskFree != null) {
     text('stat-storage', bytes(diskFree));
@@ -887,7 +888,7 @@ document.addEventListener('click', async event => {
     renderInto($('library-details'), <>
       <div className="panel-heading"><h3>{file.Name}</h3>{button(t('Close details'), 'file-details-close')}</div>
       <p>{path}</p>
-      <p className="muted">{file.Directory ? t('Folder') : `${language() === 'en' ? fileKind(path) : t(fileKind(path).replace(/^./, character => character.toUpperCase()))} · ${bytes(file.Size)}`}</p>
+      <p className="muted">{file.Directory ? t('Folder') : `${t(fileKind(path).replace(/^./, character => character.toUpperCase()))} · ${bytes(file.Size)}`}</p>
       {!ready ? <p className="not-ready">{t('Downloading or verifying. Available when verification finishes.')}</p> :
         <a className="button" href={`${fileURL(path)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
       {ready && !file.Directory && /\.(png|jpe?g|webp|gif|avif)$/i.test(path) &&
@@ -1104,6 +1105,11 @@ for (const button of document.querySelectorAll('[data-close]')) button.addEventL
 $('empty-search').addEventListener('click', () => {
   navigate('discover');
   $('search-query').focus();
+});
+$('empty-completed').addEventListener('click', () => {
+  transferScope = 'completed';
+  renderTorrents();
+  document.querySelector<HTMLButtonElement>('[data-transfer-scope="completed"]')?.focus({ preventScroll: true });
 });
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 $('confirm-delete').addEventListener('click', performConfirmation);

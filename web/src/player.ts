@@ -192,14 +192,11 @@ export class Player {
           /^[0-9]$/.test(event.key))) manualSeek();
     }, true);
     document.addEventListener('pointerdown', event => {
-      const children: Component[] = controls.children();
-      for (const control of children) {
-        if (control instanceof videojs.getComponent('MenuButton') && event.target instanceof Node &&
-          !control.el().contains(event.target) && 'unpressButton' in control && typeof control.unpressButton === 'function') {
-          control.unpressButton();
-        }
-      }
+      if (event.target instanceof Node) this.closeControlMenus(event.target);
     }, true);
+    $('tools').addEventListener('click', event => {
+      if (event.target instanceof Node) this.closeControlMenus(event.target);
+    });
     const activateControls = (): void => { this.panel.classList.remove('controls-idle'); this.media.userActive(true); };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
@@ -278,6 +275,17 @@ export class Player {
     $('audio-option').dataset.active = String($('audio').value !== '');
     $('subtitle-option').dataset.active = String(this.selectedSubtitle !== '');
     $('subtitle-option').dataset.loading = String(this.captionLoading !== '');
+  }
+
+  private closeControlMenus(except?: Node): void {
+    const controls = this.media.getChild('ControlBar');
+    if (!controls) return;
+    for (const control of controls.children()) {
+      if (control instanceof videojs.getComponent('MenuButton') && (!except || !control.el().contains(except)) &&
+        'unpressButton' in control && typeof control.unpressButton === 'function') {
+        control.unpressButton();
+      }
+    }
   }
 
   private hideMenus(): void {
@@ -376,6 +384,7 @@ export class Player {
         return;
       }
     }
+    if (key === 'f' && this.panel.classList.contains('audio-only')) return;
     if (event.shiftKey && !['k', 'j', 'l', 'm', 'f'].includes(key)) return;
     const seconds = this.seekSeconds();
     const arrows: Record<string, number> = { arrowleft: -seconds, arrowright: seconds, j: -seconds * 2, l: seconds * 2 };
@@ -409,6 +418,7 @@ export class Player {
   }
 
   showShortcuts(open: boolean): void {
+    if (open) this.closeControlMenus();
     $('shortcuts').hidden = !open;
     $('shortcuts-toggle').setAttribute('aria-expanded', String(open));
     this.media.userActive(true);

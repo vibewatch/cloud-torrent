@@ -158,7 +158,7 @@ export function AppShell() {
       </div>
       <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
       <div id="torrents" className="rows"></div>
-      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button></div>
+      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button><button id="empty-completed" className="secondary" type="button" hidden>{t("View completed downloads")}</button></div>
     </section>
 
     <div id="library-workspace" className="library-workspace" hidden>
@@ -208,7 +208,7 @@ export function AppShell() {
             <div><dt>M</dt><dd>{t("Mute / unmute")}</dd></div>
             <div><dt>0–9</dt><dd>{t("Jump to 0–90%")}</dd></div>
             <div><dt>{t("Home / End")}</dt><dd>{t("Start / end of available video")}</dd></div>
-            <div><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
+            <div className="player-video-only"><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
             <div><dt>?</dt><dd>{t("Keyboard shortcuts")}</dd></div>
             <div><dt>Esc</dt><dd>{t("Close help or menu, exit fullscreen, then close player")}</dd></div>
           </dl>
@@ -343,6 +343,7 @@ export function AppShell() {
         <h3 id="movies-empty-title">{t("No releases available yet")}</h3>
         <p id="movies-empty-description">{t("New verified releases appear here as the catalog refreshes.")}</p>
         <button id="movies-retry" className="primary" type="button">{t("Try again")}</button>
+        <button id="movies-empty-reset" className="secondary" type="button" hidden>{t("Reset filters")}</button>
       </div>
     </section>
 

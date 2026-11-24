@@ -223,7 +223,7 @@ export class MediaLibraryView {
   inspectionStored = false;
   inspectionAnchor?: HTMLElement;
   detailOpen = false;
-  galleryScroll = { top: 0, left: 0 };
+  galleryScroll = { top: 0, left: 0, windowY: 0 };
   items: LibraryItem[] = [];
   locations: MediaLocation[] = [];
   locationFilter = '';
@@ -278,7 +278,11 @@ export class MediaLibraryView {
     });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
-        if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) return;
+        if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) {
+          if (!this.detailOpen) return;
+          this.exitDetail();
+          return;
+        }
         this.actionMenus.close();
         this.closePlayer();
         this.closePreview();
@@ -299,7 +303,7 @@ export class MediaLibraryView {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-media-id]') : null;
       if (!target || this.working) return;
       this.actionMenus.close();
-      this.galleryScroll = { top: this.list.scrollTop, left: this.list.scrollLeft };
+      this.galleryScroll = { top: this.list.scrollTop, left: this.list.scrollLeft, windowY: window.scrollY };
       if (target.dataset.mediaId !== this.selected) this.closePlayer();
       this.selected = target.dataset.mediaId || '';
       this.detailOpen = true;
@@ -308,6 +312,8 @@ export class MediaLibraryView {
       this.armedDelete = '';
       this.armedGroupDelete = '';
       this.render();
+      this.detail.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
       void this.loadPreviews();
     });
     this.detail.addEventListener('click', event => { void this.action(event); });
@@ -906,21 +912,35 @@ export class MediaLibraryView {
     }
   }
 
+  private exitDetail(focusCard = false): void {
+    const id = this.selected;
+    const group = mediaGroups(this.items).find(candidate => candidate.members.some(member => member.id === id));
+    this.actionMenus.close();
+    this.closePlayer();
+    this.closePreview();
+    this.selected = '';
+    this.catalogSelection = '';
+    this.detailOpen = false;
+    this.armedDelete = '';
+    this.armedGroupDelete = '';
+    this.showStatus('');
+    this.render();
+    this.list.scrollTo({ top: this.galleryScroll.top, left: this.galleryScroll.left, behavior: 'instant' });
+    if (this.galleryScroll.windowY > 0) window.scrollTo({ top: this.galleryScroll.windowY, behavior: 'instant' });
+    if (focusCard) {
+      const card = this.list.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(group?.id || id)}"]`) ||
+        this.list.querySelector<HTMLButtonElement>('.media-list-card');
+      card?.focus({ preventScroll: true });
+    }
+  }
+
   async action(event: MouseEvent): Promise<void> {
     const control = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-media-action]') : null;
     if (!control || control.disabled || this.working) return;
     const action = control.dataset.mediaAction;
     if (action === 'back') {
       if (this.inspection) this.leaveInspection();
-      else {
-        const id = this.selected;
-        const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === id));
-        this.closePlayer(); this.closePreview(); this.selected = ''; this.catalogSelection = ''; this.detailOpen = false; this.showStatus(''); this.render();
-        this.list.scrollTo(this.galleryScroll);
-        const card = this.list.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(group?.id || id)}"]`) ||
-          this.list.querySelector<HTMLButtonElement>('.media-list-card');
-        card?.focus({ preventScroll: true });
-      }
+      else this.exitDetail(true);
       return;
     }
     if (action === 'files') {

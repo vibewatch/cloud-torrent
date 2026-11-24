@@ -102,6 +102,10 @@ page; closing preserves previews and focus. Entering fullscreen must host
 `.player-heading` inside `#video` so top-bar actions remain interactive in the
 browser top layer, and captions must clear the active control bar. Multi-member
 groups expose Previous/Next and seamless member switching during playback.
+Audio-only playback hides fullscreen controls and keeps the keyboard-shortcuts
+panel above the control bar; player track menus open upward and close competing
+player menus or help overlays. Clicking the active Media library category tab
+while viewing details returns to the gallery and restores scroll position.
 Subtitle selection is browser-rendered and must never call compatible preparation
 or send a burn-in subtitle index. Extract supported embedded text independently;
 cache it only for the current playback and preserve it across audio/HLS resets.
