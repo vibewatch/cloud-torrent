@@ -305,9 +305,15 @@ func (s *Server) reconfigure(c engine.Config) error {
 	if s.media != nil && (old.DownloadDirectory != c.DownloadDirectory || !slices.Equal(old.MediaRoots(), c.MediaRoots())) {
 		s.media.cancelAll()
 	}
-	if s.mediaLibrary != nil && !slices.Equal(old.MediaDirectories, c.MediaDirectories) {
+	if s.mediaLibrary != nil {
+		if !slices.Equal(old.MediaDirectories, c.MediaDirectories) {
+			select {
+			case s.mediaLibrary.discoveryWake <- struct{}{}:
+			default:
+			}
+		}
 		select {
-		case s.mediaLibrary.discoveryWake <- struct{}{}:
+		case s.mediaLibrary.reconcileWake <- struct{}{}:
 		default:
 		}
 	}

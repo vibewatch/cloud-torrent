@@ -93,9 +93,9 @@ export function AppShell() {
             <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
             <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
             <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
-            <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 keeps records")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+            <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
           </div>
-          <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Retaining completed torrent records allows continued seeding.")}</p>
+          <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
           <div className="settings-checks">
             <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
             <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
@@ -158,7 +158,7 @@ export function AppShell() {
       </div>
       <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
       <div id="torrents" className="rows"></div>
-      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button><button id="empty-completed" className="secondary" type="button" hidden>{t("View completed downloads")}</button></div>
+      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button><button id="empty-completed" className="secondary" type="button" hidden>{t("View completed downloads")}</button><button id="empty-files" className="secondary" type="button" hidden>{t("Open File manager")}</button></div>
     </section>
 
     <div id="library-workspace" className="library-workspace" hidden>

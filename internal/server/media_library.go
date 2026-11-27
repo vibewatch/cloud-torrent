@@ -31,7 +31,7 @@ const (
 	mediaLibraryFile       = "media-library.json"
 	mediaPreviewDirectory  = "media-previews"
 	mediaPreviewCount      = 12
-	mediaReconcileInterval = 5 * time.Second
+	mediaReconcileInterval = 2 * time.Second
 )
 
 type mediaAcquisition struct {
@@ -129,6 +129,7 @@ type mediaLibraryManager struct {
 	jobs           map[string]*previewJob
 	archiveJobs    map[string]*previewJob
 	discoveryWake  chan struct{}
+	reconcileWake  chan struct{}
 	discoveryError string
 	archiveError   string
 	reviewRevision uint64
@@ -144,6 +145,7 @@ func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
 		queue: make(chan string, 128), queued: make(map[string]struct{}), jobs: make(map[string]*previewJob),
 		archiveJobs:   make(map[string]*previewJob),
 		discoveryWake: make(chan struct{}, 1),
+		reconcileWake: make(chan struct{}, 1),
 	}
 	if err := os.MkdirAll(manager.previewRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create media preview directory: %w", err)
@@ -342,6 +344,8 @@ func (m *mediaLibraryManager) run(ctx context.Context) {
 			m.cancelAll()
 			return
 		case <-ticker.C:
+			m.reconcile(ctx)
+		case <-m.reconcileWake:
 			m.reconcile(ctx)
 		}
 	}
@@ -578,9 +582,13 @@ acquisitionsLoop:
 			m.reconcileDirty = false
 		}
 	}
+	dirty := m.reconcileDirty
 	m.mu.Unlock()
 	if ctx.Err() != nil {
 		return
+	}
+	if !dirty {
+		m.completeFinishedTorrents(directory, torrents)
 	}
 	// Completed downloads can outlive the engine's retained torrent records.
 	m.mu.Lock()
@@ -594,6 +602,74 @@ acquisitionsLoop:
 	for _, id := range pending {
 		m.enqueue(id)
 	}
+}
+
+func (m *mediaLibraryManager) completeFinishedTorrents(directory string, torrents map[string]*engine.Torrent) {
+	config := m.server.engine.Config()
+	if (config.EnableUpload && config.EnableSeeding) || config.CompletedRetentionHours > 0 {
+		return
+	}
+	m.annotateArchiveState(torrents)
+	completedAny := false
+	for hash, current := range torrents {
+		if current == nil || current.Review || current.Error != "" || !current.Loaded ||
+			!current.SelectedReady || current.CompletedAt == 0 || current.ArchiveState != "" {
+			continue
+		}
+		if !m.acquisitionsReadyForCompletion(directory, hash) {
+			continue
+		}
+		completed, err := m.server.engine.CompleteTorrent(hash)
+		if err != nil {
+			log.Printf("Complete download task %s: %v", hash, err)
+			continue
+		}
+		completedAny = completedAny || completed
+	}
+	if completedAny {
+		select {
+		case m.discoveryWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *mediaLibraryManager) acquisitionsReadyForCompletion(directory, hash string) bool {
+	m.mu.Lock()
+	var matching []mediaAcquisition
+	for _, acquisition := range m.acquisitions {
+		if acquisition.DownloadDirectory == directory && acquisition.InfoHash == hash {
+			matching = append(matching, acquisition)
+		}
+	}
+	m.mu.Unlock()
+	if len(matching) == 0 {
+		return true
+	}
+	files, err := m.server.engine.GetTorrentFiles(hash)
+	if err != nil {
+		return false
+	}
+	primary := primaryMediaFile(files)
+	if primary == nil {
+		return true
+	}
+	file, _, err := openMediaFile(directory, primary.Path)
+	if file != nil {
+		file.Close()
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidDownload) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	for _, acquisition := range matching {
+		if acquisition.ContentState != "ready" || acquisition.ItemID == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *mediaLibraryManager) updateAcquisition(acquisition mediaAcquisition) bool {

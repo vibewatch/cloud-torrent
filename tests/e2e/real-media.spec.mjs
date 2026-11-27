@@ -587,6 +587,15 @@ test.describe('real integrated media server', () => {
     expect(item.storageState).toBe('staged');
     expect(item.decision).toBe('undecided');
     await expect.poll(async () => {
+      const current = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+      return Boolean(current.Torrents?.[fixture.hash]);
+    }, { timeout: 15000, intervals: [250, 500, 1000] }).toBe(false);
+    if (process.env.E2E_SYNC_FIXTURE) {
+      const { configuration } = JSON.parse(process.env.E2E_SYNC_FIXTURE);
+      const persisted = JSON.parse(await readFile(join(configuration, 'state', 'state.json'), 'utf8'));
+      expect(persisted.torrents.some(entry => entry.infoHash === fixture.hash)).toBe(false);
+    }
+    await expect.poll(async () => {
       const response = await request.get(`${server}/download/${encodeURIComponent(fixture.name)}`);
       const status = response.status();
       await response.dispose();

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/anacrolix/torrent/metainfo"
 )
 
 func TestMissingMediaCleanupRemovesRecordsAndPreviewsWithoutTouchingSiblings(t *testing.T) {
@@ -230,6 +233,11 @@ func TestMissingMediaCleanupRollsBackFailedSaveBeforeCancellingWork(t *testing.T
 
 func TestMissingAcquiredMediaDoesNotReturnFromRetainedTorrent(t *testing.T) {
 	s, m := testMediaLibrary(t)
+	config := s.engine.Config()
+	config.CompletedRetentionHours = 24
+	if err := s.reconfigure(config); err != nil {
+		t.Fatal(err)
+	}
 	writeMediaFixture(t, s.engine.Config().DownloadDirectory, "sample/film.mp4", string(make([]byte, 16384)))
 	data, _ := torrentFileFixture(t)
 	data = bytes.ReplaceAll(data, []byte("data.bin"), []byte("film.mp4"))
@@ -303,3 +311,96 @@ func TestMissingMediaDiscoveryWorkerCleansWithoutAPIRequests(t *testing.T) {
 		t.Fatal("background discovery did not remove the missing file record")
 	}
 }
+
+func TestCompletedDownloadTaskAutoCompletesAfterCatalogReconciliation(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	download := s.engine.Config().DownloadDirectory
+	writeMediaFixture(t, download, "sample/film.mp4", string(make([]byte, 16384)))
+	data, _ := torrentFileFixture(t)
+	data = bytes.ReplaceAll(data, []byte("data.bin"), []byte("film.mp4"))
+	meta, err := metainfo.Load(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := meta.HashInfoBytes().HexString()
+	release := movieRelease{ID: "tt9876543", Kind: "movie", Name: "Auto Complete Film", Year: 2026}
+	if err := m.recordAcquisition(mediaAcquisition{
+		ID: "acq-auto", InfoHash: hash, Catalog: release, PosterURL: "/api/movies/poster?id=tt9876543",
+	}, false, func() error {
+		if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
+			return errors.New(response.Body.String())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !s.downloadReady("sample/film.mp4") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !s.downloadReady("sample/film.mp4") {
+		t.Fatal("fixture did not finish verification")
+	}
+	if err := s.engine.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block media-library.json persistence first: torrent must stay in engine until catalog identity saves.
+	savedPath := m.path
+	blocked := filepath.Join(t.TempDir(), "blocked-dir")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.path = blocked
+	m.reconcile(context.Background())
+	if !m.reconcileDirty || len(s.engine.GetTorrentSummaries()) != 1 {
+		t.Fatal("auto-complete dropped torrent before media library snapshot persisted")
+	}
+
+	m.path = savedPath
+	m.reconcile(context.Background())
+	if len(s.engine.GetTorrentSummaries()) != 0 {
+		t.Fatalf("completed download task was not auto-completed: %+v", s.engine.GetTorrentSummaries())
+	}
+	if _, err := os.Stat(filepath.Join(download, "sample/film.mp4")); err != nil {
+		t.Fatalf("downloaded file was removed on task completion: %v", err)
+	}
+	id := m.acquisitions["acq-auto"].ItemID
+	item, exists := m.item(id)
+	if !exists || item.ContentState != "ready" || item.Catalog.Name != "Auto Complete Film" || item.PosterURL == "" {
+		t.Fatalf("catalog acquisition metadata lost after auto-completion: exists=%v item=%+v", exists, item)
+	}
+	statuses := titleStatuses(t, s)
+	if len(statuses) != 1 || statuses[0].State != "library" || statuses[0].StorageState != "staged" || statuses[0].ItemID != id {
+		t.Fatalf("unexpected title status after auto-completion: %+v", statuses)
+	}
+
+	// Verify seeding opt-in keeps completed tasks until seeding is disabled.
+	seedingCfg := s.engine.Config()
+	seedingCfg.EnableUpload, seedingCfg.EnableSeeding = true, true
+	if err := s.reconfigure(seedingCfg); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	for !s.downloadReady("sample/film.mp4") && time.Now().Before(time.Now().Add(5*time.Second)) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := s.engine.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	m.reconcile(context.Background())
+	if len(s.engine.GetTorrentSummaries()) != 1 {
+		t.Fatal("seeding torrent was removed while EnableSeeding was active")
+	}
+	seedingCfg.EnableSeeding = false
+	if err := s.reconfigure(seedingCfg); err != nil {
+		t.Fatal(err)
+	}
+	m.reconcile(context.Background())
+	if len(s.engine.GetTorrentSummaries()) != 0 {
+		t.Fatal("completed torrent remained after disabling EnableSeeding")
+	}
+}
+

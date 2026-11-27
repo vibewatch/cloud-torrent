@@ -7210,4 +7210,49 @@ test('empty discovery filter reset, completed downloads CTA, active media tab ex
   expect(f.errors).toEqual([]);
 });
 
+for (const language of ['en', 'zh-CN']) test(`auto-completed downloads refresh catalog availability and link Completed directly to File manager (${language})`, async ({ page }) => {
+  const movie = browseReleases(1)[0], hash = 'a'.repeat(40);
+  let titles = [{ catalogId: movie.id, kind: 'movie', state: 'downloading', infoHash: hash }];
+  const state = initialState();
+  state.Torrents[hash] = { ...state.Torrents.abc, InfoHash: hash };
+  delete state.Torrents.abc;
+  state.Config.EnableUpload = false;
+  state.Config.EnableSeeding = false;
+  state.Config.CompletedRetentionHours = 0;
+  const f = await fixture(page, {
+    language,
+    url: '/?view=movies',
+    state,
+    movies: { movies: [movie], updatedAt: new Date().toISOString() },
+    acquisitions: route => route.fulfill({ json: { titles } }),
+  });
+
+  await expect(page.locator('#movie-wall .movie-card').first()).toContainText(language === 'zh-CN' ? '正在下载' : 'Downloading');
+  titles = [{ catalogId: movie.id, kind: 'movie', state: 'library', storageState: 'staged', itemId: 'item-1' }];
+  delete f.state.Torrents[hash];
+  await expect(page.locator('#movie-wall .movie-card').first()).toContainText(language === 'zh-CN' ? '已下载 · 查看文件' : 'Downloaded · inspect files');
+
+  await page.locator('.main-nav [data-view="overview"]').click();
+  await page.locator('[data-transfer-scope="completed"]').click();
+  await expect(page.locator('#torrent-empty-title')).toHaveText(language === 'zh-CN' ? '暂无已完成的下载' : 'No completed downloads');
+  await expect(page.locator('#torrent-empty-description')).toHaveText(
+    language === 'zh-CN'
+      ? '已完成的下载任务会自动结束，已下载的文件保存在“文件管理器”中。'
+      : 'Completed download tasks finish automatically. Downloaded files stay in File manager.',
+  );
+  await expect(page.locator('#empty-search')).toBeHidden();
+  await expect(page.locator('#empty-files')).toBeVisible();
+  await page.locator('#empty-files').click();
+  await expect(page.locator('#library-workspace')).toBeVisible();
+
+  await page.locator('#settings-button').click();
+  await expect(page.locator('#rate-help')).toHaveText(
+    language === 'zh-CN'
+      ? '限速仅影响 BitTorrent 流量。未开启保留时间或持续做种时，已完成的下载任务会自动结束并保留已下载文件。'
+      : 'Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.',
+  );
+  expect(f.errors).toEqual([]);
+});
+
+
 

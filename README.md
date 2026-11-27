@@ -240,10 +240,12 @@ seeding continues in the background. Bulk pause/resume leaves these completed to
 Status labels and markers distinguish paused, waiting, verifying and failed
 transfers from completed ones; receiving 100% is not itself a completion marker.
 
-**Retain completed torrent records** controls automatic record cleanup in hours;
-`0` keeps completed records indefinitely. Cleanup is based on verified completion
-of the selected files, leaves downloaded files in the library, and stops seeding
-that transfer when its record is removed.
+**Retain completed torrent records** controls automatic record retention in hours.
+When seeding is disabled and retention is `0` (the default), verified download
+tasks finish and leave **Downloads** automatically after media-library
+reconciliation, while keeping all downloaded files in **File manager**. Setting
+retention above `0` retains completed records for that duration (or bounds how
+long **Keep seeding completed torrents** seeds before removing the task record).
 
 Incoming-port and encryption options are under **Advanced connection settings**.
 The rate limits apply to BitTorrent traffic, not browser downloads or media
@@ -304,7 +306,7 @@ review the contents and the complete naming plan before confirming an import.
 | --- | --- |
 | Store and select | Configuration, Downloads and media roots are separate absolute, non-overlapping directories, including after resolving symlinks. Catalog title/episode IDs protect against accidental duplicate acquisitions; another version requires an explicit choice. Repeated seeds are deduplicated by torrent identity. Review/file selection and pause/resume preserve the user's selected files. |
 | Download | Download any valid selected torrent files into the absolute download root, preserving original names and hierarchy. Movie/TV eligibility never deletes or filters unrelated download contents. Reject invalid metadata paths before storage side effects. Queueing, pausing, selection and task retention do not organize files. |
-| Verify | Torrent files are ready only when their required pieces are verified. Selected-task completion and whole-torrent completion are distinct; received bytes or a displayed 100% are not verification. Verified-complete files flush and release cached handles/mappings without removing tasks or history; active readers finish safely and seeding reopens files as needed. Independently copied files first need unchanged size and modification time across discovery observations; initial discovery alone does not mark them ready. |
+| Verify | Torrent files are ready only when their required pieces are verified. Selected-task completion and whole-torrent completion are distinct; received bytes or a displayed 100% are not verification. Verified-complete files flush and release cached handles/mappings inside storage without dropping active readers; when seeding and explicit record retention are disabled, verified download tasks automatically finish and leave **Downloads** once reconciled while keeping downloaded files in **File manager** (seeding reopens files as needed when enabled). Independently copied files first need unchanged size and modification time across discovery observations; initial discovery alone does not mark them ready. |
 | Inspect | File manager shows all download files. Completed media can be inspected independently of unfinished siblings, while unfinished media stays out of inspection/gallery responses. With media tooling available, videos receive twelve previews and audio has no video previews. Inspection, preview generation, playback and subtitle loading never import or rename files. |
 | Identify | Movies require a confirmed title and four-digit year; TV requires a meaningful show title and season/episode, including Season 00. Catalog/release identity can propose batch candidates, but generic season/download folder names are not show titles. Unknown selected films/episodes need explicit metadata confirmation. Clips, samples, trailers and extras are excluded. Music imports are explicit, audio-only and separate. |
 | Plan and confirm | File, containing-folder and top-level-download-folder scopes select only eligible media, never blindly move all contents. The read-only preview shows exact destinations, matching subtitles and exclusions. Confirmation binds category, scope, source identities and destination; changes require a fresh preview. Legacy explicit Keep requests retain their scope semantics but use this same canonical planner, reject missing identity and internally confirm its freshly computed token. Background scans and undecided/kept flags alone cannot start a move. |

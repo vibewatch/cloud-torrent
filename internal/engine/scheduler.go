@@ -191,6 +191,45 @@ func (e *Engine) maintainLocked(now time.Time) error {
 	return nil
 }
 
+func (e *Engine) Maintain() error {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.client == nil || e.closed {
+		return nil
+	}
+	return e.maintainLocked(time.Now())
+}
+
+// CompleteTorrent finishes and removes a verified download task while keeping
+// its downloaded files on disk when seeding and explicit record retention are disabled.
+func (e *Engine) CompleteTorrent(hash string) (bool, error) {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.client == nil || e.closed {
+		return false, nil
+	}
+	if (e.config.EnableUpload && e.config.EnableSeeding) || e.config.CompletedRetentionHours > 0 {
+		return false, nil
+	}
+	t, err := e.getTorrentLocked(hash)
+	if err != nil {
+		return false, nil
+	}
+	t.Update(t.t)
+	t.updateDiagnostics(e.config)
+	if t.Review || t.Error != "" || !t.Loaded || !t.metadataReady || !t.SelectedReady || t.CompletedAt == 0 {
+		return false, nil
+	}
+	delete(e.ts, t.InfoHash)
+	if err := e.saveLocked(); err != nil {
+		e.ts[t.InfoHash] = t
+		return false, err
+	}
+	t.t.Drop()
+	e.scheduleLocked(false)
+	return true, nil
+}
+
 type Selection struct {
 	All            bool
 	Files          []string

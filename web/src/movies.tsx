@@ -464,6 +464,8 @@ export class MovieView {
   }
 
   updateTransfers(previous: Record<string, Torrent>, current: Record<string, Torrent>): void {
+    const anyRemoved = Object.keys(previous).some(hash => !(hash in current));
+    if (anyRemoved && !requiredElement('movies-view').hidden) void this.refreshTitles();
     const removed = forgetRemovedSources(this.addedSources, previous, current);
     if (!removed.length) return;
     for (const [key, state] of this.downloads) {

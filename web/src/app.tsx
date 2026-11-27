@@ -232,17 +232,21 @@ function renderTorrents() {
     if (lazyTransferFiles() && torrent.Review && torrent.Loaded && !transferFiles.has(hash)) loadTorrentFiles(hash);
   }
   $('torrent-empty').hidden = shown > 0;
-  const emptyFiltered = !!query || (allEntries.length > 0 && entries.length === 0);
+  const autoCompletes = !(state.Config?.EnableUpload && state.Config?.EnableSeeding) && !(Number(state.Config?.CompletedRetentionHours) > 0);
+  const emptyCompletedScope = !query && transferScope === 'completed' && completedEntries.length === 0;
+  const emptyFiltered = !!query || emptyCompletedScope || (allEntries.length > 0 && entries.length === 0);
   text('torrent-empty-title', emptyFiltered ?
     (query ? t('No matching transfers') : transferScope === 'active' ? t('No active downloads') : t('No completed downloads')) :
     t('Nothing downloading yet'));
   text('torrent-empty-description', emptyFiltered ?
     (query ? t('Try a different filter or clear it to see all transfers.') :
       transferScope === 'active' ? t('Completed downloads remain available under All and Completed.') :
+      autoCompletes ? t('Completed download tasks finish automatically. Downloaded files stay in File manager.') :
       t('Finished transfers will appear here once verification completes.')) :
     t('Paste a link, choose a .torrent file, or search public indexes.'));
-  $('empty-search').hidden = allEntries.length > 0;
+  $('empty-search').hidden = allEntries.length > 0 || emptyCompletedScope;
   $('empty-completed').hidden = !!query || transferScope !== 'active' || completedEntries.length === 0;
+  $('empty-files').hidden = !emptyCompletedScope;
   $('torrent-filter-clear').hidden = !query;
   text('torrent-count', query ? t`${shown} of ${entries.length}` : entries.length);
   const hiddenTransfers = transferScope !== 'completed' && !!query &&
@@ -1111,6 +1115,7 @@ $('empty-completed').addEventListener('click', () => {
   renderTorrents();
   document.querySelector<HTMLButtonElement>('[data-transfer-scope="completed"]')?.focus({ preventScroll: true });
 });
+$('empty-files').addEventListener('click', () => navigate('library'));
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 $('confirm-delete').addEventListener('click', performConfirmation);
 $('confirm-dialog').addEventListener('cancel', event => {

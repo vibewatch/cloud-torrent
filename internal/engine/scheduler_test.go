@@ -343,3 +343,63 @@ func TestVersionOneStateMigratesQueueOrder(t *testing.T) {
 		t.Fatalf("legacy state was not migrated: %+v", migrated)
 	}
 }
+
+func TestCompleteTorrentHonorsSeedingRetentionAndSaveRollback(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	data := make([]byte, 16384)
+	for i := range data {
+		data[i] = 5
+	}
+	requireOK(t, os.MkdirAll(filepath.Join(config.DownloadDirectory, "auto"), 0750))
+	filePath := filepath.Join(config.DownloadDirectory, "auto", "data.bin")
+	requireOK(t, os.WriteFile(filePath, data, 0600))
+	e := testEngine(t, config)
+	spec := singleFileSpec(t, "auto", 5)
+	hash := spec.InfoHash.HexString()
+	requireOK(t, e.NewTorrent(spec))
+	waitFor(t, "auto-complete torrent verification", func() bool { return e.GetTorrents()[hash].Ready })
+
+	e.mut.Lock()
+	e.ts[hash].CompletedAt = 0
+	e.mut.Unlock()
+	if completed, err := e.CompleteTorrent(hash); err != nil || completed {
+		t.Fatalf("completed before maintenance stamp: completed=%v err=%v", completed, err)
+	}
+	requireOK(t, e.Maintain())
+
+	seeding := config
+	seeding.EnableUpload, seeding.EnableSeeding = true, true
+	requireOK(t, e.Configure(seeding))
+	if completed, err := e.CompleteTorrent(hash); err != nil || completed {
+		t.Fatalf("completed while seeding enabled: completed=%v err=%v", completed, err)
+	}
+
+	retained := config
+	retained.CompletedRetentionHours = 2
+	requireOK(t, e.Configure(retained))
+	if completed, err := e.CompleteTorrent(hash); err != nil || completed {
+		t.Fatalf("completed while retention hours set: completed=%v err=%v", completed, err)
+	}
+
+	requireOK(t, e.Configure(config))
+	statePath := filepath.Join(e.cacheDir, "state.json")
+	backup := filepath.Join(e.cacheDir, "state-backup.json")
+	requireOK(t, os.Rename(statePath, backup))
+	requireOK(t, os.Mkdir(statePath, 0750))
+	if completed, err := e.CompleteTorrent(hash); err == nil || completed || e.GetTorrents()[hash] == nil {
+		t.Fatalf("failed state save did not roll back: completed=%v err=%v", completed, err)
+	}
+	requireOK(t, os.Remove(statePath))
+	requireOK(t, os.Rename(backup, statePath))
+
+	completed, err := e.CompleteTorrent(hash)
+	requireOK(t, err)
+	if !completed || e.GetTorrents()[hash] != nil {
+		t.Fatal("verified download task did not auto-complete")
+	}
+	if actual, err := os.ReadFile(filePath); err != nil || len(actual) != len(data) {
+		t.Fatalf("auto-completing task modified downloaded file: size=%d err=%v", len(actual), err)
+	}
+}
+
