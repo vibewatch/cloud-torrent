@@ -23,8 +23,7 @@ export function AppShell() {
       <nav className="main-nav" aria-label={t("Main navigation")}>
         <button className="nav active" data-view="movies" aria-current="page" aria-label={t("Movies & TV")}><span className="nav-icon">{actionIcon('browse')}</span><span className="nav-label">{t("Movies & TV")}</span><span className="nav-label-compact" aria-hidden="true">{t("Discover")}</span></button>
         <button className="nav" data-view="discover" aria-label={t("Search torrents")}><span className="nav-icon">{actionIcon('search')}</span><span className="nav-label">{t("Search torrents")}</span><span className="nav-label-compact" aria-hidden="true">{t("Search")}</span></button>
-        <button className="nav" data-view="overview" aria-label={t("Downloads")}><span className="nav-icon">{actionIcon('download')}</span><span className="nav-label">{t("Downloads")}</span><span className="nav-label-compact" aria-hidden="true">{t("Downloads")}</span><span id="nav-download-badge" className="nav-badge" aria-hidden="true" hidden>0</span></button>
-        <button className="nav" data-view="library" aria-label={t("File manager")}><span className="nav-icon">{actionIcon('folder')}</span><span className="nav-label">{t("File manager")}</span><span className="nav-label-compact" aria-hidden="true">{t("Files")}</span></button>
+        <button className="nav" data-view="library" aria-label={t("Files & downloads")}><span className="nav-icon">{actionIcon('folder')}</span><span className="nav-label">{t("Files & downloads")}</span><span className="nav-label-compact" aria-hidden="true">{t("Files")}</span><span id="nav-download-badge" className="nav-badge" aria-hidden="true" hidden>0</span></button>
         <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
       </nav>
       <div className="header-actions">
@@ -68,7 +67,7 @@ export function AppShell() {
       <h2 id="confirm-title">{t("Confirm action")}</h2>
       <p id="confirm-message"></p>
       <p id="confirm-error" className="dialog-error" role="alert" hidden></p>
-      <div className="confirm-actions"><button id="confirm-cancel" type="button" autoFocus>{t("Cancel")}</button><button id="confirm-delete" className="danger" type="button">{t("Delete")}</button></div>
+      <div className="confirm-actions"><button id="confirm-cancel" type="button" autoFocus>{t("Cancel")}</button><button id="confirm-secondary" className="secondary" type="button" hidden>{t("Keep incomplete files")}</button><button id="confirm-delete" className="danger" type="button">{t("Delete")}</button></div>
     </dialog>
 
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
@@ -124,7 +123,7 @@ export function AppShell() {
       </details>
     </section>
 
-    <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")}>
+    <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
       <form id="add-form" className="quick-add-form">
         <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
         <input id="torrent-source" placeholder={t("Magnet link or torrent URL")} required />
@@ -134,31 +133,10 @@ export function AppShell() {
       </form>
     </section>
 
-    <section id="status-strip" className="status-strip" aria-label={t("Server statistics")}>
+    <section id="status-strip" className="status-strip" aria-label={t("Server statistics")} hidden>
       <div><span>{t("Download")}</span><strong id="stat-speed">—</strong></div>
       <div><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
       <div><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
-    </section>
-
-    <section id="overview-view" className="panel">
-      <div className="section-heading">
-        <div className="transfer-heading-copy">
-          <div><h2>{t("Downloads ")}<span id="torrent-count" className="badge">0</span></h2></div>
-          <div className="transfer-scope-switch" role="group" aria-label={t("Transfer status")}>
-            <button type="button" className="small active" data-transfer-scope="active" aria-pressed="true">{t("Active")}</button>
-            <button type="button" className="small" data-transfer-scope="completed" aria-pressed="false">{t("Completed")}</button>
-            <button type="button" className="small" data-transfer-scope="all" aria-pressed="false">{t("All")}</button>
-          </div>
-        </div>
-        <div className="toolbar transfer-toolbar">
-          <label className="search-field"><span className="sr-only">{t("Filter torrents")}</span><input id="torrent-filter" type="search" placeholder={t("Filter transfers…")} /></label><button id="torrent-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
-          <button id="resume-all" className="small" data-action="bulk-start" disabled>{t("Resume all")}</button>
-          <button id="pause-all" className="small" data-action="bulk-stop" disabled>{t("Pause all")}</button>
-        </div>
-      </div>
-      <p id="torrent-filter-help" className="transfer-filter-help" role="status" hidden>{t("Resume all and Pause all also affect transfers hidden by this filter.")}</p>
-      <div id="torrents" className="rows"></div>
-      <div id="torrent-empty" className="empty"><span aria-hidden="true">↓</span><h3 id="torrent-empty-title">{t("Nothing downloading yet")}</h3><p id="torrent-empty-description">{t("Paste a link, choose a .torrent file, or search public indexes.")}</p><button id="empty-search" className="primary">{t("Search for torrents")}</button><button id="empty-completed" className="secondary" type="button" hidden>{t("View completed downloads")}</button><button id="empty-files" className="secondary" type="button" hidden>{t("Open File manager")}</button></div>
     </section>
 
     <div id="library-workspace" className="library-workspace" hidden>
@@ -218,14 +196,26 @@ export function AppShell() {
       <section id="library-view" className="panel">
         <div className="section-heading library-heading">
           <div className="library-heading-copy">
-            <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")}></nav>
-            <span id="library-count" className="badge">0</span>
+            <div className="library-title-group">
+              <h2 id="library-heading-title">{t("Files & downloads")}</h2>
+              <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")} hidden></nav>
+              <span id="library-count" className="badge">0</span>
+            </div>
+            <div id="library-scope-switch" className="transfer-scope-switch library-scope-switch" role="group" aria-label={t("Item status")}>
+              <button type="button" className="small active" data-library-scope="all" aria-pressed="true">{t("All")}</button>
+              <button type="button" className="small" data-library-scope="downloading" aria-pressed="false">{t("Downloading")}</button>
+              <button type="button" className="small" data-library-scope="completed" aria-pressed="false">{t("Completed")}</button>
+              <button type="button" className="small" data-library-scope="seeding" aria-pressed="false" hidden>{t("Seeding")}</button>
+              <button type="button" className="small" data-library-scope="incomplete" aria-pressed="false" hidden>{t("Incomplete")}</button>
+            </div>
           </div>
           <div className="toolbar library-toolbar">
-            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search this folder…")} aria-describedby="library-filter-help" /></label>
+            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search files and downloads…")} aria-describedby="library-filter-help" /></label>
             <button id="library-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
             <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
-            <button id="library-up" className="small secondary">{t("Up")}</button>
+            <button id="resume-all" className="small secondary" data-action="bulk-start" hidden disabled>{t("Resume all")}</button>
+            <button id="pause-all" className="small secondary" data-action="bulk-stop" hidden disabled>{t("Pause all")}</button>
+            <button id="library-up" className="small secondary" hidden>{t("Up")}</button>
             <button id="library-select" className="small secondary" aria-pressed="false">{t("Select")}</button>
             <button id="library-refresh" className="small" hidden>{t("Refresh")}</button>
           </div>
@@ -236,7 +226,7 @@ export function AppShell() {
         <p id="library-truncated" className="inline-alert warning" role="status" hidden>{t("Some files are unavailable in this legacy server listing. Update the server for complete folder browsing.")}</p>
         <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
-        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No downloaded files yet")}</h3><p id="library-empty-description">{t("Completed downloads appear here automatically.")}</p></div>
+        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search for torrents")}</button></div>
       </section>
       <section id="file-media-inspector" className="file-media-inspector" aria-label={t("Inspect media")} hidden></section>
     </div>

@@ -200,3 +200,49 @@ test('refresh drops closed caches and stops when the new listing has fewer pages
   assert.equal(store.page('A').nextCursor, '');
   assert.equal(calls, 4);
 });
+
+test('root status filters forward status across pagination while preserving unfiltered rootSummary', async () => {
+  const calls = [];
+  const store = new LibraryStore(() => {}, async params => {
+    calls.push(new URLSearchParams(params));
+    const status = params.get('status') || '';
+    const query = params.get('q') || '';
+    if (!status && !query) {
+      return {
+        items: [{ Name: 'CompleteFolder', Path: 'CompleteFolder', Directory: true, Ready: true }],
+        total: 3,
+        summary: { completed: 2, incomplete: 1 },
+        nextCursor: '',
+      };
+    }
+    if (query) {
+      return {
+        items: [{ Name: 'Match', Path: 'Match', Directory: true, Ready: true }],
+        total: 1,
+        summary: { completed: 1, incomplete: 0 },
+        nextCursor: '',
+      };
+    }
+    const name = params.has('cursor') ? 'Leftover-2.part' : 'Leftover-1.part';
+    return {
+      items: [{ Name: name, Path: name, Ready: true, Incomplete: true }],
+      total: 2,
+      summary: { completed: 2, incomplete: 1 },
+      nextCursor: params.has('cursor') ? '' : 'inc-next',
+    };
+  });
+  await store.load('', false, 'name', '', '');
+  assert.deepEqual(store.rootSummary, { completed: 2, incomplete: 1 });
+  assert.equal(calls[0].has('status'), false);
+
+  await store.load('', false, 'name', 'Match', '');
+  assert.deepEqual(store.rootSummary, { completed: 2, incomplete: 1 });
+
+  await store.load('', false, 'name', '', 'incomplete');
+  await store.load('', true, 'name', '', 'incomplete');
+  assert.equal(calls[2].get('status'), 'incomplete');
+  assert.equal(calls[3].get('status'), 'incomplete');
+  assert.equal(calls[3].get('cursor'), 'inc-next');
+  assert.equal(store.page('').items.length, 2);
+});
+

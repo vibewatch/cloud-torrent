@@ -18,7 +18,7 @@ test.describe('real integrated media server', () => {
     });
     await page.goto(server);
     await expect(page.locator('#connection')).toHaveText('Connected');
-    await page.getByRole('button', { name: 'File manager', exact: true }).click();
+    await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
   });
   test.afterEach(async ({ page }) => {
     if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
@@ -63,7 +63,7 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('[data-action="catalog-add"]')).toHaveCount(0);
     await page.locator('[data-action="catalog-another"]').click();
     await page.locator('[data-action="catalog-review"]').click();
-    await expect(page.locator('#overview-view')).toBeVisible();
+    await expect(page.locator('#library-view')).toBeVisible();
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ catalogId: fixture.id, anotherVersion: true, review: true });
     const add = hash => request.post(`${server}/api/acquisitions`, { data: {
@@ -85,7 +85,7 @@ test.describe('real integrated media server', () => {
     await expect(card).toContainText('Downloading');
     await card.locator('.movie-card-open').click();
     await page.locator('[data-action="catalog-existing"]').click();
-    await expect(page.locator('#overview-view')).toBeVisible();
+    await expect(page.locator('#library-view')).toBeVisible();
     expect((await request.post(`${server}/api/torrent`, { data: `delete:${status.infoHash}` })).status()).toBe(200);
   });
   test('real diagnostics downloads report durable storage health without media names', async ({ page, request }) => {
@@ -604,7 +604,7 @@ test.describe('real integrated media server', () => {
     const id = item.id;
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
     await expect(page.locator(`.media-list-card[data-media-id="${id}"]`)).toHaveCount(0);
-    await page.getByRole('button', { name: 'File manager', exact: true }).click();
+    await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
     await page.locator(`#library [data-id="${id}"].library-file-target`).click();
     const editor = page.locator('.media-import-editor');
     await editor.getByLabel('Title', { exact: true }).fill('Archive Feature');

@@ -468,7 +468,7 @@ export class SearchView {
         <div className="row-actions">
           {source && /^(magnet:\?|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>
             <button type="button" className="small" disabled>{t('Added')}</button>
-            {this.button(t('View transfers'), 'view-transfers', {}, 'small primary')}
+            {this.button(t('Open Files & downloads'), 'view-transfers', {}, 'small primary')}
           </> : <>
             {this.button(this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'), 'search-add', { source, ...(this.catalogContext || {}) }, 'small primary')}
             {this.button(t('Choose files'), 'search-review', { source, ...(this.catalogContext || {}) }, 'small secondary')}

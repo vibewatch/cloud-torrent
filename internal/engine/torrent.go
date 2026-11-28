@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -10,6 +11,7 @@ import (
 type Torrent struct {
 	InfoHash           string
 	Name               string
+	RootPath           string `json:",omitempty"`
 	Loaded             bool
 	Downloaded         int64
 	Size               int64
@@ -110,6 +112,23 @@ func (t *Torrent) updateFiles(source *torrent.Torrent, files []*torrent.File) {
 	}
 }
 
+func topPathSegment(p string) string {
+	if slash := strings.IndexByte(p, '/'); slash >= 0 {
+		return p[:slash]
+	}
+	return p
+}
+
+func (t *Torrent) rootPathLocked() string {
+	if t.t == nil || t.t.Info() == nil {
+		return ""
+	}
+	if files := t.t.Files(); len(files) > 0 {
+		return topPathSegment(files[0].Path())
+	}
+	return t.t.Name()
+}
+
 func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 	t.Name = source.Name()
 	t.Loaded = source.Info() != nil
@@ -117,12 +136,18 @@ func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 	stats := source.Stats()
 	t.updateStats(time.Now(), &stats)
 	if !t.Loaded {
+		t.RootPath = ""
 		return
 	}
 	t.Size = source.Length()
 	t.verified = t.metadataReady && source.Complete().Bool()
 	files := source.Files()
 	t.FileCount = len(files)
+	if len(files) > 0 {
+		t.RootPath = topPathSegment(files[0].Path())
+	} else {
+		t.RootPath = t.Name
+	}
 	downloaded := source.BytesCompleted()
 	t.Percent = percent(downloaded, t.Size)
 	t.Downloaded = downloaded

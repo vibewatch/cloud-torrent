@@ -115,3 +115,89 @@ func TestReadinessWithoutMetadataOrClient(t *testing.T) {
 		t.Fatal("closed client still blocks readiness")
 	}
 }
+
+func TestIncompleteLeftoverLifecycleAndRootPath(t *testing.T) {
+	c := testConfig(t)
+	e := testEngine(t, c)
+	info := metainfo.Info{Name: "season", PieceLength: 16384}
+	ep1 := make([]byte, 16384)
+	ep2 := make([]byte, 16384)
+	ep2[0] = 7
+	ep3 := make([]byte, 16384)
+	ep3[0] = 9
+	for _, buf := range [][]byte{ep1, ep2, ep3} {
+		hash := sha1.Sum(buf)
+		info.Pieces = append(info.Pieces, hash[:]...)
+	}
+	info.Files = []metainfo.FileInfo{
+		{Length: 16384, Path: []string{"ep1.mkv"}},
+		{Length: 16384, Path: []string{"ep2.mkv"}},
+		{Length: 16384, Path: []string{"ep3.mkv"}},
+	}
+	requireOK(t, os.MkdirAll(filepath.Join(c.DownloadDirectory, "season"), 0750))
+	requireOK(t, os.WriteFile(filepath.Join(c.DownloadDirectory, "season", "ep1.mkv"), ep1, 0600))
+	// ep2 has partial/unverified bytes on disk; ep3 was never materialized on disk.
+	requireOK(t, os.WriteFile(filepath.Join(c.DownloadDirectory, "season", "ep2.mkv"), make([]byte, 4096), 0600))
+
+	data, err := bencode.Marshal(info)
+	requireOK(t, err)
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(&metainfo.MetaInfo{InfoBytes: data})
+	requireOK(t, err)
+	requireOK(t, e.NewTorrent(spec))
+	requireOK(t, e.NewMagnet("magnet:?xt=urn:btih:0123456789012345678901234567890123456789"))
+	hash := spec.InfoHash.HexString()
+	waitFor(t, "ep1 piece verification", func() bool { return e.GetTorrents()[hash].Downloaded == 16384 })
+
+	summaries := e.GetTorrentSummaries()
+	if summaries[hash].RootPath != "season" {
+		t.Fatalf("got RootPath %q; want season", summaries[hash].RootPath)
+	}
+	if summaries["0123456789012345678901234567890123456789"].RootPath != "" {
+		t.Fatalf("expected empty RootPath for pending magnet")
+	}
+	// While managed by an active torrent, paths are owned by the torrent rather than unmanaged leftovers.
+	query := []string{"season", "season/ep1.mkv", "season/ep2.mkv", "season/ep3.mkv", "orphan.part"}
+	activeIncomplete := e.FilesIncomplete(query)
+	if activeIncomplete["season"] || activeIncomplete["season/ep2.mkv"] || !activeIncomplete["orphan.part"] {
+		t.Fatalf("unexpected incomplete classification while active: %v", activeIncomplete)
+	}
+
+	requireOK(t, e.DeleteTorrent(hash))
+	leftover := e.FilesIncomplete(query)
+	if !leftover["season"] || !leftover["season/ep2.mkv"] {
+		t.Fatalf("expected season and ep2.mkv marked incomplete after keeping files: %v", leftover)
+	}
+	if leftover["season/ep1.mkv"] || leftover["season/ep3.mkv"] {
+		t.Fatalf("completed ep1 or uncreated ep3 wrongly marked incomplete: %v", leftover)
+	}
+
+	// Persists across engine restart.
+	requireOK(t, e.Close())
+	restored := New()
+	requireOK(t, restored.Configure(c))
+	t.Cleanup(func() { _ = restored.Close() })
+	afterRestart := restored.FilesIncomplete(query)
+	if !afterRestart["season"] || !afterRestart["season/ep2.mkv"] || afterRestart["season/ep1.mkv"] {
+		t.Fatalf("incomplete state lost across restart: %v", afterRestart)
+	}
+
+	// Removing the partial file externally self-heals the parent folder to clean.
+	requireOK(t, os.Remove(filepath.Join(c.DownloadDirectory, "season", "ep2.mkv")))
+	healed := restored.FilesIncomplete(query)
+	if healed["season"] || healed["season/ep2.mkv"] {
+		t.Fatalf("expected external partial file removal to self-heal incomplete state: %v", healed)
+	}
+
+	// PurgeTorrent does not leave incomplete markers behind.
+	requireOK(t, os.WriteFile(filepath.Join(c.DownloadDirectory, "season", "ep2.mkv"), make([]byte, 2048), 0600))
+	requireOK(t, restored.NewTorrent(spec))
+	purgePaths, err := restored.PurgeTorrent(hash)
+	requireOK(t, err)
+	if len(purgePaths) != 3 || purgePaths[0] != "season/ep1.mkv" || purgePaths[1] != "season/ep2.mkv" || purgePaths[2] != "season/ep3.mkv" {
+		t.Fatalf("PurgeTorrent = %v; want [season/ep1.mkv season/ep2.mkv season/ep3.mkv]", purgePaths)
+	}
+	if restored.FilesIncomplete(query)["season"] {
+		t.Fatalf("PurgeTorrent should not mark files as kept incomplete leftovers")
+	}
+}
+

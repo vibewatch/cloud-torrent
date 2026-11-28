@@ -34,6 +34,21 @@ type savedState struct {
 	Version           int            `json:"version"`
 	DownloadDirectory string         `json:"downloadDirectory,omitempty"`
 	Torrents          []savedTorrent `json:"torrents"`
+	IncompleteFiles   []string       `json:"incompleteFiles,omitempty"`
+}
+
+func validStateRelativePath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") || strings.Contains(p, "//") {
+		return false
+	}
+	for _, component := range strings.Split(p, "/") {
+		if component == "" || component == "." || component == ".." ||
+			strings.ContainsAny(component, "/\\:\x00") ||
+			strings.EqualFold(component, ".cloud-torrent") {
+			return false
+		}
+	}
+	return true
 }
 
 func prepareStateDirectory(dir string) (string, error) {
@@ -54,40 +69,56 @@ func prepareStateDirectory(dir string) (string, error) {
 }
 
 func loadState(dir, downloadDirectory string) ([]savedTorrent, error) {
+	records, _, err := loadFullState(dir, downloadDirectory)
+	return records, err
+}
+
+func loadFullState(dir, downloadDirectory string) ([]savedTorrent, map[string]bool, error) {
 	path := filepath.Join(dir, "state.json")
 	data, err := readStateFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var state savedState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("reading torrent state: %w", err)
+		return nil, nil, fmt.Errorf("reading torrent state: %w", err)
 	}
 	if state.Version != 1 && state.Version != 2 {
-		return nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
+		return nil, nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
 	}
 	if state.DownloadDirectory == "" {
 		data, err := readStateFile(filepath.Join(dir, migrationFile))
 		if err == nil {
 			var migration stateMigration
 			if err := json.Unmarshal(data, &migration); err != nil {
-				return nil, fmt.Errorf("read migration binding: %w", err)
+				return nil, nil, fmt.Errorf("read migration binding: %w", err)
 			}
 			if err := validateMigration(migration); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			state.DownloadDirectory = migration.DownloadDirectory
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && len(state.Torrents) != 0 {
-		return nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
+		return nil, nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
 	}
-	return state.Torrents, nil
+	var incomplete map[string]bool
+	if state.DownloadDirectory == "" || state.DownloadDirectory == downloadDirectory {
+		for _, item := range state.IncompleteFiles {
+			if validStateRelativePath(item) {
+				if incomplete == nil {
+					incomplete = make(map[string]bool, len(state.IncompleteFiles))
+				}
+				incomplete[item] = true
+			}
+		}
+	}
+	return state.Torrents, incomplete, nil
 }
 
 func (s savedTorrent) spec() (*torrent.TorrentSpec, error) {
@@ -199,7 +230,19 @@ func (e *Engine) saveLocked() error {
 	if err := validateRecords(records); err != nil {
 		return err
 	}
-	data, err := json.Marshal(savedState{Version: 2, DownloadDirectory: e.config.DownloadDirectory, Torrents: records})
+	var incomplete []string
+	for item, active := range e.incomplete {
+		if active && validStateRelativePath(item) {
+			incomplete = append(incomplete, item)
+		}
+	}
+	sort.Strings(incomplete)
+	data, err := json.Marshal(savedState{
+		Version:           2,
+		DownloadDirectory: e.config.DownloadDirectory,
+		Torrents:          records,
+		IncompleteFiles:   incomplete,
+	})
 	if err != nil {
 		return err
 	}

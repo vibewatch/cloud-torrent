@@ -32,6 +32,7 @@ type Engine struct {
 	storage         *validatedStorage
 	config          Config
 	ts              map[string]*Torrent
+	incomplete      map[string]bool
 	cancel          chan struct{}
 	closed          bool
 	downloadLimiter *rate.Limiter
@@ -41,7 +42,7 @@ type Engine struct {
 }
 
 func New() *Engine {
-	return &Engine{ts: make(map[string]*Torrent)}
+	return &Engine{ts: make(map[string]*Torrent), incomplete: make(map[string]bool)}
 }
 
 func (e *Engine) Config() Config {
@@ -138,11 +139,13 @@ func (e *Engine) Configure(c Config) (err error) {
 		}()
 	}
 	var records, previousRecords []savedTorrent
+	var loadedIncomplete map[string]bool
+	previousIncomplete := maps.Clone(e.incomplete)
 	if e.client == nil {
 		if err := migrateLegacyState(cacheDir, c.DownloadDirectory); err != nil {
 			return fmt.Errorf("migrate torrent state: %w", err)
 		}
-		records, err = loadState(cacheDir, c.DownloadDirectory)
+		records, loadedIncomplete, err = loadFullState(cacheDir, c.DownloadDirectory)
 	} else {
 		if err := e.reconcileAliasesLocked(); err != nil {
 			return err
@@ -152,6 +155,9 @@ func (e *Engine) Configure(c Config) (err error) {
 			err = e.saveLocked()
 		}
 		records = previousRecords
+		if c.DownloadDirectory == e.config.DownloadDirectory {
+			loadedIncomplete = maps.Clone(e.incomplete)
+		}
 	}
 	if err != nil {
 		return err
@@ -163,17 +169,20 @@ func (e *Engine) Configure(c Config) (err error) {
 	oldConfig, oldCache, hadClient := e.config, e.cacheDir, e.client != nil
 	if err := e.closeClientLocked(); err != nil {
 		if hadClient {
+			e.incomplete = previousIncomplete
 			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
 		}
 		return err
 	}
 	if hadClient {
 		if err := e.reconcileAliasesLocked(); err != nil {
+			e.incomplete = previousIncomplete
 			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
 		}
 		// Include metadata and counters finalized while peer connections closed.
 		latestRecords, err := e.recordsLocked()
 		if err != nil {
+			e.incomplete = previousIncomplete
 			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
 		}
 		previousRecords = latestRecords
@@ -181,12 +190,18 @@ func (e *Engine) Configure(c Config) (err error) {
 			records = previousRecords
 		}
 		if err := e.saveLocked(); err != nil {
+			e.incomplete = previousIncomplete
 			rollback := e.openLocked(oldConfig, oldCache, previousRecords)
 			return errors.Join(err, rollback)
 		}
 	}
+	if loadedIncomplete == nil {
+		loadedIncomplete = make(map[string]bool)
+	}
+	e.incomplete = loadedIncomplete
 	if err := e.openLocked(c, cacheDir, records); err != nil {
 		if hadClient {
+			e.incomplete = previousIncomplete
 			if rollback := e.openLocked(oldConfig, oldCache, previousRecords); rollback != nil {
 				return errors.Join(err, fmt.Errorf("restoring previous client: %w", rollback))
 			}
@@ -799,14 +814,62 @@ func (e *Engine) DeleteTorrent(hash string) error {
 	if err != nil {
 		return err
 	}
+	prevIncomplete, changedIncomplete := e.reconcileRemovedTorrentFilesLocked(t)
 	delete(e.ts, t.InfoHash)
 	if err := e.saveLocked(); err != nil {
 		e.ts[t.InfoHash] = t
+		if changedIncomplete {
+			e.incomplete = prevIncomplete
+		}
 		return err
 	}
 	t.t.Drop()
 	e.scheduleLocked(false)
 	return nil
+}
+
+// PurgeTorrent removes a torrent without recording its partial files as kept
+// leftovers, returning its unshared relative file paths for surgical disk cleanup.
+func (e *Engine) PurgeTorrent(hash string) ([]string, error) {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	t, err := e.getTorrentLocked(hash)
+	if err != nil {
+		return nil, err
+	}
+	var purgePaths []string
+	var prevIncomplete map[string]bool
+	changedIncomplete := false
+	if t.t != nil && t.t.Info() != nil {
+		for _, file := range t.t.Files() {
+			rel := file.Path()
+			if !validStateRelativePath(rel) || e.pathUsedByOtherTorrentLocked(t.InfoHash, rel) {
+				continue
+			}
+			purgePaths = append(purgePaths, rel)
+			if e.incomplete[rel] {
+				if !changedIncomplete {
+					prevIncomplete = make(map[string]bool, len(e.incomplete))
+					for k, v := range e.incomplete {
+						prevIncomplete[k] = v
+					}
+					changedIncomplete = true
+				}
+				delete(e.incomplete, rel)
+			}
+		}
+	}
+	delete(e.ts, t.InfoHash)
+	if err := e.saveLocked(); err != nil {
+		e.ts[t.InfoHash] = t
+		if changedIncomplete {
+			e.incomplete = prevIncomplete
+		}
+		return nil, err
+	}
+	t.t.Drop()
+	e.scheduleLocked(false)
+	return purgePaths, nil
 }
 
 // DeleteTorrentsUsing removes loaded torrents whose files overlap path.
@@ -861,12 +924,16 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 			}
 		}
 	}
-	if len(removed) == 0 {
+	prevIncomplete, changedIncomplete := e.clearIncompletePathLocked(path)
+	if len(removed) == 0 && !changedIncomplete {
 		return false, nil
 	}
 	if err := e.saveLocked(); err != nil {
 		for _, t := range removed {
 			e.ts[t.InfoHash] = t
+		}
+		if changedIncomplete {
+			e.incomplete = prevIncomplete
 		}
 		return false, err
 	}

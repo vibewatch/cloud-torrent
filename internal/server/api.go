@@ -199,6 +199,15 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			action = "unfinished-torrents"
 		}
 	}
+	if action == "torrent" && strings.HasPrefix(string(data), "purge:") {
+		if err := s.purgeTorrent(strings.TrimPrefix(string(data), "purge:")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "OK")
+		return
+	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if err := s.mutate(action, data, review); err != nil {

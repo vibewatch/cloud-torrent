@@ -1,11 +1,12 @@
 import { t } from './i18n.js';
 import { request, errorMessage } from './utils.js';
-import type { LibraryFile } from './types';
+import type { LibraryFile, LibrarySummary } from './types';
 
 export interface LibraryResponse {
   items: LibraryFile[];
   nextCursor?: string;
   total: number;
+  summary?: LibrarySummary;
 }
 interface LibraryPage {
   items: LibraryFile[];
@@ -25,6 +26,8 @@ interface LibraryPage {
 export class LibraryStore {
   nodes = new Map<string, LibraryPage>();
   expanded = new Set<string>();
+  rootSummary: LibrarySummary | null = null;
+  rootStatus = '';
   revision = 0;
   queue = Promise.resolve();
   constructor(public onChange = () => {}, public fetchPage: (params: URLSearchParams, signal: AbortSignal) => Promise<LibraryResponse> = async (params, signal) =>
@@ -84,7 +87,12 @@ export class LibraryStore {
     const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path)?.loading);
     for (const path of closed.slice(0, Math.max(0, closed.length - 16))) this.nodes.delete(path);
   }
-  load(path = '', more = false, sort = 'name', query = '') {
+  load(path = '', more = false, sort = 'name', query = '', status = '') {
+    const normalizedStatus = !path && status && status !== 'all' ? status : '';
+    if (!path && !more && this.rootStatus !== normalizedStatus) {
+      this.forget('');
+      this.rootStatus = normalizedStatus;
+    }
     const page = this.page(path);
     if (page.promise) return page.promise;
     if (more && !page.nextCursor) return Promise.resolve();
@@ -101,6 +109,7 @@ export class LibraryStore {
       if (!current() || controller.signal.aborted) return;
       const params = new URLSearchParams({ path, sort, limit: '100' });
       if (query) params.set('q', query);
+      if (normalizedStatus) params.set('status', normalizedStatus);
       if (more) params.set('cursor', page.nextCursor);
       try {
         const requestedPages = more ? 1 : Math.max(1, page.refreshPages);
@@ -122,6 +131,7 @@ export class LibraryStore {
         page.items = [...items.values()];
         page.nextCursor = data.nextCursor || '';
         page.total = data.total;
+        if (!path && data.summary && (!query || !this.rootSummary)) this.rootSummary = data.summary;
         page.pages = more ? page.pages + pages : pages;
         page.refreshPages = 0;
         page.loaded = true;

@@ -4,6 +4,8 @@ import { awaitingArchive, downloadFinished, torrentStatus, torrentStatusCode } f
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Transfers } from '../../web/src/Transfers.tsx';
+import { LibraryTree } from '../../web/src/LibraryTree.tsx';
+import { LibraryStore } from '../../web/src/library-store.ts';
 
 test('only verified completed downloads leave the activity list', () => {
   for (const torrent of [
@@ -50,3 +52,77 @@ test('archive-only rows have no torrent or file start/stop actions and expose im
     if (ArchiveState === 'error') assert.match(html, /role="alert"[^>]*>Disk full &lt;img&gt;/);
   }
 });
+
+test('unified LibraryTree renders virtual transfers, fused downloading folders, and incomplete leftovers', () => {
+  const store = new LibraryStore(() => {}, async () => ({ items: [] }));
+  store.expanded.add('Show.S01');
+  const activeTorrent = {
+    InfoHash: 'active1',
+    Name: 'Show.S01',
+    RootPath: 'Show.S01',
+    Loaded: true,
+    Started: true,
+    Percent: 45,
+    Downloaded: 450,
+    Size: 1000,
+    DownloadRate: 512,
+    Status: 'downloading',
+    Files: [
+      { Path: 'Show.S01/ep1.mkv', Size: 500, Percent: 90, Ready: false, Started: true },
+      { Path: 'Show.S01/ep2.mkv', Size: 500, Percent: 0, Ready: false, Started: true },
+    ],
+  };
+  const reviewTorrent = {
+    InfoHash: 'review1',
+    Name: 'Pack.2026',
+    Loaded: true,
+    Review: true,
+    Status: 'review',
+    FileCount: 1,
+    Files: [{ Path: 'Pack.2026/film.mkv', Size: 2000, Percent: 0, Ready: false, Started: false }],
+  };
+  const folderItem = { Name: 'Show.S01', Path: 'Show.S01', Directory: true, Size: 450, Ready: false };
+  const childItem = { Name: 'ep1.mkv', Path: 'Show.S01/ep1.mkv', Directory: false, Size: 450, Ready: false };
+  const incompleteItem = {
+    Name: 'Cancelled.Movie', Path: 'Cancelled.Movie', Directory: true, Size: 120, Ready: true, Incomplete: true,
+    Review: { ID: 'ignored-id', Decision: 'pending', State: 'ready' },
+  };
+
+  const html = renderToStaticMarkup(createElement(LibraryTree, {
+    path: '',
+    query: '',
+    paginated: false,
+    library: store,
+    rootEntries: [
+      { key: 'transfer:review1', hash: 'review1', torrent: reviewTorrent },
+      { key: 'Show.S01', file: folderItem, hash: 'active1', torrent: activeTorrent },
+      { key: 'Cancelled.Movie', file: incompleteItem },
+    ],
+    items: path => path === 'Show.S01' ? [childItem] : [],
+    ready: (_path, fallback) => fallback,
+    activeFile: path => path === 'Show.S01/ep1.mkv' ? { hash: 'active1', torrent: activeTorrent, file: activeTorrent.Files[0] } : undefined,
+    unmatchedTorrentFiles: path => path === 'Show.S01' ? [{ hash: 'active1', torrent: activeTorrent, file: activeTorrent.Files[1] }] : [],
+    expandedTransfers: new Set(['review1']),
+    selections: new Map([['review1', new Set(['Pack.2026/film.mkv'])]]),
+    selecting: false,
+    selected: new Set(),
+    busy: () => false,
+  }));
+
+  // Virtual transfer row has data-hash, review toolbar, and no disk data-file-path
+  assert.match(html, /data-key="review1"[^>]*data-hash="review1"/);
+  assert.doesNotMatch(html, /data-key="review1"[^>]*data-file-path=/);
+  assert.match(html, /data-action="review-confirm"/);
+
+  // Fused active folder has both data-file-path and data-hash, external progressbar, pause toggle, child file-toggle, and pending child
+  assert.match(html, /data-key="Show\.S01"[^>]*data-file-path="Show\.S01"[^>]*data-hash="active1"/);
+  assert.match(html, /<progress class="library-row-progress library-fused-progress" max="100" value="45"/);
+  assert.match(html, /data-action="torrent-toggle"[^>]*data-hash="active1"/);
+  assert.match(html, /data-action="file-toggle"[^>]*data-hash="active1"[^>]*data-path="Show\.S01\/ep1\.mkv"/);
+  assert.match(html, /library-pending-child[^>]*>[\s\S]*?ep2\.mkv/);
+
+  // Incomplete leftover shows Incomplete status pill and suppresses Organize & import
+  assert.match(html, /data-status="incomplete">Incomplete</);
+  assert.doesNotMatch(html, /data-id="ignored-id"/);
+});
+

@@ -128,7 +128,7 @@ func TestLibraryCursorBelongsToQuery(t *testing.T) {
 	if err != nil || page.NextCursor == "" {
 		t.Fatalf("no cursor: %+v %v", page, err)
 	}
-	for _, changed := range []string{"q=other", "path=other", "sort=size"} {
+	for _, changed := range []string{"q=other", "path=other", "sort=size", "status=completed"} {
 		r := httptest.NewRequest("GET", "/api/library?cursor="+url.QueryEscape(page.NextCursor)+"&"+changed, nil)
 		if _, err := parseLibraryQuery(r); err == nil {
 			t.Errorf("cursor accepted across query change: %s", changed)
@@ -260,3 +260,102 @@ func TestLibrarySnapshotSkipsFilesystemAndPreservesLegacyAPI(t *testing.T) {
 		t.Fatal("cancelled scan kept running")
 	}
 }
+
+func TestLibraryStatusFilterSummaryAndTorrentPurge(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	if err := os.WriteFile(filepath.Join(dir, "completed.mp4"), []byte("movie"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := torrentFileFixture(t)
+	if err := os.MkdirAll(filepath.Join(dir, "sample"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	// Write partial unverified data for sample/data.bin.
+	if err := os.WriteFile(filepath.Join(dir, "sample", "data.bin"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(s, "POST", "/api/torrentfile?review=1", string(data)); w.Code != http.StatusOK {
+		t.Fatalf("add torrent: %d %s", w.Code, w.Body)
+	}
+	var hash string
+	for h := range s.engine.GetTorrentSummaries() {
+		hash = h
+	}
+	// Stopping the task while keeping files records sample as an incomplete leftover.
+	if w := request(s, "POST", "/api/torrent", "delete:"+hash); w.Code != http.StatusOK {
+		t.Fatalf("delete torrent keeping files: %d %s", w.Code, w.Body)
+	}
+
+	w := request(s, "GET", "/api/library", "")
+	var rootPage libraryPage
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rootPage) != nil {
+		t.Fatalf("root library: %d %s", w.Code, w.Body)
+	}
+	if rootPage.Summary == nil || rootPage.Summary.Completed != 1 || rootPage.Summary.Incomplete != 1 {
+		t.Fatalf("unexpected library summary: %+v", rootPage.Summary)
+	}
+
+	wInc := request(s, "GET", "/api/library?status=incomplete", "")
+	var incPage libraryPage
+	if wInc.Code != http.StatusOK || json.Unmarshal(wInc.Body.Bytes(), &incPage) != nil ||
+		len(incPage.Items) != 1 || incPage.Items[0].Path != "sample" || !incPage.Items[0].Incomplete {
+		t.Fatalf("incomplete status filter failed: %d %s", wInc.Code, wInc.Body)
+	}
+
+	wComp := request(s, "GET", "/api/library?status=completed", "")
+	var compPage libraryPage
+	if wComp.Code != http.StatusOK || json.Unmarshal(wComp.Body.Bytes(), &compPage) != nil ||
+		len(compPage.Items) != 1 || compPage.Items[0].Path != "completed.mp4" || compPage.Items[0].Incomplete {
+		t.Fatalf("completed status filter failed: %d %s", wComp.Code, wComp.Body)
+	}
+
+	// Re-add and purge:<hash> cleans up both the torrent and its partial disk folder,
+	// preserves unrelated completed sibling files inside a shared folder,
+	// and succeeds cleanly for a pending magnet without disk files.
+	if err := os.WriteFile(filepath.Join(dir, "sample", "data.bin"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(s, "POST", "/api/torrentfile?review=1", string(data)); w.Code != http.StatusOK {
+		t.Fatalf("re-add torrent: %d %s", w.Code, w.Body)
+	}
+	if w := request(s, "POST", "/api/torrent", "purge:"+hash); w.Code != http.StatusOK {
+		t.Fatalf("purge torrent with disk folder: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sample")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty sample folder removed by purge, got err=%v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(dir, "sample"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample", "keep.mp4"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample", "data.bin"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(s, "POST", "/api/torrentfile?review=1", string(data)); w.Code != http.StatusOK {
+		t.Fatalf("re-add torrent in shared folder: %d %s", w.Code, w.Body)
+	}
+	if w := request(s, "POST", "/api/torrent", "purge:"+hash); w.Code != http.StatusOK {
+		t.Fatalf("purge torrent in shared folder: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sample", "data.bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected purged torrent file removed, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sample", "keep.mp4")); err != nil {
+		t.Fatalf("expected unrelated sibling file preserved: %v", err)
+	}
+	magnetHash := "0123456789012345678901234567890123456789"
+	if w := request(s, "POST", "/api/magnet", "magnet:?xt=urn:btih:"+magnetHash); w.Code != http.StatusOK {
+		t.Fatalf("add magnet: %d %s", w.Code, w.Body)
+	}
+	if w := request(s, "POST", "/api/torrent", "purge:"+magnetHash); w.Code != http.StatusOK {
+		t.Fatalf("purge pending magnet: %d %s", w.Code, w.Body)
+	}
+	if len(s.engine.GetTorrentSummaries()) != 0 {
+		t.Fatalf("expected all torrents purged")
+	}
+}
+

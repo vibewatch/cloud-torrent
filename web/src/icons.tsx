@@ -33,6 +33,7 @@ const actionPaths = {
   pause: ['M8 6v12M16 6v12'],
   resume: ['m9 7 8 5-8 5z'],
   retry: ['M19 8a8 8 0 1 0 1 6', 'M19 3v5h-5'],
+  plus: ['M12 5v14', 'M5 12h14'],
 };
 
 function icon(paths: string[], className: string) {

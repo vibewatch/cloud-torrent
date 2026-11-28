@@ -64,8 +64,13 @@ export interface Torrent {
   Ready?: boolean;
   SelectedReady?: boolean;
   ETASeconds?: number;
+  RootPath?: string;
   Files?: TorrentFile[];
   FileCount?: number;
+}
+export interface LibrarySummary {
+  completed: number;
+  incomplete: number;
 }
 export interface LibraryFile {
   Review?: { ID: string; State: string; Decision: string };
@@ -76,6 +81,7 @@ export interface LibraryFile {
   Children?: LibraryFile[];
   Size?: number;
   Ready?: boolean;
+  Incomplete?: boolean;
   Modified?: string;
   Truncated?: boolean;
 }

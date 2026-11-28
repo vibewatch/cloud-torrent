@@ -30,11 +30,19 @@ module entry also allows browser tests to exercise viewport geometry directly.
 
 Keep English and Chinese action names, accessible labels, hints, and notices
 consistent. Use Movies & TV / 影视发现 for title discovery, Search torrents /
-种子搜索 for torrent-site search, and File manager / 文件管理器 for the server's
-download folder. Never call the discovery catalog a filesystem directory.
+种子搜索 for torrent-site search, Files & downloads / 文件与下载 for the unified
+server download folder and transfer workspace (`/?view=library`, with legacy
+`?view=overview` normalized to `library`), and Media library / 媒体库 for stored media.
+Never call the discovery catalog a filesystem directory.
 Downloads are server-side tasks; Save to device copies a file to the browser.
-Remove download task retains files; Delete files is destructive; Cancel never
-means Keep. Organize & import / 整理并入库 belongs to File manager; Preview destination
+In Files & downloads, downloading and seeding torrents fuse onto their top-level
+folder/file rows, with root scope pills (`all`, `downloading`, `completed`,
+`seeding`, `incomplete`) backed by `/api/library?status=completed|incomplete`
+and root `summary`. Stopping seeding (`delete:<hash>`) retains completed files;
+cancelling an unfinished transfer with written files offers both **Cancel & delete
+files** (`purge:<hash>`, deleting only unshared files) and **Keep incomplete files**
+(`delete:<hash>`, persisting `incompleteFiles` in `config/state/state.json`);
+Delete files is destructive; Cancel never means Keep. Organize & import / 整理并入库 belongs to Files & downloads; Preview destination
 names / 预览入库名称 is read-only, and only Confirm import / 确认入库 requests a move.
 Show the import form only in the selected media's inspection page, not as
 repeated shortcuts in every file/folder action menu.

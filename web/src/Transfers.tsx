@@ -14,7 +14,7 @@ interface Props {
   busy: (data: { action?: string; hash?: string; path?: string }) => boolean;
   onSelection: (hash: string, path: string, selected: boolean) => void;
 }
-function Action({ label, icon, action, hash, path, disabled, ready, primary = false }: {
+export function TransferAction({ label, icon, action, hash, path, disabled, ready, primary = false }: {
   label: string; icon: ActionIcon; action: string; hash?: string; path?: string;
   disabled: boolean; ready?: boolean; primary?: boolean;
 }) {
@@ -23,7 +23,7 @@ function Action({ label, icon, action, hash, path, disabled, ready, primary = fa
     aria-label={label} disabled={disabled} data-action={action} data-key={`action:${action}`}
     data-hash={hash} data-path={path} data-ready={ready == null ? undefined : String(ready)}>{actionIcon(icon)}</button>;
 }
-const FileRow = memo(function FileRow({ hash, path, size, percent, started, ready, review, archiveOnly, selected, disabled, playDisabled, onSelection }: {
+export const TransferFileRow = memo(function TransferFileRow({ hash, path, size, percent, started, ready, review, archiveOnly, selected, disabled, playDisabled, onSelection }: {
   hash: string; path: string; size: number; percent?: number; started?: boolean;
   ready: boolean; review: boolean; archiveOnly: boolean; selected: boolean; disabled: boolean; playDisabled: boolean;
   onSelection: Props['onSelection'];
@@ -36,7 +36,7 @@ const FileRow = memo(function FileRow({ hash, path, size, percent, started, read
     </label> : <span>{path}</span>}
     <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
       {!review && !archiveOnly && !ready && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
-      {isMedia(path) && <Action label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
+      {isMedia(path) && <TransferAction label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
     </div>
   </div>;
 });
@@ -85,10 +85,10 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
             <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
         </div>
         <div className="row-actions">
-          {finished && !archiveOnly && <Action label={t('Open in File manager')} icon="folder" action="torrent-open-files" hash={hash} primary disabled={busy({ hash })} />}
-          {!archiveOnly && (torrent.Review ? fileState?.error && <Action label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
-            showToggle && <Action label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}
-          <Action label={torrent.Review ? t('Cancel download') : t('Remove download task')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
+          {finished && !archiveOnly && <TransferAction label={t('Open in File manager')} icon="folder" action="torrent-open-files" hash={hash} primary disabled={busy({ hash })} />}
+          {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
+            showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}
+          <TransferAction label={torrent.Review ? t('Cancel download') : t('Remove download task')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>
       <details className="torrent-files" open={expanded.has(hash)}>
@@ -100,7 +100,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           <div className="review-selection-actions">{smallButton(t('Select all'), 'review-all')}{smallButton(t('Clear'), 'review-none')}</div>
           <div className="review-submit-actions">{smallButton(t('Cancel download'), 'torrent-delete')}{smallButton(t('Download selected'), 'review-confirm', 'small primary', selection.size === 0)}</div>
         </div>}
-        {(expanded.has(hash) ? torrentFiles : []).map(file => <FileRow key={file.Path} hash={hash}
+        {(expanded.has(hash) ? torrentFiles : []).map(file => <TransferFileRow key={file.Path} hash={hash}
           path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
           review={!!torrent.Review} archiveOnly={archiveOnly} selected={selection.has(file.Path)} disabled={busy({ hash })}
           playDisabled={busy({ action: 'play', path: file.Path })} onSelection={onSelection} />)}

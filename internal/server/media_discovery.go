@@ -177,8 +177,10 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 		names[index] = file.Path
 	}
 	ready := map[string]bool{}
+	incomplete := map[string]bool{}
 	if directory == m.server.engine.Config().DownloadDirectory {
 		ready = m.server.engine.FilesReady(names)
+		incomplete = m.server.engine.FilesIncomplete(names)
 	} else {
 		for _, name := range names {
 			ready[name] = true
@@ -231,6 +233,9 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 	}()
 	now := time.Now().UTC()
 	for _, file := range files {
+		if incomplete[file.Path] {
+			continue
+		}
 		old, exists := known[file.Path]
 		replacedArchive := false
 		if exists && old.Archive != nil && old.Archive.Directory == directory && old.Archive.Path == file.Path {

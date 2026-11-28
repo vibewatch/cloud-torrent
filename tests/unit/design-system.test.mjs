@@ -84,7 +84,7 @@ test('setting switches retain native checkbox form semantics and label associati
 
 test('all action and file SVG icon subpaths start inside the 24x24 viewBox', () => {
   const actions = ['folder', 'browse', 'library', 'search', 'preferences', 'close', 'previous', 'next',
-    'audio', 'captions', 'addCaptions', 'compatible', 'settings', 'play', 'download', 'delete', 'pause', 'resume', 'retry'];
+    'audio', 'captions', 'addCaptions', 'compatible', 'settings', 'play', 'download', 'delete', 'pause', 'resume', 'retry', 'plus'];
   const files = ['folder', 'movie.mkv', 'song.flac', 'cover.jpg', 'pack.zip', 'sub.srt', 'item.torrent', 'readme.txt', 'data.bin'];
   const markups = [
     ...actions.map(name => [name, renderToStaticMarkup(actionIcon(name))]),

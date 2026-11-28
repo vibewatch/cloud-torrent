@@ -202,7 +202,8 @@ access to a local GitHub login.
 ## Transfer controls
 
 Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
-files anywhere in the browser window. New torrents follow the automatic-start
+files anywhere in the browser window; pasting a `magnet:?` link anywhere outside
+an editable field in **Files & downloads** also adds it directly. New torrents follow the automatic-start
 setting; Quick Add shows **Add torrent** (or **Choose files** when **Choose files first** is enabled).
 Enable **Choose files first**, or use **Choose files** on a search result, to
 fetch metadata without downloading file data. The transfer expands automatically
@@ -217,7 +218,7 @@ You can prepare the next link while an add is pending; completing the earlier
 request does not clear newer input. A successful file upload clears previous
 inline upload errors.
 Unavailable playback actions remain disabled until downloading and verification
-finish, in both Downloads and Library.
+finish across **Files & downloads**.
 
 On phones, the main navigation stays at the bottom while you browse long lists.
 Switching views starts at the top without clearing filters or loaded results.
@@ -234,18 +235,24 @@ as slots become available. Pausing and resuming a transfer moves it to the end
 of the queue. Resume all skips transfers still awaiting file review.
 Filtering shows the visible count and explicitly warns that **Resume all** and
 **Pause all** also affect unfinished downloads hidden by the text filter.
-Downloads defaults to the **Active** scope tab, while **Completed** and **All**
-let you inspect finished transfers and open their files directly; configured
-seeding continues in the background. Bulk pause/resume leaves these completed torrents alone.
+**Files & downloads** defaults to the unified **All** scope, while **Downloading**,
+**Completed**, **Seeding**, and **Incomplete** scope pills filter the root workspace
+in place without switching tabs; configured seeding continues in the background.
+Bulk pause/resume leaves completed torrents alone.
 Status labels and markers distinguish paused, waiting, verifying and failed
 transfers from completed ones; receiving 100% is not itself a completion marker.
 
 **Retain completed torrent records** controls automatic record retention in hours.
 When seeding is disabled and retention is `0` (the default), verified download
-tasks finish and leave **Downloads** automatically after media-library
-reconciliation, while keeping all downloaded files in **File manager**. Setting
-retention above `0` retains completed records for that duration (or bounds how
-long **Keep seeding completed torrents** seeds before removing the task record).
+tasks finish automatically after media-library reconciliation while keeping all
+downloaded files directly in **Files & downloads**. Setting retention above `0`
+retains completed records for that duration (or bounds how long **Keep seeding
+completed torrents** seeds before removing the task record).
+Cancelling an unfinished download that has already written files offers two
+explicit choices: **Cancel & delete files** (`purge:<hash>`, deleting only
+unshared torrent files while preserving completed sibling files) or **Keep
+incomplete files** (`delete:<hash>`, retaining partial files tagged **Incomplete**
+and persisted in `config/state/state.json` for cleanup under the **Incomplete** scope).
 
 Incoming-port and encryption options are under **Advanced connection settings**.
 The rate limits apply to BitTorrent traffic, not browser downloads or media
@@ -279,21 +286,26 @@ an abrupt crash can lose increments since the last checkpoint. Rates use
 one-second-or-longer network-counter samples, not changes caused by disk
 verification.
 
-## Media library and file manager
+## Media library and unified Files & downloads
 
-The top-level navigation follows the media lifecycle: **Movies & TV**, **Search torrents**,
-**Downloads**, **File manager**, and **Media library**. Movies & TV (formerly Catalog/Browse)
-discovers current movie and TV releases and is the first destination and default landing page.
-Downloads displays an active-transfer badge count and provides **Active**, **Completed**, and **All** scope tabs.
-File manager independently manages all downloaded files and folders; there is
-no shared Files/Videos tab bar. Media library shows only stored media in a full-width
-**Movies / TV Series / Music** gallery.
+The top-level navigation follows the media lifecycle in four tabs: **Movies & TV**,
+**Search torrents**, **Files & downloads**, and **Media library**. Movies & TV
+discovers current movie and TV releases and is the first destination; the default
+landing view (`/` or legacy `?view=overview`) opens **Files & downloads**.
+**Files & downloads** displays an active-transfer badge count and unifies active
+downloads, completed folders/files, seeding items, and cancelled incomplete
+leftovers into one folder/file tree with **All**, **Downloading**, **Completed**,
+**Seeding**, and **Incomplete** scope pills—eliminating split-tab switching.
+Downloading and seeding torrents fuse directly onto their top-level folder or
+file row with live status, progress, and inline child controls (while metadata/review
+entries render as virtual rows until files exist on disk).
+Media library shows only stored media in a full-width **Movies / TV Series / Music** gallery.
 
-On phones, navigation labels shorten to **Discover**, **Search**, **Downloads**,
-**Files**, and **Library**; accessible names and page titles retain the full names.
-Existing `?view=media`, `?view=library&path=...`, and `?view=movies` links still
-work. Browser history preserves the selected destination and folder path.
-Downloads provides separate links to the media library and file manager.
+On phones, navigation labels shorten to **Discover**, **Search**, **Files**,
+and **Library**; accessible names and page titles retain the full names.
+Existing `?view=overview`, `?view=media`, `?view=library&path=...`, and `?view=movies`
+links all work (`?view=overview` normalizes to `?view=library`). Browser history
+preserves the selected destination and folder path.
 
 ### Download and import contract
 
@@ -306,13 +318,13 @@ review the contents and the complete naming plan before confirming an import.
 | --- | --- |
 | Store and select | Configuration, Downloads and media roots are separate absolute, non-overlapping directories, including after resolving symlinks. Catalog title/episode IDs protect against accidental duplicate acquisitions; another version requires an explicit choice. Repeated seeds are deduplicated by torrent identity. Review/file selection and pause/resume preserve the user's selected files. |
 | Download | Download any valid selected torrent files into the absolute download root, preserving original names and hierarchy. Movie/TV eligibility never deletes or filters unrelated download contents. Reject invalid metadata paths before storage side effects. Queueing, pausing, selection and task retention do not organize files. |
-| Verify | Torrent files are ready only when their required pieces are verified. Selected-task completion and whole-torrent completion are distinct; received bytes or a displayed 100% are not verification. Verified-complete files flush and release cached handles/mappings inside storage without dropping active readers; when seeding and explicit record retention are disabled, verified download tasks automatically finish and leave **Downloads** once reconciled while keeping downloaded files in **File manager** (seeding reopens files as needed when enabled). Independently copied files first need unchanged size and modification time across discovery observations; initial discovery alone does not mark them ready. |
-| Inspect | File manager shows all download files. Completed media can be inspected independently of unfinished siblings, while unfinished media stays out of inspection/gallery responses. With media tooling available, videos receive twelve previews and audio has no video previews. Inspection, preview generation, playback and subtitle loading never import or rename files. |
+| Verify | Torrent files are ready only when their required pieces are verified. Selected-task completion and whole-torrent completion are distinct; received bytes or a displayed 100% are not verification. Verified-complete files flush and release cached handles/mappings inside storage without dropping active readers; when seeding and explicit record retention are disabled, verified download tasks automatically finish once reconciled while keeping downloaded files in **Files & downloads** (seeding reopens files as needed when enabled). Independently copied files first need unchanged size and modification time across discovery observations; initial discovery alone does not mark them ready. |
+| Inspect | **Files & downloads** shows all download files alongside active transfers. Completed media can be inspected independently of unfinished siblings, while unfinished media stays out of inspection/gallery responses. With media tooling available, videos receive twelve previews and audio has no video previews. Inspection, preview generation, playback and subtitle loading never import or rename files. |
 | Identify | Movies require a confirmed title and four-digit year; TV requires a meaningful show title and season/episode, including Season 00. Catalog/release identity can propose batch candidates, but generic season/download folder names are not show titles. Unknown selected films/episodes need explicit metadata confirmation. Clips, samples, trailers and extras are excluded. Music imports are explicit, audio-only and separate. |
 | Plan and confirm | File, containing-folder and top-level-download-folder scopes select only eligible media, never blindly move all contents. The read-only preview shows exact destinations, matching subtitles and exclusions. Confirmation binds category, scope, source identities and destination; changes require a fresh preview. Legacy explicit Keep requests retain their scope semantics but use this same canonical planner, reject missing identity and internally confirm its freshly computed token. Background scans and undecided/kept flags alone cannot start a move. |
 | Publish and clean | Persist reservations first. Publish complete media and matching subtitles without overwriting existing targets; retain source media until every selected batch file is durably published. A batch can share one subtitle destination for the same source. Keep source subtitle copies while another download media file uses them. Release associated completed torrent ownership before removing source media; do not interrupt unfinished selected transfers to reclaim their files. Prune only empty source directories. Errors retain recoverable state, stay visible and retry from the existing reservation. |
 | Manage stored media | New imports use canonical `Movies`, `TV` or `Music` paths. The media library contains stored media, grouped by movie/show/album. IDs, metadata and previews survive import. Remove missing records only after a successful accessible scan. Changing settings, scanning or upgrading must not silently rename/reorganize existing independent library files. |
-| Remove | Removing a download task keeps its files. Saving to a device copies content. File and whole-folder deletion are separate, explicitly confirmed destructive actions; folder deletion includes non-media. Deleting one stored media file preserves sibling files and shared subtitle dependencies. |
+| Remove | Stopping seeding (`delete:<hash>`) keeps completed files. Cancelling an unfinished transfer offers **Cancel & delete files** (`purge:<hash>`, deleting only unshared files) or **Keep incomplete files** (`delete:<hash>`, tagging leftovers **Incomplete**). Saving to a device copies content. File and whole-folder deletion are separate, explicitly confirmed destructive actions; folder deletion includes non-media. Deleting one stored media file preserves sibling files and shared subtitle dependencies. |
 
 ```text
 Download -> verified file -> inspect/identify -> read-only naming plan
@@ -547,12 +559,18 @@ scans and preserves loaded rows; unused folder caches are bounded.
 On phones, playback temporarily replaces browsing; closing it restores the list.
 On desktop, playback and browsing remain visible side by side.
 
-`GET /api/library` accepts `path`, `q`, `sort`, `limit` (1-200), and an opaque
-`cursor`. Responses include `items`, `total`, and `nextCursor`. Cursors apply
+`GET /api/library` accepts `path`, `q`, `sort`, `limit` (1-200), optional root
+`status` (`completed` or `incomplete`), and an opaque
+`cursor`. Responses include `items`, `total`, `nextCursor`, and (at the download
+root) `summary` (`{ completed, incomplete }`). Cursors apply
 only to the original folder, filter, and sort order. Enumeration uses bounded
 memory and does not recursively scan child folders; directory sizes are not
 recursive totals. Filesystem changes between pages can change the listing, so
 refresh starts a new traversal.
+`POST /api/torrent` supports `start:<hash>`, `stop:<hash>`, `delete:<hash>`
+(remove task and retain files, recording unfinished selections in `incompleteFiles`),
+and `purge:<hash>` (cancel/remove task and delete only files not shared with
+another managed torrent, cleaning empty parent folders within the download root).
 `POST /api/torrents?unfinished=1` applies `start`/`stop` only to unfinished
 transfers. Omitting this option retains the existing all-torrent API behavior.
 

@@ -22,13 +22,14 @@ import (
 const maxLibraryPageSize = 200
 
 type libraryItem struct {
-	Name      string
-	Path      string
-	Size      int64
-	Modified  time.Time
-	Directory bool
-	Ready     bool
-	Review    *libraryReview `json:",omitempty"`
+	Name       string
+	Path       string
+	Size       int64
+	Modified   time.Time
+	Directory  bool
+	Ready      bool
+	Incomplete bool           `json:",omitempty"`
+	Review     *libraryReview `json:",omitempty"`
 }
 
 type libraryReview struct {
@@ -37,17 +38,23 @@ type libraryReview struct {
 	Decision string
 }
 
+type librarySummary struct {
+	Completed  int `json:"completed"`
+	Incomplete int `json:"incomplete"`
+}
+
 type libraryPage struct {
-	Path       string        `json:"path"`
-	Items      []libraryItem `json:"items"`
-	NextCursor string        `json:"nextCursor"`
-	Total      int           `json:"total"`
+	Path       string          `json:"path"`
+	Items      []libraryItem   `json:"items"`
+	NextCursor string          `json:"nextCursor"`
+	Total      int             `json:"total"`
+	Summary    *librarySummary `json:"summary,omitempty"`
 }
 
 type libraryQuery struct {
-	Path, Filter, Sort string
-	Limit              int
-	After              *libraryItem
+	Path, Filter, Sort, Status string
+	Limit                      int
+	After                      *libraryItem
 }
 
 type libraryCursor struct {
@@ -55,6 +62,7 @@ type libraryCursor struct {
 	Path    string      `json:"path"`
 	Filter  string      `json:"q"`
 	Sort    string      `json:"sort"`
+	Status  string      `json:"status,omitempty"`
 	Last    libraryItem `json:"last"`
 }
 
@@ -63,7 +71,13 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 	if err != nil {
 		return libraryQuery{}, errors.New("invalid library query encoding")
 	}
-	q := libraryQuery{Path: values.Get("path"), Filter: strings.ToLower(strings.TrimSpace(values.Get("q"))), Sort: values.Get("sort"), Limit: 100}
+	q := libraryQuery{
+		Path:   values.Get("path"),
+		Filter: strings.ToLower(strings.TrimSpace(values.Get("q"))),
+		Sort:   values.Get("sort"),
+		Status: values.Get("status"),
+		Limit:  100,
+	}
 	if q.Path != "" && !validDownloadPath(q.Path) {
 		return q, errors.New("invalid library folder")
 	}
@@ -75,6 +89,12 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 	}
 	if q.Sort != "name" && q.Sort != "newest" && q.Sort != "size" {
 		return q, errors.New("invalid library sort order")
+	}
+	if q.Status == "all" {
+		q.Status = ""
+	}
+	if q.Status != "" && q.Status != "completed" && q.Status != "incomplete" {
+		return q, errors.New("invalid library status filter")
 	}
 	if value := values.Get("limit"); value != "" {
 		limit, err := strconv.Atoi(value)
@@ -93,7 +113,7 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 		}
 		var cursor libraryCursor
 		if err := json.Unmarshal(data, &cursor); err != nil || cursor.Version != 1 ||
-			cursor.Path != q.Path || cursor.Filter != q.Filter || cursor.Sort != q.Sort ||
+			cursor.Path != q.Path || cursor.Filter != q.Filter || cursor.Sort != q.Sort || cursor.Status != q.Status ||
 			!validDownloadPath(cursor.Last.Name) || strings.Contains(cursor.Last.Name, "/") {
 			return q, errors.New("library cursor does not match this folder, filter, or sort")
 		}
@@ -167,7 +187,14 @@ func (h *libraryHeap) Pop() any {
 }
 
 func readLibrary(ctx context.Context, directory string, q libraryQuery) (libraryPage, error) {
+	return readLibraryClassified(ctx, directory, q, nil)
+}
+
+func readLibraryClassified(ctx context.Context, directory string, q libraryQuery, classify func(string) (bool, bool)) (libraryPage, error) {
 	result := libraryPage{Path: q.Path, Items: []libraryItem{}}
+	if q.Path == "" && classify != nil {
+		result.Summary = &librarySummary{}
+	}
 	var root *os.Root
 	var err error
 	name := q.Path
@@ -222,7 +249,33 @@ func readLibrary(ctx context.Context, directory string, q libraryQuery) (library
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				continue
 			}
-			item := libraryItem{Name: entry.Name(), Path: path.Join(q.Path, entry.Name()), Size: info.Size(), Modified: info.ModTime(), Directory: info.IsDir(), Ready: true}
+			itemPath := path.Join(q.Path, entry.Name())
+			ready, incomplete := true, false
+			if classify != nil {
+				ready, incomplete = classify(itemPath)
+			}
+			if result.Summary != nil {
+				if incomplete {
+					result.Summary.Incomplete++
+				} else if ready {
+					result.Summary.Completed++
+				}
+			}
+			if q.Status == "completed" && (!ready || incomplete) {
+				continue
+			}
+			if q.Status == "incomplete" && !incomplete {
+				continue
+			}
+			item := libraryItem{
+				Name:       entry.Name(),
+				Path:       itemPath,
+				Size:       info.Size(),
+				Modified:   info.ModTime(),
+				Directory:  info.IsDir(),
+				Ready:      ready,
+				Incomplete: incomplete,
+			}
 			if item.Directory {
 				item.Size = 0 // Directory sizes require a recursive scan, not a page request.
 			}
@@ -247,7 +300,11 @@ func readLibrary(ctx context.Context, directory string, q libraryQuery) (library
 	if candidates > q.Limit && len(result.Items) > 0 {
 		anchor := result.Items[len(result.Items)-1]
 		anchor.Path = ""
-		data, err := json.Marshal(libraryCursor{Version: 1, Path: q.Path, Filter: q.Filter, Sort: q.Sort, Last: anchor})
+		anchor.Incomplete = false
+		anchor.Ready = false
+		data, err := json.Marshal(libraryCursor{
+			Version: 1, Path: q.Path, Filter: q.Filter, Sort: q.Sort, Status: q.Status, Last: anchor,
+		})
 		if err != nil {
 			return result, err
 		}
@@ -278,7 +335,7 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	directory := s.engine.Config().DownloadDirectory
-	page, err := readLibrary(ctx, directory, query)
+	page, err := readLibraryClassified(ctx, directory, query, s.engine.PathClassifier())
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			http.Error(w, "Library scan timed out; use a more specific folder or filter", http.StatusGatewayTimeout)
@@ -288,14 +345,6 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unable to open this library folder", http.StatusNotFound)
 		}
 		return
-	}
-	names := make([]string, len(page.Items))
-	for i, item := range page.Items {
-		names[i] = item.Path
-	}
-	ready := s.engine.FilesReady(names)
-	for i := range page.Items {
-		page.Items[i].Ready = ready[page.Items[i].Path]
 	}
 	if s.mediaLibrary != nil {
 		s.mediaLibrary.annotateReviews(directory, page.Items)
@@ -320,7 +369,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 			file == nil && item.DownloadDirectory != directory {
 			continue
 		}
-		if file != nil && !file.Ready {
+		if file != nil && (!file.Ready || file.Incomplete) {
 			continue
 		}
 		if file != nil && item.Archive != nil && (file.Size != item.Size || !file.Modified.Equal(item.Archive.SourceModifiedAt)) {
@@ -339,7 +388,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 		}
 		for parent := path.Dir(name); validDownloadPath(parent); parent = path.Dir(parent) {
 			folder := byPath[parent]
-			if folder == nil || !folder.Directory || !folder.Ready {
+			if folder == nil || !folder.Directory || !folder.Ready || folder.Incomplete {
 				continue
 			}
 			previous := mediaLibraryItem{}

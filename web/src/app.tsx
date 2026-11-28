@@ -1,9 +1,8 @@
 import { t, language, initializeLanguage } from './i18n.js';
-import { awaitingArchive, bytes, clamp, fileURL, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
+import { awaitingArchive, bytes, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
 import { Player } from './player.js';
 import { Fragment, type ReactNode } from 'react';
-import { Transfers } from './Transfers';
-import { LibraryTree } from './LibraryTree';
+import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
 import { renderInto } from './render';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
@@ -76,15 +75,27 @@ let settingsSaving = false;
 let settingsSaved = false;
 let mediaDraft = mediaSettings({});
 let settingsReturn: { view: string; scroll: number } | undefined;
-type View = 'overview' | 'library' | 'media' | 'movies' | 'discover' | 'settings';
-type TransferScope = 'all' | 'active' | 'completed';
-let activeView: View = 'movies', transferScope: TransferScope = 'active', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
+type View = 'library' | 'media' | 'movies' | 'discover' | 'settings';
+type LibraryScope = 'all' | 'downloading' | 'completed' | 'seeding' | 'incomplete';
+let activeView: View = 'movies', libraryScope: LibraryScope = 'all', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let libraryRefreshedAt = 0;
+let lastRenderedTorrentsSignature = '';
 let transferRequestSequence = 0;
 let readiness: Map<string, boolean> | undefined;
+function computeFileReadiness() {
+  const ready = fileReadiness(state.Torrents);
+  for (const [key, torrent] of Object.entries(state.Torrents || {})) {
+    if (torrent.Review) continue;
+    const hash = torrent.InfoHash || key;
+    for (const file of torrentFiles(hash, torrent)) {
+      ready.set(file.Path, ready.get(file.Path) !== false && fileComplete(file));
+    }
+  }
+  return ready;
+}
 function fileReady(path: string, fallback = true) {
-  readiness ??= fileReadiness(state.Torrents);
+  readiness ??= computeFileReadiness();
   return readiness.get(path) ?? fallback;
 }
 const library = new LibraryStore(() => { if (activeView === 'library') renderLibrary(); });
@@ -96,6 +107,7 @@ interface TransferFiles {
   error: string; promise: Promise<void> | null; requestId: number;
 }
 const transferFiles = new Map<string, TransferFiles>();
+const expandedTransfers = new Set<string>();
 const reviewSelections = new Map<string, Set<string>>();
 const reviewAutoExpanded = new Set<string>();
 const pending = new Set<string>();
@@ -175,93 +187,37 @@ document.addEventListener('file-media-imported', () => {
   libraryNeedsRefresh = true;
   if (activeView === 'library') void reloadLibrary();
 });
-function renderTorrents() {
-  if (activeView !== 'overview') return;
-  const allEntries = Object.entries(state.Torrents || {}).sort(([, left], [, right]) =>
-    Number(downloadFinished(left)) - Number(downloadFinished(right)));
-  const unfinishedEntries = allEntries.filter(([, torrent]) => !downloadFinished(torrent));
-  const completedEntries = allEntries.filter(([, torrent]) => downloadFinished(torrent));
-  const entries = transferScope === 'active' ? unfinishedEntries :
-    transferScope === 'completed' ? completedEntries : allEntries;
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-transfer-scope]')) {
-    const scope = button.dataset.transferScope as TransferScope | undefined;
-    const selected = scope === transferScope;
-    button.classList.toggle('active', selected);
-    button.setAttribute('aria-pressed', String(selected));
-    const count = scope === 'active' ? unfinishedEntries.length :
-      scope === 'completed' ? completedEntries.length : allEntries.length;
-    const base = scope === 'active' ? t('Active') : scope === 'completed' ? t('Completed') : t('All');
-    button.setAttribute('aria-label', base);
-    button.textContent = allEntries.length > 0 ? `${base} (${count})` : base;
-  }
-  const expanded = new Set([...$('torrents').children].filter(row => row.querySelector<HTMLDetailsElement>('.torrent-files')?.open).map(row => row.getAttribute('data-key')!));
-  const bulkBusy = pending.has('bulk') || [...pending].some(key => key.startsWith('torrent:'));
-  $('resume-all').hidden = transferScope === 'completed';
-  $('pause-all').hidden = transferScope === 'completed';
-  $('resume-all').disabled = bulkBusy || !unfinishedEntries.some(([, torrent]) => !awaitingArchive(torrent) && !torrent.Review && (!torrent.Started || retryable(torrent)));
-  $('pause-all').disabled = bulkBusy || !unfinishedEntries.some(([, torrent]) => !awaitingArchive(torrent) && torrent.Started);
-  const query = $('torrent-filter').value.trim().toLowerCase();
-  const filtered = entries.filter(([key, torrent]) => (torrent.Name || key).toLowerCase().includes(query));
-  const shown = filtered.length;
-  for (const [key, torrent] of filtered) {
+function currentTorrentsSignature() {
+  const cfg = `${Boolean(state.Config?.EnableSeeding)}:${Boolean(state.Config?.EnableUpload)}:${Number(state.Config?.CompletedRetentionHours) || 0}`;
+  const torrents = state.Torrents;
+  if (!torrents || !Object.keys(torrents).length) return `empty:${cfg}`;
+  return `${cfg}|${JSON.stringify(torrents)}`;
+}
+function statusForScope(scope: LibraryScope) {
+  return scope === 'completed' ? 'completed' : scope === 'incomplete' ? 'incomplete' : '';
+}
+function torrentRootName(hash: string, torrent: Torrent, diskNames?: Set<string>): string {
+  if (torrent.RootPath) return torrent.RootPath.split('/')[0];
+  const files = torrentFiles(hash, torrent);
+  if (files[0]?.Path) return files[0].Path.split('/')[0];
+  if (torrent.Name && diskNames?.has(torrent.Name)) return torrent.Name;
+  return '';
+}
+function hashesForRootFolder(rootSegment: string): string[] {
+  if (!rootSegment) return [];
+  const matches: string[] = [];
+  const diskNames = new Set([rootSegment]);
+  for (const [key, torrent] of Object.entries(state.Torrents || {})) {
     const hash = torrent.InfoHash || key;
-    if (torrent.Review && torrent.Loaded && !reviewAutoExpanded.has(hash)) {
-      expanded.add(hash);
-      reviewAutoExpanded.add(hash);
-    }
-    const files = torrentFiles(hash, torrent);
-    if (torrent.Review && files.length && !reviewSelections.has(hash))
-      reviewSelections.set(hash, new Set(files.filter(file => file.Selected !== false).map(file => file.Path)));
+    if (!torrent.Review && torrentRootName(hash, torrent, diskNames) === rootSegment) matches.push(hash);
   }
-  renderInto($('torrents'), <Transfers torrents={filtered} config={state.Config} expanded={expanded}
-    selections={reviewSelections} files={torrentFiles} fileStates={transferFiles} busy={busy}
-    onSelection={updateReviewSelection} />);
-  for (const toolbar of reviewToolbars.keys()) {
-    if (toolbar.isConnected) continue;
-    headerObserver.unobserve(toolbar);
-    reviewToolbars.delete(toolbar);
-  }
-  for (const toolbar of $('torrents').querySelectorAll('.review-actions')) {
-    if (reviewToolbars.has(toolbar)) continue;
-    reviewToolbars.set(toolbar, 0);
-    headerObserver.observe(toolbar);
-  }
-  updateReviewOffset();
-  for (const [key, torrent] of entries) {
-    const hash = torrent.InfoHash || key;
-    if (lazyTransferFiles() && torrent.Review && torrent.Loaded && !transferFiles.has(hash)) loadTorrentFiles(hash);
-  }
-  $('torrent-empty').hidden = shown > 0;
-  const autoCompletes = !(state.Config?.EnableUpload && state.Config?.EnableSeeding) && !(Number(state.Config?.CompletedRetentionHours) > 0);
-  const emptyCompletedScope = !query && transferScope === 'completed' && completedEntries.length === 0;
-  const emptyFiltered = !!query || emptyCompletedScope || (allEntries.length > 0 && entries.length === 0);
-  text('torrent-empty-title', emptyFiltered ?
-    (query ? t('No matching transfers') : transferScope === 'active' ? t('No active downloads') : t('No completed downloads')) :
-    t('Nothing downloading yet'));
-  text('torrent-empty-description', emptyFiltered ?
-    (query ? t('Try a different filter or clear it to see all transfers.') :
-      transferScope === 'active' ? t('Completed downloads remain available under All and Completed.') :
-      autoCompletes ? t('Completed download tasks finish automatically. Downloaded files stay in File manager.') :
-      t('Finished transfers will appear here once verification completes.')) :
-    t('Paste a link, choose a .torrent file, or search public indexes.'));
-  $('empty-search').hidden = allEntries.length > 0 || emptyCompletedScope;
-  $('empty-completed').hidden = !!query || transferScope !== 'active' || completedEntries.length === 0;
-  $('empty-files').hidden = !emptyCompletedScope;
-  $('torrent-filter-clear').hidden = !query;
-  text('torrent-count', query ? t`${shown} of ${entries.length}` : entries.length);
-  const hiddenTransfers = transferScope !== 'completed' && !!query &&
-    unfinishedEntries.some(([key, torrent]) => !(torrent.Name || key).toLowerCase().includes(query));
-  $('torrent-filter-help').hidden = !hiddenTransfers;
-  for (const control of [$('resume-all'), $('pause-all')]) {
-    if (hiddenTransfers) control.setAttribute('aria-describedby', 'torrent-filter-help');
-    else control.removeAttribute('aria-describedby');
-  }
+  return matches;
 }
 function updateReviewSelection(hash: string, path: string, selected: boolean) {
   const selection = reviewSelections.get(hash) ?? new Set<string>();
   if (selected) selection.add(path); else selection.delete(path);
   reviewSelections.set(hash, selection);
-  renderTorrents();
+  if (activeView === 'library') renderLibrary();
 }
 async function loadTorrentFiles(hash: string, { refresh = false, newerThan }: { refresh?: boolean; newerThan?: number } = {}): Promise<void> {
   if (!lazyTransferFiles() || !state.Torrents?.[hash]) return;
@@ -277,7 +233,7 @@ async function loadTorrentFiles(hash: string, { refresh = false, newerThan }: { 
   const entry: TransferFiles = { files: current?.files || [], signature: current?.signature, loaded: current?.loaded || false,
     loading: true, error: current?.error || '', promise: null, requestId: ++transferRequestSequence };
   transferFiles.set(hash, entry);
-  if (!entry.loaded) renderTorrents();
+  if (!entry.loaded && activeView === 'library') renderLibrary();
   entry.promise = (async () => {
     let changed = !entry.loaded;
     try {
@@ -297,7 +253,8 @@ async function loadTorrentFiles(hash: string, { refresh = false, newerThan }: { 
     } finally {
       entry.loading = false;
       entry.promise = null;
-      if (changed && transferFiles.get(hash) === entry) renderTorrents();
+      readiness = undefined;
+      if (changed && transferFiles.get(hash) === entry && activeView === 'library') renderLibrary();
     }
   })();
   return entry.promise;
@@ -329,43 +286,293 @@ function libraryFiles(path: string) {
 const fileMenus = initializeActionMenus($('library'));
 const closeFileMenus = fileMenus.close;
 const positionFileMenus = fileMenus.position;
+function syncReviewToolbars() {
+  for (const toolbar of reviewToolbars.keys()) {
+    if (toolbar.isConnected) continue;
+    headerObserver.unobserve(toolbar);
+    reviewToolbars.delete(toolbar);
+  }
+  for (const toolbar of $('library').querySelectorAll('.review-actions')) {
+    if (reviewToolbars.has(toolbar)) continue;
+    reviewToolbars.set(toolbar, 0);
+    headerObserver.observe(toolbar);
+  }
+  updateReviewOffset();
+}
 function renderLibrary() {
-  const path = folder.join('/'), paginated = paginatedLibrary(), query = $('library-filter').value.trim().toLowerCase();
+  lastRenderedTorrentsSignature = currentTorrentsSignature();
+  const path = folder.join('/'), atRoot = !path, paginated = paginatedLibrary(), query = $('library-filter').value.trim().toLowerCase();
   const page = libraryPage(path), loading = paginated && page.loading;
   const firstError = paginated && page.error;
+  $('add-dialog').hidden = activeView !== 'library' || !atRoot;
+  $('status-strip').hidden = activeView !== 'library' || !atRoot;
+  $('library-heading-title').hidden = !atRoot;
+  text('library-heading-title', t('Files & downloads'));
+  $('library-breadcrumbs').hidden = atRoot;
+  $('library-scope-switch').hidden = !atRoot;
+  $('library-up').hidden = atRoot;
+  $('library-up').disabled = atRoot;
   $('library-truncated').hidden = paginated || !state.Downloads?.Truncated;
   $('library-refresh').hidden = !paginated;
   $('library-refresh').disabled = loading || libraryRestoring;
-  $('library-up').disabled = !path;
   $('library-filter-clear').hidden = !query;
-  $('library-filter-help').hidden = !query;
-  $('library-filter-help').textContent = paginated ?
-    t('Searches names in this folder, including items not yet loaded. Subfolders are not searched.') :
-    t('Filters names in this folder. This legacy server may provide only a partial listing.');
   $('library').setAttribute('aria-busy', String(paginated && loading));
-  renderInto($('library-breadcrumbs'), <>
-    {button(t('Download folder'), 'folder-toggle', { path: '' }, 'text-button')}
-    {folder.length > 2 && <span aria-label={t('Earlier folders')}>/ …</span>}
-    {folder.slice(-2).map((segment, offset) => {
-      const index = Math.max(0, folder.length - 2) + offset;
-      return <Fragment key={index}><span aria-hidden="true">/</span>
-        {index === folder.length - 1 ? <span aria-current="location">{segment}</span> :
-          button(segment, 'folder-toggle', { path: folder.slice(0, index + 1).join('/') }, 'text-button')}
-      </Fragment>;
-    })}
-  </>);
-  const items = (path: string) => paginated ? libraryItems(path) : sortedLibraryItems(libraryItems(path));
-  const shown = items(path).filter(file => !query || file.Name.toLowerCase().includes(query)).length;
-  renderInto($('library'), <LibraryTree path={path} query={query} paginated={paginated} library={library}
-    items={items} ready={fileReady} selecting={selectingFiles} selected={selectedFiles} busy={busy} />);
-  const visible = new Set([...$('library').querySelectorAll<HTMLElement>('.library-entry')].map(entry => entry.dataset.key));
+
+  if (!atRoot) {
+    renderInto($('library-breadcrumbs'), <>
+      {button(t('Download folder'), 'folder-toggle', { path: '' }, 'text-button')}
+      {folder.length > 2 && <span aria-label={t('Earlier folders')}>/ …</span>}
+      {folder.slice(-2).map((segment, offset) => {
+        const index = Math.max(0, folder.length - 2) + offset;
+        return <Fragment key={index}><span aria-hidden="true">/</span>
+          {index === folder.length - 1 ? <span aria-current="location">{segment}</span> :
+            button(segment, 'folder-toggle', { path: folder.slice(0, index + 1).join('/') }, 'text-button')}
+        </Fragment>;
+      })}
+    </>);
+  }
+
+  const allTorrents = Object.entries(state.Torrents || {})
+    .map(([key, torrent]) => [torrent.InfoHash || key, torrent] as [string, Torrent]);
+  const unfinishedTorrents = allTorrents.filter(([, torrent]) => !downloadFinished(torrent));
+  const finishedTorrents = allTorrents.filter(([, torrent]) => downloadFinished(torrent));
+
+  for (const [hash, torrent] of allTorrents) {
+    if (torrent.Review && torrent.Loaded && !reviewAutoExpanded.has(hash)) {
+      expandedTransfers.add(hash);
+      reviewAutoExpanded.add(hash);
+    }
+    const tFiles = torrentFiles(hash, torrent);
+    if (torrent.Review && tFiles.length && !reviewSelections.has(hash)) {
+      reviewSelections.set(hash, new Set(tFiles.filter(file => file.Selected !== false).map(file => file.Path)));
+    }
+    if (atRoot && lazyTransferFiles() && torrent.Review && torrent.Loaded && !transferFiles.has(hash)) {
+      void loadTorrentFiles(hash);
+    }
+  }
+
+  const bulkBusy = pending.has('bulk') || [...pending].some(key => key.startsWith('torrent:'));
+  const showBulk = atRoot && unfinishedTorrents.length > 0 && (libraryScope === 'all' || libraryScope === 'downloading');
+  $('resume-all').hidden = !showBulk;
+  $('pause-all').hidden = !showBulk;
+  $('resume-all').disabled = bulkBusy || !unfinishedTorrents.some(([, torrent]) => !awaitingArchive(torrent) && !torrent.Review && (!torrent.Started || retryable(torrent)));
+  $('pause-all').disabled = bulkBusy || !unfinishedTorrents.some(([, torrent]) => !awaitingArchive(torrent) && torrent.Started);
+
+  const items = (folderPath: string) => paginated ? libraryItems(folderPath) : sortedLibraryItems(libraryItems(folderPath));
+  const rawRootItems = atRoot ? items('') : [];
+  const diskByName = new Map(rawRootItems.map(file => [file.Name, file]));
+  const diskNames = new Set(diskByName.keys());
+  const diskKey = (file: LibraryFile) => file.Path ?? file.Name;
+
+  const fusedUnfinishedByDisk = new Map<string, [string, Torrent]>();
+  for (const [hash, torrent] of unfinishedTorrents) {
+    if (torrent.Review) continue;
+    const rootName = torrentRootName(hash, torrent, diskNames);
+    if (rootName && diskByName.has(rootName) && !fusedUnfinishedByDisk.has(rootName)) {
+      fusedUnfinishedByDisk.set(rootName, [hash, torrent]);
+    }
+  }
+  const fusedFinishedByDisk = new Map<string, [string, Torrent]>();
+  const unfusedFinished: [string, Torrent][] = [];
+  for (const [hash, torrent] of finishedTorrents) {
+    const rootName = torrentRootName(hash, torrent, diskNames);
+    if (rootName && diskByName.has(rootName) && !fusedUnfinishedByDisk.has(rootName) && !fusedFinishedByDisk.has(rootName)) {
+      fusedFinishedByDisk.set(rootName, [hash, torrent]);
+    } else unfusedFinished.push([hash, torrent]);
+  }
+
+  const summary = paginated ? library.rootSummary : null;
+  const legacyCompletedCount = !paginated && atRoot ? rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name)).length : 0;
+  const legacyIncompleteCount = !paginated && atRoot ? rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name)).length : 0;
+  const completedCount = summary ? summary.completed : legacyCompletedCount;
+  const incompleteCount = summary ? summary.incomplete : legacyIncompleteCount;
+  const downloadingCount = unfinishedTorrents.length;
+  const seedingCount = finishedTorrents.length;
+  const allTotalCount = completedCount + incompleteCount + downloadingCount + (!paginated ? unfusedFinished.length : 0);
+
+  if (atRoot) {
+    for (const scopeButton of document.querySelectorAll<HTMLButtonElement>('[data-library-scope]')) {
+      const scope = scopeButton.dataset.libraryScope as LibraryScope | undefined;
+      if (!scope) continue;
+      const isSelected = scope === libraryScope;
+      if (scope === 'seeding') scopeButton.hidden = seedingCount === 0 && !state.Config?.EnableSeeding && !isSelected;
+      if (scope === 'incomplete') scopeButton.hidden = incompleteCount === 0 && !isSelected;
+      scopeButton.classList.toggle('active', isSelected);
+      scopeButton.setAttribute('aria-pressed', String(isSelected));
+      const base = scope === 'downloading' ? t('Downloading') : scope === 'completed' ? t('Completed') :
+        scope === 'seeding' ? t('Seeding') : scope === 'incomplete' ? t('Incomplete') : t('All');
+      const count = scope === 'downloading' ? downloadingCount : scope === 'completed' ? completedCount :
+        scope === 'seeding' ? seedingCount : scope === 'incomplete' ? incompleteCount : allTotalCount;
+      scopeButton.setAttribute('aria-label', base);
+      scopeButton.textContent = allTotalCount > 0 || (paginated && !!summary) ? `${base} (${count})` : base;
+    }
+  }
+
+  const matchesQuery = (primary?: string, secondary?: string) => !query ||
+    (primary || '').toLowerCase().includes(query) || (secondary || '').toLowerCase().includes(query);
+
+  let rootEntries: UnifiedEntry[] | undefined;
+  if (atRoot) {
+    rootEntries = [];
+    if (libraryScope === 'downloading') {
+      for (const [hash, torrent] of unfinishedTorrents) {
+        const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+        const diskFile = rootName && fusedUnfinishedByDisk.get(rootName)?.[0] === hash ? diskByName.get(rootName) : undefined;
+        if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
+        rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
+      }
+    } else if (libraryScope === 'seeding') {
+      for (const [hash, torrent] of finishedTorrents) {
+        const rootName = torrentRootName(hash, torrent, diskNames);
+        const diskFile = rootName && fusedFinishedByDisk.get(rootName)?.[0] === hash ? diskByName.get(rootName) : undefined;
+        if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
+        rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
+      }
+    } else if (libraryScope === 'completed') {
+      const candidates = paginated ? rawRootItems :
+        rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name));
+      for (const file of candidates) {
+        const fused = fusedFinishedByDisk.get(file.Name);
+        if (matchesQuery(file.Name, fused?.[1].Name || fused?.[0])) {
+          rootEntries.push({ key: diskKey(file), file, hash: fused?.[0], torrent: fused?.[1] });
+        }
+      }
+    } else if (libraryScope === 'incomplete') {
+      const candidates = paginated ? rawRootItems :
+        rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name));
+      for (const file of candidates) {
+        if (matchesQuery(file.Name)) rootEntries.push({ key: diskKey(file), file });
+      }
+    } else {
+      for (const [hash, torrent] of unfinishedTorrents) {
+        const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+        const diskFile = rootName && fusedUnfinishedByDisk.get(rootName)?.[0] === hash ? diskByName.get(rootName) : undefined;
+        if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
+        rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
+      }
+      for (const file of rawRootItems) {
+        if (fusedUnfinishedByDisk.has(file.Name)) continue;
+        const fused = fusedFinishedByDisk.get(file.Name);
+        if (matchesQuery(file.Name, fused?.[1].Name || fused?.[0])) {
+          rootEntries.push({ key: diskKey(file), file, hash: fused?.[0], torrent: fused?.[1] });
+        }
+      }
+      for (const [hash, torrent] of unfusedFinished) {
+        if ((!paginated || awaitingArchive(torrent)) && matchesQuery(torrent.Name || hash)) {
+          rootEntries.push({ key: hash, hash, torrent });
+        }
+      }
+    }
+  }
+
+  const activeFilesByPath = new Map<string, ActiveFileInfo>();
+  for (const [hash, torrent] of allTorrents) {
+    if (torrent.Review) continue;
+    for (const file of torrentFiles(hash, torrent)) {
+      if (file.Path && (!activeFilesByPath.has(file.Path) || !downloadFinished(torrent))) {
+        activeFilesByPath.set(file.Path, { hash, torrent, file });
+      }
+    }
+  }
+  const lookupActiveFile = (itemPath: string) => activeFilesByPath.get(itemPath);
+  const lookupUnmatchedTorrentFiles = (folderPath: string, diskPaths: Set<string>) => {
+    if (!folderPath) return [];
+    const prefix = `${folderPath}/`;
+    const result: ActiveFileInfo[] = [];
+    for (const [filePath, info] of activeFilesByPath) {
+      if (downloadFinished(info.torrent) || !filePath.startsWith(prefix)) continue;
+      const rest = filePath.slice(prefix.length);
+      if (!rest || rest.includes('/') || diskPaths.has(filePath)) continue;
+      result.push(info);
+    }
+    return result;
+  };
+
+  const subfolderShown = !atRoot ? items(path).filter(file => !query || file.Name.toLowerCase().includes(query)).length : 0;
+  const shown = atRoot ? rootEntries!.length : subfolderShown;
+  const usesDiskList = !atRoot || (libraryScope !== 'downloading' && libraryScope !== 'seeding');
+
+  renderInto($('library'), <LibraryTree path={path} query={query} paginated={paginated && usesDiskList} library={library}
+    config={state.Config} rootEntries={rootEntries} items={items} ready={fileReady}
+    activeFile={lookupActiveFile} unmatchedTorrentFiles={lookupUnmatchedTorrentFiles}
+    expandedTransfers={expandedTransfers} selections={reviewSelections} torrentFiles={torrentFiles}
+    fileStates={transferFiles} selecting={selectingFiles} selected={selectedFiles} busy={busy}
+    onSelection={updateReviewSelection} />);
+  syncReviewToolbars();
+
+  const visibleDiskPaths = new Set([...$('library').querySelectorAll<HTMLElement>('.library-entry[data-file-path]')].map(entry => entry.dataset.filePath!));
   positionFileMenus();
-  for (const selected of selectedFiles) if (!visible.has(selected)) selectedFiles.delete(selected);
-  text('library-count', paginated ? `${shown} / ${page.total}` : shown);
-  $('library-empty').hidden = shown > 0 || loading || !!firstError;
-  text('library-empty-title', query ? t('No matching files in this folder') : path ? t('This folder is empty') : t('No downloaded files yet'));
-  text('library-empty-description', query ? t('Try another name or clear the search. Subfolders are not included.') : t('Your downloaded files appear here automatically.'));
+  for (const selected of selectedFiles) if (!visibleDiskPaths.has(selected)) selectedFiles.delete(selected);
+
+  const hiddenTransfers = showBulk && !!query && unfinishedTorrents.some(([hash, torrent]) => {
+    const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+    return !matchesQuery(rootName, torrent.Name || hash);
+  });
+  $('library-filter-help').hidden = !query;
+  $('library-filter-help').textContent = hiddenTransfers ?
+    t('Searches names in this folder. Resume all and Pause all still apply to hidden unfinished downloads.') :
+    paginated ? t('Searches names in this folder, including items not yet loaded. Subfolders are not searched.') :
+      t('Filters names in this folder. This legacy server may provide only a partial listing.');
+  for (const control of [$('resume-all'), $('pause-all')]) {
+    if (hiddenTransfers) control.setAttribute('aria-describedby', 'library-filter-help');
+    else control.removeAttribute('aria-describedby');
+  }
+
+  if (!atRoot) {
+    text('library-count', paginated ? `${shown} / ${page.total}` : shown);
+  } else if (libraryScope === 'downloading') {
+    text('library-count', query ? t`${shown} of ${downloadingCount}` : downloadingCount);
+  } else if (libraryScope === 'seeding') {
+    text('library-count', query ? t`${shown} of ${seedingCount}` : seedingCount);
+  } else if (paginated) {
+    const scopeDiskTotal = page.total + (libraryScope === 'all' ? unfinishedTorrents.filter(([hash, torrent]) => {
+      const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+      return (!rootName || !diskByName.has(rootName)) && matchesQuery('', torrent.Name || hash);
+    }).length : 0);
+    text('library-count', `${shown} / ${Math.max(shown, scopeDiskTotal)}`);
+  } else {
+    text('library-count', shown);
+  }
+
+  const listLoading = usesDiskList && loading && shown === 0;
+  const listError = usesDiskList && !!firstError && shown === 0;
+  $('library-empty').hidden = shown > 0 || listLoading || listError;
+  if (!$('library-empty').hidden) {
+    if (query) {
+      text('library-empty-title', atRoot ? t('No matching files or downloads') : t('No matching files in this folder'));
+      text('library-empty-description', t('Try another name or clear the search. Subfolders are not included.'));
+      $('empty-search').hidden = true;
+    } else if (!atRoot) {
+      text('library-empty-title', t('This folder is empty'));
+      text('library-empty-description', t('Your downloaded files appear here automatically.'));
+      $('empty-search').hidden = true;
+    } else if (libraryScope === 'downloading') {
+      text('library-empty-title', t('No active downloads'));
+      text('library-empty-description', allTotalCount > 0 ? t('Completed files remain available under All and Completed.') : t('Paste a magnet link above, drop a .torrent file, or search public indexes.'));
+      $('empty-search').hidden = false;
+    } else if (libraryScope === 'completed') {
+      text('library-empty-title', t('No completed files yet'));
+      text('library-empty-description', downloadingCount > 0 ? t('Active downloads appear here automatically as soon as verification finishes.') : t('Paste a magnet link above, drop a .torrent file, or search public indexes.'));
+      $('empty-search').hidden = allTotalCount > 0;
+    } else if (libraryScope === 'seeding') {
+      const autoCompletes = !(state.Config?.EnableUpload && state.Config?.EnableSeeding) && !(Number(state.Config?.CompletedRetentionHours) > 0);
+      text('library-empty-title', t('Nothing seeding right now'));
+      text('library-empty-description', autoCompletes ? t('Completed download tasks finish automatically unless seeding or retention is enabled in Settings.') : t('Completed torrents that continue seeding appear here.'));
+      $('empty-search').hidden = true;
+    } else if (libraryScope === 'incomplete') {
+      text('library-empty-title', t('No incomplete leftovers'));
+      text('library-empty-description', t('Files kept when cancelling an unfinished download appear here for cleanup.'));
+      $('empty-search').hidden = true;
+    } else {
+      text('library-empty-title', t('No files or downloads yet'));
+      text('library-empty-description', t('Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.'));
+      $('empty-search').hidden = false;
+    }
+  }
+
   $('library-selection').hidden = !selectingFiles;
+  $('library-select').hidden = atRoot && (libraryScope === 'downloading' || libraryScope === 'seeding') && visibleDiskPaths.size === 0 && !selectingFiles;
+  $('library-select').disabled = !selectingFiles && visibleDiskPaths.size === 0;
   $('library-select').setAttribute('aria-pressed', String(selectingFiles));
   text('library-select', selectingFiles ? t('Done') : t('Select'));
   text('library-selected-count', t`${selectedFiles.size} selected`);
@@ -376,7 +583,8 @@ function invalidateLibrary() {
 }
 async function loadLibrary(path = '', more = false) {
   if (!paginatedLibrary() || activeView !== 'library') return;
-  return library.load(path, more, $('library-sort').value, path === folder.join('/') ? $('library-filter').value.trim() : '');
+  const status = !path ? statusForScope(libraryScope) : '';
+  return library.load(path, more, $('library-sort').value, path === folder.join('/') ? $('library-filter').value.trim() : '', status);
 }
 async function reloadLibrary() {
   libraryRefreshedAt = Date.now();
@@ -420,6 +628,9 @@ async function openLibraryPath(path: string) {
   selectedFiles.clear();
   selectingFiles = false;
   $('library-details').hidden = true;
+  if (folder[0] && lazyTransferFiles()) {
+    for (const hash of hashesForRootFolder(folder[0])) void loadTorrentFiles(hash);
+  }
   try {
     renderLibrary();
     if (paginatedLibrary() && !libraryPage(path).loaded) await loadLibrary(path);
@@ -460,6 +671,9 @@ async function expandLibraryFolder(path: string) {
   if (library.expanded.has(path)) library.collapse(path);
   else {
     library.expanded.add(path);
+    if (lazyTransferFiles()) {
+      for (const hash of hashesForRootFolder(path.split('/')[0])) void loadTorrentFiles(hash);
+    }
     if (paginatedLibrary() && !libraryPage(path).loaded) await loadLibrary(path);
   }
   renderLibrary();
@@ -474,17 +688,19 @@ function restoreFolderControls(path: string) {
   $('library-sort').dispatchEvent(new Event('custom-select-sync'));
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
+  const normalizedView = view === 'overview' ? 'library' : view;
+  if (view === 'overview') path = '';
   closeInstanceStatus();
   mediaLibraryView.leaveInspection();
-  if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
+  if (normalizedView !== activeView && (activeView === 'media' || normalizedView === 'media')) player.close(false);
   mediaLibraryView.closePreview();
   mediaLibraryView.actionMenus.close();
   closeFileMenus();
   closeConfirmation(false);
   movieView.closeDetails(false);
   if (activeView === 'library') rememberFolder();
-  if (view === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
-  activeView = ['overview', 'library', 'media', 'movies', 'discover', 'settings'].includes(view) ? view as View : 'movies';
+  if (normalizedView === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
+  activeView = ['library', 'media', 'movies', 'discover', 'settings'].includes(normalizedView) ? normalizedView as View : 'movies';
   if (activeView !== 'library' && activeView !== 'media') player.close(false);
   const changed = folder.join('/') !== path;
   if (activeView === 'library') restoreFolderControls(path);
@@ -494,7 +710,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     nav.classList.toggle('active', selected);
     if (selected) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
   }
-  for (const view of ['overview', 'movies', 'discover', 'media', 'library']) $(`${view}-view`).hidden = activeView !== view;
+  for (const viewId of ['movies', 'discover', 'media', 'library']) $(`${viewId}-view`).hidden = activeView !== viewId;
   movieView.setVisible(activeView === 'movies');
   setChineseMetadataActive(activeView === 'movies' || activeView === 'media' || activeView === 'library');
   $('settings-dialog').hidden = activeView !== 'settings';
@@ -505,18 +721,18 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   } else $('settings-button').removeAttribute('aria-current');
   $('library-workspace').hidden = activeView !== 'library';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { overview: t('Downloads'), library: t('File manager'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  text('page-title', { library: t('Files & downloads'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
   if (activeView === 'settings') renderSettingsStatus();
-  for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'overview';
+  for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'library' || folder.length > 0;
   if (activeView === 'discover') searchView.loadOptions();
   if (activeView === 'movies') movieView.load();
   if (activeView === 'media') mediaLibraryView.load();
-  if (push) {
+  if (push || view === 'overview') {
     const url = new URL(location.href);
     url.searchParams.set('view', activeView);
     if (folder.length) url.searchParams.set('path', folder.join('/')); else url.searchParams.delete('path');
-    if (url.href !== location.href) history.pushState(null, '', url);
+    if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
   }
   if (activeView === 'library') {
     if (paginatedLibrary() && libraryNeedsRefresh) reloadLibrary();
@@ -527,7 +743,6 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     libraryOpenToken++;
     libraryRestoring = false;
     library.cancel();
-    if (activeView === 'overview' && stateLoaded) renderTorrents();
   }
   if (push) window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -588,10 +803,9 @@ function render() {
   $('instance-title').title = stats.Title || 'Cloud Torrent';
   $('config-storage-directory').value = state.Storage?.ConfigDirectory || t('Set at startup with --config-path');
   positionInstanceStatus();
-  renderTorrents();
   if (activeView === 'library') {
-    // Paginated rows are rendered by LibraryStore updates and navigation, not state polling.
-    if (!paginatedLibrary()) renderLibrary();
+    // Paginated rows are rendered by LibraryStore updates and navigation unless active torrent state changed.
+    if (!paginatedLibrary() || currentTorrentsSignature() !== lastRenderedTorrentsSignature) renderLibrary();
     const pages = [...library.nodes.entries()].filter(([path]) => path === folder.join('/') || library.expanded.has(path)).map(([, page]) => page);
     const readinessStale = Date.now() - libraryRefreshedAt >= 5000 &&
       pages.some(page => page.loaded && !page.error && page.items.some(file => file.Ready === false));
@@ -647,16 +861,23 @@ function poll(fresh = false): Promise<void> {
       searchView.updateTransfers(previous.Torrents || {}, state.Torrents || {});
       movieView.updateTransfers(previous.Torrents || {}, state.Torrents || {});
       for (const hash of transferFiles.keys()) if (!state.Torrents?.[hash]) transferFiles.delete(hash);
+      for (const hash of [...expandedTransfers]) if (!state.Torrents?.[hash]) expandedTransfers.delete(hash);
       for (const hash of reviewSelections.keys()) if (!state.Torrents?.[hash]?.Review) reviewSelections.delete(hash);
       for (const hash of reviewAutoExpanded) if (!state.Torrents?.[hash]?.Review) reviewAutoExpanded.delete(hash);
       readiness = undefined;
       stateLoaded = true;
       render();
-      if (activeView === 'overview') {
-        for (const details of document.querySelectorAll('#torrents article[data-key] .torrent-files[open]')) {
-          const hash = details.closest('article')?.dataset.key;
-          if (hash) loadTorrentFiles(hash, { refresh: true });
+      if (activeView === 'library') {
+        const refreshHashes = new Set<string>();
+        for (const details of document.querySelectorAll<HTMLDetailsElement>('#library .torrent-files[open]')) {
+          const hash = details.dataset.hash;
+          if (hash) refreshHashes.add(hash);
         }
+        for (const expandedPath of library.expanded) {
+          if (!expandedPath) continue;
+          for (const hash of hashesForRootFolder(expandedPath.split('/')[0])) refreshHashes.add(hash);
+        }
+        for (const hash of refreshHashes) void loadTorrentFiles(hash, { refresh: true });
       }
       text('connection', t('Connected')); $('connection').classList.add('online'); $('retry').hidden = true;
       $('instance-status-dot').classList.add('online'); $('instance-status-dot').classList.remove('offline');
@@ -690,16 +911,22 @@ async function openExistingTitle(status: AcquisitionTitleStatus): Promise<void> 
       navigate('media');
     }
   } else if (status.state === 'downloading') {
-    navigate('overview');
-    const transfer = document.querySelector<HTMLElement>(`#torrents article[data-key="${CSS.escape(status.infoHash || '')}"]`);
+    if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
+    navigate('library', '');
+    const transfer = document.querySelector<HTMLElement>(`#library .library-entry[data-hash="${CSS.escape(status.infoHash || '')}"]`);
     transfer?.scrollIntoView({ block: 'nearest' });
-    transfer?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    libraryEntryControl(transfer || undefined)?.focus({ preventScroll: true });
   } else notice(status.state === 'other-directory' ?
     t('Restore the original download directory to open this title.') : t('This title is being deleted. Please wait.'));
 }
+interface SecondaryConfirmation {
+  label: string;
+  perform: () => Promise<unknown>;
+}
 interface Confirmation {
   resolve: (result: boolean) => void; anchor: HTMLElement; neighbors: (string | undefined)[] | null;
-  view: View; perform: () => Promise<unknown>; label: string; working: boolean;
+  view: View; perform: () => Promise<unknown>; label: string;
+  secondary?: SecondaryConfirmation; working: boolean;
 }
 let confirmation: Confirmation | null;
 function focusLibraryControl(control: HTMLElement) {
@@ -738,38 +965,49 @@ function closeConfirmation(result: boolean) {
     } else document.querySelector<HTMLElement>('[data-view][aria-current="page"]')?.focus({ preventScroll: true });
   }, 0);
 }
-function confirmAction(title: string, message: string, label: string, anchor: HTMLElement, perform: () => Promise<unknown>) {
+function confirmAction(title: string, message: string, label: string, anchor: HTMLElement, perform: () => Promise<unknown>,
+  options: { secondary?: SecondaryConfirmation; destructive?: boolean } = {}) {
+  const { secondary, destructive = true } = options;
   if (anchor.closest('.file-action-list')) anchor = anchor.closest('.file-actions')?.querySelector<HTMLElement>('.file-actions-toggle') || anchor;
   closeConfirmation(false);
   const panel = $('confirm-dialog');
   const entry = anchor.closest<HTMLElement>('.library-entry');
   const entries = entry ? [...$('library').querySelectorAll<HTMLElement>('.library-entry')] : [];
   const index = entries.findIndex(candidate => candidate === entry);
-  const neighbors = entry ? [...entries.slice(index + 1).filter(candidate => !entry.contains(candidate)), ...entries.slice(0, index).reverse()].map(candidate => candidate.dataset.key) : null;
+  const neighbors = entry ? [entry.dataset.key, ...entries.slice(index + 1).filter(candidate => !entry.contains(candidate)).map(candidate => candidate.dataset.key), ...entries.slice(0, index).reverse().map(candidate => candidate.dataset.key)] : null;
   text('confirm-title', title); text('confirm-message', message); text('confirm-delete', label);
+  text('confirm-cancel', t('Cancel'));
+  $('confirm-delete').classList.toggle('danger', destructive);
+  $('confirm-delete').classList.toggle('primary', !destructive);
+  $('confirm-secondary').hidden = !secondary;
+  $('confirm-secondary').disabled = !secondary;
+  if (secondary) text('confirm-secondary', secondary.label);
   $('confirm-error').hidden = true;
   text('confirm-error', '');
   $('confirm-delete').disabled = false;
   $('confirm-cancel').disabled = false;
   panel.setAttribute('aria-busy', 'false');
-  const promise = new Promise<boolean>(resolve => { confirmation = { resolve, anchor, neighbors, view: activeView, perform, label, working: false }; });
+  const promise = new Promise<boolean>(resolve => { confirmation = { resolve, anchor, neighbors, view: activeView, perform, label, secondary, working: false }; });
   document.documentElement.style.setProperty('--scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
   document.documentElement.classList.add('confirming');
   panel.showModal();
   $('confirm-cancel').focus({ preventScroll: true });
   return promise;
 }
-async function performConfirmation() {
+async function performConfirmation(choice: 'primary' | 'secondary' = 'primary') {
   if (!confirmation || confirmation.working) return;
   const current = confirmation;
+  const actionPerform = choice === 'secondary' ? current.secondary?.perform : current.perform;
+  if (!actionPerform) return;
   current.working = true;
   $('confirm-delete').disabled = true;
+  $('confirm-secondary').disabled = true;
   $('confirm-cancel').disabled = true;
   $('confirm-dialog').setAttribute('aria-busy', 'true');
   $('confirm-error').hidden = true;
-  text('confirm-delete', t('Working…'));
+  text(choice === 'secondary' ? 'confirm-secondary' : 'confirm-delete', t('Working…'));
   try {
-    await current.perform();
+    await actionPerform();
     current.working = false;
     closeConfirmation(true);
   } catch (error) {
@@ -779,8 +1017,10 @@ async function performConfirmation() {
     current.working = false;
     $('confirm-dialog').setAttribute('aria-busy', 'false');
     $('confirm-delete').disabled = false;
+    $('confirm-secondary').disabled = !current.secondary;
     $('confirm-cancel').disabled = false;
     text('confirm-delete', current.label);
+    if (current.secondary) text('confirm-secondary', current.secondary.label);
     if (confirmation === current) $('confirm-cancel').focus({ preventScroll: true });
   }
 }
@@ -904,7 +1144,8 @@ document.addEventListener('click', async event => {
     return;
   }
   if (action === 'view-transfers') {
-    navigate('overview');
+    if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
+    navigate('library', '');
     return;
   }
   if (action === 'catalog-search') {
@@ -960,7 +1201,6 @@ document.addEventListener('click', async event => {
   if (action === 'folder-expand') { await expandLibraryFolder(path); return; }
   const key = operationKey(target.dataset);
   pending.add(key);
-  if (hash || action.startsWith('bulk-')) renderTorrents();
   if (activeView === 'library') renderLibrary();
   if (action === 'search-add' || action === 'search-review') {
     searchView.renderResults();
@@ -969,12 +1209,12 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'folder-retry' || action === 'library-more') {
       const more = action === 'library-more' || libraryPage(path).retryMore;
-      const previous = new Set(libraryItems(path).map(item => item.Path));
+      const previous = new Set(libraryItems(path).map(item => item.Path ?? item.Name));
       await loadLibrary(path, more);
       if (action === 'folder-retry' && activeView === 'library') await resumeLibrary();
       if (more && activeView === 'library' && (document.activeElement === target || document.activeElement === document.body)) {
-        const added = new Set(libraryItems(path).filter(item => !previous.has(item.Path)).map(item => item.Path));
-        const entry = [...$('library').querySelectorAll<HTMLElement>('.library-entry')].find(node => added.has(node.dataset.key));
+        const added = new Set(libraryItems(path).filter(item => !previous.has(item.Path ?? item.Name)).map(item => item.Path ?? item.Name));
+        const entry = [...$('library').querySelectorAll<HTMLElement>('.library-entry')].find(node => node.dataset.key && added.has(node.dataset.key));
         const control = libraryEntryControl(entry);
         if (control) focusLibraryControl(control);
       }
@@ -988,13 +1228,12 @@ document.addEventListener('click', async event => {
       await player.open(path, playlist, true, opener);
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents?unfinished=1', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'review-open') {
-      const details = target.closest('article')?.querySelector<HTMLDetailsElement>('.torrent-files');
-      if (details) details.open = true;
+      expandedTransfers.add(hash);
       await loadTorrentFiles(hash);
     } else if (action === 'review-all' || action === 'review-none') {
       const files = torrentFiles(hash, state.Torrents[hash]);
       reviewSelections.set(hash, new Set(action === 'review-all' ? files.map(file => file.Path) : []));
-      renderTorrents();
+      if (activeView === 'library') renderLibrary();
     } else if (action === 'review-confirm') {
       const files = torrentFiles(hash, state.Torrents[hash]);
       const draft = reviewSelections.get(hash) || new Set();
@@ -1018,7 +1257,28 @@ document.addEventListener('click', async event => {
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
     } else if (action === 'torrent-delete') {
-      await confirmAction(t('Remove download task?'), t('This stops the torrent and removes it from transfers. Downloaded files stay in the file manager.'), t('Remove download task'), target, () => mutate('/api/torrent', `delete:${hash}`));
+      const torrent = state.Torrents?.[hash];
+      const name = torrent?.Name || hash;
+      const diskNames = new Set(libraryItems('').map(item => item.Name));
+      const rootName = torrent && !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+      const hasDiskData = !!torrent && !torrent.Review && torrent.Loaded !== false &&
+        (Number(torrent.Downloaded) > 0 || (!!rootName && diskNames.has(rootName)));
+      if (torrent && downloadFinished(torrent)) {
+        await confirmAction(t('Stop seeding?'), t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.`, t('Stop seeding'), target,
+          () => mutate('/api/torrent', `delete:${hash}`), { destructive: false });
+      } else if (hasDiskData) {
+        await confirmAction(t('Cancel download?'), t`“${name}” is not finished yet. Delete its incomplete files, or keep them in Files & downloads?`, t('Cancel & delete files'), target,
+          async () => {
+            if (rootName) await player.closeForDelete(rootName);
+            await mutate('/api/torrent', `purge:${hash}`, 'POST', () => {
+              if (rootName) selectedFiles.delete(rootName);
+            });
+          },
+          { secondary: { label: t('Keep incomplete files'), perform: () => mutate('/api/torrent', `delete:${hash}`) } });
+      } else {
+        await confirmAction(t('Cancel download?'), t`Cancel “${name}” and remove this download?`, t('Cancel download'), target,
+          () => mutate('/api/torrent', `purge:${hash}`));
+      }
     } else if (action === 'download-delete') {
       const deleted: Response[] = [];
       await confirmAction(t('Delete downloaded files?'), t`Permanently delete “${path}”${target.dataset.directory === 'true' ? t(' and all its contents') : ''}? Any transfer using these files will also be removed. This cannot be undone.`, t('Delete permanently'), target, async () => {
@@ -1060,7 +1320,8 @@ document.addEventListener('click', async event => {
       if (action === 'search-review') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
-      navigate('overview');
+      if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
+      navigate('library', '');
       notice(t('Torrent added. Choose files when the file list is ready.'));
     }
   } catch (error) {
@@ -1082,7 +1343,6 @@ document.addEventListener('click', async event => {
   finally {
     pending.delete(key);
     if (action === 'catalog-add' || action === 'catalog-review') movieView.setPending(source, false);
-    renderTorrents();
     if (activeView === 'library') renderLibrary();
     if (activeView === 'library' && ['library-more', 'folder-retry'].includes(action) && libraryPage(path).error && libraryPage(path).retryMore &&
       (document.activeElement === target || document.activeElement === document.body)) {
@@ -1110,21 +1370,16 @@ $('empty-search').addEventListener('click', () => {
   navigate('discover');
   $('search-query').focus();
 });
-$('empty-completed').addEventListener('click', () => {
-  transferScope = 'completed';
-  renderTorrents();
-  document.querySelector<HTMLButtonElement>('[data-transfer-scope="completed"]')?.focus({ preventScroll: true });
-});
-$('empty-files').addEventListener('click', () => navigate('library'));
 $('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
-$('confirm-delete').addEventListener('click', performConfirmation);
+$('confirm-secondary').addEventListener('click', () => { void performConfirmation('secondary'); });
+$('confirm-delete').addEventListener('click', () => { void performConfirmation('primary'); });
 $('confirm-dialog').addEventListener('cancel', event => {
   event.preventDefault();
   closeConfirmation(false);
 });
 $('confirm-dialog').addEventListener('keydown', event => {
   if (event.key !== 'Tab') return;
-  const controls = [...$('confirm-dialog').querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const controls = [...$('confirm-dialog').querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden])')];
   const destination = event.shiftKey ? controls.at(-1) : controls[0];
   const boundary = event.shiftKey ? controls[0] : controls.at(-1);
   if (!controls.length || document.activeElement === boundary) {
@@ -1139,25 +1394,36 @@ $('notice').addEventListener('focusin', pauseNotice);
 $('notice').addEventListener('focusout', () => { queueMicrotask(resumeNotice); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseNotice(); else resumeNotice(); });
 $('retry').addEventListener('click', () => { void poll(true); });
-$('torrents').addEventListener('toggle', event => {
+$('library').addEventListener('toggle', event => {
   if (!(event.target instanceof HTMLDetailsElement)) return;
   if (!event.target.matches('.torrent-files')) return;
-  const hash = event.target.closest('article')?.dataset.key;
-  if (event.target.open && hash) loadTorrentFiles(hash);
-  renderTorrents();
+  const hash = event.target.dataset.hash;
+  if (!hash) return;
+  if (event.target.open) {
+    expandedTransfers.add(hash);
+    void loadTorrentFiles(hash);
+  } else {
+    expandedTransfers.delete(hash);
+  }
+  renderLibrary();
 }, true);
 document.addEventListener('visibilitychange', () => {
   clearTimeout(pollTimer);
   if (!document.hidden) poll(true);
 });
-$('torrent-filter').addEventListener('input', renderTorrents);
-$('torrent-filter-clear').addEventListener('click', () => { $('torrent-filter').value = ''; renderTorrents(); $('torrent-filter').focus(); });
-for (const button of document.querySelectorAll<HTMLButtonElement>('[data-transfer-scope]')) {
-  button.addEventListener('click', () => {
-    const next = button.dataset.transferScope;
-    if (next === 'all' || next === 'active' || next === 'completed') {
-      transferScope = next;
-      renderTorrents();
+for (const scopeButton of document.querySelectorAll<HTMLButtonElement>('[data-library-scope]')) {
+  scopeButton.addEventListener('click', () => {
+    const next = scopeButton.dataset.libraryScope as LibraryScope | undefined;
+    if (!next || next === libraryScope) return;
+    if (!['all', 'downloading', 'completed', 'seeding', 'incomplete'].includes(next)) return;
+    const prevStatus = statusForScope(libraryScope);
+    libraryScope = next;
+    selectingFiles = false;
+    selectedFiles.clear();
+    if (paginatedLibrary() && prevStatus !== statusForScope(next)) {
+      void reloadLibrary();
+    } else {
+      renderLibrary();
     }
   });
 }
@@ -1171,6 +1437,12 @@ function searchLibrary() {
 $('library-filter').addEventListener('input', () => {
   library.cancel();
   clearTimeout(fileSearchTimer);
+  const usesServerSearch = paginatedLibrary() && (folder.length > 0 || (libraryScope !== 'downloading' && libraryScope !== 'seeding'));
+  if (!usesServerSearch) {
+    selectedFiles.clear();
+    renderLibrary();
+    return;
+  }
   fileSearchTimer = setTimeout(searchLibrary, 250);
 });
 $('library-filter-clear').addEventListener('click', () => {
@@ -1183,8 +1455,25 @@ $('library-select').addEventListener('click', () => {
   renderLibrary();
 });
 $('library-select-all').addEventListener('click', () => {
-  for (const entry of $('library').querySelectorAll<HTMLElement>('.library-entry')) if (entry.dataset.key) selectedFiles.add(entry.dataset.key);
+  for (const entry of $('library').querySelectorAll<HTMLElement>('.library-entry[data-file-path]')) {
+    if (entry.dataset.filePath) selectedFiles.add(entry.dataset.filePath);
+  }
   renderLibrary();
+});
+document.addEventListener('paste', async event => {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
+    (active instanceof HTMLElement && active.isContentEditable)) return;
+  if ($('confirm-dialog').open || !$('settings-dialog').hidden) return;
+  const pasted = event.clipboardData?.getData('text/plain')?.trim() || '';
+  if (!/^magnet:\?/i.test(pasted) && !/^https?:\/\/\S+\.torrent(?:[?#]\S*)?$/i.test(pasted)) return;
+  event.preventDefault();
+  if (activeView !== 'library' || folder.length > 0) navigate('library', '');
+  try {
+    const review = $('add-review').checked;
+    await addSource(pasted, review);
+    notice(review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.'));
+  } catch (error) { report(error, $('add-dialog')); }
 });
 $('library-delete-selected').addEventListener('click', async event => {
   const paths = [...selectedFiles].filter(path => ![...selectedFiles].some(parent => parent !== path && path.startsWith(parent + '/')));

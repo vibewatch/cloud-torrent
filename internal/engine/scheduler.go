@@ -168,7 +168,13 @@ func (e *Engine) maintainLocked(now time.Time) error {
 			due[hash] = t
 		}
 	}
-	for hash := range due {
+	var prevIncomplete map[string]bool
+	changedIncomplete := false
+	for hash, t := range due {
+		if snap, ok := e.reconcileRemovedTorrentFilesLocked(t); ok && !changedIncomplete {
+			prevIncomplete = snap
+			changedIncomplete = true
+		}
 		delete(e.ts, hash)
 		changed = true
 	}
@@ -179,6 +185,9 @@ func (e *Engine) maintainLocked(now time.Time) error {
 			}
 			for hash, t := range due {
 				e.ts[hash] = t
+			}
+			if changedIncomplete {
+				e.incomplete = prevIncomplete
 			}
 			e.scheduleLocked(false)
 			return err
@@ -220,9 +229,13 @@ func (e *Engine) CompleteTorrent(hash string) (bool, error) {
 	if t.Review || t.Error != "" || !t.Loaded || !t.metadataReady || !t.SelectedReady || t.CompletedAt == 0 {
 		return false, nil
 	}
+	prevIncomplete, changedIncomplete := e.reconcileRemovedTorrentFilesLocked(t)
 	delete(e.ts, t.InfoHash)
 	if err := e.saveLocked(); err != nil {
 		e.ts[t.InfoHash] = t
+		if changedIncomplete {
+			e.incomplete = prevIncomplete
+		}
 		return false, err
 	}
 	t.t.Drop()

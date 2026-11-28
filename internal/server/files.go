@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -242,7 +243,62 @@ func (s *Server) scheduleQuarantineCleanup(directory string) {
 }
 
 func (s *Server) downloadReady(name string) bool {
-	return s.engine.FilesReady([]string{name})[name]
+	return s.engine.FilesReady([]string{name})[name] && !s.engine.FilesIncomplete([]string{name})[name]
+}
+
+func (s *Server) purgeTorrent(hash string) error {
+	s.opMu.Lock()
+	paths, err := s.engine.PurgeTorrent(hash)
+	if err == nil && s.media != nil {
+		for _, p := range paths {
+			if validDownloadPath(p) {
+				s.media.releaseReferences(p)
+			}
+		}
+	}
+	s.opMu.Unlock()
+	if err != nil || len(paths) == 0 {
+		return err
+	}
+	ancestorDirs := make(map[string]struct{})
+	var firstErr error
+	for _, p := range paths {
+		if !validDownloadPath(p) {
+			continue
+		}
+		var removeErr error
+		if s.mediaLibrary != nil {
+			_, removeErr = s.mediaLibrary.deletePath(p, false, "")
+		} else {
+			s.opMu.Lock()
+			_, removeErr = s.deleteDownload(p, false)
+			s.opMu.Unlock()
+		}
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) && firstErr == nil {
+			firstErr = removeErr
+		}
+		for dir := path.Dir(p); dir != "." && dir != "/" && dir != "" && validDownloadPath(dir); dir = path.Dir(dir) {
+			ancestorDirs[dir] = struct{}{}
+		}
+	}
+	if len(ancestorDirs) > 0 {
+		dirs := make([]string, 0, len(ancestorDirs))
+		for dir := range ancestorDirs {
+			dirs = append(dirs, dir)
+		}
+		slices.SortFunc(dirs, func(a, b string) int {
+			if diff := strings.Count(b, "/") - strings.Count(a, "/"); diff != 0 {
+				return diff
+			}
+			return strings.Compare(a, b)
+		})
+		s.opMu.Lock()
+		for _, dir := range dirs {
+			_ = s.deleteEmptyFolder(dir)
+		}
+		s.opMu.Unlock()
+	}
+	return firstErr
 }
 
 var mediaTypes = map[string]string{
@@ -319,9 +375,11 @@ func (s *Server) deleteEmptyFolder(name string) error {
 	}
 	if err := root.Remove(name); errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		return errFolderNotEmpty
-	} else {
+	} else if err != nil {
 		return err
 	}
+	_ = s.engine.ClearIncomplete(name)
+	return nil
 }
 
 func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) {
@@ -360,6 +418,7 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 				if _, cleanupErr := s.engine.DeleteTorrentsUsing(name); cleanupErr != nil {
 					log.Printf("Remove torrents after direct delete of %s: %v", name, cleanupErr)
 				}
+				_ = s.engine.ClearIncomplete(name)
 				return false, nil
 			} else {
 				return false, fmt.Errorf("quarantine download: %v; direct delete: %w", err, removeErr)
@@ -372,11 +431,13 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 	}
 	if err := root.RemoveAll(deleteName); err != nil {
 		if removeTorrents {
+			_ = s.engine.ClearIncomplete(name)
 			s.scheduleQuarantineCleanup(s.engine.Config().DownloadDirectory)
 			return true, nil
 		}
 		return false, fmt.Errorf("delete download: %w", err)
 	}
+	_ = s.engine.ClearIncomplete(name)
 	return false, nil
 }
 
