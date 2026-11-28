@@ -82,6 +82,9 @@ type Server struct {
 	providerSlots            chan struct{}
 	catalogProviderSlotsOnce sync.Once
 	catalogProviderSlots     chan struct{}
+	providerHealthMu         sync.Mutex
+	providerHealth           map[string]providerHostHealth
+	publicMetadataFallback   bool
 	moviesMu                 sync.Mutex
 	posterMu                 sync.Mutex
 	posterFallbacks          map[string]moviePosterSource
@@ -120,6 +123,7 @@ func (s *Server) Run(version string) error {
 		}
 	}
 	s.version, s.started = version, time.Now()
+	s.publicMetadataFallback = true
 	s.eventLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()

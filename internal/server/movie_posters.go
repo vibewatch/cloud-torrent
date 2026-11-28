@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +11,87 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
+
+const moviePosterCacheTTL = 30 * 24 * time.Hour
+
+type moviePosterCacheMeta struct {
+	ContentType string    `json:"contentType"`
+	Source      string    `json:"source,omitempty"`
+	ETag        string    `json:"etag,omitempty"`
+	SavedAt     time.Time `json:"savedAt"`
+}
+
+func (s *Server) posterCacheDir() string {
+	if s.CatalogPath != "" {
+		return filepath.Join(filepath.Dir(s.CatalogPath), "poster-cache")
+	}
+	if s.ConfigPath != "" {
+		return filepath.Join(filepath.Dir(s.ConfigPath), "poster-cache")
+	}
+	return ""
+}
+
+func (s *Server) readCachedMoviePoster(key string) ([]byte, http.Header, bool) {
+	dir := s.posterCacheDir()
+	if dir == "" {
+		return nil, nil, false
+	}
+	sum := sha256.Sum256([]byte(key))
+	base := filepath.Join(dir, hex.EncodeToString(sum[:]))
+	metaBytes, err := os.ReadFile(base + ".json")
+	if err != nil {
+		return nil, nil, false
+	}
+	var meta moviePosterCacheMeta
+	if json.Unmarshal(metaBytes, &meta) != nil || meta.ContentType == "" ||
+		meta.SavedAt.IsZero() || time.Since(meta.SavedAt) > moviePosterCacheTTL {
+		return nil, nil, false
+	}
+	data, err := os.ReadFile(base + ".img")
+	if err != nil || len(data) == 0 || len(data) > maxMoviePoster {
+		return nil, nil, false
+	}
+	headers := make(http.Header)
+	headers.Set("Content-Type", meta.ContentType)
+	if meta.Source != "" {
+		headers.Set("X-Poster-Source", meta.Source)
+	}
+	if meta.ETag != "" {
+		headers.Set("ETag", meta.ETag)
+	}
+	return data, headers, true
+}
+
+func (s *Server) writeCachedMoviePoster(key string, data []byte, headers http.Header) {
+	dir := s.posterCacheDir()
+	if dir == "" || len(data) == 0 || len(data) > maxMoviePoster {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(key))
+	base := filepath.Join(dir, hex.EncodeToString(sum[:]))
+	meta := moviePosterCacheMeta{
+		ContentType: headers.Get("Content-Type"),
+		Source:      headers.Get("X-Poster-Source"),
+		ETag:        headers.Get("ETag"),
+		SavedAt:     time.Now().UTC(),
+	}
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return
+	}
+	if err := writePrivateFileAtomic(base+".img", data); err != nil {
+		return
+	}
+	_ = writePrivateFileAtomic(base+".json", metaBytes)
+}
 
 type moviePosterSource struct {
 	url  string
@@ -76,6 +156,9 @@ func (s *Server) fetchMoviePoster(ctx context.Context, id, kind, primary string)
 }
 
 func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary string) ([]byte, http.Header, error) {
+	if data, headers, ok := s.readCachedMoviePoster(key); ok {
+		return data, headers, nil
+	}
 	s.posterMu.Lock()
 	cached, ok := s.posterFallbacks[key]
 	s.posterMu.Unlock()
@@ -83,6 +166,7 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 		data, headers, err := s.fetchPosterImage(ctx, cached.url)
 		if err == nil {
 			headers.Set("X-Poster-Source", cached.name)
+			s.writeCachedMoviePoster(key, data, headers)
 			return data, headers, nil
 		}
 		if ctx.Err() != nil {
@@ -96,6 +180,7 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 	data, headers, primaryErr := s.fetchPosterImage(primaryContext, primary)
 	cancel()
 	if primaryErr == nil {
+		s.writeCachedMoviePoster(key, data, headers)
 		return data, headers, nil
 	}
 	if ctx.Err() != nil {
@@ -116,6 +201,7 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 	s.posterFallbacks[key] = fallback
 	s.posterMu.Unlock()
 	headers.Set("X-Poster-Source", fallback.name)
+	s.writeCachedMoviePoster(key, data, headers)
 	log.Printf("Movie poster %q (%s): primary source unavailable; using %s", imdb, kind, fallback.name)
 	return data, headers, nil
 }

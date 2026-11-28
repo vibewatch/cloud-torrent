@@ -22,6 +22,7 @@ export interface ActiveFileInfo {
 interface Props {
   path: string;
   query: string;
+  sort?: string;
   paginated: boolean;
   library: LibraryStore;
   config?: Configuration;
@@ -44,6 +45,7 @@ const emptyExpanded = new Set<string>();
 const emptySelections = new Map<string, Set<string>>();
 const emptyFileStates = new Map<string, { error: string; loading: boolean; loaded: boolean }>();
 const noopSelection = () => {};
+const naturalNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function LibraryTree(props: Props) {
   const {
@@ -143,8 +145,9 @@ export function LibraryTree(props: Props) {
     const date = Date.parse(file.Modified || '');
     const playable = !file.Directory && isMedia(itemPath);
     const review = file.Incomplete ? undefined : file.Review;
-    const importReady = isReady && !!review && review.Decision !== 'kept' && review.State === 'ready';
-    const childTransfer = !fusedTorrent && depth > 0 ? props.activeFile?.(itemPath) : undefined;
+    const childTransfer = !fusedTorrent ? props.activeFile?.(itemPath) : undefined;
+    const parentUnfinished = !!(fusedTorrent ? !finished : childTransfer && !downloadFinished(childTransfer.torrent));
+    const importReady = isReady && !parentUnfinished && !!review && review.Decision !== 'kept' && review.State === 'ready';
     const status = fusedTorrent ? torrentStatusCode(fusedTorrent, config) : '';
     const archiveOnly = fusedTorrent ? awaitingArchive(fusedTorrent) : false;
     const retryable = fusedTorrent ? (!!fusedTorrent.Error || fusedTorrent.Status === 'error') : false;
@@ -156,14 +159,18 @@ export function LibraryTree(props: Props) {
     const downloadedBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedDownloaded : fusedTorrent.Downloaded) : undefined;
     const fileState = fusedHash ? fileStates.get(fusedHash) : undefined;
     const showTransferToggle = !!fusedTorrent && !archiveOnly && (!finished || !!config.EnableSeeding || retryable);
-    const size = file.Directory ? (fusedTorrent && !unknownSize && Number(targetBytes) > 0 ? bytes(targetBytes) : '—') : bytes(file.Size);
+    const folderBytes = fusedTorrent && !finished && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) :
+      Number(file.Size) > 0 ? Number(file.Size) :
+      fusedTorrent && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) : 0;
+    const size = file.Directory ? (folderBytes > 0 ? bytes(folderBytes) : '—') : bytes(file.Size);
 
-    const reviewLabel = !isReady ? '' :
+    const reviewLabel = !isReady || parentUnfinished ? '' :
       review?.Decision === 'kept' ? t('Kept') :
       fileType === 'audio' ? '' :
       review?.State === 'error' ? t('Preview failed') :
       review && review.State !== 'ready' ? t('Previews not ready') : '';
-    const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady ? 'file-review' : playable && isReady ? 'play' : 'file-details';
+    const preferDirectPlay = parentUnfinished && playable && isReady;
+    const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady && !preferDirectPlay ? 'file-review' : playable && isReady ? 'play' : 'file-details';
     const quickFolderInspect = importReady && file.Directory && !selecting && !!review;
     const incompleteHint = file.Incomplete ? (file.Directory ? t('Contains incomplete files from a cancelled download') : t('Cancelled before completion')) : '';
 
@@ -171,7 +178,7 @@ export function LibraryTree(props: Props) {
       <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}${fusedTorrent ? ' library-fused-row' : ''}`} style={{ '--tree-depth': depth } as CSSProperties}>
         <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
           disabled={busy({ action, path: itemPath })}
-          aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : review && isReady ? t('Inspect') : playable && isReady ? t('Play') : t('Details for')} ${file.Name}`}
+          aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : action === 'file-review' ? t('Inspect') : action === 'play' ? t('Play') : t('Details for')} ${file.Name}`}
           aria-pressed={selecting ? selected.has(itemPath) : undefined}
           aria-expanded={file.Directory && !selecting ? expanded : undefined}
           data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-ready={String(isReady)}>
@@ -198,12 +205,12 @@ export function LibraryTree(props: Props) {
                   {(fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
                   {!archiveOnly && (['downloading', 'waiting', 'metadata', 'queued'].includes(fusedTorrent.Status || '') || (!fusedTorrent.Status && fusedTorrent.Started && progress < 100)) && <span>{etaLabel(fusedTorrent.ETASeconds)}</span>}
                 </> : <>
-                  <span>{file.Directory ? kind : `${kind} · ${bytes(file.Size)}`}</span>
+                  <span>{file.Directory ? (folderBytes > 0 ? `${kind} · ${bytes(folderBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`}</span>
                   {Number(fusedTorrent.UploadRate) > 0 && <span>↑ {bytes(fusedTorrent.UploadRate)}/s</span>}
                   {Number(fusedTorrent.Uploaded) > 0 && <span>{t`${bytes(fusedTorrent.Uploaded)} uploaded`}</span>}
                   {(fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && !!fusedTorrent.Started && !!config.EnableSeeding && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
                 </>}
-              </span> : <span className="row-meta library-compact-meta">{file.Directory ? kind : `${kind} · ${bytes(file.Size)}`}{childTransfer && !isReady ? ` · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : ''}</span>}
+              </span> : <span className="row-meta library-compact-meta">{file.Directory ? (folderBytes > 0 ? `${kind} · ${bytes(folderBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`}{childTransfer && !isReady ? ` · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : ''}</span>}
               {!fusedTorrent && !isReady && <span className="not-ready library-readiness">{incompleteHint || (childTransfer ? `${t('Downloading or verifying')} · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : t('Downloading or verifying'))}</span>}
               {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}
             </span>
@@ -252,6 +259,40 @@ export function LibraryTree(props: Props) {
     </div>;
   }
 
+  function renderPendingChildEntry(info: ActiveFileInfo, parentPath: string, depth: number) {
+    const filePath = info.file.Path;
+    const displayName = parentPath && filePath.startsWith(`${parentPath}/`) ? filePath.slice(parentPath.length + 1) : filePath;
+    const fileType = fileKind(filePath);
+    const kind = t(fileType.replace(/^./, character => character.toUpperCase()));
+    const sizeText = Number(info.file.Size) > 0 ? bytes(info.file.Size) : '—';
+    const progressText = `${clamp(info.file.Percent).toFixed(0)}%`;
+    const readiness = info.file.Started === false ? t('Paused') : `${t('Waiting to download')} · ${progressText}`;
+    const showToggle = !selecting && !info.torrent.Review && !awaitingArchive(info.torrent) && !fileComplete(info.file);
+    return <div key={`pending:${info.hash}:${filePath}`} className="library-entry library-pending-child" data-key={filePath}>
+      <div className="row library-row" style={{ '--tree-depth': depth } as CSSProperties}>
+        <div className="library-file-target library-pending-target">
+          <span className="library-name">
+            <span className="tree-chevron" aria-hidden="true" />
+            <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(filePath, false)}</span>
+            <span className="row-main">
+              <span className="row-title-line">
+                <span className="row-title" title={displayName}>{displayName}</span>
+              </span>
+              <span className="row-meta library-compact-meta">{kind}{Number(info.file.Size) > 0 ? ` · ${sizeText}` : ''} · {info.file.Started === false ? t('Paused') : progressText}</span>
+              <span className="not-ready library-readiness">{readiness}</span>
+            </span>
+          </span>
+          <span className="library-column library-modified">—</span>
+          <span className="library-column library-kind">{kind}</span>
+          <span className="library-column library-size">{sizeText}</span>
+        </div>
+        {showToggle && <button type="button" className="small library-file-toggle" data-action="file-toggle"
+          data-hash={info.hash} data-path={filePath} disabled={busy({ hash: info.hash })}>{info.file.Started ? t('Stop') : t('Start')}</button>}
+        {!selecting && <div className="file-actions library-actions-spacer" aria-hidden="true" />}
+      </div>
+    </div>;
+  }
+
   function folder(path: string, depth = 0) {
     const page = library.page(path), query = depth === 0 ? props.query : '';
     if (depth === 0 && !path && props.rootEntries) {
@@ -271,14 +312,36 @@ export function LibraryTree(props: Props) {
     const diskPaths = new Set(rawItems.map(file => file.Path ?? `${path}/${file.Name}`.replace(/^\//, '')));
     const unmatched = (props.unmatchedTorrentFiles?.(path, diskPaths) ?? [])
       .filter(info => !query || info.file.Path.toLowerCase().includes(query));
+    const order = props.sort || 'name';
+    const mergedChildren = unmatched.length === 0 ? null : [
+      ...items.map(file => ({
+        kind: 'disk' as const,
+        name: file.Name,
+        dir: !!file.Directory,
+        size: Number(file.Size) || 0,
+        modified: Date.parse(file.Modified || '') || 0,
+        file,
+      })),
+      ...unmatched.map(info => ({
+        kind: 'pending' as const,
+        name: path && info.file.Path.startsWith(`${path}/`) ? info.file.Path.slice(path.length + 1) : info.file.Path,
+        dir: false,
+        size: Number(info.file.Size) || 0,
+        modified: 0,
+        info,
+      })),
+    ].sort((a, b) => {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1;
+      if (order === 'size' && a.size !== b.size) return b.size - a.size;
+      if (order === 'newest' && a.modified !== b.modified) return b.modified - a.modified;
+      const cmp = naturalNameCollator.compare(a.name, b.name);
+      return cmp !== 0 ? cmp : (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    });
     return <>
-      {items.map(file => renderFileEntry(file, path, depth))}
-      {unmatched.map(info => <div key={`pending:${info.hash}:${info.file.Path}`} className="library-entry library-pending-child" data-key={info.file.Path} style={{ '--tree-depth': depth } as CSSProperties}>
-        <TransferFileRow hash={info.hash} path={info.file.Path} size={info.file.Size} percent={info.file.Percent}
-          started={info.file.Started} ready={fileComplete(info.file)} review={!!info.torrent.Review}
-          archiveOnly={awaitingArchive(info.torrent)} selected={false} disabled={busy({ hash: info.hash })}
-          playDisabled={busy({ action: 'play', path: info.file.Path })} onSelection={onSelection} />
-      </div>)}
+      {mergedChildren ? mergedChildren.map(entry => entry.kind === 'disk' ?
+        renderFileEntry(entry.file, path, depth) :
+        renderPendingChildEntry(entry.info, path, depth)) :
+        items.map(file => renderFileEntry(file, path, depth))}
       {paginated && page.loading && <p className="library-node-status" role="status">{t('Loading files…')}</p>}
       {paginated && page.error ? <>
         <p className="library-node-status torrent-error" role="alert">{page.error}</p>

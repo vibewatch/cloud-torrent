@@ -126,3 +126,63 @@ test('unified LibraryTree renders virtual transfers, fused downloading folders, 
   assert.doesNotMatch(html, /data-id="ignored-id"/);
 });
 
+test('expanded downloading folder strips pending prefix, natural-sorts episodes, and plays finished child episodes directly', () => {
+  const store = new LibraryStore();
+  store.expanded.add('Landman.S02');
+  const activeTorrent = {
+    InfoHash: 'landman1',
+    Name: 'Landman.S02',
+    Loaded: true,
+    Started: true,
+    Status: 'downloading',
+    Percent: 60,
+    Size: 10000,
+    Downloaded: 6000,
+    DownloadRate: 512000,
+    Files: [
+      { Path: 'Landman.S02/Landman.S02E01.mkv', Size: 1000, Percent: 100, Ready: true, Started: true },
+      { Path: 'Landman.S02/Landman.S02E02.mkv', Size: 1000, Percent: 0, Ready: false, Started: true },
+      { Path: 'Landman.S02/Landman.S02E10.mkv', Size: 1000, Percent: 100, Ready: true, Started: true },
+    ],
+  };
+  const folderItem = { Name: 'Landman.S02', Path: 'Landman.S02', Directory: true, Size: 2000, Ready: false };
+  const ep1 = {
+    Name: 'Landman.S02E01.mkv', Path: 'Landman.S02/Landman.S02E01.mkv', Directory: false, Size: 1000, Ready: true,
+    Review: { ID: 'ep1-media', Decision: 'pending', State: 'ready' },
+  };
+  const ep10 = {
+    Name: 'Landman.S02E10.mkv', Path: 'Landman.S02/Landman.S02E10.mkv', Directory: false, Size: 1000, Ready: true,
+    Review: { ID: 'ep10-media', Decision: 'pending', State: 'ready' },
+  };
+
+  const html = renderToStaticMarkup(createElement(LibraryTree, {
+    path: '',
+    query: '',
+    sort: 'name',
+    paginated: false,
+    library: store,
+    rootEntries: [{ key: 'Landman.S02', file: folderItem, hash: 'landman1', torrent: activeTorrent }],
+    items: path => path === 'Landman.S02' ? [ep10, ep1] : [],
+    ready: (_path, fallback) => fallback,
+    activeFile: path => {
+      const f = activeTorrent.Files.find(entry => entry.Path === path);
+      return f ? { hash: 'landman1', torrent: activeTorrent, file: f } : undefined;
+    },
+    unmatchedTorrentFiles: path => path === 'Landman.S02' ? [{ hash: 'landman1', torrent: activeTorrent, file: activeTorrent.Files[1] }] : [],
+    expandedTransfers: new Set(),
+    selections: new Map(),
+    selecting: false,
+    selected: new Set(),
+    busy: () => false,
+  }));
+
+  const i1 = html.indexOf('>Landman.S02E01.mkv<');
+  const i2 = html.indexOf('>Landman.S02E02.mkv<');
+  const i10 = html.indexOf('>Landman.S02E10.mkv<');
+  assert.ok(i1 > 0 && i2 > i1 && i10 > i2, 'expected S02E01 -> pending S02E02 -> S02E10 natural order');
+  assert.doesNotMatch(html, />Landman\.S02\/Landman\.S02E02\.mkv</);
+  assert.doesNotMatch(html, /Ready to import/);
+  assert.match(html, /data-action="play"[^>]*data-path="Landman\.S02\/Landman\.S02E01\.mkv"/);
+});
+
+

@@ -488,11 +488,14 @@ function renderLibrary() {
     return result;
   };
 
-  const subfolderShown = !atRoot ? items(path).filter(file => !query || file.Name.toLowerCase().includes(query)).length : 0;
+  const subfolderUnmatched = !atRoot ? lookupUnmatchedTorrentFiles(path,
+    new Set(items(path).map(file => file.Path ?? `${path}/${file.Name}`.replace(/^\//, '')))).filter(info =>
+    !query || info.file.Path.toLowerCase().includes(query)).length : 0;
+  const subfolderShown = !atRoot ? items(path).filter(file => !query || file.Name.toLowerCase().includes(query)).length + subfolderUnmatched : 0;
   const shown = atRoot ? rootEntries!.length : subfolderShown;
   const usesDiskList = !atRoot || (libraryScope !== 'downloading' && libraryScope !== 'seeding');
 
-  renderInto($('library'), <LibraryTree path={path} query={query} paginated={paginated && usesDiskList} library={library}
+  renderInto($('library'), <LibraryTree path={path} query={query} sort={$('library-sort').value} paginated={paginated && usesDiskList} library={library}
     config={state.Config} rootEntries={rootEntries} items={items} ready={fileReady}
     activeFile={lookupActiveFile} unmatchedTorrentFiles={lookupUnmatchedTorrentFiles}
     expandedTransfers={expandedTransfers} selections={reviewSelections} torrentFiles={torrentFiles}

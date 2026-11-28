@@ -359,3 +359,36 @@ func TestLibraryStatusFilterSummaryAndTorrentPurge(t *testing.T) {
 	}
 }
 
+func TestLibraryDirectorySizesAndSizeSorting(t *testing.T) {
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	if err := os.MkdirAll(filepath.Join(dir, "season-small", "subs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "season-large"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "season-small", "ep1.mkv"), make([]byte, 120), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "season-small", "subs", "ep1.srt"), make([]byte, 30), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "season-small", ".hidden"), make([]byte, 999), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "season-large", "ep1.mkv"), make([]byte, 400), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, "GET", "/api/library?sort=size", "")
+	var page libraryPage
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 2 {
+		t.Fatalf("unexpected library size page: %d %s", w.Code, w.Body)
+	}
+	if page.Items[0].Name != "season-large" || page.Items[0].Size != 400 ||
+		page.Items[1].Name != "season-small" || page.Items[1].Size != 150 {
+		t.Fatalf("directory sizes or size ordering incorrect: %+v", page.Items)
+	}
+}
+
+

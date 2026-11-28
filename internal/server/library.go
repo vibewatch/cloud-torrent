@@ -20,6 +20,7 @@ import (
 )
 
 const maxLibraryPageSize = 200
+const maxLibraryDirectorySizeEntries = 25000
 
 type libraryItem struct {
 	Name       string
@@ -222,6 +223,7 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 	}
 	best := &libraryHeap{order: q.Sort}
 	candidates := 0
+	dirSizeBudget := maxLibraryDirectorySizeEntries
 	for {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -277,7 +279,11 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 				Incomplete: incomplete,
 			}
 			if item.Directory {
-				item.Size = 0 // Directory sizes require a recursive scan, not a page request.
+				size, err := directoryContentSize(ctx, root, path.Join(name, entry.Name()), &dirSizeBudget)
+				if err != nil {
+					return result, err
+				}
+				item.Size = size
 			}
 			result.Total++
 			if q.After != nil && !libraryLess(*q.After, item, q.Sort) {
@@ -311,6 +317,58 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 		result.NextCursor = base64.RawURLEncoding.EncodeToString(data)
 	}
 	return result, nil
+}
+
+func directoryContentSize(ctx context.Context, root *os.Root, dirPath string, budget *int) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if *budget <= 0 {
+		return 0, nil
+	}
+	dir, err := root.Open(dirPath)
+	if err != nil {
+		return 0, nil
+	}
+	defer dir.Close()
+	var total int64
+	for *budget > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		entries, readErr := dir.ReadDir(min(128, *budget))
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return total, nil
+		}
+		*budget -= len(entries)
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			if !validDownloadPath(entry.Name()) || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if entry.IsDir() {
+				sub, err := directoryContentSize(ctx, root, path.Join(dirPath, entry.Name()), budget)
+				if err != nil {
+					return 0, err
+				}
+				total += sub
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			info, err := entry.Info()
+			if err == nil && info.Mode().IsRegular() {
+				total += info.Size()
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	return total, nil
 }
 
 func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {

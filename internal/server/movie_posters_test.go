@@ -74,10 +74,49 @@ func TestMoviePosterFallbackAndReuse(t *testing.T) {
 					t.Fatalf("fallback failed: status=%d headers=%v body=%q", w.Code, w.Header(), w.Body)
 				}
 			}
-			if primary != 1 || lookups != 1 || images != 2 {
-				t.Fatalf("working cover source was not reused: primary=%d lookups=%d images=%d", primary, lookups, images)
+			if primary != 1 || lookups != 1 || images != 1 {
+				t.Fatalf("working cover was not cached and reused: primary=%d lookups=%d images=%d", primary, lookups, images)
+			}
+			restarted := &Server{
+				ConfigPath: s.ConfigPath,
+				movies:     s.movies,
+				series:     s.series,
+				static:     http.NotFoundHandler(),
+				remote: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					t.Fatalf("disk-cached poster contacted upstream after restart: %s", r.URL)
+					return nil, fmt.Errorf("offline")
+				})},
+			}
+			w := request(restarted, http.MethodGet, "/api/movies/poster?id="+release.ID+"&kind="+kind, "")
+			if w.Code != 200 || w.Body.String() != "cover fixture" {
+				t.Fatalf("disk-cached poster did not survive restart: %d %q", w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+func TestProviderHostCooldownSkipsRepeatedTransportTimeouts(t *testing.T) {
+	s := testServer(t)
+	var deadCalls atomic.Int32
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "images.metahub.space" {
+			deadCalls.Add(1)
+			return nil, fmt.Errorf("dns timeout")
+		}
+		if r.URL.Host == "movies-api.accel.li" {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"status":"ok","data":{"movies":[{"imdb_code":"tt0000009","medium_cover_image":"https://img.yts.gg/9.jpg"}]}}`))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body: io.NopCloser(strings.NewReader("jpeg-bytes"))}, nil
+	})}
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("tt%07d", i)
+		s.movies = append(s.movies, movieRelease{ID: id, posterURL: "https://images.metahub.space/poster/small/" + id + "/img"})
+		_, _, _ = s.fetchMoviePoster(context.Background(), id, "movie", "https://images.metahub.space/poster/small/"+id+"/img")
+	}
+	if deadCalls.Load() != providerFailureThreshold {
+		t.Fatalf("expected dead host skipped after %d transport failures, got %d calls", providerFailureThreshold, deadCalls.Load())
 	}
 }
 

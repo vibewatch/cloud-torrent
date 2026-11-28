@@ -135,7 +135,7 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), chineseMetadataTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	entry, err := s.loadChineseMetadata(r.Context(), imdb)
+	entry, err := s.loadChineseMetadataKind(r.Context(), imdb, kind)
 	if episode {
 		if err != nil && entry.TMDBID <= 0 {
 			writeChineseMetadataError(w, "Chinese episode metadata unavailable: "+err.Error(), http.StatusBadGateway)
@@ -215,8 +215,12 @@ func (s *Server) chineseMetadataCacheLocked() (*chineseMetadataCache, error) {
 }
 
 func (s *Server) loadChineseMetadata(ctx context.Context, imdb string) (chineseMetadataEntry, error) {
+	return s.loadChineseMetadataKind(ctx, imdb, "")
+}
+
+func (s *Server) loadChineseMetadataKind(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
 	return s.loadChineseMetadataKey(ctx, imdb, func(ctx context.Context) (chineseMetadataEntry, error) {
-		return s.fetchChineseMetadataWithFallback(ctx, imdb)
+		return s.fetchChineseMetadataWithFallback(ctx, imdb, kind)
 	})
 }
 

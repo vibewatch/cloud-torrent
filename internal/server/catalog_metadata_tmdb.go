@@ -11,13 +11,27 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 // Credentials stay on the server; public sources still work without a TMDB key.
-func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb string) (chineseMetadataEntry, error) {
+func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
 	key := strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
 	if key == "" {
-		return s.fetchChineseMetadata(ctx, imdb)
+		wikidataCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		entry, err := s.fetchChineseMetadata(wikidataCtx, imdb)
+		cancel()
+		if err != nil && errors.Is(err, errProviderTransport) && s.publicMetadataFallback {
+			publicCtx, cancelPublic := context.WithTimeout(ctx, 8*time.Second)
+			fallback, fallbackErr := s.fetchPublicTMDBChineseMetadata(publicCtx, imdb, kind)
+			cancelPublic()
+			if fallbackErr == nil {
+				return fallback, nil
+			}
+			return chineseMetadataEntry{}, errors.Join(err, fallbackErr)
+		}
+		return entry, err
 	}
 	primary, cancel := context.WithTimeout(ctx, 10*time.Second)
 	entry, primaryErr := s.fetchTMDBChineseMetadata(primary, imdb, key)
@@ -231,3 +245,113 @@ func (s *Server) fetchTMDBChineseEpisode(ctx context.Context, show chineseMetada
 	entry.Metadata.SourceURL = "https://www.themoviedb.org/" + path + "?language=zh-CN"
 	return entry, nil
 }
+
+func (s *Server) fetchPublicTMDBChineseMetadata(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
+	if !metadataIMDbID.MatchString(imdb) {
+		return chineseMetadataEntry{}, errors.New("public Chinese metadata requires an IMDb identity")
+	}
+	candidates := []string{"movie", "series"}
+	if kind == "movie" || kind == "series" {
+		candidates = []string{kind}
+	}
+	var tmdbID int64
+	var tmdbKind string
+	var lastErr error
+	for _, candidate := range candidates {
+		address := "https://v3-cinemeta.strem.io/meta/" + candidate + "/" + url.PathEscape(imdb) + ".json"
+		data, err := s.fetchProviderBytes(ctx, address, 2<<20, "v3-cinemeta.strem.io")
+		if err != nil {
+			lastErr = fmt.Errorf("v3-cinemeta.strem.io: %w", err)
+			continue
+		}
+		var payload struct {
+			Meta *struct {
+				IMDbID    string `json:"imdb_id"`
+				MovieDBID int64  `json:"moviedb_id"`
+				Type      string `json:"type"`
+			} `json:"meta"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			lastErr = fmt.Errorf("v3-cinemeta.strem.io: invalid JSON: %w", err)
+			continue
+		}
+		if payload.Meta == nil || payload.Meta.IMDbID == "" {
+			continue
+		}
+		if payload.Meta.IMDbID != imdb || payload.Meta.MovieDBID <= 0 {
+			continue
+		}
+		tmdbID = payload.Meta.MovieDBID
+		tmdbKind = "movie"
+		if candidate == "series" || payload.Meta.Type == "series" {
+			tmdbKind = "tv"
+		}
+		break
+	}
+	if tmdbID <= 0 {
+		if lastErr != nil {
+			return chineseMetadataEntry{}, lastErr
+		}
+		return chineseMetadataEntry{}, nil
+	}
+	path := tmdbKind + "/" + strconv.FormatInt(tmdbID, 10)
+	pageURL := "https://www.themoviedb.org/" + path + "?language=zh-CN"
+	doc, err := s.fetchProviderHTML(ctx, pageURL, "www.themoviedb.org")
+	if err != nil {
+		return chineseMetadataEntry{}, fmt.Errorf("www.themoviedb.org: %w", err)
+	}
+	title, description := extractOpenGraphMeta(doc)
+	metadata := localizedMetadata{
+		SourceName: "TMDB",
+		SourceURL:  pageURL,
+	}
+	if hasChineseText(title) {
+		metadata.Name = strings.TrimSpace(title)
+	}
+	if hasChineseText(description) {
+		metadata.Summary = strings.TrimSpace(description)
+	}
+	if !metadata.available() {
+		return chineseMetadataEntry{}, nil
+	}
+	return chineseMetadataEntry{Metadata: metadata, TMDBID: tmdbID, TMDBKind: tmdbKind}, nil
+}
+
+func extractOpenGraphMeta(root *html.Node) (title, description string) {
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node == nil {
+			return
+		}
+		if node.Type == html.ElementNode && node.Data == "meta" {
+			var prop, content string
+			for _, attr := range node.Attr {
+				switch strings.ToLower(attr.Key) {
+				case "property", "name":
+					prop = strings.ToLower(strings.TrimSpace(attr.Val))
+				case "content":
+					content = attr.Val
+				}
+			}
+			switch prop {
+			case "og:title":
+				if title == "" {
+					title = content
+				}
+			case "og:description":
+				if description == "" {
+					description = content
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			if title != "" && description != "" {
+				return
+			}
+			walk(child)
+		}
+	}
+	walk(root)
+	return title, description
+}
+

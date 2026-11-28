@@ -5,20 +5,34 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 )
 
 const (
-	maxSearchHTMLBytes      = 2 << 20
-	htmlProviderResultLimit = 10
-	maxHTMLSearchCandidates = 50
-	providerUserAgent       = "Cloud-Torrent/0.1 (+https://github.com/huangyingting/cloud-torrent)"
+	maxSearchHTMLBytes       = 2 << 20
+	htmlProviderResultLimit  = 10
+	maxHTMLSearchCandidates  = 50
+	providerUserAgent        = "Cloud-Torrent/0.1 (+https://github.com/huangyingting/cloud-torrent)"
+	providerFailureThreshold = 3
+	providerCooldownDuration = 2 * time.Minute
 )
+
+var (
+	errProviderTransport       = errors.New("provider request failed")
+	errInvalidProviderRedirect = errors.New("invalid provider redirect")
+)
+
+type providerHostHealth struct {
+	consecutiveFailures int
+	cooldownUntil       time.Time
+}
 
 type htmlSearchCandidate struct {
 	result searchResult
@@ -52,20 +66,80 @@ func (s *Server) fetchProviderBytes(ctx context.Context, address string, limit i
 	return data, nil
 }
 
+func (s *Server) providerHostCoolingDown(host string) bool {
+	if host == "" {
+		return false
+	}
+	now := time.Now()
+	s.providerHealthMu.Lock()
+	defer s.providerHealthMu.Unlock()
+	state, ok := s.providerHealth[host]
+	if !ok {
+		return false
+	}
+	if !state.cooldownUntil.IsZero() && now.Before(state.cooldownUntil) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) recordProviderHostFailure(host string) {
+	if host == "" {
+		return
+	}
+	now := time.Now()
+	s.providerHealthMu.Lock()
+	if s.providerHealth == nil {
+		s.providerHealth = make(map[string]providerHostHealth)
+	}
+	state := s.providerHealth[host]
+	state.consecutiveFailures++
+	entered := false
+	if state.consecutiveFailures >= providerFailureThreshold && now.After(state.cooldownUntil) {
+		state.cooldownUntil = now.Add(providerCooldownDuration)
+		entered = true
+	}
+	s.providerHealth[host] = state
+	s.providerHealthMu.Unlock()
+	if entered {
+		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, providerCooldownDuration, state.consecutiveFailures)
+	}
+}
+
+func (s *Server) recordProviderHostSuccess(host string) {
+	if host == "" {
+		return
+	}
+	s.providerHealthMu.Lock()
+	delete(s.providerHealth, host)
+	s.providerHealthMu.Unlock()
+}
+
 func (s *Server) fetchProviderData(
 	ctx context.Context,
 	address string,
 	limit int64,
 	hosts ...string,
 ) ([]byte, http.Header, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	if !exactProviderURL(address, hosts...) {
+		return nil, nil, 0, errors.New("invalid provider URL")
+	}
+	parsed, _ := url.Parse(address)
+	host := ""
+	if parsed != nil {
+		host = strings.ToLower(parsed.Hostname())
+	}
+	if s.providerHostCoolingDown(host) {
+		return nil, nil, 0, errProviderTransport
+	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	defer release()
-	if !exactProviderURL(address, hosts...) {
-		return nil, nil, 0, errors.New("invalid provider URL")
-	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, nil, 0, errors.New("invalid provider request")
@@ -74,8 +148,15 @@ func (s *Server) fetchProviderData(
 	client := providerHTTPClient(s.remote, hosts...)
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, nil, 0, errors.New("provider request failed")
+		if errors.Is(err, errInvalidProviderRedirect) {
+			return nil, nil, 0, errInvalidProviderRedirect
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			s.recordProviderHostFailure(host)
+		}
+		return nil, nil, 0, errProviderTransport
 	}
+	s.recordProviderHostSuccess(host)
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
@@ -88,7 +169,7 @@ func providerHTTPClient(base *http.Client, hosts ...string) *http.Client {
 	client := *base
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !exactProviderURL(next.URL.String(), hosts...) {
-			return errors.New("invalid provider redirect")
+			return errInvalidProviderRedirect
 		}
 		return nil
 	}

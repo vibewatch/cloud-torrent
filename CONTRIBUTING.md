@@ -44,6 +44,11 @@ files** (`purge:<hash>`, deleting only unshared files) and **Keep incomplete fil
 (`delete:<hash>`, persisting `incompleteFiles` in `config/state/state.json`);
 Delete files is destructive; Cancel never means Keep. Organize & import / 整理并入库 belongs to Files & downloads; Preview destination
 names / 预览入库名称 is read-only, and only Confirm import / 确认入库 requests a move.
+While a parent torrent is still unfinished (`Percent < 100`), completed child
+media files inside its expanded folder suppress premature Ready to import badges
+and play directly on primary click (`Inspect media` remains in the row `⋯` menu);
+pending child files strip the parent folder prefix and natural-sort alongside
+on-disk siblings. Directory rows report summed regular-file byte sizes.
 Show the import form only in the selected media's inspection page, not as
 repeated shortcuts in every file/folder action menu.
 Use distinct role-and-item React keys for import and metadata sections; preview

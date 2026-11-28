@@ -272,3 +272,45 @@ func TestChineseMetadataEpisodeStaleCacheSurvivesOutage(t *testing.T) {
 		t.Fatal("outage incorrectly refreshed cache timestamp")
 	}
 }
+
+func TestChineseMetadataPublicTMDBFallbackOnWikidataOutage(t *testing.T) {
+	var wikidataCalls, cinemetaCalls, tmdbPageCalls atomic.Int32
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "www.wikidata.org":
+			wikidataCalls.Add(1)
+			return nil, errors.New("ssl timeout")
+		case "v3-cinemeta.strem.io":
+			cinemetaCalls.Add(1)
+			if r.URL.Path != "/meta/movie/tt41791573.json" {
+				t.Errorf("unexpected Cinemeta path: %s", r.URL.Path)
+			}
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt41791573","moviedb_id":1671548,"type":"movie"}}`), nil
+		case "www.themoviedb.org":
+			tmdbPageCalls.Add(1)
+			if r.URL.Path != "/movie/1671548" || r.URL.Query().Get("language") != "zh-CN" {
+				t.Errorf("unexpected TMDB page URL: %s", r.URL)
+			}
+			return searchHTTPResponse(`<!doctype html><html><head>
+				<meta property="og:title" content="给阿嬷的情书" />
+				<meta property="og:description" content="潮汕阿嬷叶淑柔多年来守着平淡的生活。" />
+			</head><body></body></html>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	s.publicMetadataFallback = true
+	s.movies = []movieRelease{{ID: "tt41791573", Kind: "movie", Name: "Gei a ma de qing shu"}}
+	got := metadataDecode(t, metadataRequest(s, "tt41791573", "movie"))
+	if !got.Available || got.Metadata.Name != "给阿嬷的情书" ||
+		got.Metadata.Summary != "潮汕阿嬷叶淑柔多年来守着平淡的生活。" ||
+		got.Metadata.SourceName != "TMDB" ||
+		got.Metadata.SourceURL != "https://www.themoviedb.org/movie/1671548?language=zh-CN" {
+		t.Fatalf("unexpected public TMDB fallback result: %+v", got)
+	}
+	if wikidataCalls.Load() != 1 || cinemetaCalls.Load() != 1 || tmdbPageCalls.Load() != 1 {
+		t.Fatalf("unexpected call counts: wikidata=%d cinemeta=%d tmdb=%d",
+			wikidataCalls.Load(), cinemetaCalls.Load(), tmdbPageCalls.Load())
+	}
+}
+

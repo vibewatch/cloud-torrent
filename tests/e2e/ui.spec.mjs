@@ -7437,13 +7437,81 @@ test('pasting a magnet link anywhere in Files & downloads adds the transfer unle
   }, magnet);
   expect(f.calls.filter(call => call.path === '/api/magnet')).toHaveLength(0);
 
-  await page.locator('.library-heading').click();
+  await page.locator('#library-heading-title').click();
   await page.evaluate(text => {
     const dt = new DataTransfer();
     dt.setData('text/plain', text);
     document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   }, magnet);
   await expect.poll(() => f.calls.filter(call => call.path === '/api/magnet' && call.body === magnet).length).toBe(1);
+  expect(f.errors).toEqual([]);
+});
+
+test('expanded downloading folder keeps desktop columns aligned, sorts pending episodes naturally, and plays finished episodes directly', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = initialState();
+  state.Capabilities = { ...state.Capabilities, Library: true };
+  state.Downloads = null;
+  state.Torrents = {
+    landman1: {
+      InfoHash: 'landman1',
+      Name: 'Landman.S02',
+      RootPath: 'Landman.S02',
+      Loaded: true,
+      Started: true,
+      Downloaded: 2000,
+      Size: 3000,
+      Percent: 66.7,
+      DownloadRate: 1024,
+      Status: 'downloading',
+      Files: [
+        { Path: 'Landman.S02/Landman.S02E01.mp4', Size: 1000, Downloaded: 1000, Percent: 100, Started: true, Ready: true },
+        { Path: 'Landman.S02/Landman.S02E02.mp4', Size: 1000, Downloaded: 0, Percent: 0, Started: true, Ready: false },
+        { Path: 'Landman.S02/Landman.S02E10.mp4', Size: 1000, Downloaded: 1000, Percent: 100, Started: true, Ready: true },
+      ],
+    },
+  };
+  const pages = {
+    '': [{ Name: 'Landman.S02', Path: 'Landman.S02', Directory: true, Size: 2000, Ready: false }],
+    'Landman.S02': [
+      {
+        Name: 'Landman.S02E01.mp4', Path: 'Landman.S02/Landman.S02E01.mp4', Directory: false, Size: 1000, Ready: true,
+        Review: { ID: 'ep1', Decision: 'pending', State: 'ready' },
+      },
+      {
+        Name: 'Landman.S02E10.mp4', Path: 'Landman.S02/Landman.S02E10.mp4', Directory: false, Size: 1000, Ready: true,
+        Review: { ID: 'ep10', Decision: 'pending', State: 'ready' },
+      },
+    ],
+  };
+  const f = await fixture(page, {
+    state,
+    library: (route, url) => {
+      const path = url.searchParams.get('path') || '';
+      const items = pages[path] || [];
+      return route.fulfill({ json: { path, items, total: items.length, summary: { total: 1, completed: 0, incomplete: 0 } } });
+    },
+  });
+
+  await page.locator('#library .library-entry[data-key="Landman.S02"] .library-folder-toggle').click();
+  const childNames = page.locator('#library .library-children .row-title');
+  await expect(childNames).toHaveText(['Landman.S02E01.mp4', 'Landman.S02E02.mp4', 'Landman.S02E10.mp4']);
+  await expect(page.locator('#library .library-children')).not.toContainText('Ready to import');
+
+  const columns = await page.evaluate(() => {
+    const header = [...document.querySelectorAll('.library-columns > span')].map(el => el.getBoundingClientRect().x);
+    const rows = [...document.querySelectorAll('#library .library-row')].map(row => {
+      const cells = ['.library-name', '.library-modified', '.library-kind', '.library-size']
+        .map(sel => row.querySelector(sel)?.getBoundingClientRect().x ?? -1);
+      return cells;
+    });
+    return { header, rows };
+  });
+  for (const row of columns.rows) {
+    for (let i = 0; i < 4; i++) {
+      expect(Math.abs(row[i] - columns.header[i])).toBeLessThanOrEqual(1.5);
+    }
+  }
   expect(f.errors).toEqual([]);
 });
 
