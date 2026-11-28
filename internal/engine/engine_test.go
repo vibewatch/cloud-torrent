@@ -237,13 +237,21 @@ func TestRestartRestoresMetadataSelectionAndMagnets(t *testing.T) {
 	requireOK(t, e.StartFile(hash, "sample/second.bin"))
 	pending := "0123456789012345678901234567890123456789"
 	requireOK(t, e.NewMagnet("magnet:?xt=urn:btih:"+pending+"&dn=waiting"))
-	if !e.FileBusy("unknown-magnet-file.bin") {
-		t.Fatal("pending metadata did not protect unknown download paths")
+	if !e.FileBusy(".") {
+		t.Fatal("pending metadata did not protect the download root")
 	}
-	blocked, err := e.DeleteTorrentsUsing("sample")
+	if e.FileBusy("unknown-magnet-file.bin") {
+		t.Fatal("pending metadata blocked unrelated download paths")
+	}
+	blocked, err := e.DeleteTorrentsUsing(".")
 	requireOK(t, err)
 	if !blocked || len(e.GetTorrents()) != 2 {
-		t.Fatal("pending metadata did not block deletion without changing transfers")
+		t.Fatal("download root deletion was not blocked without changing transfers")
+	}
+	blocked, err = e.DeleteTorrentsUsing("unknown-magnet-file.bin")
+	requireOK(t, err)
+	if blocked || len(e.GetTorrents()) != 2 {
+		t.Fatal("pending metadata blocked unrelated path deletion or dropped transfers")
 	}
 	requireOK(t, e.Close())
 	restored := testEngine(t, config)

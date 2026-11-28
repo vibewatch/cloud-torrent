@@ -357,10 +357,16 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 		quarantine, err := quarantineDownload(root, name)
 		if err != nil {
 			if removeErr := root.RemoveAll(name); removeErr == nil {
+				if _, cleanupErr := s.engine.DeleteTorrentsUsing(name); cleanupErr != nil {
+					log.Printf("Remove torrents after direct delete of %s: %v", name, cleanupErr)
+				}
 				return false, nil
 			} else {
 				return false, fmt.Errorf("quarantine download: %v; direct delete: %w", err, removeErr)
 			}
+		}
+		if _, cleanupErr := s.engine.DeleteTorrentsUsing(name); cleanupErr != nil {
+			log.Printf("Remove torrents after quarantining %s: %v", name, cleanupErr)
 		}
 		deleteName = quarantine
 	}

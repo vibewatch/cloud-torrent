@@ -332,14 +332,14 @@ func TestEmptyFolderDeletionNeverRemovesContents(t *testing.T) {
 func TestEmptyFolderDeletionPreservesActiveTransfers(t *testing.T) {
 	s := testServer(t)
 	directory := s.engine.Config().DownloadDirectory
-	if err := os.Mkdir(filepath.Join(directory, "empty"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "sample"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	hash := strings.Repeat("2", 40)
-	if err := s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash); err != nil {
-		t.Fatal(err)
+	data, hash := torrentFileFixture(t)
+	if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
+		t.Fatal(response.Body.String())
 	}
-	response := request(s, "DELETE", "/download/empty?emptyOnly=1&removeTorrents=1", "")
+	response := request(s, "DELETE", "/download/sample?emptyOnly=1&removeTorrents=1", "")
 	if response.Code != 409 {
 		t.Fatalf("busy: %d %s", response.Code, response.Body)
 	}
@@ -348,24 +348,59 @@ func TestEmptyFolderDeletionPreservesActiveTransfers(t *testing.T) {
 	}
 }
 
-func TestPendingTorrentBlocksBeforeQuarantiningDownload(t *testing.T) {
+func TestPendingMagnetAllowsUnrelatedDownloadDeletionAndReservedPathsBlockBeforeQuarantine(t *testing.T) {
 	s := testServer(t)
-	file := filepath.Join(s.engine.Config().DownloadDirectory, "keep.txt")
-	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+	dir := s.engine.Config().DownloadDirectory
+	unrelated := filepath.Join(dir, "Аркейн.Arcane.S02")
+	if err := os.MkdirAll(unrelated, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unrelated, "episode.mkv"), []byte("video"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	hash := strings.Repeat("1", 40)
-	if err := s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash); err != nil {
+	if err := s.engine.NewMagnet("magnet:?xt=urn:btih:" + hash + "&dn=Inside.No.9.S08"); err != nil {
 		t.Fatal(err)
 	}
-	w := request(s, http.MethodDelete, "/download/keep.txt?removeTorrents=1", "")
-	if w.Code != http.StatusConflict {
-		t.Fatalf("pending torrent deletion: %d %s", w.Code, w.Body)
+	w := request(s, http.MethodDelete, "/download/"+url.PathEscape("Аркейн.Arcane.S02")+"?removeTorrents=1", "")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("unrelated deletion with pending magnet failed: %d %s", w.Code, w.Body)
 	}
-	if content, err := os.ReadFile(file); err != nil || string(content) != "keep" {
-		t.Fatalf("blocked deletion changed the download: %q %v", content, err)
+	if _, err := os.Stat(unrelated); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted folder still exists: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(s.engine.Config().DownloadDirectory, deletingDirectory))
+	if _, exists := s.engine.GetTorrents()[hash]; !exists {
+		t.Fatal("unrelated deletion removed pending magnet")
+	}
+
+	data, _ := torrentFileFixture(t)
+	if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	managedDir := filepath.Join(dir, "sample")
+	if err := os.MkdirAll(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	managedFile := filepath.Join(managedDir, "data.bin")
+	if err := os.WriteFile(managedFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(s.engine.Config().StateDirectory, "state.json")
+	if err := os.Remove(stateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateFile) })
+	w = request(s, http.MethodDelete, "/download/sample/data.bin?removeTorrents=1", "")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("failed torrent removal deletion: %d %s", w.Code, w.Body)
+	}
+	if content, err := os.ReadFile(managedFile); err != nil || string(content) != "keep" {
+		t.Fatalf("blocked deletion changed managed file: %q %v", content, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, deletingDirectory))
 	if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(entries) != 0 {
 		t.Fatalf("blocked deletion created a quarantine: %v %v", entries, err)
 	}

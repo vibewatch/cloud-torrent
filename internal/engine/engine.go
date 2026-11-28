@@ -809,8 +809,8 @@ func (e *Engine) DeleteTorrent(hash string) error {
 	return nil
 }
 
-// DeleteTorrentsUsing removes loaded torrents whose files overlap path. A
-// pending torrent blocks deletion because its eventual file paths are unknown.
+// DeleteTorrentsUsing removes loaded torrents whose files overlap path.
+// Pending magnets have not opened storage and do not block unrelated paths.
 func (e *Engine) DeleteTorrentsUsing(path string) (bool, error) {
 	return e.deleteTorrentsUsing(path, false)
 }
@@ -830,19 +830,15 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 	}
 	path = filepath.Clean(path)
 	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
-	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
+	if containsPath(path, e.config.DownloadDirectory) || containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
 		return true, nil
-	}
-	for _, t := range e.ts {
-		if t.t.Info() == nil {
-			if containsPath(e.config.DownloadDirectory, path) || containsPath(path, e.config.DownloadDirectory) {
-				return true, nil
-			}
-		}
 	}
 	var removed []*Torrent
 	if completedOnly {
 		for _, t := range e.ts {
+			if t.t.Info() == nil {
+				continue
+			}
 			for _, file := range t.t.Files() {
 				if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
 					t.Update(t.t)
@@ -854,6 +850,9 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 		}
 	}
 	for _, t := range e.ts {
+		if t.t.Info() == nil {
+			continue
+		}
 		for _, file := range t.t.Files() {
 			if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
 				removed = append(removed, t)
@@ -923,8 +922,8 @@ func (e *Engine) setFile(hash, path string, start bool) error {
 }
 
 // FileBusy protects files owned by any loaded torrent, including paused ones.
-// Directories containing those files are protected too. Pending metadata
-// protects the whole download directory because its eventual paths are unknown.
+// Directories containing those files are protected too. Pending magnets protect
+// the download root itself without blocking unrelated child files or folders.
 // Dropping a torrent releases its files. Paths may be absolute or relative.
 func (e *Engine) FileBusy(path string) bool {
 	e.mut.Lock()
@@ -940,11 +939,11 @@ func (e *Engine) FileBusy(path string) bool {
 	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
 		return true
 	}
+	if len(e.ts) > 0 && containsPath(path, e.config.DownloadDirectory) {
+		return true
+	}
 	for _, t := range e.ts {
 		if t.t.Info() == nil {
-			if containsPath(e.config.DownloadDirectory, path) || containsPath(path, e.config.DownloadDirectory) {
-				return true
-			}
 			continue
 		}
 		for _, f := range t.t.Files() {

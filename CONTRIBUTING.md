@@ -173,7 +173,9 @@ demand. Check every piece touching a file, including shared boundary pieces,
 before releasing its cached resources. When seeding and explicit completed-record
 retention are disabled, reconcile durable catalog acquisitions before
 auto-completing finished download tasks so staged media identity and files are
-never lost.
+never lost. Pending magnets without resolved metadata have not opened storage
+and must only protect the download root and engine state paths—never block
+deleting or importing unrelated files or folders inside Downloads.
 Legacy migration must validate and durably publish all known state files before
 source cleanup, journal interrupted work, refuse conflicts and leave content,
 unrelated files and same-volume deletion quarantine untouched. Catalog storage
