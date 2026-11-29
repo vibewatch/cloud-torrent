@@ -119,11 +119,8 @@ func TestOrganizedImportPreviewCommitPreservesIdentityAndRenamesSubtitles(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.restoreLegacyArchives(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	if reloaded.items[item.ID].DownloadDirectory != library {
-		t.Fatal("organized import was mistaken for a legacy automatic import")
+		t.Fatal("organized import was not persisted in media library")
 	}
 }
 

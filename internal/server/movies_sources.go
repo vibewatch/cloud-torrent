@@ -70,7 +70,7 @@ func (s *Server) fetchTheRARBGFeedPage(ctx context.Context, category string, pag
 	path := "/get-posts/category:" + category + ":paginate_by:50:format:json/?page=" + strconv.Itoa(page)
 	data, usedHost, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
 		return "https://" + host + path
-	}, theRARBGMirrors...)
+	}, s.providerMirrors("therarbg", theRARBGMirrors...)...)
 	if err != nil {
 		return nil, "", err
 	}

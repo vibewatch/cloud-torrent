@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,58 +32,91 @@ const (
 )
 
 type mediaStream struct {
-	Index           int    `json:"index"`
-	Type            string `json:"type"`
-	Codec           string `json:"codec"`
-	Language        string `json:"language"`
-	Title           string `json:"title"`
-	Channels        int    `json:"channels,omitempty"`
-	ChannelLayout   string `json:"channelLayout,omitempty"`
-	Default         bool   `json:"default,omitempty"`
-	Forced          bool   `json:"forced,omitempty"`
-	PixelFormat     string `json:"-"`
-	BrowserCaptions *bool  `json:"browserCaptions,omitempty"`
+	Index           int     `json:"index"`
+	Type            string  `json:"type"`
+	Codec           string  `json:"codec"`
+	Language        string  `json:"language"`
+	Title           string  `json:"title"`
+	Width           int     `json:"width,omitempty"`
+	Height          int     `json:"height,omitempty"`
+	FrameRate       float64 `json:"frameRate,omitempty"`
+	HDR             string  `json:"hdr,omitempty"`
+	BitRate         int64   `json:"bitRate,omitempty"`
+	Channels        int     `json:"channels,omitempty"`
+	ChannelLayout   string  `json:"channelLayout,omitempty"`
+	Default         bool    `json:"default,omitempty"`
+	Forced          bool    `json:"forced,omitempty"`
+	PixelFormat     string  `json:"-"`
+	BrowserCaptions *bool   `json:"browserCaptions,omitempty"`
+}
+
+type mediaChapter struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+	Title string  `json:"title"`
+	Kind  string  `json:"kind,omitempty"`
 }
 
 type mediaInfo struct {
-	Tags        map[string]string `json:"-"`
-	Duration    float64           `json:"duration"`
-	Format      string            `json:"format"`
-	Streams     []mediaStream     `json:"streams"`
-	Sidecars    []sidecarSubtitle `json:"sidecars,omitempty"`
-	Transcoding bool              `json:"transcoding"`
+	Tags            map[string]string `json:"-"`
+	Duration        float64           `json:"duration"`
+	Format          string            `json:"format"`
+	BitRate         int64             `json:"bitRate,omitempty"`
+	Streams         []mediaStream     `json:"streams"`
+	Chapters        []mediaChapter    `json:"chapters,omitempty"`
+	Sidecars        []sidecarSubtitle `json:"sidecars,omitempty"`
+	Transcoding     bool              `json:"transcoding"`
+	HardwareEncoder string            `json:"hardwareEncoder,omitempty"`
+	Streaming       bool              `json:"streaming,omitempty"`
 }
 
 type mediaOptions struct {
-	Path     string `json:"path,omitempty"`
-	ItemID   string `json:"itemId,omitempty"`
-	Audio    *int   `json:"audio,omitempty"`
-	Subtitle *int   `json:"subtitle,omitempty"`
-	Mode     string `json:"mode"`
+	Path      string  `json:"path,omitempty"`
+	ItemID    string  `json:"itemId,omitempty"`
+	Audio     *int    `json:"audio,omitempty"`
+	Subtitle  *int    `json:"subtitle,omitempty"`
+	Mode      string  `json:"mode"`
+	MaxHeight int     `json:"maxHeight,omitempty"`
+	Start     float64 `json:"start,omitempty"`
+	AllowHEVC bool    `json:"allowHevc,omitempty"`
+	Stream    bool    `json:"stream,omitempty"`
+	hwEncoder string
+	tonemap   bool
 }
 
 type mediaJob struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	URL       string `json:"url"`
-	Error     string `json:"error,omitempty"`
-	name, dir string
-	touched   time.Time
-	cancel    context.CancelFunc
-	done      chan struct{}
-	readMu    *sync.RWMutex
+	ID          string  `json:"id"`
+	Status      string  `json:"status"`
+	URL         string  `json:"url"`
+	StartOffset float64 `json:"startOffset,omitempty"`
+	DirectVideo bool    `json:"directVideo,omitempty"`
+	HWAccel     string  `json:"hwAccel,omitempty"`
+	MaxHeight   int     `json:"maxHeight,omitempty"`
+	VideoCodec  string  `json:"videoCodec,omitempty"`
+	AudioCodec  string  `json:"audioCodec,omitempty"`
+	Resolution  string  `json:"resolution,omitempty"`
+	Error       string  `json:"error,omitempty"`
+	name, dir   string
+	touched     time.Time
+	cancel      context.CancelFunc
+	done        chan struct{}
+	readMu      *sync.RWMutex
 }
 
 type mediaSource struct {
-	mu   sync.RWMutex
-	file *os.File
-	info os.FileInfo
-	name string
+	mu         sync.RWMutex
+	file       *os.File
+	info       os.FileInfo
+	openStream func(context.Context) (io.ReadSeekCloser, string, error)
+	name       string
 }
 
 type mediaManager struct {
 	available       bool
 	ffmpeg, ffprobe string
+	hwOnce          sync.Once
+	hwEncoder       string
+	hasTonemap      bool
 	baseURL, dir    string
 	server          *http.Server
 	mu              sync.Mutex
@@ -136,6 +170,45 @@ func newMediaManager() (*mediaManager, error) {
 	return m, nil
 }
 
+func (m *mediaManager) detectCapabilities() {
+	if m == nil || !m.available || m.ffmpeg == "" {
+		return
+	}
+	m.hwOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, m.ffmpeg, "-hide_banner", "-encoders").Output(); err == nil {
+			text := string(out)
+			if strings.Contains(text, "h264_nvenc") {
+				if _, statErr := os.Stat("/dev/nvidiactl"); statErr == nil {
+					m.hwEncoder = "h264_nvenc"
+				}
+			}
+			if m.hwEncoder == "" && strings.Contains(text, "h264_qsv") {
+				if _, statErr := os.Stat("/dev/dri/renderD128"); statErr == nil {
+					m.hwEncoder = "h264_qsv"
+				}
+			}
+			if m.hwEncoder == "" && strings.Contains(text, "h264_vaapi") {
+				if _, statErr := os.Stat("/dev/dri/renderD128"); statErr == nil {
+					m.hwEncoder = "h264_vaapi"
+				}
+			}
+		}
+		ctxF, cancelF := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancelF()
+		if out, err := exec.CommandContext(ctxF, m.ffmpeg, "-hide_banner", "-filters").Output(); err == nil {
+			text := string(out)
+			m.hasTonemap = strings.Contains(text, " zscale ") && strings.Contains(text, " tonemap ")
+		}
+	})
+}
+
+func (m *mediaManager) detectedHardwareEncoder() string {
+	m.detectCapabilities()
+	return m.hwEncoder
+}
+
 func (m *mediaManager) serveSource(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		methodError(w, "GET, HEAD")
@@ -153,6 +226,17 @@ func (m *mediaManager) serveSource(w http.ResponseWriter, r *http.Request) {
 	}
 	defer source.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/octet-stream")
+	if source.openStream != nil {
+		streamReader, fileName, err := source.openStream(r.Context())
+		if err != nil {
+			http.Error(w, "Media stream unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer streamReader.Close()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		http.ServeContent(w, r, fileName, time.Time{}, streamReader)
+		return
+	}
 	http.ServeContent(w, r, source.info.Name(), source.info.ModTime(), io.NewSectionReader(source.file, 0, source.info.Size()))
 }
 
@@ -168,6 +252,14 @@ func (m *mediaManager) addSource(file *os.File, name string) (string, error) {
 	return id, nil
 }
 
+func (m *mediaManager) addStreamSource(openFn func(context.Context) (io.ReadSeekCloser, string, error), name string) string {
+	id := randomID()
+	m.mu.Lock()
+	m.sources[id] = &mediaSource{openStream: openFn, name: name}
+	m.mu.Unlock()
+	return id
+}
+
 func (m *mediaManager) hasSource(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,7 +273,9 @@ func (m *mediaManager) removeSource(id string) {
 	m.mu.Unlock()
 	if source != nil {
 		source.mu.Lock()
-		source.file.Close()
+		if source.file != nil {
+			source.file.Close()
+		}
 		source.mu.Unlock()
 	}
 }
@@ -203,6 +297,68 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func parseProbeFrameRate(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0/0" {
+		return 0
+	}
+	if numStr, denStr, ok := strings.Cut(raw, "/"); ok {
+		num, err1 := strconv.ParseFloat(numStr, 64)
+		den, err2 := strconv.ParseFloat(denStr, 64)
+		if err1 == nil && err2 == nil && den > 0 && num > 0 {
+			fps := math.Round((num/den)*1000) / 1000
+			if fps > 0 && fps <= 240 {
+				return fps
+			}
+		}
+		return 0
+	}
+	fps, err := strconv.ParseFloat(raw, 64)
+	if err == nil && fps > 0 && fps <= 240 {
+		return math.Round(fps*1000) / 1000
+	}
+	return 0
+}
+
+func detectProbeHDR(colorTransfer, colorSpace string, sideData []struct {
+	Type string `json:"side_data_type"`
+}) string {
+	for _, sd := range sideData {
+		lower := strings.ToLower(sd.Type)
+		if strings.Contains(lower, "dovi") || strings.Contains(lower, "dolby vision") {
+			return "Dolby Vision"
+		}
+		if strings.Contains(lower, "hdr10+") || strings.Contains(lower, "dynamic hdr") {
+			return "HDR10+"
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(colorTransfer)) {
+	case "smpte2084":
+		return "HDR10"
+	case "arib-std-b67":
+		return "HLG"
+	}
+	if strings.Contains(strings.ToLower(colorSpace), "bt2020") && strings.TrimSpace(colorTransfer) != "" &&
+		!strings.EqualFold(colorTransfer, "bt709") {
+		return "HDR"
+	}
+	return ""
+}
+
+func classifyChapterKind(title string) string {
+	lower := strings.ToLower(strings.TrimSpace(title))
+	switch {
+	case lower == "op" || strings.Contains(lower, "intro") || strings.Contains(lower, "opening") || strings.Contains(lower, "prologue"):
+		return "intro"
+	case strings.Contains(lower, "recap") || strings.Contains(lower, "previously"):
+		return "recap"
+	case lower == "ed" || strings.Contains(lower, "ending") || strings.Contains(lower, "credits") || strings.Contains(lower, "outro"):
+		return "credits"
+	default:
+		return ""
+	}
+}
+
 func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, error) {
 	select {
 	case m.probes <- struct{}{}:
@@ -213,7 +369,7 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.ffprobe, "-v", "error", "-max_alloc", "268435456", "-protocol_whitelist", "http,tcp",
-		"-format_whitelist", inputFormats, "-show_format", "-show_streams", "-of", "json", m.baseURL+"/"+sourceID)
+		"-format_whitelist", inputFormats, "-show_format", "-show_streams", "-show_chapters", "-of", "json", m.baseURL+"/"+sourceID)
 	cmd.WaitDelay = 3 * time.Second
 	output := &limitedBuffer{limit: 2 << 20}
 	stderr := &limitedBuffer{limit: 16 << 10}
@@ -228,9 +384,19 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			CodecType     string `json:"codec_type"`
 			CodecName     string `json:"codec_name"`
 			PixelFormat   string `json:"pix_fmt"`
+			Width         int    `json:"width"`
+			Height        int    `json:"height"`
+			AvgFrameRate  string `json:"avg_frame_rate"`
+			RFrameRate    string `json:"r_frame_rate"`
+			ColorTransfer string `json:"color_transfer"`
+			ColorSpace    string `json:"color_space"`
+			BitRate       string `json:"bit_rate"`
 			Channels      int    `json:"channels"`
 			ChannelLayout string `json:"channel_layout"`
-			Tags          struct {
+			SideDataList  []struct {
+				Type string `json:"side_data_type"`
+			} `json:"side_data_list"`
+			Tags struct {
 				Language string `json:"language"`
 				Title    string `json:"title"`
 			} `json:"tags"`
@@ -240,8 +406,16 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 				Forced      int `json:"forced"`
 			} `json:"disposition"`
 		} `json:"streams"`
+		Chapters []struct {
+			StartTime string `json:"start_time"`
+			EndTime   string `json:"end_time"`
+			Tags      struct {
+				Title string `json:"title"`
+			} `json:"tags"`
+		} `json:"chapters"`
 		Format struct {
 			Duration string            `json:"duration"`
+			BitRate  string            `json:"bit_rate"`
 			Name     string            `json:"format_name"`
 			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
@@ -261,22 +435,40 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 		}
 		info.Duration = duration
 	}
+	if br, err := strconv.ParseInt(strings.TrimSpace(raw.Format.BitRate), 10, 64); err == nil && br > 0 {
+		info.BitRate = br
+	}
 	for _, stream := range raw.Streams {
 		if stream.Disposition.AttachedPic != 0 {
 			continue
 		}
 		if stream.CodecType == "audio" || stream.CodecType == "video" || stream.CodecType == "subtitle" {
+			var streamBitRate int64
+			if br, err := strconv.ParseInt(strings.TrimSpace(stream.BitRate), 10, 64); err == nil && br > 0 {
+				streamBitRate = br
+			}
+			fps := parseProbeFrameRate(stream.AvgFrameRate)
+			if fps == 0 {
+				fps = parseProbeFrameRate(stream.RFrameRate)
+			}
 			item := mediaStream{
 				Index:         stream.Index,
 				Type:          stream.CodecType,
 				Codec:         stream.CodecName,
 				Language:      stream.Tags.Language,
 				Title:         stream.Tags.Title,
+				Width:         max(stream.Width, 0),
+				Height:        max(stream.Height, 0),
+				FrameRate:     fps,
+				BitRate:       streamBitRate,
 				Channels:      max(stream.Channels, 0),
 				ChannelLayout: boundedSearchValue(stream.ChannelLayout, 32),
 				Default:       stream.Disposition.Default != 0,
 				Forced:        stream.Disposition.Forced != 0,
 				PixelFormat:   stream.PixelFormat,
+			}
+			if stream.CodecType == "video" {
+				item.HDR = detectProbeHDR(stream.ColorTransfer, stream.ColorSpace, stream.SideDataList)
 			}
 			if stream.CodecType == "subtitle" {
 				supported := browserSubtitleCodec(stream.CodecName)
@@ -284,6 +476,26 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			}
 			info.Streams = append(info.Streams, item)
 		}
+	}
+	for i, ch := range raw.Chapters {
+		if len(info.Chapters) >= 80 {
+			break
+		}
+		startSec, err1 := strconv.ParseFloat(ch.StartTime, 64)
+		endSec, err2 := strconv.ParseFloat(ch.EndTime, 64)
+		if err1 != nil || err2 != nil || math.IsNaN(startSec) || math.IsNaN(endSec) || endSec <= startSec || startSec < 0 {
+			continue
+		}
+		title := boundedSearchValue(strings.TrimSpace(ch.Tags.Title), 120)
+		if title == "" {
+			title = fmt.Sprintf("Chapter %d", i+1)
+		}
+		info.Chapters = append(info.Chapters, mediaChapter{
+			Start: math.Round(startSec*10) / 10,
+			End:   math.Round(endSec*10) / 10,
+			Title: title,
+			Kind:  classifyChapterKind(title),
+		})
 	}
 	return info, nil
 }
@@ -319,22 +531,73 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		return nil, errors.New("no playable audio or video stream")
 	}
 	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-y", "-threads", "2", "-max_alloc", "268435456",
-		"-protocol_whitelist", "http,tcp", "-format_whitelist", inputFormats, "-i", source,
-		"-map_metadata", "-1", "-map_chapters", "-1"}
+		"-protocol_whitelist", "http,tcp", "-format_whitelist", inputFormats}
+	if options.hwEncoder == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	if options.Start > 0 && !math.IsNaN(options.Start) && !math.IsInf(options.Start, 0) {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", options.Start))
+	}
+	args = append(args, "-i", source, "-map_metadata", "-1", "-map_chapters", "-1")
+
+	useFMP4 := false
+	maxHeight := 0
+	switch options.MaxHeight {
+	case 480, 720, 1080, 2160:
+		maxHeight = options.MaxHeight
+	}
+	needsDownscale := video != nil && maxHeight > 0 && (video.Height == 0 || video.Height > maxHeight)
+
 	if video != nil {
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
-		if options.Mode != "transcode" && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p" {
+		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p"
+		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && video.Codec == "hevc"
+		if isH264Direct {
 			args = append(args, "-c:v", "copy")
+		} else if isHEVCDirect {
+			useFMP4 = true
+			args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
 		} else {
-			filters := "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
+			is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "p010")
+			scaleExpr := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+			if maxHeight > 0 {
+				scaleExpr = fmt.Sprintf("scale=-2:'min(ih,%d)'", maxHeight)
+			}
+			filters := scaleExpr + ",format=yuv420p"
+			if is10Bit && options.tonemap {
+				filters = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," + scaleExpr + ",format=yuv420p"
+			}
 			if subtitle != nil {
 				if !browserSubtitleCodec(subtitle.Codec) {
 					return nil, errors.New("bitmap subtitles are not supported by compatible playback; upload an SRT/VTT subtitle or use an external player")
 				}
 				filters = "subtitles=filename='" + strings.ReplaceAll(source, ":", `\:`) + "':si=" + strconv.Itoa(subtitleOrdinal) + "," + filters
 			}
-			args = append(args, "-vf", filters, "-filter_threads", "1", "-c:v", "libx264", "-threads", "2",
-				"-preset", "veryfast", "-crf", "22", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			var rateLimit []string
+			switch maxHeight {
+			case 480:
+				rateLimit = []string{"-maxrate", "2000k", "-bufsize", "4000k"}
+			case 720:
+				rateLimit = []string{"-maxrate", "4500k", "-bufsize", "9000k"}
+			case 1080:
+				rateLimit = []string{"-maxrate", "9000k", "-bufsize", "18000k"}
+			}
+			switch options.hwEncoder {
+			case "h264_nvenc":
+				args = append(args, "-vf", filters, "-filter_threads", "1", "-c:v", "h264_nvenc",
+					"-preset", "p3", "-cq", "23", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			case "h264_qsv":
+				args = append(args, "-vf", filters, "-filter_threads", "1", "-c:v", "h264_qsv",
+					"-preset", "veryfast", "-global_quality", "23", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			case "h264_vaapi":
+				vaFilters := filters + ",hwupload"
+				args = append(args, "-vf", vaFilters, "-filter_threads", "1", "-c:v", "h264_vaapi",
+					"-qp", "23", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			default:
+				args = append(args, "-vf", filters, "-filter_threads", "1", "-c:v", "libx264", "-threads", "2",
+					"-preset", "veryfast", "-crf", "22", "-force_key_frames", "expr:gte(t,n_forced*4)")
+			}
+			args = append(args, rateLimit...)
 		}
 	} else if subtitle != nil {
 		return nil, errors.New("subtitles require a video stream")
@@ -348,12 +611,18 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		}
 	}
 	args = append(args, "-sn", "-dn", "-max_muxing_queue_size", "2048", "-f", "hls", "-hls_time", "4",
-		"-hls_playlist_type", "event", "-hls_list_size", "0", "-hls_flags", "independent_segments+temp_file",
-		"-hls_segment_filename", filepath.Join(directory, "%06d.ts"), filepath.Join(directory, "index.m3u8"))
+		"-hls_playlist_type", "event", "-hls_list_size", "0", "-hls_flags", "independent_segments+temp_file")
+	if useFMP4 {
+		args = append(args, "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+			"-hls_segment_filename", filepath.Join(directory, "%06d.m4s"), filepath.Join(directory, "index.m3u8"))
+	} else {
+		args = append(args, "-hls_segment_filename", filepath.Join(directory, "%06d.ts"), filepath.Join(directory, "index.m3u8"))
+	}
 	return args, nil
 }
 
 func (m *mediaManager) start(parent context.Context, source string, info mediaInfo, options mediaOptions) (mediaJob, error) {
+	m.detectCapabilities()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	input := m.sources[source]
@@ -368,20 +637,68 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 	if err := os.Mkdir(directory, 0700); err != nil {
 		return mediaJob{}, err
 	}
+	options.tonemap = m.hasTonemap
 	args, err := mediaArgs(m.baseURL+"/"+source, directory, info, options)
 	if err != nil {
 		os.Remove(directory)
 		return mediaJob{}, err
 	}
+	var fallbackArgs []string
+	if options.hwEncoder != "" {
+		swOpts := options
+		swOpts.hwEncoder = ""
+		fallbackArgs, _ = mediaArgs(m.baseURL+"/"+source, directory, info, swOpts)
+	}
+	directVideo := slices.Contains(args, "copy") && slices.Contains(args, "-c:v")
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-c:v" {
+			directVideo = args[i+1] == "copy"
+			break
+		}
+	}
+	var startOffset float64
+	if options.Start > 0 && !math.IsNaN(options.Start) && !math.IsInf(options.Start, 0) {
+		startOffset = options.Start
+	}
+	hwUsed := ""
+	if !directVideo {
+		hwUsed = options.hwEncoder
+	}
+	var videoCodec, audioCodec, resolution string
+	for _, st := range info.Streams {
+		if st.Type == "video" && videoCodec == "" {
+			if directVideo {
+				videoCodec = strings.ToUpper(st.Codec)
+			} else {
+				videoCodec = "H.264"
+			}
+			if options.MaxHeight > 0 && (st.Height == 0 || st.Height > options.MaxHeight) {
+				resolution = fmt.Sprintf("%dp", options.MaxHeight)
+			} else if st.Height > 0 && st.Width > 0 {
+				resolution = fmt.Sprintf("%dx%d", st.Width, st.Height)
+			}
+		}
+		if st.Type == "audio" && (options.Audio == nil && audioCodec == "" || options.Audio != nil && st.Index == *options.Audio) {
+			if st.Codec == "aac" && options.Mode != "transcode" {
+				audioCodec = "AAC Copy"
+			} else {
+				audioCodec = "AAC Stereo"
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 6*time.Hour)
-	job := &mediaJob{ID: id, Status: "starting", URL: "/media/" + id + "/index.m3u8",
-		name: input.name, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{}}
+	job := &mediaJob{
+		ID: id, Status: "starting", URL: "/media/" + id + "/index.m3u8",
+		StartOffset: startOffset, DirectVideo: directVideo, HWAccel: hwUsed,
+		MaxHeight: options.MaxHeight, VideoCodec: videoCodec, AudioCodec: audioCodec, Resolution: resolution,
+		name: input.name, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{},
+	}
 	m.jobs[id] = job
-	go m.run(ctx, job, source, args)
+	go m.run(ctx, job, source, args, fallbackArgs)
 	return *job, nil
 }
 
-func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, args []string) {
+func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, args []string, fallbackArgs []string) {
 	defer close(job.done)
 	defer job.cancel()
 	defer m.removeSource(source)
@@ -396,59 +713,70 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 		}
 		finish(err)
 	}()
-	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
-	cmd.WaitDelay = 3 * time.Second
-	stderr := &limitedBuffer{limit: 32 << 10}
-	cmd.Stderr = stderr
-	err := cmd.Start()
-	if err != nil {
-		m.fail(job, "Unable to start FFmpeg")
-		return
-	}
-	finished := make(chan error, 1)
-	go func() { finished <- cmd.Wait() }()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	playlistReady := false
-	for {
-		select {
-		case err := <-finished:
-			if err != nil {
-				log.Printf("Compatible playback: %v: %s", err, stderr.data)
-				m.fail(job, "Media conversion failed. Try another track, or download the original for an external player.")
-			} else {
+
+	runAttempt := func(currentArgs []string) (bool, error, []byte) {
+		cmd := exec.CommandContext(ctx, m.ffmpeg, currentArgs...)
+		cmd.WaitDelay = 3 * time.Second
+		stderr := &limitedBuffer{limit: 32 << 10}
+		cmd.Stderr = stderr
+		if err := cmd.Start(); err != nil {
+			return false, err, stderr.data
+		}
+		finished := make(chan error, 1)
+		go func() { finished <- cmd.Wait() }()
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		playlistReady := false
+		for {
+			select {
+			case err := <-finished:
+				return playlistReady, err, stderr.data
+			case <-ticker.C:
+				if !playlistReady {
+					playlist, err := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
+					if err == nil && strings.Contains(string(playlist), "#EXTINF") {
+						playlistReady = true
+						m.mu.Lock()
+						if job.Status == "starting" {
+							job.Status = "ready"
+						}
+						m.mu.Unlock()
+					}
+				}
 				if err := mediaCacheBudget(job.dir); err != nil {
 					m.fail(job, err.Error())
-					return
+					job.cancel()
 				}
-				playlist, readErr := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
-				if readErr != nil || !strings.Contains(string(playlist), "#EXTINF") {
-					m.fail(job, "Conversion produced no playable media")
-				} else {
-					m.mu.Lock()
-					job.Status = "complete"
-					m.mu.Unlock()
-				}
-			}
-			return
-		case <-ticker.C:
-			if !playlistReady {
-				playlist, err := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
-				if err == nil && strings.Contains(string(playlist), "#EXTINF") {
-					playlistReady = true
-					m.mu.Lock()
-					if job.Status == "starting" {
-						job.Status = "ready"
-					}
-					m.mu.Unlock()
-				}
-			}
-			if err := mediaCacheBudget(job.dir); err != nil {
-				m.fail(job, err.Error())
-				job.cancel()
 			}
 		}
 	}
+
+	ready, err, stderrData := runAttempt(args)
+	if err != nil && !ready && len(fallbackArgs) > 0 && ctx.Err() == nil {
+		log.Printf("Hardware encoder %s failed (%v), retrying with software libx264", job.HWAccel, err)
+		m.mu.Lock()
+		job.HWAccel = ""
+		m.mu.Unlock()
+		ready, err, stderrData = runAttempt(fallbackArgs)
+	}
+	if err != nil {
+		log.Printf("Compatible playback: %v: %s", err, stderrData)
+		m.fail(job, "Media conversion failed. Try another track, or download the original for an external player.")
+		return
+	}
+	if err := mediaCacheBudget(job.dir); err != nil {
+		m.fail(job, err.Error())
+		return
+	}
+	playlist, readErr := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
+	if readErr != nil || !strings.Contains(string(playlist), "#EXTINF") {
+		m.fail(job, "Conversion produced no playable media")
+		return
+	}
+	m.mu.Lock()
+	job.Status = "complete"
+	m.mu.Unlock()
+	_ = ready
 }
 
 func mediaCacheBudget(directory string) error {
@@ -638,6 +966,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		}
 		options.Path = r.URL.Query().Get("path")
 		options.ItemID = r.URL.Query().Get("itemId")
+		options.Stream = r.URL.Query().Get("streamMode") == "1" || r.URL.Query().Get("live") == "1"
 		if action == "subtitles" {
 			index, err := strconv.Atoi(r.URL.Query().Get("stream"))
 			if err != nil || index < 0 {
@@ -726,61 +1055,83 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		options.Path, directory = item.Path, item.DownloadDirectory
 		expected = &item
 	}
+	var source string
+	streamingActive := false
 	if !s.mediaFileReady(directory, options.Path) {
+		if !options.Stream || options.ItemID != "" {
+			s.opMu.Unlock()
+			http.Error(w, "Wait for the download to complete before playing", http.StatusConflict)
+			return
+		}
+		if _, ok := s.engine.StreamFileInfo(options.Path); !ok {
+			s.opMu.Unlock()
+			http.Error(w, "Wait for torrent metadata before streaming", http.StatusConflict)
+			return
+		}
+		relPath := options.Path
+		refName := s.mediaReference(directory, relPath)
+		source = s.media.addStreamSource(func(reqCtx context.Context) (io.ReadSeekCloser, string, error) {
+			reader, _, err := s.engine.OpenStreamReader(reqCtx, relPath)
+			if err != nil {
+				return nil, "", err
+			}
+			return reader, path.Base(relPath), nil
+		}, refName)
+		streamingActive = true
 		s.opMu.Unlock()
-		http.Error(w, "Wait for the download to complete before playing", http.StatusConflict)
-		return
-	}
-	root, err := openDownloadRoot(directory, options.Path)
-	if err != nil {
-		s.opMu.Unlock()
-		http.NotFound(w, r)
-		return
-	}
-	file, err := root.Open(options.Path)
-	root.Close()
-	if err != nil {
-		s.opMu.Unlock()
-		http.NotFound(w, r)
-		return
-	}
-	stat, err := file.Stat()
-	if err != nil || !stat.Mode().IsRegular() {
-		file.Close()
-		s.opMu.Unlock()
-		http.Error(w, "Not a regular media file", http.StatusBadRequest)
-		return
-	}
-	if expected != nil && !expected.FileModifiedAt.IsZero() &&
-		(stat.Size() != expected.Size || !stat.ModTime().Equal(expected.FileModifiedAt)) {
-		file.Close()
-		s.opMu.Unlock()
-		http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
-		return
-	}
-	if action == "sidecar" {
-		file.Close()
-		s.opMu.Unlock()
-		vtt, err := readSidecarSubtitleWebVTT(directory, options.Path, sidecarFile)
-		if errors.Is(err, os.ErrNotExist) {
+	} else {
+		root, err := openDownloadRoot(directory, options.Path)
+		if err != nil {
+			s.opMu.Unlock()
 			http.NotFound(w, r)
 			return
 		}
+		file, err := root.Open(options.Path)
+		root.Close()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			s.opMu.Unlock()
+			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Write(vtt)
-		return
-	}
-	source, err := s.media.addSource(file, s.mediaReference(directory, options.Path))
-	s.opMu.Unlock()
-	if err != nil {
-		file.Close()
-		http.Error(w, "Unable to open media", http.StatusInternalServerError)
-		return
+		stat, err := file.Stat()
+		if err != nil || !stat.Mode().IsRegular() {
+			file.Close()
+			s.opMu.Unlock()
+			http.Error(w, "Not a regular media file", http.StatusBadRequest)
+			return
+		}
+		if expected != nil && !expected.FileModifiedAt.IsZero() &&
+			(stat.Size() != expected.Size || !stat.ModTime().Equal(expected.FileModifiedAt)) {
+			file.Close()
+			s.opMu.Unlock()
+			http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
+			return
+		}
+		if action == "sidecar" {
+			file.Close()
+			s.opMu.Unlock()
+			vtt, err := readSidecarSubtitleWebVTT(directory, options.Path, sidecarFile)
+			if errors.Is(err, os.ErrNotExist) {
+				http.NotFound(w, r)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Write(vtt)
+			return
+		}
+		var addErr error
+		source, addErr = s.media.addSource(file, s.mediaReference(directory, options.Path))
+		s.opMu.Unlock()
+		if addErr != nil {
+			file.Close()
+			http.Error(w, "Unable to open media", http.StatusInternalServerError)
+			return
+		}
 	}
 	owned := true
 	defer func() {
@@ -794,7 +1145,11 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	if action == "info" {
-		info.Sidecars = discoverSidecarSubtitles(directory, options.Path)
+		if !streamingActive {
+			info.Sidecars = discoverSidecarSubtitles(directory, options.Path)
+		}
+		info.Streaming = streamingActive
+		info.HardwareEncoder = s.media.detectedHardwareEncoder()
 		writeJSON(w, info)
 		return
 	}
@@ -813,6 +1168,12 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Write(content)
 		return
+	}
+	if s.preferHardwareAccel() {
+		options.hwEncoder = s.media.detectedHardwareEncoder()
+	}
+	if !s.preferDirectStream() {
+		options.AllowHEVC = false
 	}
 	s.opMu.Lock()
 	if !s.mediaDirectoryAvailable(directory) || r.Context().Err() != nil || !s.media.hasSource(source) {
@@ -841,7 +1202,9 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := parts[1]
-	if name != "index.m3u8" && (len(name) != 9 || path.Ext(name) != ".ts" || strings.Trim(name[:6], "0123456789") != "") {
+	isTS := len(name) == 9 && path.Ext(name) == ".ts" && strings.Trim(name[:6], "0123456789") == ""
+	isM4S := len(name) == 10 && path.Ext(name) == ".m4s" && strings.Trim(name[:6], "0123456789") == ""
+	if name != "index.m3u8" && name != "init.mp4" && !isTS && !isM4S {
 		http.NotFound(w, r)
 		return
 	}
@@ -859,10 +1222,17 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	defer job.readMu.RUnlock()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 	defer http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if name == "index.m3u8" {
+	switch {
+	case name == "index.m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
-	} else {
+	case name == "init.mp4":
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	case isM4S:
+		w.Header().Set("Content-Type", "video/iso.segment")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	default:
 		w.Header().Set("Content-Type", "video/mp2t")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 	}

@@ -221,7 +221,11 @@ export function LibraryTree(props: Props) {
         {quickFolderInspect && <button type="button" className="small library-import-action" data-action="folder-review"
           data-id={review.ID} data-folder="true" aria-label={`${t('Inspect media')}: ${file.Name}`}>{t('Ready to import')}</button>}
         {!selecting && childTransfer && !childTransfer.torrent.Review && !awaitingArchive(childTransfer.torrent) && !fileComplete(childTransfer.file) &&
-          <button type="button" className="small library-file-toggle" data-action="file-toggle" data-hash={childTransfer.hash} data-path={itemPath} disabled={busy({ hash: childTransfer.hash })}>{childTransfer.file.Started ? t('Stop') : t('Start')}</button>}
+          <div className="row-actions library-file-inline-actions">
+            {playable && childTransfer.file.Started !== false &&
+              <button type="button" className="small secondary library-file-stream" data-action="stream" data-path={itemPath} disabled={busy({ action: 'stream', path: itemPath })}>{t('Stream now')}</button>}
+            <button type="button" className="small library-file-toggle" data-action="file-toggle" data-hash={childTransfer.hash} data-path={itemPath} disabled={busy({ hash: childTransfer.hash })}>{childTransfer.file.Started ? t('Stop') : t('Start')}</button>
+          </div>}
         {!selecting && fusedTorrent && fusedHash && <div className="row-actions library-transfer-actions">
           {!archiveOnly && (fusedTorrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={fusedHash} primary disabled={busy({ hash: fusedHash })} /> :
             showTransferToggle && <TransferAction label={retryable ? t('Retry') : fusedTorrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : fusedTorrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={fusedHash} primary={!finished} disabled={busy({ hash: fusedHash })} />)}
@@ -286,8 +290,12 @@ export function LibraryTree(props: Props) {
           <span className="library-column library-kind">{kind}</span>
           <span className="library-column library-size">{sizeText}</span>
         </div>
-        {showToggle && <button type="button" className="small library-file-toggle" data-action="file-toggle"
-          data-hash={info.hash} data-path={filePath} disabled={busy({ hash: info.hash })}>{info.file.Started ? t('Stop') : t('Start')}</button>}
+        {showToggle && <div className="row-actions library-file-inline-actions">
+          {isMedia(filePath) && info.file.Started !== false && <button type="button" className="small secondary library-file-stream"
+            data-action="stream" data-path={filePath} disabled={busy({ action: 'stream', path: filePath })}>{t('Stream now')}</button>}
+          <button type="button" className="small library-file-toggle" data-action="file-toggle"
+            data-hash={info.hash} data-path={filePath} disabled={busy({ hash: info.hash })}>{info.file.Started ? t('Stop') : t('Start')}</button>
+        </div>}
         {!selecting && <div className="file-actions library-actions-spacer" aria-hidden="true" />}
       </div>
     </div>;

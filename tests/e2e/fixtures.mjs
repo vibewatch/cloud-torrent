@@ -61,6 +61,41 @@ export async function fixture(page, options = {}) {
       const body = JSON.parse(req.postData() || '{}');
       return route.fulfill({ json: { id: `${body.kind}:${body.catalogId}`, ...body, status: 'watching' } });
     }
+    if (url.pathname === '/api/watch-history') {
+      if (options.watchHistory) return options.watchHistory(route, url, req);
+      if (req.method() === 'GET') return route.fulfill({ json: { items: [] } });
+      if (req.method() === 'DELETE') return route.fulfill({ status: 204, body: '' });
+      const body = JSON.parse(req.postData() || '{}');
+      return route.fulfill({ json: { key: body.itemId || body.path || 'item', ...body, updatedAt: new Date().toISOString() } });
+    }
+    if (url.pathname === '/api/integrations') {
+      if (options.integrations) return options.integrations(route, url, req);
+      return route.fulfill({
+        json: {
+          tmdb: { configured: false, source: 'none' },
+          omdb: { configured: false, source: 'none' },
+          openSubtitles: { configured: false, source: 'none' },
+          openSubtitlesUserAgent: 'CloudTorrent v2.0',
+          preferDirectStream: true,
+          preferHardwareAccel: true,
+          autoImportCatalog: true,
+          autoFetchChineseSubs: true,
+          hardwareEncoder: 'h264_nvenc',
+          builtinIndexers: [
+            { id: 'yts', name: 'YTS', enabled: true, weightBoost: 1.5, effectiveScore: 94, status: 'healthy', mirrorHost: '' },
+            { id: 'therarbg', name: 'TheRARBG', enabled: true, weightBoost: 1.3, effectiveScore: 88, status: 'healthy', mirrorHost: '' },
+          ],
+          customIndexers: [],
+        },
+      });
+    }
+    if (url.pathname === '/api/integrations/test') {
+      if (options.integrationsTest) return options.integrationsTest(route, url, req);
+      return route.fulfill({ json: { ok: true, detail: 'Verified · 12 magnet links discovered.' } });
+    }
+    if (url.pathname.startsWith('/api/stream/')) {
+      return route.fulfill({ status: 200, body: '', contentType: 'video/mp4' });
+    }
     if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/search/options') {

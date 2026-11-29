@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +16,7 @@ import (
 
 // Credentials stay on the server; public sources still work without a TMDB key.
 func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
-	key := strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
+	key := s.tmdbAPIKey()
 	if key == "" {
 		wikidataCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		entry, err := s.fetchChineseMetadata(wikidataCtx, imdb)
@@ -217,7 +216,7 @@ func (s *Server) fetchTMDBChineseEpisode(ctx context.Context, show chineseMetada
 	if show.TMDBKind != "tv" || show.TMDBID <= 0 {
 		return entry, nil
 	}
-	key := strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
+	key := s.tmdbAPIKey()
 	if key == "" {
 		return entry, errors.New("TMDB_API_KEY is not configured on the server")
 	}

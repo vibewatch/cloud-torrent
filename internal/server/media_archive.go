@@ -683,9 +683,17 @@ func (m *mediaLibraryManager) cleanAbortedArchive(id string) error {
 	return nil
 }
 
+func archiveSubtitlePaths(subtitles []archiveSubtitle) []string {
+	names := make([]string, 0, len(subtitles))
+	for _, subtitle := range subtitles {
+		names = append(names, subtitle.Path)
+	}
+	return names
+}
+
 func (s *Server) deleteArchivedFiles(plan *mediaArchive) (bool, error) {
 	var pending bool
-	for _, name := range append([]string{plan.Path}, restoredSubtitlePaths(plan.Subtitles)...) {
+	for _, name := range append([]string{plan.Path}, archiveSubtitlePaths(plan.Subtitles)...) {
 		cleanup, err := s.deleteLibraryFile(plan.Directory, name)
 		pending = pending || cleanup
 		if err != nil {

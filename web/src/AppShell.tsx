@@ -71,56 +71,65 @@ export function AppShell() {
     </dialog>
 
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
-      <form id="settings-form">
-        <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, download behavior and network preferences.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
-        <div className="settings-card">
-          <h3>{t("Storage & media library")}</h3>
-          <p className="muted">{t("Use separate absolute folders for configuration, downloads and media.")}</p>
-          <div className="settings-grid">
-            <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
-            <label htmlFor="config-storage-directory"><span>{t("Configuration folder")}</span><small aria-hidden="true">{t(" · read-only")}</small><input id="config-storage-directory" className="readonly-input" readOnly aria-describedby="config-storage-help" /></label>
+      <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
+      <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
+        <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" aria-selected="true" aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
+        <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" aria-selected="false" aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
+        <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" aria-selected="false" aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
+        <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" aria-selected="false" aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
+      </div>
+      <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general">
+        <form id="settings-form">
+          <div className="settings-card">
+            <h3>{t("Storage & media library")}</h3>
+            <p className="muted">{t("Use separate absolute folders for configuration, downloads and media.")}</p>
+            <div className="settings-grid">
+              <label htmlFor="config-directory">{t("Server download folder")}<input id="config-directory" name="DownloadDirectory" required /></label>
+              <label htmlFor="config-storage-directory"><span>{t("Configuration folder")}</span><small aria-hidden="true">{t(" · read-only")}</small><input id="config-storage-directory" className="readonly-input" readOnly aria-describedby="config-storage-help" /></label>
+            </div>
+            <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
+            <h3 id="media-storage-title">{t("Library folders")}</h3>
+            <p id="media-storage-help" className="muted">{t("Destination folders for organized Movies, TV Series and Music imports.")}</p>
+            <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
+            <p id="media-storage-safety" className="muted">{t("Use non-overlapping absolute paths outside configuration and downloads. Removing a location does not delete files.")}</p>
           </div>
-          <p id="config-storage-help" className="muted">{t("The configuration folder is set at startup with --config-path. Changing a storage path does not move existing files.")}</p>
-          <h3 id="media-storage-title">{t("Library folders")}</h3>
-          <p id="media-storage-help" className="muted">{t("Destination folders for organized Movies, TV Series and Music imports.")}</p>
-          <div id="media-directory-settings" role="group" aria-labelledby="media-storage-title" aria-describedby="media-storage-help media-storage-safety" />
-          <p id="media-storage-safety" className="muted">{t("Use non-overlapping absolute paths outside configuration and downloads. Removing a location does not delete files.")}</p>
-        </div>
-        <div className="settings-card">
-          <h3>{t("Downloads & queue")}</h3>
-          <div className="settings-grid">
-            <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
-            <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
-            <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
-            <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+          <div className="settings-card">
+            <h3>{t("Downloads & queue")}</h3>
+            <div className="settings-grid">
+              <label htmlFor="config-download-limit"><span>{t("Download limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-download-limit" name="DownloadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+              <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
+              <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
+              <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+            </div>
+            <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
+            <div className="settings-checks">
+              <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+              <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
+              <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+            </div>
           </div>
-          <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
-          <div className="settings-checks">
-            <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
-            <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
-            <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+          <details className="settings-advanced">
+            <summary>{t("Advanced connection settings")}</summary>
+            <div className="settings-grid">
+              <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
+            </div>
+            <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
+            <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
+          </details>
+          <div className="panel-actions settings-actions">
+            <p id="settings-save-status" role="status" aria-live="polite"></p>
+            <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
           </div>
-        </div>
-        <details className="settings-advanced">
-          <summary>{t("Advanced connection settings")}</summary>
-          <div className="settings-grid">
-            <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
-          </div>
-          <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
-          <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
+        </form>
+        <Diagnostics />
+        <details className="metadata-credits">
+          <summary>{t("Metadata credits")}</summary>
+          <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
+          <p>{t("This product uses the TMDB API but is not endorsed or certified by TMDB.")}</p>
+          <p>{t("Chinese metadata uses TMDB, verified Bangumi subjects, Wikidata and Chinese Wikipedia. Availability varies by title.")}</p>
         </details>
-        <div className="panel-actions settings-actions">
-          <p id="settings-save-status" role="status" aria-live="polite"></p>
-          <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
-        </div>
-      </form>
-      <Diagnostics />
-      <details className="metadata-credits">
-        <summary>{t("Metadata credits")}</summary>
-        <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
-        <p>{t("This product uses the TMDB API but is not endorsed or certified by TMDB.")}</p>
-        <p>{t("Chinese metadata uses TMDB, verified Bangumi subjects, Wikidata and Chinese Wikipedia. Availability varies by title.")}</p>
-      </details>
+      </div>
+      <div id="settings-integrations-root" role="tabpanel" hidden />
     </section>
 
     <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
@@ -142,9 +151,13 @@ export function AppShell() {
     <div id="library-workspace" className="library-workspace" hidden>
       <section id="player-dialog" className="inline-panel player-panel" aria-labelledby="player-title" hidden>
         <div className="panel-heading player-heading">
-          <h2 id="player-title"></h2>
+          <div className="player-title-stack">
+            <h2 id="player-title"></h2>
+            <div id="player-badges" className="player-badges player-video-only" hidden></div>
+          </div>
           <div className="player-heading-actions">
             <button id="player-online-subtitles-toggle" className="player-overlay-button" type="button" aria-label={t("Online subtitles")} title={t("Online subtitles")} aria-expanded="false" aria-controls="player-online-subtitles" hidden>{actionIcon('captions')}</button>
+            <button id="player-studio-toggle" className="player-overlay-button player-video-only" type="button" aria-label={t("Playback & subtitle studio")} title={t("Playback & subtitle studio")} aria-expanded="false" aria-controls="player-studio" hidden>{actionIcon('settings')}</button>
             <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">?</button>
             <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
@@ -158,6 +171,18 @@ export function AppShell() {
           </div>
         </div>
         <div id="video-host" />
+        <div id="player-hud" className="player-hud player-video-only" aria-hidden="true" hidden></div>
+        <button id="player-skip-chapter" type="button" className="player-skip-chapter player-video-only" hidden></button>
+        <div id="player-up-next" className="player-up-next player-video-only" role="region" aria-label={t("Up next")} hidden>
+          <div className="player-up-next-copy">
+            <span className="player-up-next-kicker">{t("Up next")}</span>
+            <strong id="player-up-next-title"></strong>
+          </div>
+          <div className="player-up-next-actions">
+            <button id="player-up-next-play" type="button" className="small primary">{t("Play next")}</button>
+            <button id="player-up-next-dismiss" type="button" className="small secondary" aria-label={t("Dismiss")}>{t("Close")}</button>
+          </div>
+        </div>
         <p id="player-status" role="status"></p>
         <div id="player-tools" className="player-tools" role="group" aria-label={t("Playback controls")}>
           <div id="player-tracks" className="player-track-controls">
@@ -175,7 +200,109 @@ export function AppShell() {
           </div>
           <a id="player-download" className="player-tool-button" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
         </div>
-        <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. F: fullscreen. Escape: close.")}</p>
+        <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. Comma and period step frames while paused. Bracket keys shift subtitle timing. F: fullscreen. Escape: close.")}</p>
+        <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback & subtitle studio")} tabIndex={-1} hidden>
+          <div className="player-shortcuts-heading">
+            <h3>{t("Playback & subtitle studio")}</h3>
+            <button id="player-studio-close" type="button">{t("Close")}</button>
+          </div>
+          <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
+            <button id="player-studio-tab-stream" type="button" role="tab" className="small active" data-studio-tab="stream" aria-selected="true">{t("Stream & picture")}</button>
+            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small" data-studio-tab="subtitles" aria-selected="false">{t("Subtitles")}</button>
+            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false" hidden>{t("Chapters")}</button>
+          </div>
+          <div id="player-studio-panel-stream" className="player-studio-panel">
+            <dl id="player-telemetry" className="player-telemetry"></dl>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Streaming quality")}</span>
+              <div id="player-quality-group" className="player-pill-group" role="group" aria-label={t("Streaming quality")}>
+                <button type="button" className="small active" data-quality="0" aria-pressed="true">{t("Original / Direct")}</button>
+                <button type="button" className="small" data-quality="1080" aria-pressed="false">{t("1080p HD")}</button>
+                <button type="button" className="small" data-quality="720" aria-pressed="false">{t("720p")}</button>
+                <button type="button" className="small" data-quality="480" aria-pressed="false">{t("480p Saver")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Aspect & framing")}</span>
+              <div id="player-aspect-group" className="player-pill-group" role="group" aria-label={t("Aspect & framing")}>
+                <button type="button" className="small active" data-aspect="contain" aria-pressed="true">{t("Fit")}</button>
+                <button type="button" className="small" data-aspect="cover" aria-pressed="false">{t("Fill crop")}</button>
+                <button type="button" className="small" data-aspect="16:9" aria-pressed="false">16:9</button>
+                <button type="button" className="small" data-aspect="4:3" aria-pressed="false">4:3</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Picture preset")}</span>
+              <div id="player-picture-group" className="player-pill-group" role="group" aria-label={t("Picture preset")}>
+                <button type="button" className="small active" data-picture="standard" aria-pressed="true">{t("Standard")}</button>
+                <button type="button" className="small" data-picture="warm" aria-pressed="false">{t("Cinema warm")}</button>
+                <button type="button" className="small" data-picture="vivid" aria-pressed="false">{t("Vivid")}</button>
+                <button type="button" className="small" data-picture="night" aria-pressed="false">{t("Night comfort")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Cinema tools")}</span>
+              <div className="player-pill-group">
+                <button id="player-picture-in-picture" type="button" className="small secondary">{t("Picture in Picture")}</button>
+                <button id="player-screenshot" type="button" className="small secondary">{t("Capture frame")}</button>
+                <button id="player-ab-loop" type="button" className="small secondary">{t("Loop A–B")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("External player")}</span>
+              <div id="player-external-links" className="player-pill-group"></div>
+            </div>
+          </div>
+          <div id="player-studio-panel-subtitles" className="player-studio-panel" hidden>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Subtitle timing sync")}</span>
+              <div className="player-pill-group player-sync-controls">
+                <button type="button" className="small secondary" data-sub-offset="-0.5">-0.5s</button>
+                <button type="button" className="small secondary" data-sub-offset="-0.1">-0.1s</button>
+                <span id="player-sub-offset-value" className="player-sync-readout">0.0s</span>
+                <button type="button" className="small secondary" data-sub-offset="0.1">+0.1s</button>
+                <button type="button" className="small secondary" data-sub-offset="0.5">+0.5s</button>
+                <button id="player-sub-offset-reset" type="button" className="small secondary">{t("Reset")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Subtitle size")}</span>
+              <div id="player-sub-size-group" className="player-pill-group" role="group" aria-label={t("Subtitle size")}>
+                <button type="button" className="small" data-sub-size="small" aria-pressed="false">{t("Small")}</button>
+                <button type="button" className="small active" data-sub-size="normal" aria-pressed="true">{t("Normal")}</button>
+                <button type="button" className="small" data-sub-size="large" aria-pressed="false">{t("Large")}</button>
+                <button type="button" className="small" data-sub-size="xlarge" aria-pressed="false">{t("Extra large")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Vertical position")}</span>
+              <div id="player-sub-lift-group" className="player-pill-group" role="group" aria-label={t("Vertical position")}>
+                <button type="button" className="small active" data-sub-lift="0" aria-pressed="true">{t("Bottom")}</button>
+                <button type="button" className="small" data-sub-lift="36" aria-pressed="false">{t("Raised")}</button>
+                <button type="button" className="small" data-sub-lift="76" aria-pressed="false">{t("High")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Subtitle style")}</span>
+              <div id="player-sub-bg-group" className="player-pill-group" role="group" aria-label={t("Subtitle style")}>
+                <button type="button" className="small active" data-sub-bg="dim" aria-pressed="true">{t("Dim box")}</button>
+                <button type="button" className="small" data-sub-bg="outline" aria-pressed="false">{t("Cinema outline")}</button>
+                <button type="button" className="small" data-sub-bg="solid" aria-pressed="false">{t("Solid box")}</button>
+                <button type="button" className="small" data-sub-bg="yellow" aria-pressed="false">{t("Classic yellow")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Subtitle sources")}</span>
+              <div className="player-pill-group">
+                <button id="player-studio-online-subtitles" type="button" className="small secondary">{t("Online subtitles")}</button>
+                <button id="player-studio-upload-subtitles" type="button" className="small secondary">{t("Add SRT, VTT, or ASS subtitles")}</button>
+              </div>
+            </div>
+          </div>
+          <div id="player-studio-panel-chapters" className="player-studio-panel" hidden>
+            <div id="player-chapters-list" className="player-chapters-list"></div>
+          </div>
+        </div>
         <div id="player-online-subtitles" className="player-shortcuts player-online-subtitles" role="region" aria-label={t("Online subtitles")} tabIndex={-1} hidden>
           <div className="player-shortcuts-heading"><h3>{t("Online subtitles")}</h3><button id="player-online-subtitles-close" type="button">{t("Close")}</button></div>
           <p>{t("Search Chinese and English subtitles by file hash, IMDb ID, or title.")}</p>
@@ -197,9 +324,15 @@ export function AppShell() {
             <div><dt>M</dt><dd>{t("Mute / unmute")}</dd></div>
             <div><dt>0–9</dt><dd>{t("Jump to 0–90%")}</dd></div>
             <div><dt>{t("Home / End")}</dt><dd>{t("Start / end of available video")}</dd></div>
-            <div className="player-video-only"><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
             <div><dt>?</dt><dd>{t("Keyboard shortcuts")}</dd></div>
             <div><dt>Esc</dt><dd>{t("Close help or menu, exit fullscreen, then close player")}</dd></div>
+          </dl>
+          <dl className="player-video-only">
+            <div><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
+            <div><dt>, / .</dt><dd>{t("Previous / next frame (while paused)")}</dd></div>
+            <div><dt>[ / ]</dt><dd>{t("Subtitle sync -0.1s / +0.1s")}</dd></div>
+            <div><dt>C</dt><dd>{t("Toggle subtitles")}</dd></div>
+            <div><dt>{t("A / P / S")}</dt><dd>{t("Aspect ratio / Picture-in-Picture / Screenshot")}</dd></div>
           </dl>
         </div>
       </section>
@@ -234,7 +367,6 @@ export function AppShell() {
         </div>
         <div id="library-selection" className="library-selection" hidden><span id="library-selected-count"></span><button id="library-select-all" className="small">{t("Select loaded items")}</button><button id="library-delete-selected" className="small danger">{t("Delete selected")}</button></div>
         <p id="library-filter-help" className="library-filter-help" hidden>{t("Searches names in this folder, including items not yet loaded. Subfolders are not searched.")}</p>
-        <p id="library-truncated" className="inline-alert warning" role="status" hidden>{t("Some files are unavailable in this legacy server listing. Update the server for complete folder browsing.")}</p>
         <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
         <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search for torrents")}</button></div>
@@ -305,6 +437,7 @@ export function AppShell() {
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
+      <div id="media-continue-watching" className="media-continue-watching" hidden></div>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
         <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")} hidden>
@@ -322,6 +455,7 @@ export function AppShell() {
           <div className="movie-kind-switch" role="group" aria-label={t("Release type")}>
             <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{t("Movies")}</button>
             <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{t("TV Series")}</button>
+            <button id="movies-kind-watchlist" className="small" type="button" aria-pressed="false">{t("Watchlist")}</button>
           </div>
           <span id="movie-count" className="badge" aria-hidden="true">0</span>
         </div>

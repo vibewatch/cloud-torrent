@@ -1,4 +1,4 @@
-import { useId, type CSSProperties, type ReactNode } from 'react';
+import { useId, type ChangeEventHandler, type CSSProperties, type ReactNode } from 'react';
 import { changeLanguage, language, t } from './i18n';
 
 interface Choice<T extends string> { value: T; label: string; accessibleLabel?: string; lang?: string }
@@ -28,11 +28,17 @@ export function LanguageSwitch() {
   </div>;
 }
 
-export function SwitchField({ name, children }: { name: string; children: ReactNode }) {
+export function SwitchField({ name, checked, disabled, onChange, children }: {
+  name: string;
+  checked?: boolean;
+  disabled?: boolean;
+  onChange?: ChangeEventHandler<HTMLInputElement>;
+  children: ReactNode;
+}) {
   return <label className="switch-field">
     <span>{children}</span>
     <span className="switch-control">
-      <input type="checkbox" role="switch" name={name} />
+      <input type="checkbox" role="switch" name={name} checked={checked} disabled={disabled} onChange={onChange} />
       <span className="switch-track" aria-hidden="true" />
     </span>
   </label>;

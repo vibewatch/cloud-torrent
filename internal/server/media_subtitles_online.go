@@ -183,7 +183,13 @@ func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	raw, err := s.fetchOpenSubtitlesRaw(ctx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
+	var raw []byte
+	var err error
+	if fileIDStr, isV1 := strings.CutPrefix(entry.downloadURL, "osv1:"); isV1 {
+		raw, err = s.downloadOpenSubtitlesV1(ctx, fileIDStr)
+	} else {
+		raw, err = s.fetchOpenSubtitlesRaw(ctx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
+	}
 	if err != nil {
 		http.Error(w, "Unable to download online subtitle", http.StatusBadGateway)
 		return
@@ -264,6 +270,11 @@ func (s *Server) searchOnlineSubtitles(
 	episode int,
 	queryText string,
 ) ([]onlineSubtitleResult, error) {
+	if apiKey := s.openSubtitlesAPIKey(); apiKey != "" {
+		if v1Results, err := s.searchOpenSubtitlesV1(ctx, apiKey, movieHash, imdbID, season, episode, queryText); err == nil && len(v1Results) > 0 {
+			return v1Results, nil
+		}
+	}
 	langs := []string{"chi", "zht", "eng"}
 	var endpoints []string
 	imdbDigits := strings.TrimLeft(strings.TrimPrefix(imdbID, "tt"), "0")
@@ -511,7 +522,7 @@ func (s *Server) fetchOpenSubtitlesRaw(ctx context.Context, address string, limi
 		return nil, err
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
-	req.Header.Set("X-User-Agent", openSubtitlesUserAgent())
+	req.Header.Set("X-User-Agent", s.effectiveOpenSubtitlesUA())
 
 	resp, err := providerHTTPClient(s.remote, allowedHost).Do(req)
 	if err != nil {
@@ -568,4 +579,217 @@ func (s *Server) lookupSubtitleDownloadToken(token string) (cachedSubtitleDownlo
 		return cachedSubtitleDownload{}, false
 	}
 	return entry, true
+}
+
+func (s *Server) searchOpenSubtitlesV1(
+	ctx context.Context,
+	apiKey string,
+	movieHash string,
+	imdbID string,
+	season int,
+	episode int,
+	queryText string,
+) ([]onlineSubtitleResult, error) {
+	release, err := s.acquireProviderRequest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	params := url.Values{}
+	params.Set("languages", "zh-cn,zh-tw,zh-ze,en")
+	params.Set("order_by", "download_count")
+	params.Set("order_direction", "desc")
+	if movieHash != "" {
+		params.Set("moviehash", movieHash)
+	}
+	if imdbDigits := strings.TrimPrefix(strings.ToLower(imdbID), "tt"); imdbDigits != "" {
+		if num, err := strconv.ParseInt(imdbDigits, 10, 64); err == nil && num > 0 {
+			params.Set("imdb_id", strconv.FormatInt(num, 10))
+		}
+	}
+	if season > 0 {
+		params.Set("season_number", strconv.Itoa(season))
+	}
+	if episode > 0 {
+		params.Set("episode_number", strconv.Itoa(episode))
+	}
+	if params.Get("moviehash") == "" && params.Get("imdb_id") == "" && strings.TrimSpace(queryText) != "" {
+		params.Set("query", strings.TrimSpace(queryText))
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.opensubtitles.com/api/v1/subtitles?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Api-Key", apiKey)
+	req.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("OpenSubtitles REST v1 returned non-200")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes))
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Data []struct {
+			Attributes struct {
+				Language      string  `json:"language"`
+				DownloadCount int     `json:"download_count"`
+				Ratings       float64 `json:"ratings"`
+				MoviehashMatch bool   `json:"moviehash_match"`
+				Release       string  `json:"release"`
+				Files         []struct {
+					FileID   int64  `json:"file_id"`
+					FileName string `json:"file_name"`
+				} `json:"files"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return nil, errors.New("invalid OpenSubtitles REST v1 payload")
+	}
+
+	type scored struct {
+		res  onlineSubtitleResult
+		prio int
+	}
+	var list []scored
+	for _, item := range parsed.Data {
+		attr := item.Attributes
+		if len(attr.Files) == 0 || attr.Files[0].FileID <= 0 {
+			continue
+		}
+		fileID := attr.Files[0].FileID
+		fileName := strings.TrimSpace(attr.Files[0].FileName)
+		format := strings.TrimPrefix(strings.ToLower(path.Ext(fileName)), ".")
+		if format != "srt" && format != "ass" && format != "ssa" && format != "vtt" {
+			format = "srt"
+		}
+		langLower := strings.ToLower(strings.TrimSpace(attr.Language))
+		langCode, langLabel, prio := "en", "English", 10
+		switch {
+		case strings.Contains(langLower, "zh-ze") || strings.Contains(langLower, "bilingual"):
+			langCode, langLabel, prio = "zh", "简英双语", 0
+		case strings.Contains(langLower, "zh-cn") || langLower == "zh":
+			langCode, langLabel, prio = "zh-CN", "简体中文", 1
+		case strings.Contains(langLower, "zh-tw") || strings.Contains(langLower, "zh-hk"):
+			langCode, langLabel, prio = "zh-TW", "繁體中文", 2
+		case strings.HasPrefix(langLower, "en"):
+			langCode, langLabel, prio = "en", "English", 10
+		default:
+			langCode, langLabel, prio = langLower, strings.ToUpper(langLower), 20
+		}
+		if attr.MoviehashMatch {
+			prio -= 5
+		}
+		display := boundedSearchValue(cmp.Or(fileName, strings.TrimSpace(attr.Release), "Subtitle"), 160)
+		token := s.registerSubtitleDownloadToken("osv1:"+strconv.FormatInt(fileID, 10), format, "api.opensubtitles.com")
+		list = append(list, scored{
+			res: onlineSubtitleResult{
+				ID:          token,
+				Name:        display,
+				Language:    langLabel,
+				LangCode:    langCode,
+				Format:      format,
+				Downloads:   max(attr.DownloadCount, 0),
+				Rating:      attr.Ratings,
+				HashMatched: attr.MoviehashMatch,
+				Provider:    "OpenSubtitles v1",
+			},
+			prio: prio,
+		})
+	}
+	slices.SortStableFunc(list, func(a, b scored) int {
+		if a.prio != b.prio {
+			return cmp.Compare(a.prio, b.prio)
+		}
+		return cmp.Compare(b.res.Downloads, a.res.Downloads)
+	})
+	if len(list) > 24 {
+		list = list[:24]
+	}
+	out := make([]onlineSubtitleResult, len(list))
+	for i, s := range list {
+		out[i] = s.res
+	}
+	return out, nil
+}
+
+func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) ([]byte, error) {
+	apiKey := s.openSubtitlesAPIKey()
+	if apiKey == "" {
+		return nil, errors.New("OpenSubtitles API key not configured")
+	}
+	fileID, err := strconv.ParseInt(strings.TrimSpace(fileIDStr), 10, 64)
+	if err != nil || fileID <= 0 {
+		return nil, errors.New("invalid file_id")
+	}
+	release, err := s.acquireProviderRequest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	payload, _ := json.Marshal(struct {
+		FileID int64 `json:"file_id"`
+	}{FileID: fileID})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.opensubtitles.com/api/v1/download", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Api-Key", apiKey)
+	req.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("OpenSubtitles v1 download link request failed")
+	}
+	linkBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	if err != nil {
+		return nil, err
+	}
+	var dlResp struct {
+		Link string `json:"link"`
+	}
+	if json.Unmarshal(linkBody, &dlResp) != nil || dlResp.Link == "" {
+		return nil, errors.New("invalid OpenSubtitles v1 download response")
+	}
+	parsedLink, err := url.Parse(dlResp.Link)
+	if err != nil || parsedLink.Scheme != "https" || !strings.HasSuffix(strings.ToLower(parsedLink.Hostname()), "opensubtitles.com") {
+		return nil, errors.New("disallowed OpenSubtitles download host")
+	}
+
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dlResp.Link, nil)
+	if err != nil {
+		return nil, err
+	}
+	dlReq.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
+	dlFileResp, err := providerHTTPClient(s.remote, parsedLink.Hostname()).Do(dlReq)
+	if err != nil {
+		return nil, err
+	}
+	defer dlFileResp.Body.Close()
+	if dlFileResp.StatusCode != http.StatusOK {
+		return nil, errors.New("OpenSubtitles subtitle file download failed")
+	}
+	data, err := io.ReadAll(io.LimitReader(dlFileResp.Body, maxSubtitleBytes+1))
+	if err != nil || int64(len(data)) > maxSubtitleBytes {
+		return nil, errors.New("subtitle file exceeded size limit")
+	}
+	return data, nil
 }

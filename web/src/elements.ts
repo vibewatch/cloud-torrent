@@ -24,6 +24,9 @@ interface Elements {
   'confirm-secondary': HTMLElementTagNameMap['button'];
   'confirm-delete': HTMLElementTagNameMap['button'];
   'settings-dialog': HTMLElementTagNameMap['section'];
+  'settings-tabs': HTMLElementTagNameMap['div'];
+  'settings-panel-general': HTMLElementTagNameMap['div'];
+  'settings-integrations-root': HTMLElementTagNameMap['div'];
   'settings-form': HTMLElementTagNameMap['form'];
   'settings-title': HTMLElementTagNameMap['h2'];
   'settings-save-status': HTMLElementTagNameMap['p'];
@@ -65,8 +68,6 @@ interface Elements {
   'player-close': HTMLElementTagNameMap['button'];
   'video': HTMLElementTagNameMap['video'];
   'player-status': HTMLElementTagNameMap['p'];
-  'player-more': HTMLElementTagNameMap['div'];
-  'player-settings-close': HTMLElementTagNameMap['button'];
   'player-tracks': HTMLElementTagNameMap['div'];
   'player-audio-option': HTMLElementTagNameMap['div'];
   'player-audio': HTMLElementTagNameMap['select'];
@@ -99,7 +100,6 @@ interface Elements {
   'library-select-all': HTMLElementTagNameMap['button'];
   'library-delete-selected': HTMLElementTagNameMap['button'];
   'library-filter-help': HTMLElementTagNameMap['p'];
-  'library-truncated': HTMLElementTagNameMap['p'];
   'library-details': HTMLElementTagNameMap['section'];
   'library': HTMLElementTagNameMap['div'];
   'library-empty': HTMLElementTagNameMap['div'];

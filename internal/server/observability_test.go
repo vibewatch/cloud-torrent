@@ -275,7 +275,7 @@ func TestMediaFailureTraceRetainsRequestCorrelation(t *testing.T) {
 	ctx, cancel := context.WithCancel(ctx)
 	job := &mediaJob{ID: randomID(), Status: "starting", cancel: cancel, done: make(chan struct{})}
 	m := &mediaManager{ffmpeg: filepath.Join(t.TempDir(), "missing-ffmpeg"), jobs: map[string]*mediaJob{job.ID: job}}
-	m.run(ctx, job, "", nil)
+	m.run(ctx, job, "", nil, nil)
 	if job.Status != "failed" {
 		t.Fatal("expected conversion launch failure")
 	}

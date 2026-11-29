@@ -143,9 +143,6 @@ func (e *Engine) Configure(c Config) (err error) {
 	var loadedIncomplete map[string]bool
 	previousIncomplete := maps.Clone(e.incomplete)
 	if e.client == nil {
-		if err := migrateLegacyState(cacheDir, c.DownloadDirectory); err != nil {
-			return fmt.Errorf("migrate torrent state: %w", err)
-		}
 		records, loadedIncomplete, err = loadFullState(cacheDir, c.DownloadDirectory)
 	} else {
 		if err := e.reconcileAliasesLocked(); err != nil {
@@ -222,8 +219,8 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 	if err != nil {
 		return fmt.Errorf("prepare piece verification state: %w", err)
 	}
-	for _, name := range legacyStateFiles[1:] {
-		path := filepath.Join(pieceDirectory, filepath.Base(name))
+	for _, name := range pieceVerificationFiles {
+		path := filepath.Join(pieceDirectory, name)
 		if info, err := os.Lstat(path); err == nil {
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("piece verification state must be a regular file: %s", path)

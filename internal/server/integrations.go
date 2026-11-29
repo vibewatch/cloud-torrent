@@ -1,0 +1,631 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type integrationsFile struct {
+	Version                int                               `json:"version"`
+	TMDBAPIKey             string                            `json:"tmdbApiKey,omitempty"`
+	OMDbAPIKey             string                            `json:"omdbApiKey,omitempty"`
+	OpenSubtitlesAPIKey    string                            `json:"openSubtitlesApiKey,omitempty"`
+	OpenSubtitlesUserAgent string                            `json:"openSubtitlesUserAgent,omitempty"`
+	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
+	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
+	AutoImportCatalog      bool                              `json:"autoImportCatalog,omitempty"`
+	AutoFetchChineseSubs   bool                              `json:"autoFetchChineseSubs,omitempty"`
+	IndexerOverrides       map[string]builtinIndexerOverride `json:"indexerOverrides,omitempty"`
+	CustomIndexers         []customIndexerDefinition         `json:"customIndexers,omitempty"`
+}
+
+type keyCredentialStatus struct {
+	Configured bool   `json:"configured"`
+	Source     string `json:"source"` // "saved" | "env" | "none"
+	Preview    string `json:"preview,omitempty"`
+}
+
+type integrationsResponse struct {
+	TMDB                   keyCredentialStatus    `json:"tmdb"`
+	OMDb                   keyCredentialStatus    `json:"omdb"`
+	OpenSubtitles          keyCredentialStatus    `json:"openSubtitles"`
+	OpenSubtitlesUserAgent string                 `json:"openSubtitlesUserAgent"`
+	PreferHardwareAccel    bool                   `json:"preferHardwareAccel"`
+	PreferDirectStream     bool                   `json:"preferDirectStream"`
+	AutoImportCatalog      bool                   `json:"autoImportCatalog"`
+	AutoFetchChineseSubs   bool                   `json:"autoFetchChineseSubs"`
+	HardwareEncoder        string                 `json:"hardwareEncoder,omitempty"`
+	BuiltinIndexers        []builtinIndexerStatus `json:"builtinIndexers"`
+	CustomIndexers         []customIndexerPublic  `json:"customIndexers"`
+}
+
+type integrationsUpdateRequest struct {
+	TMDBAPIKey             *string                           `json:"tmdbApiKey,omitempty"`
+	ClearTMDBAPIKey        bool                              `json:"clearTmdbApiKey,omitempty"`
+	OMDbAPIKey             *string                           `json:"omdbApiKey,omitempty"`
+	ClearOMDbAPIKey        bool                              `json:"clearOmdbApiKey,omitempty"`
+	OpenSubtitlesAPIKey    *string                           `json:"openSubtitlesApiKey,omitempty"`
+	ClearOpenSubtitlesKey  bool                              `json:"clearOpenSubtitlesApiKey,omitempty"`
+	OpenSubtitlesUserAgent *string                           `json:"openSubtitlesUserAgent,omitempty"`
+	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
+	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
+	AutoImportCatalog      *bool                             `json:"autoImportCatalog,omitempty"`
+	AutoFetchChineseSubs   *bool                             `json:"autoFetchChineseSubs,omitempty"`
+	IndexerOverrides       map[string]builtinIndexerOverride `json:"indexerOverrides,omitempty"`
+	UpsertCustomIndexer    *customIndexerUpsert              `json:"upsertCustomIndexer,omitempty"`
+	DeleteCustomIndexerID  string                            `json:"deleteCustomIndexerId,omitempty"`
+}
+
+func stateDirectory(configPath string) string {
+	if strings.TrimSpace(configPath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), "state")
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (s *Server) integrationsFilePath() string {
+	dir := stateDirectory(s.ConfigPath)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "integrations.json")
+}
+
+func (s *Server) ensureIntegrationsLoadedLocked() {
+	if s.integrationsLoaded {
+		return
+	}
+	s.integrationsLoaded = true
+	filePath := s.integrationsFilePath()
+	if filePath == "" {
+		return
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return
+	}
+	var parsed integrationsFile
+	if json.Unmarshal(data, &parsed) == nil {
+		s.integrations = parsed
+	}
+}
+
+func (s *Server) getIntegrations() integrationsFile {
+	s.integrationsMu.Lock()
+	defer s.integrationsMu.Unlock()
+	s.ensureIntegrationsLoadedLocked()
+	return s.integrations
+}
+
+func (s *Server) saveIntegrationsLocked() error {
+	filePath := s.integrationsFilePath()
+	if filePath == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(filePath), 0700); err != nil {
+		return err
+	}
+	s.integrations.Version = 1
+	data, err := json.MarshalIndent(s.integrations, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(filePath), ".integrations-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmpName, filePath)
+}
+
+func maskSecretPreview(secret string) string {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= 4 {
+		return "••••"
+	}
+	return "••••" + string(runes[len(runes)-4:])
+}
+
+func credentialStatus(saved, env string) keyCredentialStatus {
+	if s := strings.TrimSpace(saved); s != "" {
+		return keyCredentialStatus{Configured: true, Source: "saved", Preview: maskSecretPreview(s)}
+	}
+	if e := strings.TrimSpace(env); e != "" {
+		return keyCredentialStatus{Configured: true, Source: "env", Preview: maskSecretPreview(e)}
+	}
+	return keyCredentialStatus{Configured: false, Source: "none"}
+}
+
+func (s *Server) tmdbAPIKey() string {
+	cfg := s.getIntegrations()
+	if key := strings.TrimSpace(cfg.TMDBAPIKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
+}
+
+func (s *Server) omdbAPIKey() string {
+	cfg := s.getIntegrations()
+	if key := strings.TrimSpace(cfg.OMDbAPIKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(os.Getenv("OMDB_API_KEY"))
+}
+
+func (s *Server) openSubtitlesAPIKey() string {
+	cfg := s.getIntegrations()
+	if key := strings.TrimSpace(cfg.OpenSubtitlesAPIKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(os.Getenv("OPENSUBTITLES_API_KEY"))
+}
+
+func (s *Server) effectiveOpenSubtitlesUA() string {
+	cfg := s.getIntegrations()
+	if ua := strings.TrimSpace(cfg.OpenSubtitlesUserAgent); ua != "" {
+		return ua
+	}
+	if ua := strings.TrimSpace(os.Getenv("OPENSUBTITLES_USER_AGENT")); ua != "" {
+		return ua
+	}
+	return defaultOpenSubtitlesUA
+}
+
+func (s *Server) preferHardwareAccel() bool {
+	cfg := s.getIntegrations()
+	if cfg.PreferHardwareAccel != nil {
+		return *cfg.PreferHardwareAccel
+	}
+	return true
+}
+
+func (s *Server) preferDirectStream() bool {
+	cfg := s.getIntegrations()
+	if cfg.PreferDirectStream != nil {
+		return *cfg.PreferDirectStream
+	}
+	return true
+}
+
+func (s *Server) autoImportCatalogEnabled() bool {
+	return s.getIntegrations().AutoImportCatalog
+}
+
+func (s *Server) autoFetchChineseSubsEnabled() bool {
+	return s.getIntegrations().AutoFetchChineseSubs
+}
+
+func (s *Server) buildIntegrationsResponse() integrationsResponse {
+	cfg := s.getIntegrations()
+	hwEncoder := ""
+	if s.media != nil {
+		hwEncoder = s.media.detectedHardwareEncoder()
+	}
+	preferHW := true
+	if cfg.PreferHardwareAccel != nil {
+		preferHW = *cfg.PreferHardwareAccel
+	}
+	preferDirect := true
+	if cfg.PreferDirectStream != nil {
+		preferDirect = *cfg.PreferDirectStream
+	}
+	return integrationsResponse{
+		TMDB:                   credentialStatus(cfg.TMDBAPIKey, os.Getenv("TMDB_API_KEY")),
+		OMDb:                   credentialStatus(cfg.OMDbAPIKey, os.Getenv("OMDB_API_KEY")),
+		OpenSubtitles:          credentialStatus(cfg.OpenSubtitlesAPIKey, os.Getenv("OPENSUBTITLES_API_KEY")),
+		OpenSubtitlesUserAgent: cmp.Or(strings.TrimSpace(cfg.OpenSubtitlesUserAgent), strings.TrimSpace(os.Getenv("OPENSUBTITLES_USER_AGENT")), defaultOpenSubtitlesUA),
+		PreferHardwareAccel:    preferHW,
+		PreferDirectStream:     preferDirect,
+		AutoImportCatalog:      cfg.AutoImportCatalog,
+		AutoFetchChineseSubs:   cfg.AutoFetchChineseSubs,
+		HardwareEncoder:        hwEncoder,
+		BuiltinIndexers:        s.buildBuiltinIndexerStatuses(),
+		CustomIndexers:         s.buildCustomIndexersPublic(cfg.CustomIndexers),
+	}
+}
+
+func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSONResponse(w, http.StatusOK, s.buildIntegrationsResponse())
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		defer r.Body.Close()
+		var req integrationsUpdateRequest
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, "Invalid integrations settings payload", http.StatusBadRequest)
+			return
+		}
+
+		// Pre-validate built-in indexer overrides and custom indexer payloads before mutating state.
+		knownBuiltin := make(map[string]struct{}, 32)
+		for _, p := range s.builtinSearchProviders() {
+			knownBuiltin[p.id] = struct{}{}
+		}
+		cleanedOverrides := make(map[string]builtinIndexerOverride, len(req.IndexerOverrides))
+		for id, ov := range req.IndexerOverrides {
+			if _, ok := knownBuiltin[id]; !ok {
+				http.Error(w, "Unknown built-in indexer: "+id, http.StatusBadRequest)
+				return
+			}
+			host, err := validateMirrorHostname(ov.MirrorHost)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			boost := ov.WeightBoost
+			if boost != 0 {
+				boost = clampFloat(boost, 0.25, 3.0)
+			}
+			cleanedOverrides[id] = builtinIndexerOverride{
+				Enabled:     ov.Enabled,
+				MirrorHost:  host,
+				WeightBoost: boost,
+			}
+		}
+
+		var validatedCustomURL string
+		var validatedCustomKind string
+		if req.UpsertCustomIndexer != nil {
+			up := req.UpsertCustomIndexer
+			if strings.TrimSpace(up.Name) == "" {
+				http.Error(w, "Custom indexer name is required", http.StatusBadRequest)
+				return
+			}
+			validatedCustomKind = strings.ToLower(strings.TrimSpace(up.Kind))
+			var err error
+			validatedCustomURL, err = validateCustomIndexerURL(up.URL, validatedCustomKind)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+
+		s.integrationsMu.Lock()
+		s.ensureIntegrationsLoadedLocked()
+		prev := s.integrations
+
+		if req.ClearTMDBAPIKey {
+			s.integrations.TMDBAPIKey = ""
+		} else if req.TMDBAPIKey != nil && strings.TrimSpace(*req.TMDBAPIKey) != "" {
+			s.integrations.TMDBAPIKey = boundedSearchValue(strings.TrimSpace(*req.TMDBAPIKey), 256)
+		}
+		if req.ClearOMDbAPIKey {
+			s.integrations.OMDbAPIKey = ""
+		} else if req.OMDbAPIKey != nil && strings.TrimSpace(*req.OMDbAPIKey) != "" {
+			s.integrations.OMDbAPIKey = boundedSearchValue(strings.TrimSpace(*req.OMDbAPIKey), 256)
+		}
+		if req.ClearOpenSubtitlesKey {
+			s.integrations.OpenSubtitlesAPIKey = ""
+		} else if req.OpenSubtitlesAPIKey != nil && strings.TrimSpace(*req.OpenSubtitlesAPIKey) != "" {
+			s.integrations.OpenSubtitlesAPIKey = boundedSearchValue(strings.TrimSpace(*req.OpenSubtitlesAPIKey), 256)
+		}
+		if req.OpenSubtitlesUserAgent != nil {
+			ua := boundedSearchValue(strings.TrimSpace(*req.OpenSubtitlesUserAgent), 120)
+			if ua == defaultOpenSubtitlesUA {
+				ua = ""
+			}
+			s.integrations.OpenSubtitlesUserAgent = ua
+		}
+		if req.PreferHardwareAccel != nil {
+			val := *req.PreferHardwareAccel
+			s.integrations.PreferHardwareAccel = &val
+		}
+		if req.PreferDirectStream != nil {
+			val := *req.PreferDirectStream
+			s.integrations.PreferDirectStream = &val
+		}
+		if req.AutoImportCatalog != nil {
+			s.integrations.AutoImportCatalog = *req.AutoImportCatalog
+		}
+		if req.AutoFetchChineseSubs != nil {
+			s.integrations.AutoFetchChineseSubs = *req.AutoFetchChineseSubs
+		}
+		if req.IndexerOverrides != nil {
+			if s.integrations.IndexerOverrides == nil {
+				s.integrations.IndexerOverrides = make(map[string]builtinIndexerOverride)
+			}
+			for id, ov := range cleanedOverrides {
+				isDefault := (ov.Enabled == nil || *ov.Enabled) && ov.MirrorHost == "" && (ov.WeightBoost == 0 || ov.WeightBoost == 1.0)
+				if isDefault {
+					delete(s.integrations.IndexerOverrides, id)
+				} else {
+					s.integrations.IndexerOverrides[id] = ov
+				}
+			}
+		}
+		if delID := strings.TrimSpace(req.DeleteCustomIndexerID); delID != "" {
+			filtered := make([]customIndexerDefinition, 0, len(s.integrations.CustomIndexers))
+			for _, existing := range s.integrations.CustomIndexers {
+				if existing.ID != delID {
+					filtered = append(filtered, existing)
+				}
+			}
+			s.integrations.CustomIndexers = filtered
+		}
+		if req.UpsertCustomIndexer != nil {
+			up := req.UpsertCustomIndexer
+			targetID := strings.TrimSpace(up.ID)
+			foundIdx := -1
+			for i, existing := range s.integrations.CustomIndexers {
+				if existing.ID == targetID && targetID != "" {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx < 0 && len(s.integrations.CustomIndexers) >= maxCustomIndexers {
+				s.integrations = prev
+				s.integrationsMu.Unlock()
+				http.Error(w, "Maximum number of custom indexers reached", http.StatusBadRequest)
+				return
+			}
+			var entry customIndexerDefinition
+			if foundIdx >= 0 {
+				entry = s.integrations.CustomIndexers[foundIdx]
+			} else {
+				entry.ID = newCustomIndexerID()
+			}
+			entry.Name = boundedSearchValue(strings.TrimSpace(up.Name), 80)
+			entry.Kind = validatedCustomKind
+			entry.URL = validatedCustomURL
+			entry.Categories = sanitizeCustomCategories(up.Categories)
+			entry.Enabled = up.Enabled
+			if up.ClearAPIKey {
+				entry.APIKey = ""
+			} else if up.APIKey != nil && strings.TrimSpace(*up.APIKey) != "" {
+				entry.APIKey = boundedSearchValue(strings.TrimSpace(*up.APIKey), 256)
+			}
+			if up.ClearCookie {
+				entry.Cookie = ""
+			} else if up.Cookie != nil && strings.TrimSpace(*up.Cookie) != "" {
+				entry.Cookie = boundedSearchValue(strings.TrimSpace(*up.Cookie), 2048)
+			}
+			if foundIdx >= 0 {
+				s.integrations.CustomIndexers[foundIdx] = entry
+			} else {
+				s.integrations.CustomIndexers = append(s.integrations.CustomIndexers, entry)
+			}
+		}
+
+		if err := s.saveIntegrationsLocked(); err != nil {
+			s.integrations = prev
+			s.integrationsMu.Unlock()
+			http.Error(w, "Unable to save integration settings", http.StatusInternalServerError)
+			return
+		}
+		s.integrationsMu.Unlock()
+
+		if req.AutoImportCatalog != nil && *req.AutoImportCatalog && s.mediaLibrary != nil {
+			select {
+			case s.mediaLibrary.reconcileWake <- struct{}{}:
+			default:
+			}
+		}
+		writeJSONResponse(w, http.StatusOK, s.buildIntegrationsResponse())
+	default:
+		methodError(w, "GET, POST")
+	}
+}
+
+func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodError(w, "POST")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	defer r.Body.Close()
+	var req struct {
+		Provider  string `json:"provider"`
+		ID        string `json:"id,omitempty"`
+		Name      string `json:"name,omitempty"`
+		Kind      string `json:"kind,omitempty"`
+		APIKey    string `json:"apiKey,omitempty"`
+		Cookie    string `json:"cookie,omitempty"`
+		URL       string `json:"url,omitempty"`
+		UserAgent string `json:"userAgent,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid test request", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	switch provider {
+	case "tmdb":
+		key := cmp.Or(strings.TrimSpace(req.APIKey), s.tmdbAPIKey())
+		if key == "" {
+			http.Error(w, "Enter a TMDB API key first", http.StatusBadRequest)
+			return
+		}
+		var cfgResp struct {
+			Images struct {
+				SecureBaseURL string `json:"secure_base_url"`
+			} `json:"images"`
+		}
+		if err := s.fetchTMDBMetadataJSON(ctx, "configuration", key, url.Values{}, &cfgResp); err != nil || cfgResp.Images.SecureBaseURL == "" {
+			http.Error(w, "TMDB API key check failed", http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "tmdb", "detail": "TMDB API v3 connected"})
+	case "omdb":
+		key := cmp.Or(strings.TrimSpace(req.APIKey), s.omdbAPIKey())
+		if key == "" {
+			http.Error(w, "Enter an OMDb API key first", http.StatusBadRequest)
+			return
+		}
+		q := url.Values{"apikey": {key}, "i": {"tt0133093"}}
+		data, err := s.fetchProviderBytes(ctx, "https://www.omdbapi.com/?"+q.Encode(), 64<<10, "www.omdbapi.com")
+		if err != nil {
+			http.Error(w, "OMDb connection failed", http.StatusBadGateway)
+			return
+		}
+		var omdbResp struct {
+			Response string `json:"Response"`
+			Title    string `json:"Title"`
+			Error    string `json:"Error"`
+		}
+		if json.Unmarshal(data, &omdbResp) != nil || !strings.EqualFold(omdbResp.Response, "True") {
+			msg := cmp.Or(strings.TrimSpace(omdbResp.Error), "OMDb rejected API key")
+			http.Error(w, msg, http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "omdb", "detail": "OMDb verified (" + omdbResp.Title + ")"})
+	case "opensubtitles":
+		key := cmp.Or(strings.TrimSpace(req.APIKey), s.openSubtitlesAPIKey())
+		if key == "" {
+			http.Error(w, "Enter an OpenSubtitles API key first", http.StatusBadRequest)
+			return
+		}
+		ua := cmp.Or(strings.TrimSpace(req.UserAgent), s.effectiveOpenSubtitlesUA())
+		reqHTTP, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.opensubtitles.com/api/v1/infos/languages", nil)
+		if err != nil {
+			http.Error(w, "Invalid OpenSubtitles request", http.StatusBadRequest)
+			return
+		}
+		reqHTTP.Header.Set("Api-Key", key)
+		reqHTTP.Header.Set("User-Agent", ua)
+		reqHTTP.Header.Set("Accept", "application/json")
+		resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(reqHTTP)
+		if err != nil {
+			http.Error(w, "OpenSubtitles connection failed", http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			http.Error(w, fmt.Sprintf("OpenSubtitles returned HTTP %d", resp.StatusCode), http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "opensubtitles", "detail": "OpenSubtitles REST API v1 connected"})
+	case "builtin-indexer":
+		targetID := strings.TrimSpace(req.ID)
+		var found *searchProvider
+		all := s.builtinSearchProviders()
+		for i := range all {
+			if all[i].id == targetID {
+				found = &all[i]
+				break
+			}
+		}
+		if found == nil {
+			http.Error(w, "Unknown built-in indexer", http.StatusBadRequest)
+			return
+		}
+		probeQuery := cmp.Or(providerProfiles[targetID].probeQuery, "2024")
+		bypassCtx := context.WithValue(ctx, bypassSearchCacheContextKey{}, true)
+		start := time.Now()
+		results, _, err := found.search(bypassCtx, probeQuery, 1)
+		rtt := time.Since(start)
+		s.recordProviderOutcome(targetID, rtt, len(results), true, err)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("%s probe failed: %v", found.name, err), http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"provider":  targetID,
+			"latencyMs": max(int(rtt.Milliseconds()), 1),
+			"results":   len(results),
+			"detail":    fmt.Sprintf("%s OK (%d results in %dms)", found.name, len(results), max(int(rtt.Milliseconds()), 1)),
+		})
+	case "custom-indexer":
+		var def customIndexerDefinition
+		if strings.TrimSpace(req.URL) != "" {
+			kind := strings.ToLower(strings.TrimSpace(req.Kind))
+			validURL, err := validateCustomIndexerURL(req.URL, kind)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			def = customIndexerDefinition{
+				ID:      cmp.Or(strings.TrimSpace(req.ID), "custom-test"),
+				Name:    cmp.Or(strings.TrimSpace(req.Name), "Custom Indexer"),
+				Kind:    kind,
+				URL:     validURL,
+				APIKey:  strings.TrimSpace(req.APIKey),
+				Cookie:  strings.TrimSpace(req.Cookie),
+				Enabled: true,
+			}
+			// Preserve stored credentials when testing an existing custom indexer without re-entering secrets.
+			if strings.TrimSpace(req.ID) != "" && (def.APIKey == "" || def.Cookie == "") {
+				for _, saved := range s.getIntegrations().CustomIndexers {
+					if saved.ID == strings.TrimSpace(req.ID) {
+						if def.APIKey == "" {
+							def.APIKey = saved.APIKey
+						}
+						if def.Cookie == "" {
+							def.Cookie = saved.Cookie
+						}
+						break
+					}
+				}
+			}
+		} else if strings.TrimSpace(req.ID) != "" {
+			for _, saved := range s.getIntegrations().CustomIndexers {
+				if saved.ID == strings.TrimSpace(req.ID) {
+					def = saved
+					break
+				}
+			}
+			if def.URL == "" {
+				http.Error(w, "Custom indexer not found", http.StatusNotFound)
+				return
+			}
+		} else {
+			http.Error(w, "Specify custom indexer URL or ID", http.StatusBadRequest)
+			return
+		}
+		start := time.Now()
+		results, _, err := s.runCustomIndexerDirect(ctx, def, "2024", 1)
+		rtt := time.Since(start)
+		if def.ID != "custom-test" {
+			s.recordProviderOutcome(def.providerID(), rtt, len(results), true, err)
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Custom indexer test failed: %v", err), http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"provider":  def.ID,
+			"latencyMs": max(int(rtt.Milliseconds()), 1),
+			"results":   len(results),
+			"detail":    fmt.Sprintf("%s OK (%d results in %dms)", def.Name, len(results), max(int(rtt.Milliseconds()), 1)),
+		})
+	default:
+		http.Error(w, "Unsupported integration provider", http.StatusBadRequest)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -64,8 +63,13 @@ func (s *Server) fallbackVerifyReleaseMetadata(ctx context.Context, movie *movie
 			return true
 		}
 	}
-	if key := strings.TrimSpace(os.Getenv("TMDB_API_KEY")); key != "" {
+	if key := s.tmdbAPIKey(); key != "" {
 		if s.enrichFromTMDBByIMDb(subCtx, movie, imdb, kind, key) {
+			return true
+		}
+	}
+	if key := s.omdbAPIKey(); key != "" {
+		if s.enrichFromOMDbByIMDb(subCtx, movie, imdb, key) {
 			return true
 		}
 	}
@@ -328,7 +332,7 @@ func (s *Server) resolveMovieTitleToIMDb(ctx context.Context, title string, targ
 	if !s.publicMetadataFallback {
 		return "", "", false
 	}
-	key := strings.TrimSpace(os.Getenv("TMDB_API_KEY"))
+	key := s.tmdbAPIKey()
 	if key == "" {
 		return "", "", false
 	}
@@ -416,4 +420,63 @@ func (s *Server) resolveSeriesTitleToIMDb(ctx context.Context, showTitle string)
 		}
 	}
 	return "", "", false
+}
+
+func (s *Server) enrichFromOMDbByIMDb(ctx context.Context, movie *movieRelease, imdb, apiKey string) bool {
+	q := url.Values{"apikey": {apiKey}, "i": {imdb}, "plot": {"full"}}
+	data, err := s.fetchProviderBytes(ctx, "https://www.omdbapi.com/?"+q.Encode(), 128<<10, "www.omdbapi.com")
+	if err != nil {
+		return false
+	}
+	var payload struct {
+		Response   string `json:"Response"`
+		Title      string `json:"Title"`
+		Year       string `json:"Year"`
+		Runtime    string `json:"Runtime"`
+		Genre      string `json:"Genre"`
+		Director   string `json:"Director"`
+		Actors     string `json:"Actors"`
+		Plot       string `json:"Plot"`
+		IMDbRating string `json:"imdbRating"`
+		Poster     string `json:"Poster"`
+	}
+	if json.Unmarshal(data, &payload) != nil || !strings.EqualFold(payload.Response, "True") {
+		return false
+	}
+	if title := strings.TrimSpace(payload.Title); title != "" && title != "N/A" {
+		movie.Name = boundedSearchValue(title, 300)
+	}
+	if len(payload.Year) >= 4 {
+		if y, err := strconv.Atoi(payload.Year[:4]); err == nil && y >= 1888 {
+			movie.Year = y
+		}
+	}
+	if rt := strings.TrimSpace(strings.TrimSuffix(payload.Runtime, "min")); rt != "" && rt != "N/A" {
+		if minutes, err := strconv.Atoi(strings.TrimSpace(rt)); err == nil && minutes > 0 {
+			movie.Runtime = minutes
+		}
+	}
+	if g := strings.TrimSpace(payload.Genre); g != "" && g != "N/A" {
+		movie.Genres = boundedMovieValues(strings.Split(g, ","), 6)
+	}
+	if d := strings.TrimSpace(payload.Director); d != "" && d != "N/A" {
+		movie.Director = boundedMovieValues(strings.Split(d, ","), 4)
+	}
+	if a := strings.TrimSpace(payload.Actors); a != "" && a != "N/A" {
+		movie.Stars = boundedMovieValues(strings.Split(a, ","), 5)
+	}
+	if p := strings.TrimSpace(payload.Plot); p != "" && p != "N/A" {
+		movie.Summary = boundedSearchValue(p, 2000)
+	}
+	if rating, err := strconv.ParseFloat(strings.TrimSpace(payload.IMDbRating), 64); err == nil && rating > 0 {
+		movie.Rating = rating
+	}
+	if poster := strings.TrimSpace(payload.Poster); strings.HasPrefix(poster, "https://") && movie.Poster == "" {
+		movie.Poster = poster
+	}
+	if movie.Name != "" && movie.Year > 0 {
+		movie.Metadata = true
+		return true
+	}
+	return false
 }

@@ -89,21 +89,6 @@ func loadFullState(dir, downloadDirectory string) ([]savedTorrent, map[string]bo
 	if state.Version != 1 && state.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
 	}
-	if state.DownloadDirectory == "" {
-		data, err := readStateFile(filepath.Join(dir, migrationFile))
-		if err == nil {
-			var migration stateMigration
-			if err := json.Unmarshal(data, &migration); err != nil {
-				return nil, nil, fmt.Errorf("read migration binding: %w", err)
-			}
-			if err := validateMigration(migration); err != nil {
-				return nil, nil, err
-			}
-			state.DownloadDirectory = migration.DownloadDirectory
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, nil, err
-		}
-	}
 	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && len(state.Torrents) != 0 {
 		return nil, nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
 	}

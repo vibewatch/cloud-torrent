@@ -68,7 +68,7 @@ func (s *Server) fetchTheRARBGPage(ctx context.Context, query, categoryKey strin
 	path := "/get-posts/" + catSegment + "order:-se:keywords:" + url.PathEscape(query) + ":paginate_by:40:format:json/?page=" + strconv.Itoa(page)
 	data, usedHost, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
 		return "https://" + host + path
-	}, theRARBGMirrors...)
+	}, s.providerMirrors("therarbg", theRARBGMirrors...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -152,7 +152,7 @@ func (s *Server) searchEZTV(ctx context.Context, query string, page int) ([]sear
 			params := url.Values{"imdb_id": {imdbDigits}, "limit": {"50"}, "page": {strconv.Itoa(page)}}
 			data, usedHost, err := s.fetchProviderMirrorBytes(opCtx, maxSearchResponseBytes, func(host string) string {
 				return "https://" + host + "/api/get-torrents?" + params.Encode()
-			}, eztvMirrors...)
+			}, s.providerMirrors("eztv", eztvMirrors...)...)
 			if err != nil {
 				return nil, false, err
 			}
@@ -169,7 +169,7 @@ func (s *Server) loadEZTVCatalog(ctx context.Context) ([]catalogEntry, error) {
 		params := url.Values{"limit": {"100"}, "page": {strconv.Itoa(page)}}
 		data, usedHost, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
 			return "https://" + host + "/api/get-torrents?" + params.Encode()
-		}, eztvMirrors...)
+		}, s.providerMirrors("eztv", eztvMirrors...)...)
 		if err != nil {
 			if len(entries) > 0 {
 				break
@@ -287,7 +287,7 @@ func (s *Server) fetchRuTorPage(ctx context.Context, query, catKey string, page 
 	path := "/search/" + strconv.Itoa(rutorPage) + "/" + url.PathEscape(catKey) + "/100/2/" + url.PathEscape(query)
 	document, usedHost, err := s.fetchProviderMirrorHTML(ctx, func(host string) string {
 		return "https://" + host + path
-	}, rutorMirrors...)
+	}, s.providerMirrors("rutor", rutorMirrors...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -997,7 +997,7 @@ func (s *Server) fetchTokyoToshoFeed(ctx context.Context, query, typeKey string)
 	}
 	data, usedHost, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
 		return "https://" + host + "/rss.php?" + params.Encode()
-	}, tokyoToshoMirrors...)
+	}, s.providerMirrors("tokyotosho", tokyoToshoMirrors...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1125,7 +1125,7 @@ func (s *Server) fetch52BTPage(ctx context.Context, query, catKey string, page i
 	path := "/search-" + url.PathEscape(query) + "-" + url.PathEscape(catKey) + "-2-" + strconv.Itoa(page) + ".html?lang=en"
 	document, usedHost, err := s.fetchProviderMirrorHTML(ctx, func(host string) string {
 		return "https://" + host + path
-	}, bt52Mirrors...)
+	}, s.providerMirrors("52bt", bt52Mirrors...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1199,117 +1199,4 @@ func parse52BTBadgeAndTitle(raw string) (string, string) {
 		}
 	}
 	return "", trimmed
-}
-
-// 11. Optional custom Jackett / Prowlarr Torznab endpoint (JACKETT_URL + JACKETT_API_KEY)
-func (s *Server) jackettConfigured() bool {
-	return strings.TrimSpace(s.JackettURL) != ""
-}
-
-func (s *Server) searchJackettTorznab(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
-	endpoint, err := url.Parse(strings.TrimSpace(s.JackettURL))
-	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
-		return nil, false, errors.New("invalid Jackett Torznab URL")
-	}
-	return s.cachedProviderSearch(ctx, "jackett", query, page, 2*time.Minute, func(opCtx context.Context) ([]searchResult, bool, error) {
-		release, err := s.acquireProviderRequest(opCtx)
-		if err != nil {
-			return nil, false, err
-		}
-		defer release()
-
-		target := *endpoint
-		params := target.Query()
-		params.Set("t", "search")
-		params.Set("q", query)
-		params.Set("limit", strconv.Itoa(searchPageSize))
-		params.Set("offset", strconv.Itoa((page-1)*searchPageSize))
-		if key := strings.TrimSpace(s.JackettAPIKey); key != "" {
-			params.Set("apikey", key)
-		}
-		if selected := selectedSearchCategories(opCtx); len(selected) > 0 {
-			var stdCats []string
-			for _, id := range selected {
-				if id >= 1000 && id <= 8999 {
-					stdCats = append(stdCats, strconv.Itoa(id))
-				}
-			}
-			if len(stdCats) > 0 {
-				params.Set("cat", strings.Join(stdCats, ","))
-			}
-		}
-		target.RawQuery = params.Encode()
-
-		req, err := http.NewRequestWithContext(opCtx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			return nil, false, err
-		}
-		req.Header.Set("User-Agent", providerUserAgent)
-		client := &http.Client{Timeout: searchProviderTimeout}
-		if s.remote != nil && s.remote.Transport != nil && endpoint.Scheme == "https" {
-			// Reuse custom transport in tests while allowing admin-configured local Jackett HTTP endpoints in production.
-			if _, isCustom := s.remote.Transport.(*http.Transport); !isCustom {
-				client.Transport = s.remote.Transport
-			}
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, false, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, false, errors.New("Jackett Torznab request failed")
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes+1))
-		if err != nil || int64(len(data)) > maxSearchResponseBytes {
-			return nil, false, errors.New("invalid Jackett Torznab response size")
-		}
-		items, err := parseTorlockFeed(bytes.NewReader(data))
-		if err != nil {
-			return nil, false, errors.New("invalid Jackett Torznab XML")
-		}
-		results := make([]searchResult, 0, len(items))
-		for _, item := range items {
-			name := boundedSearchValue(item.title, 500)
-			magnet := validMagnet(item.magnet)
-			if magnet == "" {
-				magnet = validMagnet(item.link)
-			}
-			if magnet == "" {
-				magnet = magnetFromHash(item.infoHash, name)
-			}
-			torrentURL := validHTTPSource(item.link)
-			if name == "" || (magnet == "" && torrentURL == "") {
-				continue
-			}
-			seeders := max(item.seeders, 0)
-			leechers := max(max(item.peers, 0)-seeders, 0)
-			var cats []int
-			for _, id := range item.categories {
-				cats = addSearchCategory(cats, id)
-			}
-			if c, err := strconv.Atoi(strings.TrimSpace(item.category)); err == nil {
-				if _, ok := searchCategoriesByID[c]; ok {
-					cats = addSearchCategory(cats, c)
-				} else if base := (c / 1000) * 1000; base >= 1000 && base <= 8000 {
-					cats = addSearchCategory(cats, base)
-				}
-			}
-			results = append(results, searchResult{
-				infoHash:   canonicalInfoHash(item.infoHash),
-				Name:       name,
-				Provider:   "Jackett",
-				Indexer:    boundedSearchValue(item.indexer, 120),
-				Magnet:     magnet,
-				Torrent:    torrentURL,
-				URL:        validHTTPSource(item.details),
-				Size:       parseCatalogSize(item.size),
-				Seeders:    &seeders,
-				Leechers:   &leechers,
-				Published:  parseSearchDate(item.published),
-				Categories: cats,
-			})
-		}
-		return results, len(items) >= searchPageSize, nil
-	})
 }

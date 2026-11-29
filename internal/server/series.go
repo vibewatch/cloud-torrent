@@ -122,7 +122,7 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 		params := url.Values{"limit": {"100"}, "page": {strconv.Itoa(page)}}
 		data, _, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
 			return "https://" + host + "/api/get-torrents?" + params.Encode()
-		}, mirrors...)
+		}, s.providerMirrors("eztv", mirrors...)...)
 		if err != nil {
 			return collected, next, err
 		}

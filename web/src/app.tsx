@@ -14,6 +14,7 @@ import { setChineseMetadataActive } from './catalog-language.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, initializeActionMenus, positionPopover } from './ui-controls.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
+import { SettingsIntegrations, type SettingsTab } from './SettingsIntegrations';
 
 initializeLanguage();
 const reviewToolbars = new Map<Element, number>();
@@ -312,7 +313,6 @@ function renderLibrary() {
   $('library-scope-switch').hidden = !atRoot;
   $('library-up').hidden = atRoot;
   $('library-up').disabled = atRoot;
-  $('library-truncated').hidden = paginated || !state.Downloads?.Truncated;
   $('library-refresh').hidden = !paginated;
   $('library-refresh').disabled = loading || libraryRestoring;
   $('library-filter-clear').hidden = !query;
@@ -382,10 +382,8 @@ function renderLibrary() {
   }
 
   const summary = paginated ? library.rootSummary : null;
-  const legacyCompletedCount = !paginated && atRoot ? rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name)).length : 0;
-  const legacyIncompleteCount = !paginated && atRoot ? rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name)).length : 0;
-  const completedCount = summary ? summary.completed : legacyCompletedCount;
-  const incompleteCount = summary ? summary.incomplete : legacyIncompleteCount;
+  const completedCount = summary ? summary.completed : (atRoot ? rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
+  const incompleteCount = summary ? summary.incomplete : (atRoot ? rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
   const downloadingCount = unfinishedTorrents.length;
   const seedingCount = finishedTorrents.length;
   const allTotalCount = completedCount + incompleteCount + downloadingCount + (!paginated ? unfusedFinished.length : 0);
@@ -1229,6 +1227,15 @@ document.addEventListener('click', async event => {
       const opener = target.closest('.file-actions')?.querySelector<HTMLElement>('.file-actions-toggle') || target;
       if (activeView !== 'library') navigate('library', path.split('/').slice(0, -1).join('/'));
       await player.open(path, playlist, true, opener);
+    } else if (action === 'stream') {
+      const opener = target.closest('.file-actions')?.querySelector<HTMLElement>('.file-actions-toggle') || target;
+      if (activeView !== 'library') navigate('library', path.split('/').slice(0, -1).join('/'));
+      await player.open(path, [path], true, opener, {
+        title: path.split('/').pop() || path,
+        contentURL: `/api/stream/${path.split('/').map(encodeURIComponent).join('/')}`,
+        fileName: path,
+        streamMode: true,
+      });
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents?unfinished=1', action === 'bulk-start' ? 'start' : 'stop');
     else if (action === 'review-open') {
       expandedTransfers.add(hash);
@@ -1550,6 +1557,7 @@ function initializeSettings() {
     showSetting(field, configDraft[field.name]);
   }
   $('settings-dialog').querySelector('.dialog-error')?.remove();
+  if (activeSettingsTab !== 'general') setSettingsTab(activeSettingsTab);
   renderSettingsStatus();
 }
 function settingsDirty(): boolean {
@@ -1581,7 +1589,30 @@ function renderSettingsStatus() {
   status.dataset.dirty = String(dirty);
   $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
+let activeSettingsTab: SettingsTab = 'general';
+function setSettingsTab(tab: SettingsTab) {
+  activeSettingsTab = tab;
+  for (const button of $('settings-tabs').querySelectorAll<HTMLButtonElement>('[data-settings-tab]')) {
+    const selected = button.dataset.settingsTab === tab;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-selected', String(selected));
+  }
+  const general = tab === 'general';
+  $('settings-panel-general').hidden = !general;
+  const integrationsRoot = $('settings-integrations-root');
+  integrationsRoot.hidden = general;
+  if (!general) {
+    integrationsRoot.setAttribute('aria-labelledby', `settings-tab-${tab}`);
+    renderInto(integrationsRoot, <SettingsIntegrations tab={tab} mediaAvailable={!!state.Media?.Available} onNotice={notice} />);
+  }
+}
+$('settings-tabs').addEventListener('click', event => {
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-settings-tab]') : null;
+  if (!button?.dataset.settingsTab) return;
+  setSettingsTab(button.dataset.settingsTab as SettingsTab);
+});
 $('settings-button').addEventListener('click', () => {
+  setSettingsTab('general');
   navigate('settings');
   $('config-directory').focus({ preventScroll: true });
 });

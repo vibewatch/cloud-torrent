@@ -19,6 +19,7 @@ export function bytes(value: unknown) {
   return `${size.toFixed(unit && size < 10 ? 1 : 0)} ${units[unit]}`;
 }
 export const fileURL = (path: string) => `/download/${path.split('/').map(encodeURIComponent).join('/')}`;
+export const streamURL = (path: string) => `/api/stream/${path.split('/').map(encodeURIComponent).join('/')}`;
 export const extension = (path: string) => path.split('/').pop()!.split('.').pop()!.toLowerCase();
 export function fileKind(path: string) {
   const ext = extension(path);

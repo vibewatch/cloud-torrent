@@ -42,8 +42,6 @@ type Server struct {
 	CatalogPath       string `help:"Local media catalog path (default config directory or user cache)"`
 	KeyPath           string `help:"TLS key file path"`
 	CertPath          string `help:"TLS certificate file path" opts:"short=r"`
-	JackettURL        string `help:"Optional Jackett or Prowlarr Torznab API URL" opts:"env=JACKETT_URL"`
-	JackettAPIKey     string `help:"Optional Jackett or Prowlarr API key" opts:"env=JACKETT_API_KEY"`
 	Log               bool   `help:"Enable request logging"`
 	Open              bool   `help:"Open now with your default browser"`
 
@@ -120,6 +118,12 @@ type Server struct {
 	watchlistMu              sync.Mutex
 	watchlistLoaded          bool
 	watchlist                map[string]watchlistItem
+	integrationsMu           sync.Mutex
+	integrationsLoaded       bool
+	integrations             integrationsFile
+	watchHistoryMu           sync.Mutex
+	watchHistoryLoaded       bool
+	watchHistory             map[string]watchHistoryItem
 	version                  string
 	started                  time.Time
 	eventLog                 *slog.Logger

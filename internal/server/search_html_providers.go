@@ -180,7 +180,7 @@ func (s *Server) searchTorrentGalaxy(ctx context.Context, query string, page int
 		upstreamPage, start := htmlProviderPage(page, 50)
 		document, usedHost, err := s.fetchProviderMirrorHTML(operationCtx, func(host string) string {
 			return "https://" + host + "/get-posts/keywords:" + url.PathEscape(query) + "/?page=" + strconv.Itoa(upstreamPage)
-		}, "torrentgalaxy.info", "torrentgalaxy.online")
+		}, s.providerMirrors("torrentgalaxy", "torrentgalaxy.info", "torrentgalaxy.online")...)
 		if err != nil {
 			return nil, false, err
 		}

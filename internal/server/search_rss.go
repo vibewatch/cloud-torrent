@@ -47,7 +47,7 @@ func (s *Server) searchMikan(ctx context.Context, query string, page int) ([]sea
 		params := url.Values{"searchstr": {query}}
 		data, usedHost, err := s.fetchProviderMirrorBytes(operationCtx, maxSearchResponseBytes, func(host string) string {
 			return "https://" + host + "/RSS/Search?" + params.Encode()
-		}, "mikanani.me", "mikanime.tv")
+		}, s.providerMirrors("mikan", "mikanani.me", "mikanime.tv")...)
 		if err != nil {
 			return nil, false, err
 		}

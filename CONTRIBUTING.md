@@ -68,9 +68,10 @@ Reset search filters restores categories, providers, server channel (`all`), and
 Search server channel presets (`All channels / 全部频道`, `Film & TV / 影视剧集`,
 `Books & Archives / 资料文献`, `Games / 游戏`, `Anime / 动漫`, `Software & OS / 软件系统`)
 must not collide with top-level navigation accessible names (`Movies & TV / 影视发现`).
-Persistent provider, tracker, and watchlist snapshots (`provider-health.json`,
-`tracker-health.json`, and `watchlist.json`) belong in `config/state` alongside
-engine state, never in `Downloads`, and background provider probes must mark `catalogProviderRequest`
+Persistent provider, tracker, integrations, watchlist, and watch-history snapshots
+(`provider-health.json`, `tracker-health.json`, `integrations.json`, `watchlist.json`,
+and `watch-history.json`) belong in `config/state` alongside engine state, never in
+`Downloads`, and background provider probes must mark `catalogProviderRequest`
 so half the shared outbound slot budget remains reserved for interactive requests.
 Import naming guidance must describe the selected media type.
 Leaving Movies & TV must cancel its poster requests so slow images cannot

@@ -244,14 +244,6 @@ var providerProfiles = map[string]providerProfile{
 		domainBoost: map[string]float64{"anime": 1.32},
 		probeQuery:  "1080",
 	},
-
-	// Optional custom Jackett / Prowlarr Torznab bridge
-	"jackett": {
-		domains:     []string{"video", "games", "archive", "anime", "software"},
-		baseWeight:  1.35,
-		domainBoost: map[string]float64{"video": 1.55, "games": 1.55, "archive": 1.55, "anime": 1.55, "software": 1.55},
-		probeQuery:  "2024",
-	},
 }
 
 type providerHealthRecord struct {
@@ -718,6 +710,13 @@ func (s *Server) providerStatusAndWeight(providerID string, categories []int) (s
 	}
 
 	effective = base * domainMultiplier * healthMultiplier
+	if ov, hasOv := s.getIntegrations().IndexerOverrides[providerID]; hasOv {
+		if ov.WeightBoost >= 0.25 && ov.WeightBoost <= 3.0 {
+			effective *= ov.WeightBoost
+		}
+	} else if strings.HasPrefix(providerID, "custom-") {
+		effective *= 1.35
+	}
 	// Map effective weight (~0.10 .. ~2.20) to an intuitive 10..100 score.
 	normalized := int(math.Round(clampFloat(effective/1.65*85, 10, 100)))
 	if status == "unavailable" && normalized > 32 {

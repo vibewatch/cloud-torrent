@@ -35,7 +35,6 @@ var searchCategoryNamespaces = map[string]int{
 	"52bt": 27_000_000, "eztv": 28_000_000,
 	"byrutor": 29_000_000, "fitgirl": 30_000_000,
 	"kiwix": 31_000_000, "linuxtracker": 32_000_000,
-	"jackett": 33_000_000,
 }
 
 var nativeSearchCategories = buildNativeSearchCategories()

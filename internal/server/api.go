@@ -141,6 +141,18 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "watchlist":
 		s.serveWatchlist(w, r)
 		return
+	case action == "integrations":
+		s.serveIntegrations(w, r)
+		return
+	case action == "integrations/test":
+		s.serveIntegrationsTest(w, r)
+		return
+	case action == "watch-history":
+		s.serveWatchHistory(w, r)
+		return
+	case strings.HasPrefix(action, "stream/"):
+		s.serveStreamDownload(w, r, strings.TrimPrefix(action, "stream/"))
+		return
 	case strings.HasPrefix(action, "subtitles/"):
 		s.serveSubtitlesAPI(w, r, strings.TrimPrefix(action, "subtitles/"))
 		return

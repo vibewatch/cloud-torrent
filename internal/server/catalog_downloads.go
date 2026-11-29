@@ -125,6 +125,9 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 	}
 
 	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "torrentscsv"}
+	for _, custom := range s.enabledCustomIndexers() {
+		preferred = append([]string{custom.providerID()}, preferred...)
+	}
 	if release.Kind == "series" {
 		preferred = append([]string{"eztv"}, preferred...)
 	} else {

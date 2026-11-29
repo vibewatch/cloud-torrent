@@ -166,12 +166,24 @@ export interface MediaImportPlan {
   token: string;
 }
 export interface MediaLocation { id: string; name: string }
+export interface MediaChapter {
+  start: number;
+  end: number;
+  title?: string;
+  kind?: 'intro' | 'recap' | 'credits' | string;
+}
 export interface MediaStream {
   index: number;
   type: string;
   codec?: string;
   language?: string;
   title?: string;
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  pixelFormat?: string;
+  hdr?: string;
+  bitRate?: number;
   channels?: number;
   channelLayout?: string;
   default?: boolean;
@@ -184,7 +196,12 @@ export interface SidecarSubtitle {
   language?: string;
   format?: string;
 }
-export interface MediaInfo { duration?: number; streams?: MediaStream[]; sidecars?: SidecarSubtitle[] }
+export interface MediaInfo {
+  duration?: number;
+  streams?: MediaStream[];
+  sidecars?: SidecarSubtitle[];
+  chapters?: MediaChapter[];
+}
 export interface OnlineSubtitleResult {
   id: string;
   name: string;
@@ -216,5 +233,75 @@ export interface WatchlistItem {
   createdAt?: string;
   updatedAt?: string;
 }
-export interface MediaJob { id: string; status: string; url?: string; error?: string }
+export interface WatchHistoryItem {
+  key: string;
+  path?: string;
+  itemId?: string;
+  title: string;
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
+  position: number;
+  duration?: number;
+  completed?: boolean;
+  audioTrack?: number;
+  subtitleKey?: string;
+  updatedAt: number;
+}
+export interface KeyCredentialStatus {
+  configured: boolean;
+  source: 'saved' | 'env' | 'none' | string;
+  preview?: string;
+}
+export interface BuiltinIndexerStatus {
+  id: string;
+  name: string;
+  domains?: string[];
+  defaultMirrors?: string[];
+  mirrorHost?: string;
+  preferredHost?: string;
+  enabled: boolean;
+  weightBoost: number;
+  effectiveScore: number;
+  status: string;
+  latencyMs?: number;
+}
+export interface CustomIndexer {
+  id: string;
+  name: string;
+  kind: 'rss' | 'torznab' | 'html';
+  url: string;
+  hasApiKey: boolean;
+  apiKeyPreview?: string;
+  hasCookie: boolean;
+  cookiePreview?: string;
+  categories?: number[];
+  enabled: boolean;
+  status?: string;
+  latencyMs?: number;
+}
+export interface IntegrationsState {
+  tmdb: KeyCredentialStatus;
+  omdb: KeyCredentialStatus;
+  openSubtitles: KeyCredentialStatus;
+  openSubtitlesUserAgent: string;
+  preferHardwareAccel: boolean;
+  preferDirectStream: boolean;
+  autoImportCatalog: boolean;
+  autoFetchChineseSubs: boolean;
+  hardwareEncoder?: string;
+  builtinIndexers: BuiltinIndexerStatus[];
+  customIndexers: CustomIndexer[];
+}
+export interface MediaJob {
+  id: string;
+  status: string;
+  url?: string;
+  error?: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  resolution?: string;
+  directVideo?: boolean;
+  hwAccel?: string;
+}
 export type ActionData = Record<string, string | number | boolean | undefined>;

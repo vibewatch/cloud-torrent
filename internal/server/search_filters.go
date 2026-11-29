@@ -42,8 +42,8 @@ func (s *Server) searchProviders() []searchProvider {
 	return s.searchProvidersWithObservedCategories(s.observedSearchCategories())
 }
 
-func (s *Server) searchProvidersWithObservedCategories(observed []searchCategory) []searchProvider {
-	providers := []searchProvider{
+func (s *Server) builtinSearchProviders() []searchProvider {
+	return []searchProvider{
 		{id: "archive", name: "Internet Archive", filtering: "native", search: s.searchInternetArchive},
 		{id: "nyaa", name: "Nyaa", filtering: "native", maxPage: 1, search: s.searchNyaa},
 		{id: "yts", name: "YTS", filtering: "metadata", search: s.searchYTS},
@@ -77,16 +77,19 @@ func (s *Server) searchProvidersWithObservedCategories(observed []searchCategory
 		{id: "tokyotosho", name: "Tokyo Toshokan", filtering: "native", maxPage: 1, search: s.searchTokyoTosho},
 		{id: "52bt", name: "52BT", filtering: "native", maxPage: 20, search: s.search52BT},
 	}
-	if s.jackettConfigured() {
-		providers = append(providers, searchProvider{
-			id:        "jackett",
-			name:      "Jackett",
-			categories: []int{1000, 2000, 3000, 4000, 5000, 5070, 6000, 7000, 8000, 9000, 10000, 11000, 12000},
-			filtering: "native",
-			maxPage:   20,
-			search:    s.searchJackettTorznab,
-		})
+}
+
+func (s *Server) searchProvidersWithObservedCategories(observed []searchCategory) []searchProvider {
+	overrides := s.getIntegrations().IndexerOverrides
+	allBuiltin := s.builtinSearchProviders()
+	providers := make([]searchProvider, 0, len(allBuiltin)+4)
+	for _, p := range allBuiltin {
+		if ov, ok := overrides[p.id]; ok && ov.Enabled != nil && !*ov.Enabled {
+			continue
+		}
+		providers = append(providers, p)
 	}
+	providers = append(providers, s.customSearchProviders()...)
 	for index := range providers {
 		provider := &providers[index]
 		provider.categories = append(provider.categories, providerCategoryIDs(provider.id)...)

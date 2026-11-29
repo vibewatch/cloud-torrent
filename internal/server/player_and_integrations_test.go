@@ -1,0 +1,134 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.T) {
+	hevcInfo := mediaInfo{
+		Duration: 7200,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, PixelFormat: "yuv420p10le", HDR: "HDR10"},
+			{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, Language: "eng"},
+		},
+	}
+
+	// 1. Direct HEVC fMP4 copy when browser supports HEVC and MaxHeight is Auto (0).
+	directArgs, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job1", hevcInfo, mediaOptions{
+		Mode:      "auto",
+		AllowHEVC: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for HEVC direct stream: %v", err)
+	}
+	if !slices.Contains(directArgs, "fmp4") || !slices.Contains(directArgs, "hvc1") || !slices.Contains(directArgs, "copy") {
+		t.Fatalf("expected fMP4 HEVC direct stream args, got: %v", directArgs)
+	}
+
+	// 2. Adaptive 720p transcode with HDR tone-mapping and NVENC hardware acceleration.
+	transcodeArgs, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job2", hevcInfo, mediaOptions{
+		Mode:      "auto",
+		AllowHEVC: true,
+		MaxHeight: 720,
+		hwEncoder: "h264_nvenc",
+		tonemap:   true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for 720p NVENC HDR transcode: %v", err)
+	}
+	joined := strings.Join(transcodeArgs, " ")
+	for _, want := range []string{"tonemap=tonemap=hable", "scale=-2:'min(ih,720)'", "h264_nvenc", "4500k"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in transcode args: %s", want, joined)
+		}
+	}
+}
+
+func TestProbeHelpersDetectHDRFrameRateAndChapterKinds(t *testing.T) {
+	if fps := parseProbeFrameRate("24000/1001"); fps < 23.97 || fps > 23.98 {
+		t.Fatalf("unexpected parsed frame rate: %v", fps)
+	}
+	if hdr := detectProbeHDR("smpte2084", "bt2020nc", nil); hdr != "HDR10" {
+		t.Fatalf("expected HDR10, got %q", hdr)
+	}
+	if hdr := detectProbeHDR("smpte2084", "bt2020nc", []struct {
+		Type string `json:"side_data_type"`
+	}{{Type: "DOVI configuration record"}}); hdr != "Dolby Vision" {
+		t.Fatalf("expected Dolby Vision, got %q", hdr)
+	}
+	if kind := classifyChapterKind("Opening Credits"); kind != "intro" {
+		t.Fatalf("expected intro chapter kind, got %q", kind)
+	}
+	if kind := classifyChapterKind("End Credits"); kind != "credits" {
+		t.Fatalf("expected credits chapter kind, got %q", kind)
+	}
+}
+
+func TestWatchHistoryAndIntegrationsEndpointsPersistCleanly(t *testing.T) {
+	s := testServer(t)
+	s.ConfigPath = filepath.Join(t.TempDir(), "config", "cloud-torrent.json")
+
+	// Save watch history position + preferred tracks
+	audioIdx := 2
+	body, _ := json.Marshal(watchHistoryItem{
+		Path:        "Movies/Dune.Part.Two.2024.mkv",
+		Title:       "Dune: Part Two (2024)",
+		Position:    1425.6,
+		Duration:    9960,
+		AudioTrack:  &audioIdx,
+		SubtitleKey: "sidecar:Dune.zh.srt",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/watch-history", bytes.NewReader(body))
+	s.serveWatchHistory(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving watch history, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	recGet := httptest.NewRecorder()
+	s.serveWatchHistory(recGet, httptest.NewRequest(http.MethodGet, "/api/watch-history", nil))
+	var historyPayload struct {
+		Items []watchHistoryItem `json:"items"`
+	}
+	if err := json.Unmarshal(recGet.Body.Bytes(), &historyPayload); err != nil || len(historyPayload.Items) != 1 {
+		t.Fatalf("unexpected watch history response: %v %s", err, recGet.Body.String())
+	}
+	if historyPayload.Items[0].SubtitleKey != "sidecar:Dune.zh.srt" || historyPayload.Items[0].AudioTrack == nil || *historyPayload.Items[0].AudioTrack != 2 {
+		t.Fatalf("watch history lost track preferences: %+v", historyPayload.Items[0])
+	}
+
+	// Save API keys & custom indexer via /api/integrations and verify secrets stay masked
+	tmdbKey := "tmdb-secret-123456"
+	cookieVal := "uid=99; pass=secretcookie"
+	preferDirect := true
+	intBody, _ := json.Marshal(integrationsUpdateRequest{
+		TMDBAPIKey:         &tmdbKey,
+		PreferDirectStream: &preferDirect,
+		UpsertCustomIndexer: &customIndexerUpsert{
+			Name:    "Private Cinema Feed",
+			Kind:    "rss",
+			URL:     "https://pt.example.org/rss?q={q}",
+			Cookie:  &cookieVal,
+			Enabled: true,
+		},
+	})
+	recInt := httptest.NewRecorder()
+	s.serveIntegrations(recInt, httptest.NewRequest(http.MethodPost, "/api/integrations", bytes.NewReader(intBody)))
+	if recInt.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving integrations, got %d: %s", recInt.Code, recInt.Body.String())
+	}
+	rawResp := recInt.Body.String()
+	if strings.Contains(rawResp, "tmdb-secret-123456") || strings.Contains(rawResp, "secretcookie") {
+		t.Fatalf("integrations endpoint leaked raw secret: %s", rawResp)
+	}
+	if s.tmdbAPIKey() != "tmdb-secret-123456" {
+		t.Fatalf("expected stored TMDB API key, got %q", s.tmdbAPIKey())
+	}
+}

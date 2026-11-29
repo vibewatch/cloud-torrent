@@ -259,7 +259,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 					subtitleTargets[subtitle.Path] = true
 				}
 			}
-			names := append([]string{target}, restoredSubtitlePaths(plan.Subtitles)...)
+			names := append([]string{target}, archiveSubtitlePaths(plan.Subtitles)...)
 			for index, target := range names {
 				if _, err := checkedOrganizedPath(target); err != nil {
 					return err
@@ -284,7 +284,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 					if other.Archive == nil || other.Archive.Directory != config.DefaultMediaDirectory || other.DeleteState == "deleted" {
 						continue
 					}
-					if other.Archive.Path == target || slices.Contains(restoredSubtitlePaths(other.Archive.Subtitles), target) {
+					if other.Archive.Path == target || slices.ContainsFunc(other.Archive.Subtitles, func(sub archiveSubtitle) bool { return sub.Path == target }) {
 						return fmt.Errorf("%w: an import already owns this organized destination", errDownloadBusy)
 					}
 				}

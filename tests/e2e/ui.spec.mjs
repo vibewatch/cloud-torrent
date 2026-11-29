@@ -6050,12 +6050,16 @@ test('offline polling is single flight and retry reconnects without losing enter
   await expect(page.getByRole('searchbox', { name: 'Search this folder' })).toHaveValue('Open');
   expect(maxInFlight).toBe(1);
 });
-test('truncated download trees show an honest incomplete-listing hint', async ({ page }) => {
-  const f = await fixture(page);
-  f.state.Downloads.Truncated = true;
-  await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
-  await expect(page.locator('#library-truncated')).toBeVisible({ timeout: 5000 });
-  await expect(page.locator('#library-truncated')).toContainText('legacy server listing');
+test('unfinished downloads expose Stream now sequential piece streaming without claiming verified Play', async ({ page }) => {
+  await fixture(page, { media: true });
+  await page.getByRole('button', { name: 'films', exact: true }).click();
+  const row = page.locator('[data-key="films/unfinished.mkv"]');
+  await expect(row.getByRole('button', { name: 'Play', exact: true })).toHaveCount(0);
+  const streamButton = row.getByRole('button', { name: 'Stream now', exact: true });
+  await expect(streamButton).toBeVisible();
+  await streamButton.click();
+  await expect(page.locator('#player-dialog')).toBeVisible();
+  await expect(page.locator('#player-badges')).toContainText('Live piece stream');
 });
 test('progress alone never enables playback before verification completes', async ({ page }) => {
   const f = await fixture(page);
@@ -7716,6 +7720,226 @@ test('movie detail dialog displays release quality/subtitle/CAM badges and persi
   expect(watched.size).toBe(0);
   expect(f.errors).toEqual([]);
 });
+
+test('video player studio renders cinema tech badges, adaptive quality, aspect/picture presets, subtitle sync/style, and MKV chapters', async ({ page }) => {
+  let lastPrepareBody = null;
+  const f = await keyboardPlayer(page, {
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 120,
+        width: 3840,
+        height: 2160,
+        frameRate: 23.976,
+        hdr: 'HDR10',
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc', width: 3840, height: 2160, hdr: 'HDR10' },
+          { index: 1, type: 'audio', codec: 'truehd', language: 'eng', channels: 8, channelLayout: '7.1' },
+          { index: 2, type: 'subtitle', codec: 'subrip', language: 'chs', title: '简体中字', browserCaptions: true },
+        ],
+        chapters: [
+          { start: 0, end: 25, title: 'Opening Credits', kind: 'intro' },
+          { start: 25, end: 120, title: 'Act I: Arrival', kind: 'scene' },
+        ],
+      },
+    }),
+  });
+  await page.route('**/api/media/prepare', async route => {
+    lastPrepareBody = JSON.parse(route.request().postData() || '{}');
+    return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
+  });
+
+  // Cinema Tech Badges render 4K, HDR10, HEVC, audio format
+  await expect(page.locator('#player-badges')).toBeVisible();
+  await expect(page.locator('#player-badges')).toContainText('4K');
+  await expect(page.locator('#player-badges')).toContainText('HDR10');
+  await expect(page.locator('#player-badges')).toContainText('HEVC');
+
+  // Skip intro prompt appears during Opening Credits chapter (0..25s)
+  await expect(page.locator('#player-skip-chapter')).toBeVisible();
+  await expect(page.locator('#player-skip-chapter')).toContainText('Skip intro');
+
+  // Open Playback & Subtitle Studio
+  await page.locator('#player-studio-toggle').click();
+  const studio = page.locator('#player-studio');
+  await expect(studio).toBeVisible();
+  await expect(page.locator('#player-studio-tab-chapters')).toBeVisible();
+
+  // Aspect & Picture presets apply directly to #video dataset
+  await studio.locator('[data-aspect="cover"]').click();
+  await expect(page.locator('#video')).toHaveAttribute('data-aspect', 'cover');
+  await studio.locator('[data-picture="warm"]').click();
+  await expect(page.locator('#video')).toHaveAttribute('data-picture', 'warm');
+
+  // Switch quality to 720p -> triggers /api/media/prepare with maxHeight: 720
+  await studio.locator('[data-quality="720"]').click();
+  await expect.poll(() => lastPrepareBody?.maxHeight).toBe(720);
+
+  // Subtitles tab: live timing sync & style customization
+  await page.locator('#player-studio-tab-subtitles').click();
+  await expect(page.locator('#player-studio-panel-subtitles')).toBeVisible();
+  await studio.locator('[data-sub-offset="0.5"]').click();
+  await expect(page.locator('#player-sub-offset-value')).toHaveText('+0.5s');
+  await studio.locator('[data-sub-size="large"]').click();
+  await studio.locator('[data-sub-bg="yellow"]').click();
+
+  // Chapters tab lists chapters cleanly
+  await page.locator('#player-studio-tab-chapters').click();
+  await expect(page.locator('#player-chapters-list')).toContainText('Opening Credits');
+  await expect(page.locator('#player-chapters-list')).toContainText('Act I: Arrival');
+  expect(f.errors).toEqual([]);
+});
+
+test('tabbed settings configure API keys, Jackett-free custom HTML magnet indexers, and playback automation', async ({ page }) => {
+  let stateData = {
+    tmdb: { configured: false, source: 'none' },
+    omdb: { configured: false, source: 'none' },
+    openSubtitles: { configured: false, source: 'none' },
+    openSubtitlesUserAgent: 'CloudTorrent v2.0',
+    preferDirectStream: true,
+    preferHardwareAccel: true,
+    autoImportCatalog: true,
+    autoFetchChineseSubs: true,
+    hardwareEncoder: 'h264_nvenc',
+    builtinIndexers: [
+      { id: 'yts', name: 'YTS', enabled: true, weightBoost: 1.5, effectiveScore: 94, status: 'healthy', mirrorHost: '' },
+    ],
+    customIndexers: [],
+  };
+  const f = await fixture(page, {
+    media: true,
+    integrations: (route, _url, req) => {
+      if (req.method() === 'POST') {
+        const patch = JSON.parse(req.postData() || '{}');
+        if (typeof patch.tmdbApiKey === 'string') {
+          stateData = { ...stateData, tmdb: { configured: !!patch.tmdbApiKey, preview: 'abcd…1234', source: patch.tmdbApiKey ? 'saved' : 'none' } };
+        }
+        if (patch.upsertCustomIndexer) {
+          const item = { id: patch.upsertCustomIndexer.id || 'custom-bt4g', ...patch.upsertCustomIndexer };
+          stateData = { ...stateData, customIndexers: [...stateData.customIndexers.filter(x => x.id !== item.id), item] };
+        }
+        if (patch.deleteCustomIndexerId) {
+          stateData = { ...stateData, customIndexers: stateData.customIndexers.filter(x => x.id !== patch.deleteCustomIndexerId) };
+        }
+        if (typeof patch.preferHardwareAccel === 'boolean') {
+          stateData = { ...stateData, preferHardwareAccel: patch.preferHardwareAccel };
+        }
+      }
+      return route.fulfill({ json: stateData });
+    },
+  });
+
+  await page.locator('#settings-button').click();
+  await expect(page.locator('#settings-tabs')).toBeVisible();
+
+  // Tab 2: API keys & metadata
+  await page.locator('#settings-tabs [data-settings-tab="providers"]').click();
+  await expect(page.locator('#settings-integrations-root')).toBeVisible();
+  await page.locator('[data-provider-card="tmdb"] input[type="password"]').fill('tmdb_secret_123456');
+  await page.locator('[data-provider-card="tmdb"]').getByRole('button', { name: 'Save key', exact: true }).click();
+  await expect(page.locator('[data-provider-card="tmdb"]')).toContainText('Saved key');
+
+  // Tab 3: Jackett-free custom HTML magnet scraper
+  await page.locator('#settings-tabs [data-settings-tab="indexers"]').click();
+  await page.getByLabel('Indexer name').fill('BT4G Magnet Mirror');
+  await page.getByLabel('Search or feed URL').fill('https://bt4gprx.com/search?q={q}');
+  await page.getByRole('button', { name: 'Test URL', exact: true }).click();
+  await expect(page.locator('#settings-integrations-root')).toContainText('Verified');
+  await page.getByRole('button', { name: 'Add custom indexer', exact: true }).click();
+  await expect(page.locator('[data-custom-indexer]')).toContainText('BT4G Magnet Mirror');
+
+  // Tab 4: Playback & automation
+  await page.locator('#settings-tabs [data-settings-tab="playback"]').click();
+  await expect(page.locator('[data-settings-playback="true"]')).toContainText('NVENC');
+  await page.locator('input[name="preferHardwareAccel"]').click();
+  await expect(page.locator('[data-settings-playback="true"]')).toContainText('Hardware acceleration preference saved.');
+  expect(f.errors).toEqual([]);
+});
+
+test('watchlist tab renders tracked titles and media library displays cross-device Continue watching shelf', async ({ page }) => {
+  const watched = new Map([
+    ['movie:tt9988776', {
+      id: 'movie:tt9988776',
+      kind: 'movie',
+      catalogId: 'tt9988776',
+      name: 'Project Hail Mary',
+      year: 2026,
+      poster: '/api/movies/poster?id=tt9988776&kind=movie',
+      minQuality: '2160p',
+      preferChineseSub: true,
+      status: 'watching',
+    }],
+  ]);
+  const history = [
+    {
+      key: 'm1',
+      itemId: 'm1',
+      path: 'Movies/Dune.Part.Two.2024.mp4',
+      title: 'Dune: Part Two',
+      position: 1800,
+      duration: 3600,
+      updatedAt: new Date().toISOString(),
+    },
+  ];
+  const f = await fixture(page, {
+    url: '/?view=movies',
+    media: true,
+    watchlist: (route, url, req) => {
+      if (req.method() === 'GET') return route.fulfill({ json: { items: [...watched.values()] } });
+      if (req.method() === 'DELETE') {
+        watched.delete(url.searchParams.get('id'));
+        return route.fulfill({ status: 204, body: '' });
+      }
+      return route.fulfill({ json: {} });
+    },
+    watchHistory: (route, url, req) => {
+      if (req.method() === 'DELETE') {
+        const key = url.searchParams.get('key');
+        const idx = history.findIndex(entry => entry.key === key);
+        if (idx >= 0) history.splice(idx, 1);
+        return route.fulfill({ status: 204, body: '' });
+      }
+      return route.fulfill({ json: { items: history } });
+    },
+    mediaLibrary: (route, url) => route.fulfill({
+      json: url.pathname === '/api/media-library' ? {
+        items: [{
+          id: 'm1',
+          fileName: 'Dune.Part.Two.2024.mp4',
+          relativePath: 'Movies/Dune.Part.Two.2024.mp4',
+          contentURL: '/api/media-library/m1/file',
+          fileSize: 4096,
+          modifiedAt: new Date().toISOString(),
+          contentState: 'ready',
+          mediaType: 'video',
+          decision: 'keep',
+          deleteState: 'active',
+          importState: 'stored',
+          locationId: 'loc1',
+          locationName: 'Cinema Vault',
+          organization: { category: 'movie', title: 'Dune: Part Two', year: 2024 },
+          previewCount: 0,
+          previewState: 'ready',
+        }],
+      } : { status: 'ready', images: [] },
+    }),
+  });
+
+  // Switch to Watchlist tab in Movies & TV
+  await page.locator('#movies-kind-watchlist').click();
+  await expect(page.locator('.watchlist-card')).toContainText('Project Hail Mary');
+  await page.locator('.watchlist-card-remove').click();
+  await expect(page.locator('#movies-empty-title')).toHaveText('Your watchlist is empty');
+
+  // Switch to Media Library -> Continue watching shelf is visible and dismissible
+  await page.getByRole('button', { name: 'Media library', exact: true }).click();
+  await expect(page.locator('#media-continue-watching')).toBeVisible();
+  await expect(page.locator('#media-continue-watching')).toContainText('Dune: Part Two');
+  await page.locator('.media-continue-dismiss').click();
+  await expect(page.locator('#media-continue-watching')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
 
 
 

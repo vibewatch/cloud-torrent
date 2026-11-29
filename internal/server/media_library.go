@@ -302,21 +302,6 @@ func writePrivateFileAtomic(target string, data []byte) error {
 }
 
 func (m *mediaLibraryManager) run(ctx context.Context) {
-	for {
-		if err := m.restoreLegacyArchives(ctx); err == nil {
-			break
-		} else {
-			log.Printf("Restore previous automatic imports: %v", err)
-			m.mu.Lock()
-			m.archiveError = "Previous automatic imports could not all be restored. Original files are protected; restoration will retry."
-			m.mu.Unlock()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Minute):
-		}
-	}
 	archiveDone := make(chan struct{})
 	go func() {
 		defer close(archiveDone)
@@ -588,6 +573,7 @@ acquisitionsLoop:
 		return
 	}
 	if !dirty {
+		m.autoImportVerifiedCatalogItems(ctx)
 		m.completeFinishedTorrents(directory, torrents)
 	}
 	// Completed downloads can outlive the engine's retained torrent records.
@@ -1616,6 +1602,8 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		return
 	}
 	switch parts[1] {
+	case "playlist.m3u":
+		s.serveMediaPlaylistM3U(w, r, item)
 	case "import":
 		s.serveMediaImport(w, r, id)
 	case "decision":

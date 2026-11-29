@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jpillora/cloud-torrent/internal/engine"
 	"golang.org/x/net/html"
 	"golang.org/x/time/rate"
 )
@@ -1183,28 +1181,6 @@ func TestEmptyCatalogIsCached(t *testing.T) {
 	}
 	if loads.Load() != 1 {
 		t.Fatalf("empty catalog loaded %d times", loads.Load())
-	}
-}
-
-func TestLegacyTorznabConfigurationIsIgnoredAndRemoved(t *testing.T) {
-	var config engine.Config
-	legacy := `{"DownloadDirectory":"downloads","IncomingPort":50007,"AutoStart":true,
-		"Search":{"Enabled":true,"URL":"http://jackett:9117","APIKey":"secret"}}`
-	if err := json.Unmarshal([]byte(legacy), &config); err != nil {
-		t.Fatal(err)
-	}
-	s := testServer(t)
-	config.DownloadDirectory = s.engine.Config().DownloadDirectory
-	config.IncomingPort = s.engine.Config().IncomingPort
-	if err := s.reconfigure(config); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := os.ReadFile(s.ConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(saved), "Search") || strings.Contains(string(saved), "secret") {
-		t.Fatalf("legacy Jackett configuration was retained: %s", saved)
 	}
 }
 

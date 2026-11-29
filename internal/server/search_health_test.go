@@ -94,10 +94,26 @@ func TestProviderMirrorFailoverPromotesWorkingMirror(t *testing.T) {
 	}
 }
 
-func TestJackettProvidersParseDomainFeeds(t *testing.T) {
+func TestNativeDomainAndCustomIndexersParseFeeds(t *testing.T) {
 	s := testServer(t)
-	s.JackettURL = "https://jackett.example.org/api/v2.0/indexers/all/results/torznab/api"
-	s.JackettAPIKey = "secret-key"
+	customTorznab := customIndexerDefinition{
+		ID:         "custom-linux",
+		Name:       "Custom Torznab",
+		Kind:       "torznab",
+		URL:        "https://feed.example.org/torznab/api",
+		APIKey:     "secret-key",
+		Categories: []int{4000},
+		Enabled:    true,
+	}
+	customHTML := customIndexerDefinition{
+		ID:         "custom-html",
+		Name:       "Custom Magnet Site",
+		Kind:       "html",
+		URL:        "https://magnets.example.org/search?q={q}",
+		Cookie:     "uid=42; pass=abc",
+		Categories: []int{2000},
+		Enabled:    true,
+	}
 
 	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Host {
@@ -109,11 +125,16 @@ func TestJackettProvidersParseDomainFeeds(t *testing.T) {
 			return searchHTTPResponse(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><totalResults>1</totalResults><entry><title>Wikipedia English All Maxi</title><updated>2025-09-01T00:00:00Z</updated><link rel="http://opds-spec.org/acquisition/open-access" type="application/x-zim" href="https://lb.download.kiwix.org/zim/wikipedia/wikipedia_en_all_maxi_2025-08.zim.meta4" length="107374182400"/></entry></feed>`), nil
 		case "share.dmhy.org":
 			return searchHTTPResponse(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>[SubGroup] Frieren 01 [1080p]</title><link>https://share.dmhy.org/topics/view/123_frieren.html</link><pubDate>Mon, 01 Sep 2025 12:00:00 +0800</pubDate><category domain="https://share.dmhy.org/topics/list/sort_id/2">動畫</category><enclosure url="magnet:?xt=urn:btih:3333333333333333333333333333333333333333&amp;dn=Frieren" length="1073741824" type="application/x-bittorrent"/></item></channel></rss>`), nil
-		case "jackett.example.org":
+		case "feed.example.org":
 			if r.URL.Query().Get("apikey") != "secret-key" {
-				t.Errorf("missing Jackett apikey: %s", r.URL)
+				t.Errorf("missing Torznab apikey: %s", r.URL)
 			}
 			return searchHTTPResponse(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>Ubuntu 24.04 LTS Desktop</title><guid>https://linuxtracker.org/ubuntu</guid><pubDate>Mon, 01 Sep 2025 12:00:00 +0000</pubDate><size>5368709120</size><jackettindexer id="linuxtracker">LinuxTracker</jackettindexer><torznab:attr name="magneturl" value="magnet:?xt=urn:btih:4444444444444444444444444444444444444444&amp;dn=Ubuntu"/><torznab:attr name="seeders" value="95"/><torznab:attr name="peers" value="105"/><torznab:attr name="category" value="4000"/></item></channel></rss>`), nil
+		case "magnets.example.org":
+			if r.Header.Get("Cookie") != "uid=42; pass=abc" {
+				t.Errorf("missing Cookie header: %q", r.Header.Get("Cookie"))
+			}
+			return searchHTTPResponse(`<html><body><table><tr><td><a href="/view/99">Dune Part Two 2024 2160p BluRay REMUX</a></td><td>24.5 GiB</td><td>312</td><td><a href="magnet:?xt=urn:btih:5555555555555555555555555555555555555555&amp;dn=Dune">Magnet</a></td></tr></table></body></html>`), nil
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: make(http.Header)}, nil
 		}
@@ -131,8 +152,11 @@ func TestJackettProvidersParseDomainFeeds(t *testing.T) {
 	if res, _, err := s.searchDMHY(context.Background(), "frieren", 1); err != nil || len(res) != 1 || len(res[0].Categories) == 0 {
 		t.Fatalf("DMHY failed: %v %+v", err, res)
 	}
-	if res, _, err := s.searchJackettTorznab(context.Background(), "ubuntu", 1); err != nil || len(res) != 1 || res[0].Indexer != "LinuxTracker" {
-		t.Fatalf("Jackett Torznab failed: %v %+v", err, res)
+	if res, _, err := s.executeCustomIndexer(context.Background(), customTorznab, "ubuntu", 1); err != nil || len(res) != 1 || res[0].Indexer != "LinuxTracker" {
+		t.Fatalf("Custom Torznab failed: %v %+v", err, res)
+	}
+	if res, _, err := s.executeCustomIndexer(context.Background(), customHTML, "dune", 1); err != nil || len(res) != 1 || res[0].Seeders == nil || *res[0].Seeders != 312 || res[0].Size <= 0 {
+		t.Fatalf("Custom HTML Magnet scraper failed: %v %+v", err, res)
 	}
 }
 

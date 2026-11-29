@@ -1,8 +1,8 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
-import { bytes, errorMessage, fileKind, request } from './utils.js';
+import { bytes, errorMessage, fileKind, request, timeLabel } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { MediaImportPlan, MediaItem, MediaLocation, Release } from './types.js';
+import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryItem } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
@@ -22,7 +22,8 @@ interface LibraryPlayer {
     anchor?: HTMLElement,
     fileName?: string,
     mediaType?: 'audio' | 'video',
-    groupPlaylist?: { itemIds: string[]; onSelect: (nextItemId: string, autoplay: boolean) => void },
+    groupPlaylist?: { itemIds: string[]; titles?: Record<string, string>; resumePosition?: number; onSelect: (nextItemId: string, autoplay: boolean) => void },
+    resumePosition?: number,
   ): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
@@ -242,6 +243,9 @@ export class MediaLibraryView {
   retryFilter?: string;
   working = false;
   list = requiredElement('media-list');
+  continueWatchingHost = requiredElement('media-continue-watching');
+  watchHistory: WatchHistoryItem[] = [];
+  continueSignature = '';
   detail = requiredElement('media-detail');
   content = requiredElement('media-detail-content');
   previewContent = requiredElement('media-preview-content');
@@ -317,6 +321,27 @@ export class MediaLibraryView {
       void this.loadPreviews();
     });
     this.detail.addEventListener('click', event => { void this.action(event); });
+    this.continueWatchingHost.addEventListener('click', event => {
+      const dismiss = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-dismiss]') : null;
+      if (dismiss?.dataset.continueDismiss) {
+        const key = dismiss.dataset.continueDismiss;
+        this.watchHistory = this.watchHistory.filter(entry => entry.key !== key);
+        this.render();
+        void request(`/api/watch-history?key=${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
+        return;
+      }
+      const resume = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-id]') : null;
+      if (!resume?.dataset.continueId || this.working) return;
+      const targetItem = this.items.find(candidate => candidate.id === resume.dataset.continueId);
+      if (!targetItem) return;
+      const pos = Number(resume.dataset.continuePosition) || undefined;
+      this.galleryScroll = { top: this.list.scrollTop, left: this.list.scrollLeft, windowY: window.scrollY };
+      this.selected = targetItem.id;
+      this.detailOpen = true;
+      this.render();
+      void this.playMember(targetItem, true, resume, pos);
+      void this.loadPreviews();
+    });
     document.addEventListener('before-language-change', event => {
       if (!this.pendingImports.size) return;
       event.preventDefault();
@@ -367,6 +392,7 @@ export class MediaLibraryView {
         this.selected = (previousGroup ? visible.find(item => item.groupId === previousGroup)?.id : undefined) || neighbor?.id || visible[0]?.id || '';
       }
       this.items = data.items;
+      void this.loadWatchHistory();
       if (this.inspection && !this.inspectionStored && this.items.find(item => item.id === this.inspectionId)?.storageState === 'stored') {
         this.inspectionStored = true;
         document.dispatchEvent(new Event('file-media-imported'));
@@ -497,7 +523,7 @@ export class MediaLibraryView {
     this.previewController?.abort();
     this.loadController?.abort();
     const root = requiredElement('media-view');
-    root.insertBefore(requiredElement('media-feedback'), root.querySelector('.media-review-layout'));
+    root.insertBefore(requiredElement('media-feedback'), this.continueWatchingHost);
     root.querySelector('.media-review-layout')!.append(this.detail);
     requiredElement('file-media-inspector').hidden = true;
     requiredElement('library-view').hidden = false;
@@ -511,13 +537,75 @@ export class MediaLibraryView {
   }
 
   closePlayer(): void {
-    if (this.player.itemId) this.player.close(false);
+    if (this.player.itemId) {
+      this.player.close(false);
+      void this.loadWatchHistory();
+    }
   }
 
-  private async playMember(item: LibraryItem, autoplay: boolean, anchor?: HTMLElement | null): Promise<void> {
+  private async loadWatchHistory(): Promise<void> {
+    if (this.inspection) return;
+    try {
+      const resp = await request('/api/watch-history', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      const text = await resp.text();
+      if (!text.trim().startsWith('{')) return;
+      const parsed = JSON.parse(text) as { items?: WatchHistoryItem[] };
+      if (!Array.isArray(parsed.items)) return;
+      this.watchHistory = parsed.items.filter(entry =>
+        entry && typeof entry.key === 'string' && typeof entry.position === 'number' && entry.position >= 5 && !entry.completed);
+      this.renderContinueWatching();
+    } catch {
+      // Optional cross-device watch history never blocks library browsing.
+    }
+  }
+
+  private renderContinueWatching(): void {
+    const show = !this.inspection && !this.detailOpen && !this.query && this.filter === 'all' && this.filter === this.loadedFilter;
+    const entries = show ? this.watchHistory.flatMap(entry => {
+      const item = entry.itemId ? this.items.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
+      return item ? [{ entry, item }] : [];
+    }).slice(0, 6) : [];
+    this.continueWatchingHost.hidden = entries.length === 0;
+    const sig = JSON.stringify(entries.map(({ entry, item }) => [entry.key, entry.position, entry.duration, item.id]));
+    if (sig === this.continueSignature) return;
+    this.continueSignature = sig;
+    if (!entries.length) {
+      renderInto(this.continueWatchingHost, null);
+      return;
+    }
+    renderInto(this.continueWatchingHost, <>
+      <div className="media-continue-header">
+        <h3>{t('Continue watching')}</h3>
+      </div>
+      <div className="media-continue-rail">
+        {entries.map(({ entry, item }) => {
+          const pct = entry.duration && entry.duration > 0 ? Math.min(98, Math.max(2, Math.round((entry.position / entry.duration) * 100))) : 0;
+          const displayTitle = entry.title || playbackTitle(item, !!item.groupFolder);
+          return <div className="media-continue-card" key={entry.key} data-continue-key={entry.key}>
+            <button type="button" className="media-continue-resume" data-continue-id={item.id} data-continue-position={String(entry.position)}>
+              <strong>{displayTitle}</strong>
+              <span className="muted">
+                {entry.duration && entry.duration > 0
+                  ? `${timeLabel(entry.position)} / ${timeLabel(entry.duration)}`
+                  : t`Resuming at ${timeLabel(entry.position)}.`}
+              </span>
+              {pct > 0 && <progress max={100} value={pct} aria-label={`${displayTitle} ${pct}%`} />}
+            </button>
+            <button type="button" className="icon-button media-continue-dismiss" data-continue-dismiss={entry.key}
+              aria-label={`${t('Dismiss')}: ${displayTitle}`} title={t('Dismiss')}>×</button>
+          </div>;
+        })}
+      </div>
+    </>);
+  }
+
+  private async playMember(item: LibraryItem, autoplay: boolean, anchor?: HTMLElement | null, resumePosition?: number): Promise<void> {
     const group = mediaGroups(this.items).find(candidate => candidate.members.some(member => member.id === item.id));
     const readyMembers = (group?.members || [item]).filter(member => member.contentState === 'ready' && member.deleteState === 'active');
     const multiMember = !!group && group.members.length > 1;
+    const savedServerResume = resumePosition ?? this.watchHistory.find(entry => entry.itemId === item.id && !entry.completed)?.position;
+    const titles: Record<string, string> = {};
+    for (const member of readyMembers) titles[member.id] = playbackTitle(member, multiMember);
     try {
       await this.player.openItem(
         item.id,
@@ -528,6 +616,8 @@ export class MediaLibraryView {
         mediaIsAudio(item) ? 'audio' : 'video',
         readyMembers.length > 1 ? {
           itemIds: readyMembers.map(member => member.id),
+          titles,
+          resumePosition: savedServerResume,
           onSelect: (nextItemId, nextAutoplay) => {
             const next = this.items.find(member => member.id === nextItemId && member.contentState === 'ready' && member.deleteState === 'active');
             if (!next) return;
@@ -540,6 +630,7 @@ export class MediaLibraryView {
             void this.loadPreviews();
           },
         } : undefined,
+        savedServerResume,
       );
     } catch (error) {
       this.report(error);
@@ -679,6 +770,7 @@ export class MediaLibraryView {
       this.listSignature = signature;
     }
     if (!this.inspection) loadChineseMetadata(groups.map(group => group.members[0]?.catalog), this.metadataUpdated);
+    this.renderContinueWatching();
     this.renderDetail();
     this.revealSelection();
   }
@@ -815,6 +907,10 @@ export class MediaLibraryView {
                 <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
                 {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
                 <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
+                {item.contentState === 'ready' && item.storageState === 'stored' && <>
+                  <dt>{t('Playlist (.m3u)')}</dt>
+                  <dd><a href={`/api/media-library/${encodeURIComponent(item.id)}/playlist.m3u?scope=${multiMember ? 'series' : 'item'}`}>{multiMember ? t('Playlist (.m3u)') : t('External player (.m3u)')}</a></dd>
+                </>}
               </dl>
               <p id="media-storage-description" className="muted">
               {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :

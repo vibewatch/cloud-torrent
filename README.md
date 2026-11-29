@@ -14,22 +14,31 @@ every device.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
   selected-file progress, active-download queue limits, and estimated completion time.
 - Optional automatic cleanup of completed transfer records without deleting files.
-- Built-in search across thirty-two public sources (plus optional Jackett Torznab),
+- Built-in search across thirty-two public sources plus custom Jackett-free HTML
+  magnet scrapers, private-tracker Passkey RSS feeds, and Torznab endpoints,
   with domain channel presets, EWMA provider health/weight ranking, mirror failover,
   verified BEP-15 UDP/HTTPS tracker auto-injection, and category/result sorting;
-  no indexer service required.
+  no external Jackett or indexer service required.
 - Current movie/TV release catalogs across YTS, TheRARBG, EZTV mirrors, and Knaben,
-  with TVmaze/TMDB metadata verification, live multi-provider torrent enrichment,
-  release quality/HDR/audio/Chinese-subtitle/CAM badges, and a persistent watchlist
-  for automatic quality upgrades and TV episode following.
+  with TVmaze/TMDB/OMDb metadata verification, live multi-provider torrent enrichment,
+  release quality/HDR/audio/Chinese-subtitle/CAM badges, a Watchlist tab for
+  automatic quality upgrades and TV episode following, and optional hands-free
+  Media Library auto-import.
 - Single-folder, paginated library with file-type icons, directory search, sorting, and
-  shareable folder links; HTTP range downloads and folder ZIPs.
-- Embedded Video.js audio/video playback with HLS, speed control, keyboard
-  shortcuts, playlists, resume position, captions, and fullscreen.
+  shareable folder links; HTTP range downloads, sequential piece streaming (`Stream now`)
+  for active downloads, and folder ZIPs.
+- Cinema-grade Video.js player with 4K HEVC fMP4 direct streaming, GPU hardware-accelerated
+  transcoding (`NVENC` / `QSV` / `VAAPI`), HDR10/HLG tone-mapping, adaptive quality profiles
+  (`Original / 1080p / 720p / 480p`), MKV/MP4 chapter markers with `Skip intro`,
+  frame-stepping, aspect/picture presets, Picture-in-Picture, PNG frame capture,
+  A–B repeat loop, external player launchers (`IINA` / `VLC` / `PotPlayer` / `.m3u`),
+  and cross-device watch history (`Continue watching` + `Up next` episode prompt).
 - Local SRT/WebVTT/ASS/SSA captions, rooted sidecar subtitle auto-discovery with
-  Chinese charset decoding, online OpenSubtitles search, audio-track selection
-  with channel-layout labels, and embedded text subtitles.
-- Optional FFmpeg compatible playback for formats the browser cannot decode.
+  Chinese charset decoding, online OpenSubtitles search, live subtitle timing sync
+  (`±0.1s` / `±0.5s`) and Subtitle Style Studio, audio-track selection with
+  channel-layout labels, and embedded text subtitles.
+- Tabbed Settings for Storage & downloads, API keys & metadata (`TMDB`, `OMDb`,
+  `OpenSubtitles`), Torrent indexers, and Playback & automation.
 - A single Go binary with locally embedded UI assets; no CDN or frontend build
   server is needed at runtime.
 - Readiness/liveness probes, container health checks, and low-disk-space warnings.
@@ -88,23 +97,11 @@ Remove managed torrents before changing download directories. A download path
 change never loads an unrelated session from that directory; saved tasks are
 bound to their original download root and startup rejects mismatched paths.
 
-On the first upgraded startup, with the old server stopped, a guarded migration
-copies `downloads/.cloud-torrent/state.json` and the known `.torrent.db` /
-`.torrent.bolt.db` databases (including SQLite sidecars) into configuration
-storage. It validates the session and checks every copy before removing sources.
-`config/state/legacy-migration.json` allows interrupted copying or cleanup to
-resume safely. Conflicting destinations, corrupt state, symlinks and files that
-change during migration cause explicit startup errors; no state is discarded or
-silently replaced. Only one engine may use a configuration state directory.
 Keep the configuration directory writable: there is no persistent-state fallback
-to Downloads, the working directory or the user's cache.
-
-Downloaded content and unrelated hidden files are not moved. Temporary deletion
+to Downloads, the working directory or the user's cache. Temporary deletion
 quarantine remains in `.cloud-torrent/deleting` on each content volume for atomic
 renames, and large temporary playback/transcoding caches remain temporary rather
-than becoming configuration backups. Before downgrading to an older server,
-stop the service and explicitly restore the session and matching verification
-databases to their legacy locations; an older binary cannot read the new layout.
+than becoming configuration backups.
 
 For a legacy installation, stop the server and move its settings, catalog
 snapshots, `media-library.json` and `media-previews/` into the configuration
