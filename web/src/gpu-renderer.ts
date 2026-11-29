@@ -1,5 +1,39 @@
 export type GpuBackendKind = 'overlay' | 'webgpu' | 'webgl2' | 'css';
 
+export interface DecodedFrameMetadata {
+  pixelFormat: string;
+  colorPrimaries: string;
+  transfer: string;
+  isHdr: boolean;
+}
+
+export function inspectHardwareVideoFrame(video: HTMLVideoElement): DecodedFrameMetadata | null {
+  try {
+    const VideoFrameCtor = (globalThis as unknown as {
+      VideoFrame?: new (source: HTMLVideoElement) => {
+        format?: string | null;
+        colorSpace?: { primaries?: string | null; transfer?: string | null };
+        close: () => void;
+      };
+    }).VideoFrame;
+    if (typeof VideoFrameCtor !== 'function' || video.readyState < 2 || video.videoWidth <= 0) {
+      return null;
+    }
+    const frame = new VideoFrameCtor(video);
+    try {
+      const pixelFormat = frame.format || '';
+      const colorPrimaries = frame.colorSpace?.primaries || '';
+      const transfer = frame.colorSpace?.transfer || '';
+      const isHdr = transfer === 'smpte2084' || transfer === 'hlg' || colorPrimaries === 'bt2020' || pixelFormat.includes('10');
+      return { pixelFormat, colorPrimaries, transfer, isHdr };
+    } finally {
+      frame.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export interface VideoShaderParams {
   brightness: number;
   contrast: number;
@@ -82,7 +116,13 @@ interface WGpuAdapter {
   requestDevice(): Promise<WGpuDevice>;
 }
 interface WGpuCanvasContext {
-  configure(configuration: { device: WGpuDevice; format: string; alphaMode: 'opaque' }): void;
+  configure(configuration: {
+    device: WGpuDevice;
+    format: string;
+    alphaMode: 'opaque';
+    colorSpace?: 'srgb' | 'display-p3';
+    toneMapping?: { mode: 'standard' | 'extended' };
+  }): void;
   unconfigure(): void;
   getCurrentTexture(): { createView(): unknown };
 }
@@ -112,7 +152,7 @@ struct Params {
   hdrToneMap: f32,
   superRes: f32,
   frameSeed: f32,
-  pad0: f32,
+  hdrHeadroom: f32,
   pad1: f32,
   pad2: f32,
 };
@@ -215,11 +255,12 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
     col = pow(acesFilm(max(rec709, vec3<f32>(0.0))), vec3<f32>(1.0 / 2.2));
   }
 
+  let upper = vec3<f32>(max(1.0, u.hdrHeadroom));
   col = col * u.brightness;
   col = (col - 0.5) * u.contrast + 0.5;
   col = col + vec3<f32>(u.warmth * 0.045, u.warmth * 0.012, -u.warmth * 0.055);
   let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
-  col = clamp(mix(vec3<f32>(luma), col, u.saturation), vec3<f32>(0.0), vec3<f32>(1.0));
+  col = clamp(mix(vec3<f32>(luma), col, u.saturation), vec3<f32>(0.0), upper);
   return vec4<f32>(col, 1.0);
 }
 `;
@@ -368,6 +409,7 @@ export class VideoGpuRenderer {
   frameCounter = 0;
   renderedFrames = 0;
   lastFrameTimeMs = 0;
+  colorSpaceLabel = 'sRGB';
 
   constructor(host: HTMLElement, getVideo: () => HTMLVideoElement, onBackendChange: () => void = () => {}) {
     this.host = host;
@@ -379,11 +421,12 @@ export class VideoGpuRenderer {
     return (this.backend === 'webgpu' || this.backend === 'webgl2') && Boolean(this.canvas && !this.canvas.hidden);
   }
 
-  describeRenderer(): { kind: GpuBackendKind; renderedFrames: number; frameCostMs: number } {
+  describeRenderer(): { kind: GpuBackendKind; renderedFrames: number; frameCostMs: number; colorSpace: string } {
     return {
       kind: this.backend,
       renderedFrames: this.renderedFrames,
       frameCostMs: this.lastFrameTimeMs,
+      colorSpace: this.colorSpaceLabel,
     };
   }
 
@@ -495,8 +538,37 @@ export class VideoGpuRenderer {
         device.destroy();
         return false;
       }
-      const format = gpu.getPreferredCanvasFormat();
-      ctx.configure({ device, format, alphaMode: 'opaque' });
+      let format = gpu.getPreferredCanvasFormat();
+      const hdrDisplay = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(dynamic-range: high)').matches;
+      const p3Gamut = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(color-gamut: p3)').matches;
+      let configured = false;
+      if (hdrDisplay) {
+        try {
+          ctx.configure({
+            device,
+            format: 'rgba16float',
+            alphaMode: 'opaque',
+            colorSpace: 'display-p3',
+            toneMapping: { mode: 'extended' },
+          });
+          format = 'rgba16float';
+          this.colorSpaceLabel = 'HDR P3';
+          configured = true;
+        } catch { /* fallback below */ }
+      }
+      if (!configured && p3Gamut) {
+        try {
+          ctx.configure({ device, format, alphaMode: 'opaque', colorSpace: 'display-p3' });
+          this.colorSpaceLabel = 'P3';
+          configured = true;
+        } catch { /* fallback below */ }
+      }
+      if (!configured) {
+        ctx.configure({ device, format, alphaMode: 'opaque' });
+        this.colorSpaceLabel = 'sRGB';
+      }
       const module = device.createShaderModule({ code: WGSL_SHADER });
       const pipeline = device.createRenderPipeline({
         layout: 'auto',
@@ -543,6 +615,12 @@ export class VideoGpuRenderer {
         powerPreference: 'high-performance',
       });
       if (!gl) return false;
+      try {
+        if (typeof window !== 'undefined' && window.matchMedia?.('(color-gamut: p3)').matches && 'drawingBufferColorSpace' in gl) {
+          (gl as WebGL2RenderingContext & { drawingBufferColorSpace?: string }).drawingBufferColorSpace = 'display-p3';
+          this.colorSpaceLabel = 'P3';
+        }
+      } catch { /* ignore */ }
 
       const compile = (type: number, src: string): WebGLShader | null => {
         const sh = gl.createShader(type);
@@ -666,6 +744,7 @@ export class VideoGpuRenderer {
         d[10] = p.hdrToneMap ? 1 : 0;
         d[11] = effectiveSuperRes ? 1 : 0;
         d[12] = this.frameCounter * 0.75487766;
+        d[13] = this.colorSpaceLabel === 'HDR P3' && !p.hdrToneMap ? 4.0 : 1.0;
         s.device.queue.writeBuffer(s.uniformBuffer, 0, d);
 
         const bindGroup = s.device.createBindGroup({

@@ -69,6 +69,38 @@ func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.
 	if !strings.Contains(av1Joined, "-c:v copy") || !strings.Contains(av1Joined, "-c:a copy") || !slices.Contains(av1Args, "fmp4") {
 		t.Fatalf("expected zero-transcode fMP4 AV1+AAC copy, got: %v", av1Args)
 	}
+
+	// 4. When client supports 8-bit HEVC but explicitly lacks 10-bit Main10 (allowHevc10=false),
+	// 10-bit HEVC falls back to clean H.264 SDR transcode while 8-bit HEVC still copies directly.
+	no10Bit := false
+	fallbackArgs, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job4", hevcInfo, mediaOptions{
+		Mode:        "auto",
+		AllowHEVC:   true,
+		AllowHEVC10: &no10Bit,
+		tonemap:     true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for 10-bit HEVC fallback: %v", err)
+	}
+	fallbackJoined := strings.Join(fallbackArgs, " ")
+	if strings.Contains(fallbackJoined, "-c:v copy") || !strings.Contains(fallbackJoined, "tonemap=tonemap=hable") {
+		t.Fatalf("expected 10-bit HEVC to transcode when allowHevc10=false, got: %v", fallbackArgs)
+	}
+
+	hevc8Info := mediaInfo{
+		Duration: 3600,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 1920, Height: 1080, PixelFormat: "yuv420p"},
+		},
+	}
+	hevc8Args, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job5", hevc8Info, mediaOptions{
+		Mode:        "auto",
+		AllowHEVC:   true,
+		AllowHEVC10: &no10Bit,
+	})
+	if err != nil || !slices.Contains(hevc8Args, "hvc1") || !slices.Contains(hevc8Args, "copy") {
+		t.Fatalf("expected 8-bit HEVC direct copy when allowHevc10=false, got: %v (err=%v)", hevc8Args, err)
+	}
 }
 
 func TestProbeHelpersDetectHDRFrameRateAndChapterKinds(t *testing.T) {

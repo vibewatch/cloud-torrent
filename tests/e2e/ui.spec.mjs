@@ -8080,6 +8080,92 @@ test('client-first player handles native audioTracks, Web Audio DSP, dual subtit
   expect(f.errors).toEqual([]);
 });
 
+test('browser HEVC capability negotiation reports 8-bit/10-bit MSE support, surfaces live GPU capabilities in Settings, and auto-enables client HDR tone-map on SDR displays', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.MediaSource = window.MediaSource || function () {};
+    window.MediaSource.isTypeSupported = mime => {
+      if (mime.includes('hvc1.1.6') || mime.includes('hev1.1.6')) return true;
+      if (mime.includes('hvc1.2.4') || mime.includes('hev1.2.4')) return false;
+      if (mime.includes('av01')) return true;
+      return false;
+    };
+  });
+
+  let prepareBody = null;
+  const f = await keyboardPlayer(page, {
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 60,
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc', width: 3840, height: 2160, frameRate: 23.976, hdr: 'HDR10' },
+          { index: 1, type: 'audio', codec: 'eac3', language: 'eng', channels: 6 },
+          { index: 2, type: 'audio', codec: 'dts', language: 'zho', channels: 6 },
+        ],
+      },
+    }),
+  });
+  await page.route('**/api/media/prepare', async route => {
+    prepareBody = JSON.parse(route.request().postData() || '{}');
+    await route.fulfill({
+      json: {
+        id: 'hevc-job-1',
+        status: 'complete',
+        url: '/files/keyboard.mp4',
+        directVideo: true,
+        videoCodec: 'hevc',
+      },
+    });
+  });
+  await page.route('**/api/media/jobs/hevc-job-1', route => route.fulfill({ status: 204, body: '' }));
+  await page.route('**/api/integrations', route => route.fulfill({
+    json: {
+      tmdb: { configured: false, source: 'none', preview: '' },
+      omdb: { configured: false, source: 'none', preview: '' },
+      openSubtitles: { configured: false, source: 'none', preview: '' },
+      openSubtitlesUserAgent: 'CloudTorrent v1.0',
+      builtinIndexers: [],
+      customIndexers: [],
+      autoImportCatalog: false,
+      autoFetchSubtitles: false,
+      preferDirectStream: true,
+      preferHardwareAccel: true,
+      hardwareEncoder: 'h264_nvenc',
+    },
+  }));
+
+  // Simulate real decoded 4K HDR10 video frame arriving on SDR display -> client GPU HDR tone-map auto-activates
+  await mediaTech(page).evaluate(video => {
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 3840 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 2160 });
+    video.dispatchEvent(new Event('loadeddata'));
+  });
+  await expect(page.locator('#player-hdr-tonemap')).toHaveAttribute('aria-pressed', 'true');
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+
+  // Selecting an EAC3/DTS audio track triggers fMP4 auto-remux with allowHevc=true, allowHevc10=false, allowAv1=true
+  await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+  await expect.poll(() => prepareBody).not.toBeNull();
+  expect(prepareBody).toMatchObject({
+    mode: 'auto',
+    audio: 2,
+    allowHevc: true,
+    allowHevc10: false,
+    allowAv1: true,
+  });
+
+  // Check Settings -> Playback & automation surfaces Browser GPU shader + Browser HEVC/AV1 decode capabilities
+  await page.locator('#player-close').click();
+  await page.locator('#settings-button').click();
+  await page.locator('#settings-tabs [data-settings-tab="playback"]').click();
+  const playbackCard = page.locator('[data-settings-playback="true"]');
+  await expect(playbackCard).toContainText('Browser GPU shader');
+  await expect(playbackCard).toContainText('Browser HEVC (H.265) decode');
+  await expect(playbackCard).toContainText('Browser AV1 decode');
+  await expect(playbackCard).toContainText('Client GPU shader + SDR fallback');
+  expect(f.errors).toEqual([]);
+});
+
 
 
 

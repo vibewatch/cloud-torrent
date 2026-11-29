@@ -71,18 +71,19 @@ type mediaInfo struct {
 }
 
 type mediaOptions struct {
-	Path      string  `json:"path,omitempty"`
-	ItemID    string  `json:"itemId,omitempty"`
-	Audio     *int    `json:"audio,omitempty"`
-	Subtitle  *int    `json:"subtitle,omitempty"`
-	Mode      string  `json:"mode"`
-	MaxHeight int     `json:"maxHeight,omitempty"`
-	Start     float64 `json:"start,omitempty"`
-	AllowHEVC bool    `json:"allowHevc,omitempty"`
-	AllowAV1  bool    `json:"allowAv1,omitempty"`
-	Stream    bool    `json:"stream,omitempty"`
-	hwEncoder string
-	tonemap   bool
+	Path        string  `json:"path,omitempty"`
+	ItemID      string  `json:"itemId,omitempty"`
+	Audio       *int    `json:"audio,omitempty"`
+	Subtitle    *int    `json:"subtitle,omitempty"`
+	Mode        string  `json:"mode"`
+	MaxHeight   int     `json:"maxHeight,omitempty"`
+	Start       float64 `json:"start,omitempty"`
+	AllowHEVC   bool    `json:"allowHevc,omitempty"`
+	AllowHEVC10 *bool   `json:"allowHevc10,omitempty"`
+	AllowAV1    bool    `json:"allowAv1,omitempty"`
+	Stream      bool    `json:"stream,omitempty"`
+	hwEncoder   string
+	tonemap     bool
 }
 
 type mediaJob struct {
@@ -551,8 +552,10 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 
 	if video != nil {
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
+		is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "12")
+		hevcBitDepthOK := !is10Bit || options.AllowHEVC10 == nil || *options.AllowHEVC10
 		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p"
-		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && video.Codec == "hevc"
+		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && hevcBitDepthOK && video.Codec == "hevc"
 		isAV1Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowAV1 && video.Codec == "av1"
 		if isH264Direct {
 			args = append(args, "-c:v", "copy")
@@ -563,7 +566,6 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 			useFMP4 = true
 			args = append(args, "-c:v", "copy")
 		} else {
-			is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "p010")
 			scaleExpr := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 			if maxHeight > 0 {
 				scaleExpr = fmt.Sprintf("scale=-2:'min(ih,%d)'", maxHeight)
@@ -1183,6 +1185,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	}
 	if !s.preferDirectStream() {
 		options.AllowHEVC = false
+		options.AllowHEVC10 = nil
 		options.AllowAV1 = false
 	}
 	s.opMu.Lock()

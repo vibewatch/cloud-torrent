@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { getBrowserMediaCapabilities, subscribeBrowserMediaCapabilities, type BrowserMediaCapabilities } from './codec-capabilities';
 import { SwitchField } from './controls';
 import { t } from './i18n';
 import type { BuiltinIndexerStatus, CustomIndexer, IntegrationsState, KeyCredentialStatus } from './types';
@@ -32,6 +33,9 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
   const [error, setError] = useState('');
   const [busyKey, setBusyKey] = useState('');
   const [feedback, setFeedback] = useState<Record<string, { text: string; error: boolean }>>({});
+  const [browserCaps, setBrowserCaps] = useState<BrowserMediaCapabilities>(() => getBrowserMediaCapabilities());
+
+  useEffect(() => subscribeBrowserMediaCapabilities(setBrowserCaps), []);
 
   const [tmdbDraft, setTmdbDraft] = useState('');
   const [omdbDraft, setOmdbDraft] = useState('');
@@ -451,14 +455,35 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
 
   const hwLabel = !mediaAvailable ? t('Unavailable (install ffmpeg & ffprobe)') :
     data.hardwareEncoder ? `${t('Hardware accelerated')} (${data.hardwareEncoder})` : t('Software H.264 / fMP4 Direct');
+  const clientGpuLabel = browserCaps.webgpu
+    ? `${t('WebGPU zero-copy shader')}${browserCaps.hdrDisplay ? ' · HDR' : browserCaps.p3Gamut ? ' · P3' : ''}`
+    : browserCaps.webgl2 ? t('WebGL2 low-latency shader') : t('CSS compositor');
+  const clientHevcLabel = browserCaps.hevc10.hardwareAccelerated
+    ? t('Hardware 8-bit & 10-bit HDR')
+    : browserCaps.hevc8.hardwareAccelerated
+      ? t('Hardware 8-bit')
+      : browserCaps.hevc8.mseSupported || browserCaps.hevc8.supported
+        ? t('Supported in browser')
+        : t('Server transcode fallback');
+  const clientAv1Label = browserCaps.av1.hardwareAccelerated
+    ? t('Hardware accelerated')
+    : browserCaps.av1.mseSupported || browserCaps.av1.supported
+      ? t('Supported in browser')
+      : t('Server transcode fallback');
+  const hdrLabel = browserCaps.webgpu || browserCaps.webgl2
+    ? t('Client GPU shader + SDR fallback')
+    : mediaAvailable ? t('Automatic on SDR transcodes') : t('Requires ffmpeg');
 
   return <div className="settings-card" data-settings-playback="true">
     <h3>{t('Video engine & library automation')}</h3>
     <p className="muted">{t('Configure zero-copy 4K HEVC streaming, GPU transcoding, and hands-free library import.')}</p>
     <dl className="settings-capabilities">
+      <div><dt>{t('Browser GPU shader')}</dt><dd>{clientGpuLabel}</dd></div>
+      <div><dt>{t('Browser HEVC (H.265) decode')}</dt><dd>{clientHevcLabel}</dd></div>
+      <div><dt>{t('Browser AV1 decode')}</dt><dd>{clientAv1Label}</dd></div>
       <div><dt>{t('Transcode pipeline')}</dt><dd>{hwLabel}</dd></div>
       <div><dt>{t('4K HEVC fMP4 direct stream')}</dt><dd>{mediaAvailable ? t('Ready') : t('Requires ffmpeg')}</dd></div>
-      <div><dt>{t('HDR10 / HLG tone mapping')}</dt><dd>{mediaAvailable ? t('Automatic on SDR transcodes') : t('Requires ffmpeg')}</dd></div>
+      <div><dt>{t('HDR10 / HLG tone mapping')}</dt><dd>{hdrLabel}</dd></div>
     </dl>
     <div className="settings-checks">
       <SwitchField

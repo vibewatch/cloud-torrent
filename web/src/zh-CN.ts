@@ -1278,4 +1278,13 @@ export default {
   'WebGPU zero-copy shader': 'WebGPU 零拷贝着色器',
   'WebGL2 low-latency shader': 'WebGL2 低延迟着色器',
   'CSS compositor': 'CSS 合成管线',
+  'HW decode': '浏览器硬解',
+  'Browser GPU shader': '浏览器 GPU 着色管线',
+  'Browser HEVC (H.265) decode': '浏览器 HEVC (H.265) 解码',
+  'Browser AV1 decode': '浏览器 AV1 解码',
+  'Hardware 8-bit & 10-bit HDR': 'GPU 硬解 (8-bit 与 10-bit HDR)',
+  'Hardware 8-bit': 'GPU 硬解 (8-bit)',
+  'Supported in browser': '浏览器原生支持',
+  'Server transcode fallback': '服务端转码兜底',
+  'Client GPU shader + SDR fallback': '客户端 GPU 实时映射 + 转码兜底',
 };

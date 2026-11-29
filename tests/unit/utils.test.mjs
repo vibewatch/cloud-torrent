@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytes, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
-import { DEFAULT_SHADER_PARAMS, needsShaderPass } from '../../web/src/gpu-renderer.ts';
+import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
+import { getBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 
@@ -163,6 +164,35 @@ test('needsShaderPass preserves zero-power OS hardware overlay when neutral and 
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, superRes: true }), true);
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, warmth: 0.35 }), true);
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, brightness: 115 }), true);
+});
+
+test('inspectHardwareVideoFrame extracts 10-bit HDR WebCodecs metadata and closes VideoFrame immediately', () => {
+  let closed = 0;
+  const prevVideoFrame = globalThis.VideoFrame;
+  globalThis.VideoFrame = class FakeVideoFrame {
+    format = 'P010';
+    colorSpace = { primaries: 'bt2020', transfer: 'smpte2084' };
+    close() { closed++; }
+  };
+  try {
+    assert.equal(inspectHardwareVideoFrame({ readyState: 1, videoWidth: 3840 }), null);
+    assert.equal(closed, 0);
+    const meta = inspectHardwareVideoFrame({ readyState: 2, videoWidth: 3840 });
+    assert.deepEqual(meta, {
+      pixelFormat: 'P010',
+      colorPrimaries: 'bt2020',
+      transfer: 'smpte2084',
+      isHdr: true,
+    });
+    assert.equal(closed, 1);
+  } finally {
+    globalThis.VideoFrame = prevVideoFrame;
+  }
+
+  const caps = getBrowserMediaCapabilities();
+  assert.equal(typeof caps.hevc8.mseSupported, 'boolean');
+  assert.equal(typeof caps.hevc10.mseSupported, 'boolean');
+  assert.equal(typeof caps.av1.mseSupported, 'boolean');
 });
 
 

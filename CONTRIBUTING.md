@@ -144,10 +144,15 @@ hardware overlay when neutral, Tier 1 zero-copy WebGPU `importExternalTexture`
 WGSL, Tier 2 low-latency `desynchronized` WebGL2 GLSL ES 3.00, paced by
 `requestVideoFrameCallback` for CAS sharpening, 16-bit IGN debanding, ACES HDR
 tone-mapping, and Catmull-Rom super-resolution without CPU/SVG `<feConvolveMatrix>`
-filters), rotation/mirror/zoom, bookmarks, sleep timer, and hold-2x gestures must
-run in the browser without starting server transcode jobs. Reserve server FFmpeg
-strictly for container remuxing (`-c:v copy` / `-c:a copy` in `auto` mode, including
-H.264, HEVC `hvc1`, and AV1 fMP4) or codecs the browser cannot decode natively.
+filters, with `display-p3` / `rgba16float` extended HDR headroom and WebCodecs
+`VideoFrame` surface inspection), browser codec/ASIC probing (`web/src/codec-capabilities.ts`
+for 8-bit/10-bit HEVC `hvc1`, AV1, Safari `ManagedMediaSource` / native HLS, and
+automatic client HDR-to-SDR tone-mapping on SDR displays), rotation/mirror/zoom,
+bookmarks, sleep timer, and hold-2x gestures must run in the browser without
+starting server transcode jobs. Reserve server FFmpeg strictly for container
+remuxing (`-c:v copy` / `-c:a copy` in `auto` mode, including H.264, 8-bit/10-bit
+HEVC `hvc1` via `allowHevc` + `allowHevc10`, AV1 fMP4 via `allowAv1`, and active-playback
+`.mkv`/`.ts` silent-track remuxing) or codecs the browser cannot decode natively.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
 lives in the header-action **Status** native popover, while the brand link returns home.
