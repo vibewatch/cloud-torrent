@@ -14,8 +14,10 @@ every device.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
   selected-file progress, active-download queue limits, and estimated completion time.
 - Optional automatic cleanup of completed transfer records without deleting files.
-- Built-in search across twenty-two public sources, with provider/category
-  filters and result sorting; no indexer service required.
+- Built-in search across thirty-two public sources (plus optional Jackett Torznab),
+  with domain channel presets, EWMA provider health/weight ranking, mirror failover,
+  verified BEP-15 UDP/HTTPS tracker auto-injection, and category/result sorting;
+  no indexer service required.
 - Current movie/TV release catalogs with manual checks, background collection,
   automatic outage recovery, and persistent download choices.
 - Single-folder, paginated library with file-type icons, directory search, sorting, and
@@ -1001,7 +1003,9 @@ broader fallback. Only download material you are legally allowed to access.
 
 ## Built-in search
 
-Discover searches twenty-two public sources directly from the Cloud Torrent server:
+Discover searches thirty-two public sources directly from the Cloud Torrent server
+(plus an optional custom Jackett Torznab aggregate endpoint when `JACKETT_URL`
+and `JACKETT_API_KEY` are configured in the server environment):
 
 | Source | Coverage | Result behavior |
 | --- | --- | --- |
@@ -1019,19 +1023,61 @@ Discover searches twenty-two public sources directly from the Cloud Torrent serv
 | Torrents CSV | Broad torrent metadata index | Latest matching page |
 | Torlock | Broad torrent index | Paginated, cached and rate-limited |
 | ACG.RIP | Chinese and Japanese anime releases | Paginated |
-| Mikan | Chinese and Japanese anime releases | First 20 matching results |
+| Mikan | Chinese and Japanese anime releases | First 20 matching results; mirror failover |
 | AniRena | Anime and related media | First 20 matching results; availability varies by network |
 | APIBay | The Pirate Bay metadata API | Up to five locally paginated result pages; availability varies by network |
 | BitSearch | Broad torrent index | Paginated, cached, and protected by provider quota headers |
 | TorrentDownloads | Broad torrent index | Five pages of ten RSS candidates, individually classified through ordinary detail pages |
 | 1337x | Broad torrent index | Best-effort ordinary HTML search |
 | LimeTorrents | Broad torrent index | Best-effort ordinary HTML search with provider category labels |
-| TorrentGalaxy clone | Broad torrent index | Best effort; not an authenticated successor |
+| TorrentGalaxy clone | Broad torrent index | Best effort with mirror failover; not an authenticated successor |
+| TheRARBG | Film, TV, games, and general releases | Paginated JSON search with mirror failover |
+| EZTV | TV series and episodes | Best-effort ordinary HTML search with category labels |
+| RuTor | Film, TV, games, books, and software | Ordinary HTML search with mirror failover |
+| Byrutor | PC game releases | Ordinary HTML search + detail torrent links |
+| FitGirl Repacks | Game repacks | WordPress RSS search with direct magnets |
+| Kiwix | Offline Wikipedia, Stack Exchange, and reference archives | Atom OPDS search with direct `.zim.torrent` links |
+| LinuxTracker | Linux and BSD installation images | RSS feed filtered locally and cached |
+| DMHY | Chinese anime, comics, games, and music | RSS search with base32/hex magnet normalization and mirror failover |
+| Tokyo Toshokan | Japanese anime, music, manga, and drama | RSS search with mirror failover |
+| 52BT | Multilingual DHT magnet index | Paginated HTML + detail magnet resolution with mirror failover |
 
 No Jackett installation, .NET runtime, API key, provider setup, or companion
 container is required. The adapters are independently implemented in Go against
-the providers' public JSON, RSS, XML, or ordinary HTML interfaces; no Jackett
-source is included.
+the providers' public JSON, RSS, XML, OPDS, or ordinary HTML interfaces using
+publicly documented endpoint patterns; no Jackett source is included. If you
+already run a public HTTP(S) Jackett server, set `JACKETT_URL` and `JACKETT_API_KEY`
+in the server process environment to expose an additional **Jackett (Torznab)**
+provider across all channels.
+
+### Channel presets, provider health weighting, and tracker probing
+
+Search provides six **Server Channel Presets** above the search bar:
+**All channels**, **Film & TV**, **Books & Archives**, **Games**, **Anime**,
+and **Software & OS**. Selecting a channel automatically selects the curated
+high-signal servers for that domain and maps to the matching Torznab category
+group where applicable, while keeping manual **Providers** and **Category**
+overrides available.
+
+Cloud Torrent continuously tracks each provider's EWMA success rate, latency,
+availability status (`healthy`, `degraded`, `down`), and fastest mirror host,
+persisting health state in `config/state/provider-health.json`. Background
+probing runs automatically after startup and every 30 minutes within the
+reserved background provider budget, and **Test servers** (`POST /api/search/probe`,
+rate-limited with a 20-second cooldown) runs a live cache-bypassing probe on
+demand. In the **Providers** chooser, each server displays its live status,
+composite `0–100` weight (`W..`), EWMA latency, preferred mirror host, and
+domain tags, with **Healthy only** to select responsive sources quickly.
+Multi-provider searches prioritize higher-weight servers for concurrency slots,
+merge trackers from duplicate magnets across providers, and rank default
+`Provider order` results by composite provider weight, domain specialization,
+query token match, and seeders/peers.
+
+Separately, a background BitTorrent tracker prober tests curated public UDP
+(BEP-15 connect handshake) and HTTP(S) trackers every 30 minutes, saves scores
+in `config/state/tracker-health.json`, and injects the top verified low-latency
+trackers as fallback announce tiers (`Engine.SetExtraTrackers`) into magnet
+downloads and transfer additions without modifying torrent infohashes.
 
 Use **Providers** to select sources, and **Category** to narrow the search. All
 providers and categories are selected by default. Provider-name filtering only
@@ -1067,11 +1113,11 @@ the search. Sources without usable category metadata remain available under
 **All categories**. An explicit filter can produce a sparse page when only part
 of the provider's current page matches.
 
-The built-in registry includes 329 provider-native categories and 13 common
+The built-in registry includes 362 provider-native categories and 13 common
 groups. BitSearch's current API supplies numeric category IDs without a verified
 name mapping; new IDs become selectable automatically after they appear in
-search results, without resetting your filters or pagination. Torrents CSV
-supplies no category metadata, so it remains available for unfiltered search.
+search results, without resetting your filters or pagination. Torrents CSV and
+52BT supply no category metadata, so they remain available for unfiltered search.
 Provider-side availability and category metadata can still change independently
 of Cloud Torrent.
 
@@ -1138,8 +1184,7 @@ CLOUD_TORRENT_LIVE_SEARCH=1 go test -run '^TestLiveSearchProviders$' -count=1 ./
 Cloud Torrent does not bypass anti-bot or CAPTCHA systems, decode advertising
 wrappers, rotate proxies, or impersonate browsers. HTML adapters use a fixed
 honest user agent, strict host allowlists, bounded responses, and ordinary
-search/detail pages only. EZTV remains excluded because its API lacks free-text
-search, while AniDex remains challenge-only.
+search/detail pages only. AniDex remains excluded as challenge-only.
 
 Search results can include content that Cloud Torrent's maintainers have not
 reviewed. Only search for, download, and share content you have permission to

@@ -39,6 +39,7 @@ type Engine struct {
 	uploadLimiter   *rate.Limiter
 	nextQueueOrder  uint64
 	maintenanceErr  string
+	extraTrackers   []string
 }
 
 func New() *Engine {
@@ -268,7 +269,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 		if err != nil {
 			return errors.Join(err, e.closeClientLocked())
 		}
-		t, fresh, err := addTorrentPaused(client, spec)
+		t, fresh, err := addTorrentPaused(client, e.withExtraTrackersLocked(spec))
 		if err != nil {
 			return errors.Join(fmt.Errorf("restoring torrent %s: %w", record.InfoHash, err), e.closeClientLocked())
 		}
@@ -415,7 +416,7 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 			return err
 		}
 	}
-	tt, fresh, err := addTorrentPaused(e.client, spec)
+	tt, fresh, err := addTorrentPaused(e.client, e.withExtraTrackersLocked(spec))
 	if err != nil {
 		return err
 	}

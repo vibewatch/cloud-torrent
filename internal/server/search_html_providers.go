@@ -178,12 +178,13 @@ func parseLimeTorrentsResults(document *html.Node) []htmlSearchCandidate {
 func (s *Server) searchTorrentGalaxy(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
 	return s.cachedProviderSearch(ctx, "torrentgalaxy-clone", query, page, 15*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
 		upstreamPage, start := htmlProviderPage(page, 50)
-		address := "https://torrentgalaxy.info/get-posts/keywords:" + url.PathEscape(query) + "/?page=" + strconv.Itoa(upstreamPage)
-		document, err := s.fetchProviderHTML(operationCtx, address, "torrentgalaxy.info")
+		document, usedHost, err := s.fetchProviderMirrorHTML(operationCtx, func(host string) string {
+			return "https://" + host + "/get-posts/keywords:" + url.PathEscape(query) + "/?page=" + strconv.Itoa(upstreamPage)
+		}, "torrentgalaxy.info", "torrentgalaxy.online")
 		if err != nil {
 			return nil, false, err
 		}
-		candidates := parseTorrentGalaxyResults(document)
+		candidates := parseTorrentGalaxyResultsWithHost(document, usedHost)
 		rawRows := countTorrentGalaxyRows(document)
 		if err := validateHTMLCandidates(document, candidates, rawRows); err != nil {
 			return nil, false, err
@@ -194,7 +195,7 @@ func (s *Server) searchTorrentGalaxy(ctx context.Context, query string, page int
 		}
 		selected, more := selectHTMLCandidates(candidates, start, upstreamHasMore)
 		selected = filterHTMLSearchCandidates(selected, selectedSearchCategories(operationCtx))
-		results, err := s.resolveHTMLCandidates(operationCtx, selected, "torrentgalaxy.info")
+		results, err := s.resolveHTMLCandidates(operationCtx, selected, usedHost)
 		return results, more, err
 	})
 }
@@ -245,6 +246,13 @@ func countRowsWithLink(document *html.Node, element, class string, matches func(
 }
 
 func parseTorrentGalaxyResults(document *html.Node) []htmlSearchCandidate {
+	return parseTorrentGalaxyResultsWithHost(document, "torrentgalaxy.info")
+}
+
+func parseTorrentGalaxyResultsWithHost(document *html.Node, host string) []htmlSearchCandidate {
+	if host == "" {
+		host = "torrentgalaxy.info"
+	}
 	rows := htmlDescendants(document, func(node *html.Node) bool {
 		return node.Type == html.ElementNode && htmlHasClass(node, "tgxtablerow")
 	})
@@ -298,7 +306,7 @@ func parseTorrentGalaxyResults(document *html.Node) []htmlSearchCandidate {
 			}
 		}
 		candidates = append(candidates, htmlSearchCandidate{
-			result: result, detail: "https://torrentgalaxy.info" + href,
+			result: result, detail: "https://" + host + href,
 		})
 	}
 	return candidates

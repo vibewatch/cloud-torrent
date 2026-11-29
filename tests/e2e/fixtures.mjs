@@ -54,6 +54,10 @@ export async function fixture(page, options = {}) {
       if (typeof options.searchOptions === 'function') return options.searchOptions(route);
       return route.fulfill({ json: options.searchOptions || initialSearchOptions() });
     }
+    if (url.pathname === '/api/search/probe' && req.method() === 'POST') {
+      if (typeof options.searchProbe === 'function') return options.searchProbe(route);
+      return route.fulfill({ json: options.searchProbe || options.searchOptions || initialSearchOptions() });
+    }
     if (url.pathname === '/api/search') {
       if (typeof options.search === 'function') return options.search(route, url);
       return route.fulfill({ json: options.search || { results: [{ name: 'Archive movie', torrent: 'https://archive.org/movie.torrent', url: 'https://archive.org/details/movie', provider: 'Internet Archive', size: 1024 }], more: false } });

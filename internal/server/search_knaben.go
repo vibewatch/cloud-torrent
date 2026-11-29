@@ -67,11 +67,14 @@ func (provider *knabenProvider) search(ctx context.Context, client *http.Client,
 		cacheKey += "\x00categories:" + searchCategoryKey(categories)
 	}
 	now := time.Now()
+	bypass := shouldBypassSearchCache(ctx)
 	provider.mu.Lock()
-	if cached, ok := provider.cache[cacheKey]; ok && now.Before(cached.expires) {
-		results := append([]searchResult(nil), cached.results...)
-		provider.mu.Unlock()
-		return results, cached.more, nil
+	if !bypass {
+		if cached, ok := provider.cache[cacheKey]; ok && now.Before(cached.expires) {
+			results := append([]searchResult(nil), cached.results...)
+			provider.mu.Unlock()
+			return results, cached.more, nil
+		}
 	}
 	if call, ok := provider.inflight[cacheKey]; ok {
 		provider.mu.Unlock()

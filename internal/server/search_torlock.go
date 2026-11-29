@@ -19,9 +19,9 @@ const (
 )
 
 type torlockItem struct {
-	title, magnet, link, details, published, size, infoHash, category string
-	seeders, peers                                                    int
-	categories                                                        []int
+	title, magnet, link, details, published, size, infoHash, category, indexer string
+	seeders, peers                                                             int
+	categories                                                                 []int
 }
 
 func (s *Server) searchTorlock(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
@@ -165,6 +165,8 @@ func parseTorlockFeed(reader io.Reader) ([]torlockItem, error) {
 				current.size = appendBounded(current.size, string(value))
 			case "category":
 				current.category = appendBounded(current.category, string(value))
+			case "jackettindexer":
+				current.indexer = appendBounded(current.indexer, string(value))
 			}
 		case xml.EndElement:
 			if strings.EqualFold(value.Name.Local, "category") && current != nil {
@@ -181,6 +183,7 @@ func parseTorlockFeed(reader io.Reader) ([]torlockItem, error) {
 				current.size = strings.TrimSpace(current.size)
 				current.infoHash = strings.TrimSpace(current.infoHash)
 				current.category = strings.TrimSpace(current.category)
+				current.indexer = strings.TrimSpace(current.indexer)
 				items = append(items, *current)
 				current = nil
 			}

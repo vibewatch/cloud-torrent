@@ -79,7 +79,7 @@ func (provider *catalogProvider) get(ctx context.Context) ([]catalogEntry, error
 	}
 	provider.mu.Lock()
 	now := time.Now()
-	if provider.loaded {
+	if provider.loaded && !shouldBypassSearchCache(ctx) {
 		entries := provider.entries
 		if now.After(provider.expires) && provider.loading == nil {
 			load := &catalogLoad{done: make(chan struct{})}

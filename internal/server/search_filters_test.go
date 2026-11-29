@@ -62,13 +62,14 @@ func TestSearchOptionsAuthenticatedReadOnly(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &options); err != nil {
 			t.Fatal(err)
 		}
-		expected := strings.Fields("archive nyaa yts knaben animetosho subsplease yourbittorrent bangumi academic foss arch torrentscsv torlock acgrip mikan anirena apibay bitsearch torrentdownloads 1337x limetorrents torrentgalaxy")
+		expected := strings.Fields("archive nyaa yts knaben animetosho subsplease yourbittorrent bangumi academic foss arch torrentscsv torlock acgrip mikan anirena apibay bitsearch torrentdownloads 1337x limetorrents torrentgalaxy therarbg eztv rutor byrutor fitgirl kiwix linuxtracker dmhy tokyotosho 52bt")
 		if len(options.Providers) != len(expected) || len(options.Categories) != len(searchCategories) {
 			t.Fatalf("incomplete options: %+v", options)
 		}
 		for index, provider := range options.Providers {
 			if provider.ID != expected[index] || provider.Name == "" || provider.Categories == nil ||
-				provider.CategoryFiltering == "" || provider.CategoryNote == "" {
+				provider.CategoryFiltering == "" || provider.CategoryNote == "" ||
+				provider.Weight <= 0 || provider.Status == "" || len(provider.Domains) == 0 {
 				t.Fatalf("invalid provider capabilities: %+v", provider)
 			}
 			if provider.ID != "bitsearch" && (len(provider.Categories) == 0) != (provider.CategoryFiltering == "none") {

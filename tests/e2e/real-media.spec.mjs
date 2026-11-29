@@ -379,7 +379,7 @@ test.describe('real integrated media server', () => {
     const response = await request.get(`${server}/api/search/options`);
     expect(response.ok()).toBe(true);
     const options = await response.json();
-    expect(options.providers).toHaveLength(22);
+    expect(options.providers).toHaveLength(32);
     expect(options.categories).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 2000 }), expect.objectContaining({ id: 6000 }),
     ]));
@@ -387,9 +387,9 @@ test.describe('real integrated media server', () => {
     expect(nativeCategory).toBeTruthy();
     await page.locator('.main-nav').getByRole('button', { name: 'Search torrents', exact: true }).click();
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
-    await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 22');
+    await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 32');
     await page.locator('#search-provider-summary').click();
-    await expect(page.locator('#search-provider-list input:checked')).toHaveCount(22);
+    await expect(page.locator('#search-provider-list input:checked')).toHaveCount(32);
     await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
     const categoryIDs = await page.locator('#search-category option').evaluateAll(nodes => nodes.map(node => Number(node.value)).filter(Boolean));
     expect(categoryIDs.sort((a, b) => a - b)).toEqual(options.categories.map(category => category.id).sort((a, b) => a - b));

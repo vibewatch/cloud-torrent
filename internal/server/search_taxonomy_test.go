@@ -70,6 +70,16 @@ func taxonomyFixture(category nativeSearchCategory, r *http.Request) string {
 		if strings.HasPrefix(r.URL.Path, "/get-posts/") {
 			return `<div class="tgxtablerow"><a href="/get-posts/category:` + xmlKey + `">Category</a><a href="/post-detail/1/example/">example</a></div>`
 		}
+	case "therarbg":
+		return `{"links":{"next":null},"results":[{"pk":"1","n":"example","c":` + jsonString(category.key) + `,"s":1048576,"se":12,"le":1,"a":1756987200,"h":"` + hash + `"}]}`
+	case "rutor":
+		return `<table><tr class="gai"><td>01 Sep 25</td><td><a href="` + magnet + `">M</a> <a href="/torrent/1/example">example</a></td><td>10 MB</td><td><span class="green">10</span> <span class="red">1</span></td></tr></table>`
+	case "dmhy":
+		return `<rss><channel><item><title>example</title><link>https://share.dmhy.org/topics/view/1.html</link><category domain="https://share.dmhy.org/topics/list/sort_id/` + xmlKey + `">cat</category><enclosure url="` + magnet + `" length="1048576"/></item></channel></rss>`
+	case "tokyotosho":
+		return `<rss><channel><item><title>example</title><link>` + magnet + `</link><category>` + xmlKey + `</category><description>Size: 10MB</description></item></channel></rss>`
+	case "52bt":
+		return `<article class="resource-card"><a href="/hash/` + hash + `">example</a><div>Size: 10 MB Added: 2025-09-01</div></article>`
 	}
 	return `<a href="` + magnet + `">Magnet</a>`
 }
@@ -95,6 +105,8 @@ func TestSearchTaxonomyEveryNativeCategoryIsSelectable(t *testing.T) {
 		"acgrip": "acg.rip", "anirena": "www.anirena.com", "apibay": "apibay.org",
 		"torrentdownloads": "www.torrentdownloads.pro", "1337x": "1337x.to",
 		"limetorrents": "www.limetorrents.fun", "torrentgalaxy": "torrentgalaxy.info",
+		"therarbg": "therarbg.com", "rutor": "rutor.is", "dmhy": "share.dmhy.org",
+		"tokyotosho": "www.tokyotosho.se", "52bt": "ytxwhdnw.529075.xyz",
 	}
 	for _, category := range nativeSearchCategories {
 		t.Run(category.Provider+"/"+category.key, func(t *testing.T) {
@@ -120,6 +132,26 @@ func TestSearchTaxonomyEveryNativeCategoryIsSelectable(t *testing.T) {
 				case "acgrip":
 					if r.URL.Path != "/"+category.key+".xml" {
 						t.Errorf("RSS did not select the requested category: %s", r.URL)
+					}
+				case "therarbg":
+					if !strings.Contains(r.URL.Path, "category:"+category.key+":") {
+						t.Errorf("TheRARBG did not select requested category: %s", r.URL)
+					}
+				case "rutor":
+					if !strings.HasPrefix(r.URL.Path, "/search/0/"+category.key+"/") {
+						t.Errorf("RuTor did not select requested category: %s", r.URL)
+					}
+				case "dmhy":
+					if r.URL.Query().Get("sort_id") != category.key {
+						t.Errorf("DMHY did not select requested category: %s", r.URL)
+					}
+				case "tokyotosho":
+					if r.URL.Query().Get("type") != category.key {
+						t.Errorf("Tokyo Toshokan did not select requested category: %s", r.URL)
+					}
+				case "52bt":
+					if !strings.Contains(r.URL.Path, "-"+category.key+"-2-1.html") {
+						t.Errorf("52BT did not select requested category: %s", r.URL)
 					}
 				case "knaben":
 					var body struct {

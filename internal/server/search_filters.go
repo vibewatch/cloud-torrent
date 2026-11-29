@@ -20,16 +20,22 @@ type searchCategory struct {
 }
 
 type searchProviderOption struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Categories        []int  `json:"categories"`
-	CategoryFiltering string `json:"categoryFiltering"`
-	CategoryNote      string `json:"categoryNote"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Domains           []string `json:"domains,omitempty"`
+	Weight            int      `json:"weight,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	LatencyMs         int      `json:"latencyMs,omitempty"`
+	PreferredHost     string   `json:"preferredHost,omitempty"`
+	Categories        []int    `json:"categories"`
+	CategoryFiltering string   `json:"categoryFiltering"`
+	CategoryNote      string   `json:"categoryNote"`
 }
 
 type searchOptions struct {
-	Providers  []searchProviderOption `json:"providers"`
-	Categories []searchCategory       `json:"categories"`
+	Providers       []searchProviderOption `json:"providers"`
+	Categories      []searchCategory       `json:"categories"`
+	HealthyTrackers int                    `json:"healthyTrackers,omitempty"`
 }
 
 func (s *Server) searchProviders() []searchProvider {
@@ -60,6 +66,26 @@ func (s *Server) searchProvidersWithObservedCategories(observed []searchCategory
 		{id: "1337x", name: "1337x", filtering: "metadata", maxPage: 8, search: s.search1337x},
 		{id: "limetorrents", name: "LimeTorrents", filtering: "metadata", maxPage: 20, search: s.searchLimeTorrents},
 		{id: "torrentgalaxy", name: "TorrentGalaxy clone", filtering: "metadata", maxPage: 20, search: s.searchTorrentGalaxy},
+		{id: "therarbg", name: "TheRARBG", filtering: "native", maxPage: 25, search: s.searchTheRARBG},
+		{id: "eztv", name: "EZTV", categories: []int{5000}, filtering: "provider", fixedCategory: 5000, maxPage: 15, search: s.searchEZTV},
+		{id: "rutor", name: "RuTor", filtering: "native", maxPage: 20, search: s.searchRuTor},
+		{id: "byrutor", name: "Byrutor", categories: []int{1000, 4000}, filtering: "provider", fixedCategory: 1000, maxPage: 1, search: s.searchByrutor},
+		{id: "fitgirl", name: "FitGirl Repacks", categories: []int{1000, 4000}, filtering: "provider", fixedCategory: 1000, maxPage: 1, search: s.searchFitGirl},
+		{id: "kiwix", name: "Kiwix Library", categories: []int{7000, 11000, 12000}, filtering: "provider", fixedCategory: 7000, maxPage: 20, search: s.searchKiwix},
+		{id: "linuxtracker", name: "LinuxTracker", categories: []int{4000}, filtering: "provider", fixedCategory: 4000, maxPage: 20, search: s.searchLinuxTracker},
+		{id: "dmhy", name: "DMHY", filtering: "native", maxPage: 1, search: s.searchDMHY},
+		{id: "tokyotosho", name: "Tokyo Toshokan", filtering: "native", maxPage: 1, search: s.searchTokyoTosho},
+		{id: "52bt", name: "52BT", filtering: "native", maxPage: 20, search: s.search52BT},
+	}
+	if s.jackettConfigured() {
+		providers = append(providers, searchProvider{
+			id:        "jackett",
+			name:      "Jackett",
+			categories: []int{1000, 2000, 3000, 4000, 5000, 5070, 6000, 7000, 8000, 9000, 10000, 11000, 12000},
+			filtering: "native",
+			maxPage:   20,
+			search:    s.searchJackettTorznab,
+		})
 	}
 	for index := range providers {
 		provider := &providers[index]
@@ -83,8 +109,17 @@ func (s *Server) serveSearchOptions(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET")
 		return
 	}
+	writeJSON(w, s.currentSearchOptions())
+}
+
+func (s *Server) currentSearchOptions() searchOptions {
+	s.loadProviderHealth()
+	s.loadTrackerHealth()
 	observed := s.observedSearchCategories()
-	options := searchOptions{Categories: append(slices.Clone(searchCategories), observed...)}
+	options := searchOptions{
+		Categories:      append(slices.Clone(searchCategories), observed...),
+		HealthyTrackers: len(s.rankedHealthyTrackers()),
+	}
 	for _, provider := range s.searchProvidersWithObservedCategories(observed) {
 		filtering, note := provider.filtering, ""
 		switch filtering {
@@ -103,21 +138,33 @@ func (s *Server) serveSearchOptions(w http.ResponseWriter, r *http.Request) {
 		switch provider.id {
 		case "nyaa":
 			note += " Multiple native categories filter the latest RSS window."
-		case "acgrip":
-			note += " RSS has no item categories; filtered searches combine up to six category-scoped feeds."
+		case "acgrip", "dmhy", "tokyotosho":
+			note += " Filtered searches combine up to six category-scoped feeds."
+		case "rutor":
+			note += " Filtered searches combine up to eight category-scoped feeds."
 		case "bitsearch":
 			note += " Native numeric categories are discovered from successful searches. Current category names could not be verified and are not guessed; refresh options after searching."
 		case "yts":
 			note += " Movie variants use the API's quality field; unknown qualities remain available under Movies."
-		case "foss", "arch", "animetosho", "mikan":
+		case "foss", "arch", "animetosho", "mikan", "eztv", "byrutor", "fitgirl", "kiwix", "linuxtracker":
 			note += " This interface has no finer category taxonomy."
 		}
+		profile := providerProfiles[provider.id]
+		status, weight, latencyMs, _ := s.providerStatusAndWeight(provider.id, nil)
 		options.Providers = append(options.Providers, searchProviderOption{
-			ID: provider.id, Name: provider.name, Categories: append([]int{}, provider.categories...),
-			CategoryFiltering: filtering, CategoryNote: note,
+			ID:                provider.id,
+			Name:              provider.name,
+			Domains:           slices.Clone(profile.domains),
+			Weight:            weight,
+			Status:            status,
+			LatencyMs:         latencyMs,
+			PreferredHost:     s.providerPreferredHost(provider.id),
+			Categories:        append([]int{}, provider.categories...),
+			CategoryFiltering: filtering,
+			CategoryNote:      note,
 		})
 	}
-	writeJSON(w, options)
+	return options
 }
 
 type searchSelection struct {

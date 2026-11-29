@@ -32,6 +32,9 @@ var (
 type providerHostHealth struct {
 	consecutiveFailures int
 	cooldownUntil       time.Time
+	reliability         float64
+	latencyMs           float64
+	samples             int
 }
 
 type htmlSearchCandidate struct {
@@ -93,6 +96,12 @@ func (s *Server) recordProviderHostFailure(host string) {
 		s.providerHealth = make(map[string]providerHostHealth)
 	}
 	state := s.providerHealth[host]
+	if state.samples == 0 {
+		state.reliability = 0.25
+	} else {
+		state.reliability = clampFloat(0.70*state.reliability, 0.05, 1.0)
+	}
+	state.samples++
 	state.consecutiveFailures++
 	entered := false
 	if state.consecutiveFailures >= providerFailureThreshold && now.After(state.cooldownUntil) {
@@ -106,12 +115,31 @@ func (s *Server) recordProviderHostFailure(host string) {
 	}
 }
 
-func (s *Server) recordProviderHostSuccess(host string) {
+func (s *Server) recordProviderHostSuccess(host string, rtt time.Duration) {
 	if host == "" {
 		return
 	}
+	ms := float64(max(rtt.Milliseconds(), 1))
 	s.providerHealthMu.Lock()
-	delete(s.providerHealth, host)
+	if s.providerHealth == nil {
+		s.providerHealth = make(map[string]providerHostHealth)
+	}
+	state := s.providerHealth[host]
+	if state.samples == 0 {
+		state.reliability = 0.94
+		state.latencyMs = ms
+	} else {
+		state.reliability = clampFloat(0.72*state.reliability+0.28, 0.05, 1.0)
+		if state.latencyMs <= 0 {
+			state.latencyMs = ms
+		} else {
+			state.latencyMs = 0.70*state.latencyMs + 0.30*ms
+		}
+	}
+	state.samples++
+	state.consecutiveFailures = 0
+	state.cooldownUntil = time.Time{}
+	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
 }
 
@@ -146,7 +174,9 @@ func (s *Server) fetchProviderData(
 	}
 	request.Header.Set("User-Agent", providerUserAgent)
 	client := providerHTTPClient(s.remote, hosts...)
+	started := time.Now()
 	response, err := client.Do(request)
+	rtt := time.Since(started)
 	if err != nil {
 		if errors.Is(err, errInvalidProviderRedirect) {
 			return nil, nil, 0, errInvalidProviderRedirect
@@ -156,7 +186,7 @@ func (s *Server) fetchProviderData(
 		}
 		return nil, nil, 0, errProviderTransport
 	}
-	s.recordProviderHostSuccess(host)
+	s.recordProviderHostSuccess(host, rtt)
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {

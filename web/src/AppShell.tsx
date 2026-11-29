@@ -238,6 +238,14 @@ export function AppShell() {
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
         <fieldset id="search-filters" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>
+          <div id="search-domain-switch" className="search-domain-switch" role="group" aria-label={t("Server channels")}>
+            <button type="button" className="small active" data-search-domain="all" aria-pressed="true">{t("All channels")}</button>
+            <button type="button" className="small" data-search-domain="video" aria-pressed="false">{t("Film & TV")}</button>
+            <button type="button" className="small" data-search-domain="archive" aria-pressed="false">{t("Books & Archives")}</button>
+            <button type="button" className="small" data-search-domain="games" aria-pressed="false">{t("Games")}</button>
+            <button type="button" className="small" data-search-domain="anime" aria-pressed="false">{t("Anime")}</button>
+            <button type="button" className="small" data-search-domain="software" aria-pressed="false">{t("Software & OS")}</button>
+          </div>
           <div className="search-filter-bar">
             <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
             <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort by")}</label><Select id="search-sort"><option value="provider">{t("Relevance")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
@@ -246,7 +254,8 @@ export function AppShell() {
           <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
           <details id="search-providers" className="search-providers">
             <summary id="search-provider-summary">{t("Providers")}</summary>
-            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="small secondary" aria-label={t("Clear provider filter")} hidden>{t("Clear filter")}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button></div>
+            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="small secondary" aria-label={t("Clear provider filter")} hidden>{t("Clear filter")}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button><button id="search-provider-healthy" type="button" className="small secondary">{t("Healthy only")}</button><button id="search-provider-probe" type="button" className="small secondary">{t("Test servers")}</button></div>
+            <p id="search-health-summary" className="search-health-summary" role="status" hidden></p>
             <p id="search-provider-match-status" className="search-filter-help" role="status" hidden></p>
             <div id="search-provider-list" className="search-provider-list"></div>
           </details>

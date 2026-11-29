@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -116,11 +118,33 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	searchCtx, cancelSearch := context.WithTimeout(r.Context(), searchProviderTimeout)
 	defer cancelSearch()
 
+	providers = s.prioritizeSearchProviders(providers, selection.categories)
+	providerIDByName := make(map[string]string, len(providers))
+	for _, provider := range providers {
+		providerIDByName[provider.name] = provider.id
+	}
+
 	responses := make(chan providerSearchResponse, len(providers))
 	for order, provider := range providers {
-		go func() {
+		status, _, _, _ := s.providerStatusAndWeight(provider.id, selection.categories)
+		go func(order int, provider searchProvider, lowPriority bool) {
+			if lowPriority && len(providers) > maxProviderRequests {
+				// Let known-healthy servers claim outbound request slots first before retrying unavailable hosts.
+				timer := time.NewTimer(60 * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-searchCtx.Done():
+					timer.Stop()
+					responses <- providerSearchResponse{err: searchCtx.Err(), name: provider.name, order: order}
+					return
+				}
+			}
 			ctx := context.WithValue(searchCtx, searchCategoriesContextKey{}, selection.categories)
-			results, more, err := provider.search(ctx, query, page)
+			started := time.Now()
+			rawResults, more, err := provider.search(ctx, query, page)
+			rtt := time.Since(started)
+			s.recordProviderOutcome(provider.id, rtt, len(rawResults), false, err)
+			results := rawResults
 			if provider.fixedCategory != 0 {
 				for index := range results {
 					results[index].Categories = []int{provider.fixedCategory}
@@ -131,7 +155,7 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 				results: results, more: more, err: err,
 				name: provider.name, order: order,
 			}
-		}()
+		}(order, provider, status == "unavailable")
 	}
 
 	ordered := make([]providerSearchResponse, len(providers))
@@ -172,6 +196,9 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Results = deduplicateSearchResults(response.Results)
+	if successes > 1 {
+		response.Results = s.rankMultiProviderSearchResults(response.Results, query, selection.categories, providerIDByName)
+	}
 	writeJSON(w, response)
 }
 
@@ -191,9 +218,11 @@ func (s *Server) releaseSearchSlot() {
 	<-s.searchSlots
 }
 
+var errProviderSlotWait = errors.New("provider concurrency slot wait canceled")
+
 func (s *Server) acquireProviderSlot(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errProviderSlotWait, err)
 	}
 	s.providerSlotsOnce.Do(func() {
 		s.providerSlots = make(chan struct{}, maxProviderRequests)
@@ -202,7 +231,7 @@ func (s *Server) acquireProviderSlot(ctx context.Context) error {
 	case s.providerSlots <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("%w: %w", errProviderSlotWait, ctx.Err())
 	}
 }
 
@@ -212,7 +241,7 @@ func (s *Server) releaseProviderSlot() {
 
 func (s *Server) acquireProviderRequest(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errProviderSlotWait, err)
 	}
 	catalog, _ := ctx.Value(catalogProviderRequest{}).(bool)
 	if catalog {
@@ -223,7 +252,7 @@ func (s *Server) acquireProviderRequest(ctx context.Context) (func(), error) {
 		select {
 		case s.catalogProviderSlots <- struct{}{}:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("%w: %w", errProviderSlotWait, ctx.Err())
 		}
 	}
 	if err := s.acquireProviderSlot(ctx); err != nil {
@@ -241,8 +270,8 @@ func (s *Server) acquireProviderRequest(ctx context.Context) (func(), error) {
 }
 
 func deduplicateSearchResults(results []searchResult) []searchResult {
-	seen := make(map[string]struct{}, len(results))
-	unique := results[:0]
+	seen := make(map[string]int, len(results))
+	unique := make([]searchResult, 0, len(results))
 	for _, result := range results {
 		keys := []string{searchResultKey(result)}
 		for _, hash := range magnetHashes(result.Magnet) {
@@ -251,19 +280,27 @@ func deduplicateSearchResults(results []searchResult) []searchResult {
 		if result.Torrent != "" {
 			keys = append(keys, "torrent:"+result.Torrent)
 		}
-		duplicate := false
+		existingIndex := -1
 		for _, key := range keys {
-			if _, exists := seen[key]; exists {
-				duplicate = true
+			if idx, exists := seen[key]; exists {
+				existingIndex = idx
+				break
 			}
 		}
-		for _, key := range keys {
-			seen[key] = struct{}{}
-		}
-		if duplicate {
+		if existingIndex >= 0 {
+			mergeDuplicateSearchResult(&unique[existingIndex], result)
+			for _, key := range keys {
+				if _, exists := seen[key]; !exists {
+					seen[key] = existingIndex
+				}
+			}
 			continue
 		}
+		idx := len(unique)
 		unique = append(unique, result)
+		for _, key := range keys {
+			seen[key] = idx
+		}
 	}
 	return unique
 }

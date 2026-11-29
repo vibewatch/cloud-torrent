@@ -1,13 +1,33 @@
 import { t } from './i18n.js';
 export interface SearchCategory { id: number; name: string; parent?: number; provider?: string }
-export interface SearchProvider { id: string; name: string; categories?: number[] }
-export interface SearchOptions { providers: SearchProvider[]; categories: SearchCategory[] }
+export interface SearchProvider {
+  id: string;
+  name: string;
+  categories?: number[];
+  categoryFiltering?: string;
+  domains?: string[];
+  weight?: number;
+  status?: string;
+  latencyMs?: number;
+  preferredHost?: string;
+}
+export interface SearchOptions {
+  providers: SearchProvider[];
+  categories: SearchCategory[];
+  healthyTrackers?: number;
+}
 export function searchCategoryMaps(options: SearchOptions) {
   const invalid = () => { throw new Error(t('Invalid search filter response.')); };
   if (!options || !Array.isArray(options.providers) || !options.providers.length || !Array.isArray(options.categories) ||
+    (options.healthyTrackers != null && (!Number.isSafeInteger(options.healthyTrackers) || options.healthyTrackers < 0)) ||
     !options.providers.every(provider => provider && typeof provider.id === 'string' && provider.id &&
       typeof provider.name === 'string' && provider.name &&
-      (provider.categories == null || Array.isArray(provider.categories) && provider.categories.every(Number.isSafeInteger))) ||
+      (provider.categories == null || Array.isArray(provider.categories) && provider.categories.every(Number.isSafeInteger)) &&
+      (provider.domains == null || Array.isArray(provider.domains) && provider.domains.every(domain => typeof domain === 'string')) &&
+      (provider.weight == null || typeof provider.weight === 'number' && Number.isFinite(provider.weight)) &&
+      (provider.status == null || typeof provider.status === 'string') &&
+      (provider.latencyMs == null || typeof provider.latencyMs === 'number' && Number.isFinite(provider.latencyMs)) &&
+      (provider.preferredHost == null || typeof provider.preferredHost === 'string')) ||
     !options.categories.every(category => category && Number.isSafeInteger(category.id) && category.id > 0 &&
       typeof category.name === 'string' && category.name)) invalid();
   const providers = new Map(options.providers.map(provider => [provider.id, provider]));

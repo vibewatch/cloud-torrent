@@ -42,6 +42,8 @@ type Server struct {
 	CatalogPath       string `help:"Local media catalog path (default config directory or user cache)"`
 	KeyPath           string `help:"TLS key file path"`
 	CertPath          string `help:"TLS certificate file path" opts:"short=r"`
+	JackettURL        string `help:"Optional Jackett or Prowlarr Torznab API URL" opts:"env=JACKETT_URL"`
+	JackettAPIKey     string `help:"Optional Jackett or Prowlarr API key" opts:"env=JACKETT_API_KEY"`
 	Log               bool   `help:"Enable request logging"`
 	Open              bool   `help:"Open now with your default browser"`
 
@@ -84,6 +86,13 @@ type Server struct {
 	catalogProviderSlots     chan struct{}
 	providerHealthMu         sync.Mutex
 	providerHealth           map[string]providerHostHealth
+	providerMetrics          map[string]providerHealthRecord
+	providerHealthSavedAt    time.Time
+	providerProbeMu          sync.Mutex
+	providerProbeRunning     bool
+	providerProbeDone        chan struct{}
+	trackerHealthMu          sync.Mutex
+	trackerMetrics           map[string]trackerHealthRecord
 	publicMetadataFallback   bool
 	moviesMu                 sync.Mutex
 	posterMu                 sync.Mutex
@@ -162,6 +171,8 @@ func (s *Server) Run(version string) error {
 	var workers sync.WaitGroup
 	workers.Go(func() { s.mediaLibrary.run(ctx) })
 	workers.Go(func() { s.runReleaseCatalog(ctx) })
+	workers.Go(func() { s.runProviderHealthProber(ctx) })
+	workers.Go(func() { s.runTrackerHealthProber(ctx) })
 	workers.Go(func() { s.collectStats(ctx) })
 	defer func() {
 		stop()

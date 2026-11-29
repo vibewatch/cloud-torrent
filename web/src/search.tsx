@@ -26,9 +26,35 @@ interface SearchResponse { results: SearchResult[]; warnings?: string[]; more?: 
 type CategoryMaps = ReturnType<typeof searchCategoryMaps>;
 type SearchCategory = CategoryMaps['categories'] extends Map<number, infer C> ? C : never;
 type SearchProvider = CategoryMaps['providers'] extends Map<string, infer P> ? P : never;
-interface SearchOptions { categories: SearchCategory[]; providers: SearchProvider[] }
+interface SearchOptions { categories: SearchCategory[]; providers: SearchProvider[]; healthyTrackers?: number }
 type SearchButton = (label: string, action: string, data?: ActionData, className?: string) => ReactNode;
 interface SearchFilters { providers: string[]; category: string }
+type SearchDomainPreset = '' | 'all' | 'video' | 'archive' | 'games' | 'anime' | 'software';
+
+const DOMAIN_FALLBACK_CATEGORIES: Record<Exclude<SearchDomainPreset, '' | 'all'>, number[]> = {
+  video: [2000, 5000, 9000],
+  archive: [7000, 8000, 11000, 12000],
+  games: [1000],
+  anime: [5070],
+  software: [4000],
+};
+
+function domainDisplayLabel(domain: string): string {
+  switch (domain) {
+    case 'video': return t('Film & TV');
+    case 'archive': return t('Books & Archives');
+    case 'games': return t('Games');
+    case 'anime': return t('Anime');
+    case 'software': return t('Software & OS');
+    default: return '';
+  }
+}
+
+function providerMatchesDomain(provider: SearchProvider, domain: Exclude<SearchDomainPreset, '' | 'all'>): boolean {
+  if (Array.isArray(provider.domains) && provider.domains.length) return provider.domains.includes(domain);
+  const categories = provider.categories || [];
+  return DOMAIN_FALLBACK_CATEGORIES[domain].some(id => categories.includes(id));
+}
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
@@ -118,10 +144,16 @@ export class SearchView {
   addedSources = new Map<string, string[]>();
   catalogContext: ActionData | null = null;
   catalogQuery = '';
+  activeDomain: SearchDomainPreset = 'all';
+  probing = false;
   readonly form = requiredElement<HTMLFormElement>('search-form');
   readonly status = requiredElement('search-status');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
+  readonly domainSwitch = requiredElement('search-domain-switch');
+  readonly healthSummary = requiredElement('search-health-summary');
+  readonly probeButton = requiredElement<HTMLButtonElement>('search-provider-probe');
+  readonly healthyButton = requiredElement<HTMLButtonElement>('search-provider-healthy');
   readonly category = requiredElement<HTMLSelectElement>('search-category');
   readonly categoryHelp = requiredElement('search-category-help');
   readonly sort = requiredElement<HTMLSelectElement>('search-sort');
@@ -140,11 +172,18 @@ export class SearchView {
       if (focus) this.focusNewResults(previous);
     });
     this.moreButton.addEventListener('click', () => { void this.search(true); });
-    this.category.addEventListener('change', () => { this.updateCategoryAvailability(); this.filtersChanged(); });
+    this.domainSwitch.addEventListener('click', event => {
+      const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-search-domain]');
+      const domain = target?.dataset.searchDomain as SearchDomainPreset | undefined;
+      if (domain) this.applyDomainPreset(domain);
+    });
+    this.category.addEventListener('change', () => { this.syncDomainButtons(); this.updateCategoryAvailability(); this.filtersChanged(); });
     this.sort.addEventListener('change', () => this.renderResults());
-    this.providerList.addEventListener('change', () => { this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
+    this.providerList.addEventListener('change', () => { this.syncDomainButtons(); this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
     requiredElement('search-provider-all').addEventListener('click', () => this.selectProviders(true, true));
     requiredElement('search-provider-none').addEventListener('click', () => this.selectProviders(false, true));
+    this.healthyButton.addEventListener('click', () => { void this.selectHealthyProviders(); });
+    this.probeButton.addEventListener('click', () => { void this.probeProviders(); });
     requiredElement('search-provider-filter').addEventListener('input', () => this.filterProviders());
     requiredElement('search-provider-clear').addEventListener('click', () => {
       const input = requiredElement<HTMLInputElement>('search-provider-filter');
@@ -160,6 +199,7 @@ export class SearchView {
       this.sort.dispatchEvent(new Event('custom-select-sync'));
       requiredElement<HTMLInputElement>('search-provider-filter').value = '';
       this.filterProviders();
+      this.setActiveDomain('all');
       this.selectProviders(true);
     });
   }
@@ -167,6 +207,214 @@ export class SearchView {
   private setStatus(content: ReactNode, error = false): void {
     this.status.setAttribute('role', error ? 'alert' : 'status');
     renderInto(this.status, content);
+  }
+
+  private setActiveDomain(domain: SearchDomainPreset): void {
+    this.activeDomain = domain;
+    for (const button of this.domainSwitch.querySelectorAll<HTMLButtonElement>('button[data-search-domain]')) {
+      const active = button.dataset.searchDomain === domain;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  private syncDomainButtons(): void {
+    const total = this.options?.providers.length || 0;
+    const allChecked = total > 0 && this.selectedProviders().length === total && !this.category.value;
+    this.setActiveDomain(allChecked ? 'all' : '');
+  }
+
+  applyDomainPreset(domain: SearchDomainPreset): void {
+    if (!this.options || !domain) return;
+    if (domain === 'all') {
+      this.category.value = '';
+      this.category.dispatchEvent(new Event('custom-select-sync'));
+      this.setActiveDomain('all');
+      this.selectProviders(true);
+      return;
+    }
+    const matching = this.options.providers.filter(provider => providerMatchesDomain(provider, domain));
+    const healthyMatching = matching.filter(provider => provider.status !== 'unavailable');
+    const chosen = new Set((healthyMatching.length ? healthyMatching : matching.length ? matching : this.options.providers).map(provider => provider.id));
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')) {
+      const input = choice.querySelector('input');
+      if (input) input.checked = chosen.has(input.value);
+    }
+    let nextCategory = '';
+    if (domain === 'video') {
+      if (this.categoryMaps.categories.has(9000)) nextCategory = '9000';
+      else if (this.categoryMaps.categories.has(2000) && !this.categoryMaps.categories.has(5000)) nextCategory = '2000';
+    } else if (domain === 'anime' && this.categoryMaps.categories.has(5070)) {
+      nextCategory = '5070';
+    } else if (domain === 'software' && this.categoryMaps.categories.has(4000)) {
+      nextCategory = '4000';
+    }
+    this.category.value = nextCategory;
+    this.category.dispatchEvent(new Event('custom-select-sync'));
+    this.setActiveDomain(domain);
+    this.updateProviderSummary();
+    this.updateCategoryAvailability();
+    this.filtersChanged();
+  }
+
+  private renderProviderHealthBadge(provider: SearchProvider): ReactNode {
+    const status = provider.status || '';
+    const hasWeight = typeof provider.weight === 'number' && provider.weight > 0;
+    if (!status && !hasWeight) return null;
+    const weightPart = hasWeight ? ` \u00b7 ${t`W${Math.round(provider.weight!)}`}` : '';
+    const latencyPart = typeof provider.latencyMs === 'number' && provider.latencyMs > 0 ? ` \u00b7 ${Math.round(provider.latencyMs)} ms` : '';
+    if (status === 'healthy') {
+      return <span className="search-provider-health healthy">{`${t('Healthy')}${weightPart}${latencyPart}`}</span>;
+    }
+    if (status === 'degraded') {
+      return <span className="search-provider-health degraded">{`${t('Slow')}${weightPart}${latencyPart}`}</span>;
+    }
+    if (status === 'unavailable') {
+      return <span className="search-provider-health unavailable">{t('Unavailable')}</span>;
+    }
+    return hasWeight ? <span className="search-provider-health untested">{t`Weight ${Math.round(provider.weight!)}`}</span> : null;
+  }
+
+  private updateHealthSummary(): void {
+    if (!this.options) {
+      this.healthSummary.hidden = true;
+      this.healthSummary.textContent = '';
+      return;
+    }
+    let healthy = 0, slow = 0, unavailable = 0;
+    for (const provider of this.options.providers) {
+      if (provider.status === 'healthy') healthy++;
+      else if (provider.status === 'degraded') slow++;
+      else if (provider.status === 'unavailable') unavailable++;
+    }
+    const tested = healthy + slow + unavailable;
+    const trackers = this.options.healthyTrackers || 0;
+    const parts: string[] = [];
+    if (tested > 0) {
+      parts.push(t`${healthy} healthy`);
+      if (slow > 0) parts.push(t`${slow} slow`);
+      if (unavailable > 0) parts.push(t`${unavailable} unavailable`);
+    }
+    if (trackers > 0) parts.push(t`${trackers} fast trackers active`);
+    this.healthSummary.textContent = parts.join(' \u00b7 ');
+    this.healthSummary.hidden = parts.length === 0;
+  }
+
+  private applyLoadedOptions(data: SearchOptions, { selectHealthy = false }: { selectHealthy?: boolean } = {}): void {
+    const maps = searchCategoryMaps(data);
+    const options: SearchOptions = {
+      categories: [...maps.categories.values()],
+      providers: [...maps.providers.values()],
+      healthyTrackers: typeof data.healthyTrackers === 'number' ? data.healthyTrackers : undefined,
+    };
+    const categoryValue = this.category.value;
+    const previousSelected = this.options ? new Set(this.selectedProviders()) : null;
+    if (categoryValue && !maps.categories.has(Number(categoryValue))) {
+      throw new Error(t('The selected category is no longer available. Choose All categories and retry filters.'));
+    }
+    this.categoryMaps = maps;
+    const option = (category: SearchCategory): ReactNode =>
+      <option key={category.id} value={category.id}>{searchCategoryLabel(this.categoryMaps.categories, category.id)}</option>;
+    renderInto(this.category, <>
+      <option value="">{t('All categories')}</option>
+      <optgroup label={t('Common categories')}>{options.categories.filter(category => !category.provider).map(option)}</optgroup>
+      {options.providers.map(provider => {
+        const categories = options.categories.filter(category => category.provider === provider.id);
+        return categories.length ? <optgroup key={provider.id} label={provider.name} data-provider={provider.id}>
+          {categories.map(option)}
+        </optgroup> : null;
+      })}
+    </>);
+    this.category.value = categoryValue;
+    const reachableIds = selectHealthy ? new Set(options.providers.filter(p => p.status !== 'unavailable').map(p => p.id)) : null;
+    renderInto(this.providerList, options.providers.map(provider => {
+      const categories = (provider.categories || []).flatMap(id => {
+        const category = this.categoryMaps.categories.get(id);
+        return category ? [category] : [];
+      });
+      const common = categories.filter(category => !category.provider && !category.parent);
+      const native = categories.filter(category => category.provider).length;
+      const summary: string[] = [];
+      const domains = (provider.domains || []).map(domainDisplayLabel).filter(Boolean);
+      if (domains.length) summary.push(domains.slice(0, 3).join(', '));
+      if (provider.preferredHost) summary.push(provider.preferredHost);
+      if (common.length) summary.push(common.length > 4 ? t`${common.length} common categories` : common.map(category => t(category.name)).join(', '));
+      if (native) summary.push(t`${native} provider ${native === 1 ? 'category' : 'categories'}`);
+      const checked = reachableIds && reachableIds.size > 0 ? reachableIds.has(provider.id) :
+        previousSelected ? previousSelected.has(provider.id) : true;
+      return <label key={provider.id} className="search-provider-choice" data-key={provider.id} data-name={provider.name.toLowerCase()} data-status={provider.status || 'untested'}>
+        <input type="checkbox" value={provider.id} defaultChecked={checked} aria-label={provider.name}
+          ref={input => { if (input) input.checked = checked; }} />
+        <span>
+          <span className="search-provider-head">
+            <span className="search-provider-name">{provider.name}</span>
+            {this.renderProviderHealthBadge(provider)}
+          </span>
+          <small>{summary.join(' \u00b7 ') ||
+            ('categoryFiltering' in provider && provider.categoryFiltering === 'metadata' ? t('Categories appear after searching') : t('Unfiltered search'))}</small>
+        </span>
+      </label>;
+    }));
+    this.options = options;
+    this.updateProviderSummary();
+    this.updateHealthSummary();
+    this.updateCategoryAvailability();
+    this.syncDomainButtons();
+    this.category.dispatchEvent(new Event('custom-select-sync'));
+    this.filterProviders();
+    this.renderResults();
+  }
+
+  async selectHealthyProviders(): Promise<void> {
+    if (!this.options || this.probing) return;
+    const hasHealthData = this.options.providers.some(provider => provider.status && provider.status !== 'untested');
+    if (!hasHealthData) {
+      await this.probeProviders({ selectHealthy: true });
+      return;
+    }
+    const reachable = new Set(this.options.providers.filter(provider => provider.status !== 'unavailable').map(provider => provider.id));
+    if (!reachable.size) {
+      this.setStatus(t('No healthy servers are currently reachable. Try Test servers again.'));
+      return;
+    }
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')) {
+      const input = choice.querySelector('input');
+      if (input) input.checked = reachable.has(input.value);
+    }
+    this.syncDomainButtons();
+    this.updateProviderSummary();
+    this.updateCategoryAvailability();
+    this.filtersChanged();
+  }
+
+  async probeProviders({ selectHealthy = false }: { selectHealthy?: boolean } = {}): Promise<void> {
+    if (this.probing) return;
+    this.probing = true;
+    this.probeButton.disabled = true;
+    this.healthyButton.disabled = true;
+    this.probeButton.textContent = t('Testing\u2026');
+    this.healthSummary.hidden = false;
+    this.healthSummary.textContent = t('Testing BT server connectivity and latency\u2026');
+    try {
+      const data: SearchOptions = await (await request('/api/search/probe', {
+        method: 'POST',
+        signal: AbortSignal.timeout(40000),
+      })).json();
+      this.applyLoadedOptions(data, { selectHealthy });
+      const healthyCount = (this.options?.providers || []).filter(p => p.status === 'healthy' || p.status === 'degraded').length;
+      const total = this.options?.providers.length || 0;
+      const trackers = this.options?.healthyTrackers || 0;
+      const trackerNote = trackers > 0 ? ` \u00b7 ${t`${trackers} fast trackers active`}` : '';
+      this.setStatus(t`Tested ${total} servers \u00b7 ${healthyCount} reachable${trackerNote}.`);
+    } catch (error) {
+      this.updateHealthSummary();
+      this.setStatus(t`Server health check failed: ${errorMessage(error)}`, true);
+    } finally {
+      this.probing = false;
+      this.probeButton.disabled = false;
+      this.healthyButton.disabled = false;
+      this.probeButton.textContent = t('Test servers');
+    }
   }
 
   loadOptions({ refresh = false } = {}): Promise<void> | null {
@@ -178,50 +426,7 @@ export class SearchView {
     this.optionsTask = (async () => {
       try {
         const data: SearchOptions = await (await request('/api/search/options', { signal: AbortSignal.timeout(10000) })).json();
-        const maps = searchCategoryMaps(data);
-        const options: SearchOptions = { categories: [...maps.categories.values()], providers: [...maps.providers.values()] };
-        const categoryValue = this.category.value, selected = this.options ? new Set(this.selectedProviders()) : null;
-        if (categoryValue && !maps.categories.has(Number(categoryValue))) {
-          throw new Error(t('The selected category is no longer available. Choose All categories and retry filters.'));
-        }
-        this.categoryMaps = maps;
-        const option = (category: SearchCategory): ReactNode =>
-          <option key={category.id} value={category.id}>{searchCategoryLabel(this.categoryMaps.categories, category.id)}</option>;
-        renderInto(this.category, <>
-          <option value="">{t('All categories')}</option>
-          <optgroup label={t('Common categories')}>{options.categories.filter(category => !category.provider).map(option)}</optgroup>
-          {options.providers.map(provider => {
-            const categories = options.categories.filter(category => category.provider === provider.id);
-            return categories.length ? <optgroup key={provider.id} label={provider.name} data-provider={provider.id}>
-              {categories.map(option)}
-            </optgroup> : null;
-          })}
-        </>);
-        this.category.value = categoryValue;
-        renderInto(this.providerList, options.providers.map(provider => {
-          const categories = (provider.categories || []).flatMap(id => {
-            const category = this.categoryMaps.categories.get(id);
-            return category ? [category] : [];
-          });
-          const common = categories.filter(category => !category.provider && !category.parent);
-          const native = categories.filter(category => category.provider).length;
-          const summary: string[] = [];
-          if (common.length) summary.push(common.length > 4 ? t`${common.length} common categories` : common.map(category => t(category.name)).join(', '));
-          if (native) summary.push(t`${native} provider ${native === 1 ? 'category' : 'categories'}`);
-          const checked = selected ? selected.has(provider.id) : true;
-          return <label key={provider.id} className="search-provider-choice" data-key={provider.id} data-name={provider.name.toLowerCase()}>
-            <input type="checkbox" value={provider.id} defaultChecked={checked} aria-label={provider.name}
-              ref={input => { if (input) input.checked = checked; }} />
-            <span>{provider.name}<small>{summary.join(' \u00b7 ') ||
-              ('categoryFiltering' in provider && provider.categoryFiltering === 'metadata' ? t('Categories appear after searching') : t('Unfiltered search'))}</small></span>
-          </label>;
-        }));
-        this.options = options;
-        this.updateProviderSummary();
-        this.updateCategoryAvailability();
-        this.category.dispatchEvent(new Event('custom-select-sync'));
-        this.filterProviders();
-        this.renderResults();
+        this.applyLoadedOptions(data);
         requiredElement<HTMLFieldSetElement>('search-filters').disabled = false;
         requiredElement<HTMLButtonElement>('search-submit').disabled = false;
         state.hidden = true;
@@ -267,6 +472,7 @@ export class SearchView {
       const input = choice.querySelector('input');
       if (input && (!shownOnly || !choice.hidden)) input.checked = checked;
     }
+    this.syncDomainButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
     this.filtersChanged();

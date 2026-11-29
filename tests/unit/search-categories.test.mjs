@@ -72,7 +72,31 @@ test('search category metadata rejects parent cycles rather than hanging the UI'
 
 test('providers without category metadata remain available for unfiltered search', () => {
   const data = options();
-  data.providers.push({ id: 'plain', name: 'Plain index', categories: [] });
+  data.providers.push({
+    id: 'plain',
+    name: 'Plain index',
+    categories: [],
+    domains: ['archive', 'games'],
+    weight: 88,
+    status: 'healthy',
+    latencyMs: 145,
+    preferredHost: 'mirror.example.org',
+  });
+  data.healthyTrackers = 12;
   const { providers } = searchCategoryMaps(data);
-  assert.ok(providers.has('plain'));
+  assert.equal(providers.get('plain')?.weight, 88);
+  assert.deepEqual(providers.get('plain')?.domains, ['archive', 'games']);
+});
+
+test('search category metadata rejects malformed provider health or tracker fields', () => {
+  for (const mutate of [
+    data => { data.healthyTrackers = -1; },
+    data => { data.providers[0].domains = [42]; },
+    data => { data.providers[0].weight = Number.NaN; },
+    data => { data.providers[0].latencyMs = 'fast'; },
+  ]) {
+    const data = options();
+    mutate(data);
+    assert.throws(() => searchCategoryMaps(data), /Invalid search filter response/);
+  }
 });

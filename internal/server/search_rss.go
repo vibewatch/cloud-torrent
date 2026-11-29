@@ -45,7 +45,13 @@ func (s *Server) searchMikan(ctx context.Context, query string, page int) ([]sea
 	}
 	return s.cachedProviderSearch(ctx, "mikan", query, page, 30*time.Minute, func(operationCtx context.Context) ([]searchResult, bool, error) {
 		params := url.Values{"searchstr": {query}}
-		results, _, err := s.fetchRSSResults(operationCtx, "https://mikanani.me/RSS/Search?"+params.Encode(), "Mikan", "mikanani.me", searchPageSize, false)
+		data, usedHost, err := s.fetchProviderMirrorBytes(operationCtx, maxSearchResponseBytes, func(host string) string {
+			return "https://" + host + "/RSS/Search?" + params.Encode()
+		}, "mikanani.me", "mikanime.tv")
+		if err != nil {
+			return nil, false, err
+		}
+		results, _, err := parseRSSBytes(data, "Mikan", searchPageSize, false, usedHost, "mikanani.me", "mikanime.tv")
 		return results, false, err
 	})
 }
@@ -71,6 +77,16 @@ func (s *Server) fetchRSSResults(
 	if err != nil {
 		return nil, false, err
 	}
+	return parseRSSBytes(data, provider, resultLimit, paginated, host)
+}
+
+func parseRSSBytes(
+	data []byte,
+	provider string,
+	resultLimit int,
+	paginated bool,
+	hosts ...string,
+) ([]searchResult, bool, error) {
 	items, err := parseCatalogXML(bytes.NewReader(data))
 	if err != nil {
 		return nil, false, errors.New("invalid " + provider + " response")
@@ -81,7 +97,7 @@ func (s *Server) fetchRSSResults(
 			break
 		}
 		name := boundedSearchValue(item.title, 500)
-		torrent := validProviderURL(item.enclosure, host)
+		torrent := validProviderURL(item.enclosure, hosts...)
 		if name == "" || torrent == "" {
 			continue
 		}
@@ -94,7 +110,7 @@ func (s *Server) fetchRSSResults(
 		}
 		result := searchResult{
 			Name: name, Provider: provider, Torrent: torrent,
-			URL: validProviderURL(item.link, host), Size: size,
+			URL: validProviderURL(item.link, hosts...), Size: size,
 			Published: parseSearchDate(item.published),
 		}
 		if provider == "AniRena" {

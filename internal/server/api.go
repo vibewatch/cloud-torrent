@@ -108,6 +108,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "search":
 		s.serveSearch(w, r)
 		return
+	case action == "search/probe":
+		s.serveSearchProbe(w, r)
+		return
 	case action == "movies":
 		s.serveMovies(w, r)
 		return

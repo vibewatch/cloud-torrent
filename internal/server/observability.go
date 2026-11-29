@@ -201,7 +201,7 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 func requestRoute(value string) string {
 	switch value {
 	case "/", "/healthz", "/readyz", "/api/state", "/api/health", "/api/diagnostics",
-		"/api/library", "/api/search", "/api/search/options", "/api/movies", "/api/series",
+		"/api/library", "/api/search", "/api/search/options", "/api/search/probe", "/api/movies", "/api/series",
 		"/api/movies/poster", "/api/catalog/downloads", "/api/catalog/metadata", "/api/catalog/refresh", "/api/acquisitions",
 		"/api/media-library", "/api/torrent/files", "/api/configure", "/api/url", "/api/magnet",
 		"/api/torrentfile", "/api/torrent", "/api/torrents", "/api/file", "/api/selection",

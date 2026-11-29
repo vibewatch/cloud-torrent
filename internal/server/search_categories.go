@@ -30,6 +30,12 @@ var searchCategoryNamespaces = map[string]int{
 	"anirena": 16_000_000, "apibay": 17_000_000, "bitsearch": 18_000_000,
 	"torrentdownloads": 19_000_000, "1337x": 20_000_000,
 	"limetorrents": 21_000_000, "torrentgalaxy": 22_000_000,
+	"therarbg": 23_000_000, "rutor": 24_000_000,
+	"dmhy": 25_000_000, "tokyotosho": 26_000_000,
+	"52bt": 27_000_000, "eztv": 28_000_000,
+	"byrutor": 29_000_000, "fitgirl": 30_000_000,
+	"kiwix": 31_000_000, "linuxtracker": 32_000_000,
+	"jackett": 33_000_000,
 }
 
 var nativeSearchCategories = buildNativeSearchCategories()

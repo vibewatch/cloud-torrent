@@ -63,7 +63,14 @@ Slow inspection loads must not steal focus from an edited naming field; loading
 and failed inspections must retain a working Back action.
 Block language reloads while import names are edited or a request is pending,
 with a notice explaining how to finish or leave inspection.
-Reset search filters restores categories, providers and loaded-result ordering.
+Reset search filters restores categories, providers, server channel (`all`), and loaded-result ordering.
+Search server channel presets (`All channels / 全部频道`, `Film & TV / 影视剧集`,
+`Books & Archives / 资料文献`, `Games / 游戏`, `Anime / 动漫`, `Software & OS / 软件系统`)
+must not collide with top-level navigation accessible names (`Movies & TV / 影视发现`).
+Persistent provider and tracker health snapshots (`provider-health.json` and
+`tracker-health.json`) belong in `config/state` alongside engine state, never in
+`Downloads`, and background provider probes must mark `catalogProviderRequest`
+so half the shared outbound slot budget remains reserved for interactive requests.
 Import naming guidance must describe the selected media type.
 Leaving Movies & TV must cancel its poster requests so slow images cannot
 occupy every HTTP connection and block the next screen's API requests.

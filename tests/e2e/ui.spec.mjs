@@ -1080,6 +1080,66 @@ test.describe('UI task clarity', () => {
     expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
     expect(f.errors).toEqual([]);
   });
+  test('domain server channels, health badges, healthy filter, and live server probing work cleanly', async ({ page }) => {
+    const channelOptions = {
+      healthyTrackers: 9,
+      categories: [
+        { id: 1000, name: 'Console / Games' },
+        { id: 2000, name: 'Movies', parent: 9000 },
+        { id: 4000, name: 'PC / Software' },
+        { id: 5000, name: 'TV', parent: 9000 },
+        { id: 5070, name: 'Anime', parent: 5000 },
+        { id: 7000, name: 'Books' },
+        { id: 9000, name: 'Video / Live Action' },
+      ],
+      providers: [
+        { id: 'therarbg', name: 'TheRARBG', categories: [1000, 2000, 4000, 5000, 7000, 9000], domains: ['video', 'games', 'archive', 'software'], weight: 92, status: 'healthy', latencyMs: 185, preferredHost: 'therarbg.to' },
+        { id: 'kiwix', name: 'Kiwix Library', categories: [7000], domains: ['archive'], weight: 88, status: 'healthy', latencyMs: 210 },
+        { id: 'fitgirl', name: 'FitGirl Repacks', categories: [1000, 4000], domains: ['games'], weight: 86, status: 'degraded', latencyMs: 1450 },
+        { id: 'dmhy', name: 'DMHY', categories: [5070], domains: ['anime', 'games'], weight: 84, status: 'healthy', latencyMs: 160 },
+        { id: 'deadvideo', name: 'Blocked Video Index', categories: [2000, 9000], domains: ['video'], weight: 22, status: 'unavailable' },
+      ],
+    };
+    const probedOptions = {
+      ...channelOptions,
+      healthyTrackers: 14,
+      providers: channelOptions.providers.map(provider =>
+        provider.id === 'fitgirl' ? { ...provider, status: 'healthy', weight: 94, latencyMs: 240 } : provider),
+    };
+    const f = await fixture(page, { searchOptions: channelOptions, searchProbe: probedOptions });
+    await page.locator('[data-view="discover"]').click();
+    await page.locator('#search-provider-summary').click();
+    await expect(page.locator('#search-health-summary')).toContainText('3 healthy');
+    await expect(page.locator('#search-health-summary')).toContainText('9 fast trackers active');
+    await expect(page.locator('.search-provider-choice[data-key="therarbg"]')).toContainText('Healthy · W92 · 185 ms');
+    await expect(page.locator('.search-provider-choice[data-key="therarbg"]')).toContainText('therarbg.to');
+    await expect(page.locator('.search-provider-choice[data-key="deadvideo"]')).toContainText('Unavailable');
+
+    await page.locator('[data-search-domain="video"]').click();
+    await expect(page.locator('[data-search-domain="video"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#search-category')).toHaveValue('9000');
+    expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['therarbg']);
+
+    await page.locator('[data-search-domain="archive"]').click();
+    await expect(page.locator('#search-category')).toHaveValue('');
+    expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['therarbg', 'kiwix']);
+
+    await page.locator('[data-search-domain="games"]').click();
+    expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['therarbg', 'fitgirl', 'dmhy']);
+
+    await page.locator('#search-reset').click();
+    await expect(page.locator('[data-search-domain="all"]')).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.locator('#search-provider-list input:checked').count()).toBe(5);
+
+    await page.locator('#search-provider-healthy').click();
+    expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['therarbg', 'kiwix', 'fitgirl', 'dmhy']);
+
+    await page.locator('#search-provider-probe').click();
+    await expect(page.locator('#search-status')).toContainText('Tested 5 servers · 4 reachable · 14 fast trackers active.');
+    await expect(page.locator('.search-provider-choice[data-key="fitgirl"]')).toContainText('Healthy · W94 · 240 ms');
+    expect(f.calls.some(call => call.path === '/api/search/probe' && call.method === 'POST')).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
 });
 test.describe('UI design review', () => {
   for (const width of [1440, 390]) test(`notifications stay visible without moving a long list at ${width}px`, async ({ page }) => {

@@ -39,6 +39,16 @@ func TestLiveSearchProviders(t *testing.T) {
 		{name: "1337x", query: "ubuntu", optional: true, search: (*Server).search1337x},
 		{name: "LimeTorrents", query: "ubuntu", optional: true, search: (*Server).searchLimeTorrents},
 		{name: "TorrentGalaxy clone", query: "ubuntu", optional: true, search: (*Server).searchTorrentGalaxy},
+		{name: "TheRARBG", query: "matrix", optional: true, search: (*Server).searchTheRARBG},
+		{name: "EZTV", query: "breaking bad", optional: true, search: (*Server).searchEZTV},
+		{name: "RuTor", query: "matrix", optional: true, search: (*Server).searchRuTor},
+		{name: "Byrutor", query: "elden ring", optional: true, search: (*Server).searchByrutor},
+		{name: "FitGirl Repacks", query: "cyberpunk", optional: true, search: (*Server).searchFitGirl},
+		{name: "Kiwix", query: "wikipedia", search: (*Server).searchKiwix},
+		{name: "LinuxTracker", query: "debian", search: (*Server).searchLinuxTracker},
+		{name: "DMHY", query: "one piece", optional: true, search: (*Server).searchDMHY},
+		{name: "Tokyo Toshokan", query: "one piece", search: (*Server).searchTokyoTosho},
+		{name: "52BT", query: "流浪地球", optional: true, search: (*Server).search52BT},
 	}
 	for _, provider := range providers {
 		t.Run(provider.name, func(t *testing.T) {

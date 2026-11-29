@@ -82,6 +82,13 @@ func (s *Server) cachedProviderSearchLimited(
 	return cache.get(ctx, key, fetch)
 }
 
+type bypassSearchCacheContextKey struct{}
+
+func shouldBypassSearchCache(ctx context.Context) bool {
+	bypass, _ := ctx.Value(bypassSearchCacheContextKey{}).(bool)
+	return bypass
+}
+
 func (cache *providerSearchCache) get(
 	ctx context.Context,
 	key string,
@@ -91,11 +98,14 @@ func (cache *providerSearchCache) get(
 		return nil, false, err
 	}
 	now := time.Now()
+	bypass := shouldBypassSearchCache(ctx)
 	cache.mu.Lock()
-	if entry, ok := cache.entries[key]; ok && now.Before(entry.expires) {
-		results := append([]searchResult(nil), entry.results...)
-		cache.mu.Unlock()
-		return results, entry.more, entry.err
+	if !bypass {
+		if entry, ok := cache.entries[key]; ok && now.Before(entry.expires) {
+			results := append([]searchResult(nil), entry.results...)
+			cache.mu.Unlock()
+			return results, entry.more, entry.err
+		}
 	}
 	if call := cache.inflight[key]; call != nil {
 		cache.mu.Unlock()

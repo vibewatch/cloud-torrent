@@ -178,6 +178,64 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 					<span title="Seeders/Leechers">[8/1]</span></div></html>`), nil
 			}
 			return searchHTTPResponse(`<html><a href="magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff">Magnet</a></html>`), nil
+		case "therarbg.com":
+			return searchHTTPResponse(`{"links":{"next":"/?page=2"},"results":[{
+				"pk":"rarbg1","n":"TheRARBG example","c":"Movies","s":19922944,
+				"se":25,"le":3,"a":1757937600,"h":"1000000000000000000000000000000000000001"}]}`), nil
+		case "eztvx.to":
+			return searchHTTPResponse(`{"torrents":[{
+				"hash":"1000000000000000000000000000000000000002",
+				"magnet_url":"magnet:?xt=urn:btih:1000000000000000000000000000000000000002",
+				"title":"EZTV example S01E01","torrent_url":"https://zoink.ch/torrent/eztv1.torrent",
+				"episode_url":"https://eztvx.to/ep/1/example/","seeds":19,"peers":22,
+				"date_released_unix":1757937600,"size_bytes":20971520}]}`), nil
+		case "rutor.is":
+			return searchHTTPResponse(`<html><table><tr class="gai">
+				<td>15 Sep 25</td>
+				<td><a href="magnet:?xt=urn:btih:1000000000000000000000000000000000000003">M</a>
+				<a href="/torrent/99/example">RuTor example</a></td>
+				<td>21 MiB</td>
+				<td><span class="green">18</span> <span class="red">2</span></td></tr></table></html>`), nil
+		case "byrutgame.org":
+			if strings.HasPrefix(r.URL.Path, "/engine/ajax/") {
+				return searchHTTPResponse(`{"items":[{"title":"Byrutor example","year":"2025","url":"https://byrutgame.org/100-example.html"}]}`), nil
+			}
+			return searchHTTPResponse(`<html><h1>Byrutor example</h1><div class="persize_bottom">22 MiB</div>
+				<a href="magnet:?xt=urn:btih:1000000000000000000000000000000000000004">Magnet</a></html>`), nil
+		case "fitgirl-repacks.site":
+			return searchHTTPResponse(`<?xml version="1.0"?><rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item>
+				<title>FitGirl example</title><link>https://fitgirl-repacks.site/example/</link>
+				<pubDate>Tue, 16 Sep 2025 12:00:00 +0000</pubDate>
+				<content:encoded><![CDATA[<p>Repack Size: 23 MiB</p><a href="magnet:?xt=urn:btih:1000000000000000000000000000000000000005">magnet</a>]]></content:encoded>
+				</item></channel></rss>`), nil
+		case "library.kiwix.org":
+			return searchHTTPResponse(`<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry>
+				<title>Kiwix example</title><summary>Offline Wikipedia archive</summary>
+				<updated>2025-09-16T12:00:00Z</updated>
+				<link rel="http://opds-spec.org/acquisition/open-access" href="https://download.kiwix.org/zim/wikipedia/example.zim.meta4" length="25165824"/>
+				</entry></feed>`), nil
+		case "linuxtracker.org":
+			return searchHTTPResponse(`<html><table><tr>
+				<td><a href="/torrents/1000000000000000000000000000000000000007/">LinuxTracker example</a></td>
+				<td>25 MiB</td><td>2025-09-16</td>
+				<td class="seeds">17</td><td class="leeches">1</td></tr></table></html>`), nil
+		case "share.dmhy.org":
+			return searchHTTPResponse(`<?xml version="1.0"?><rss><channel><item>
+				<title>DMHY example</title><link>https://share.dmhy.org/topics/view/1_example.html</link>
+				<pubDate>Tue, 16 Sep 2025 12:00:00 +0000</pubDate>
+				<category domain="https://share.dmhy.org/topics/list/sort_id/2">Anime</category>
+				<enclosure url="magnet:?xt=urn:btih:1000000000000000000000000000000000000008" length="26214400"/>
+				</item></channel></rss>`), nil
+		case "www.tokyotosho.se":
+			return searchHTTPResponse(`<?xml version="1.0"?><rss><channel><item>
+				<title>TokyoTosho example</title><guid>https://www.tokyotosho.se/details.php?id=1</guid>
+				<pubDate>Tue, 16 Sep 2025 12:00:00 +0000</pubDate><category>Anime</category>
+				<description><![CDATA[<a href="magnet:?xt=urn:btih:1000000000000000000000000000000000000009">Magnet Link</a> | Size: 26 MiB]]></description>
+				</item></channel></rss>`), nil
+		case "ytxwhdnw.529075.xyz":
+			return searchHTTPResponse(`<html><article class="resource-card">
+				<a href="/hash/1000000000000000000000000000000000000010">【Video】52BT example</a>
+				<div>Size: 27 MiB Added: 2025-09-16</div></article></html>`), nil
 		default:
 			t.Errorf("unexpected provider host: %s", r.URL.Host)
 			return searchHTTPResponse(""), nil
@@ -192,95 +250,137 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Results) != 22 || !result.More || len(result.Warnings) != 0 {
-		t.Fatalf("unexpected aggregate response: %+v", result)
+	if len(result.Results) != 32 || !result.More || len(result.Warnings) != 0 {
+		t.Fatalf("unexpected aggregate response: len=%d more=%v warnings=%v", len(result.Results), result.More, result.Warnings)
 	}
-	if archive := result.Results[0]; archive.Provider != "Internet Archive" || archive.Size != 4096 || archive.Published == "" {
+	byProvider := make(map[string]searchResult, len(result.Results))
+	for _, item := range result.Results {
+		byProvider[item.Provider] = item
+	}
+	if archive := byProvider["Internet Archive"]; archive.Provider != "Internet Archive" || archive.Size != 4096 || archive.Published == "" {
 		t.Fatalf("unexpected Archive result: %+v", archive)
 	}
-	if nyaa := result.Results[1]; nyaa.Provider != "Nyaa" || nyaa.Magnet == "" || nyaa.Size != 1610612736 ||
+	if nyaa := byProvider["Nyaa"]; nyaa.Provider != "Nyaa" || nyaa.Magnet == "" || nyaa.Size != 1610612736 ||
 		nyaa.Seeders == nil || *nyaa.Seeders != 42 || nyaa.URL != "https://nyaa.si/view/123" {
 		t.Fatalf("unexpected Nyaa result: %+v", nyaa)
 	}
-	if yts := result.Results[2]; yts.Provider != "YTS" || yts.Torrent == "" || yts.Size != 2097152 ||
+	if yts := byProvider["YTS"]; yts.Provider != "YTS" || yts.Torrent == "" || yts.Size != 2097152 ||
 		!strings.Contains(yts.Name, "1080p") || yts.Seeders == nil || *yts.Seeders != 10 {
 		t.Fatalf("unexpected YTS result: %+v", yts)
 	}
-	if knaben := result.Results[3]; knaben.Provider != "Knaben" || knaben.Magnet == "" ||
+	if knaben := byProvider["Knaben"]; knaben.Provider != "Knaben" || knaben.Magnet == "" ||
 		knaben.Indexer != "LinuxTracker" || knaben.Seeders == nil || *knaben.Seeders != 8 {
 		t.Fatalf("unexpected Knaben result: %+v", knaben)
 	}
-	if anime := result.Results[4]; anime.Provider != "Anime Tosho" || anime.Magnet == "" ||
+	if anime := byProvider["Anime Tosho"]; anime.Provider != "Anime Tosho" || anime.Magnet == "" ||
 		anime.Size != 4194304 || anime.Seeders == nil || *anime.Seeders != 7 {
 		t.Fatalf("unexpected Anime Tosho result: %+v", anime)
 	}
-	if subs := result.Results[5]; subs.Provider != "SubsPlease" || subs.Magnet == "" ||
+	if subs := byProvider["SubsPlease"]; subs.Provider != "SubsPlease" || subs.Magnet == "" ||
 		subs.Size != 5242880 || !strings.Contains(subs.Name, "1080p") {
 		t.Fatalf("unexpected SubsPlease result: %+v", subs)
 	}
-	if item := result.Results[6]; item.Provider != "YourBittorrent" || item.Magnet == "" ||
+	if item := byProvider["YourBittorrent"]; item.Provider != "YourBittorrent" || item.Magnet == "" ||
 		item.Torrent == "" || item.Seeders == nil || *item.Seeders != 6 {
 		t.Fatalf("unexpected YourBittorrent result: %+v", item)
 	}
-	if item := result.Results[7]; item.Provider != "Bangumi Moe" || item.Magnet == "" ||
+	if item := byProvider["Bangumi Moe"]; item.Provider != "Bangumi Moe" || item.Magnet == "" ||
 		item.Size != 7340032 || item.Seeders == nil || *item.Seeders != 5 {
 		t.Fatalf("unexpected Bangumi result: %+v", item)
 	}
-	if item := result.Results[8]; item.Provider != "Academic Torrents" || item.Magnet == "" ||
+	if item := byProvider["Academic Torrents"]; item.Provider != "Academic Torrents" || item.Magnet == "" ||
 		item.Torrent == "" || item.Size != 7340032 {
 		t.Fatalf("unexpected Academic Torrents result: %+v", item)
 	}
-	if item := result.Results[9]; item.Provider != "FOSS Torrents" || item.Torrent == "" ||
+	if item := byProvider["FOSS Torrents"]; item.Provider != "FOSS Torrents" || item.Torrent == "" ||
 		item.Published == "" {
 		t.Fatalf("unexpected FOSS Torrents result: %+v", item)
 	}
-	if item := result.Results[10]; item.Provider != "Arch Linux" || item.Magnet == "" ||
+	if item := byProvider["Arch Linux"]; item.Provider != "Arch Linux" || item.Magnet == "" ||
 		item.Torrent == "" || item.Published == "" {
 		t.Fatalf("unexpected Arch Linux result: %+v", item)
 	}
-	if item := result.Results[11]; item.Provider != "Torrents CSV" || item.Magnet == "" ||
+	if item := byProvider["Torrents CSV"]; item.Provider != "Torrents CSV" || item.Magnet == "" ||
 		item.Size != 8388608 || item.Seeders == nil || *item.Seeders != 4 {
 		t.Fatalf("unexpected Torrents CSV result: %+v", item)
 	}
-	if item := result.Results[12]; item.Provider != "Torlock" || item.Magnet == "" ||
+	if item := byProvider["Torlock"]; item.Provider != "Torlock" || item.Magnet == "" ||
 		item.Size != 9437184 || item.Leechers == nil || *item.Leechers != 2 {
 		t.Fatalf("unexpected Torlock result: %+v", item)
 	}
-	if item := result.Results[13]; item.Provider != "ACG.RIP" || item.Torrent == "" ||
+	if item := byProvider["ACG.RIP"]; item.Provider != "ACG.RIP" || item.Torrent == "" ||
 		item.Size != 10485760 || item.Published == "" {
 		t.Fatalf("unexpected ACG.RIP result: %+v", item)
 	}
-	if item := result.Results[14]; item.Provider != "Mikan" || item.Torrent == "" ||
+	if item := byProvider["Mikan"]; item.Provider != "Mikan" || item.Torrent == "" ||
 		item.Size != 11534336 || item.Published == "" {
 		t.Fatalf("unexpected Mikan result: %+v", item)
 	}
-	if item := result.Results[15]; item.Provider != "AniRena" || item.Torrent == "" ||
+	if item := byProvider["AniRena"]; item.Provider != "AniRena" || item.Torrent == "" ||
 		item.Size != 12582912 || item.Published == "" {
 		t.Fatalf("unexpected AniRena result: %+v", item)
 	}
-	if item := result.Results[16]; item.Provider != "APIBay" || item.Magnet == "" ||
+	if item := byProvider["APIBay"]; item.Provider != "APIBay" || item.Magnet == "" ||
 		item.Size != 13631488 || item.Seeders == nil || *item.Seeders != 13 {
 		t.Fatalf("unexpected APIBay result: %+v", item)
 	}
-	if item := result.Results[17]; item.Provider != "BitSearch" || item.Magnet == "" ||
+	if item := byProvider["BitSearch"]; item.Provider != "BitSearch" || item.Magnet == "" ||
 		item.Size != 14680064 || item.Seeders == nil || *item.Seeders != 12 {
 		t.Fatalf("unexpected BitSearch result: %+v", item)
 	}
-	if item := result.Results[18]; item.Provider != "TorrentDownloads" || item.Magnet == "" ||
+	if item := byProvider["TorrentDownloads"]; item.Provider != "TorrentDownloads" || item.Magnet == "" ||
 		item.Size != 15728640 || item.Seeders == nil || *item.Seeders != 11 {
 		t.Fatalf("unexpected TorrentDownloads result: %+v", item)
 	}
-	if item := result.Results[19]; item.Provider != "1337x" || item.Magnet == "" ||
+	if item := byProvider["1337x"]; item.Provider != "1337x" || item.Magnet == "" ||
 		item.Size != 16777216 || item.Seeders == nil || *item.Seeders != 10 {
 		t.Fatalf("unexpected 1337x result: %+v", item)
 	}
-	if item := result.Results[20]; item.Provider != "LimeTorrents" || item.Magnet == "" ||
+	if item := byProvider["LimeTorrents"]; item.Provider != "LimeTorrents" || item.Magnet == "" ||
 		item.Size != 17825792 || item.Seeders == nil || *item.Seeders != 9 {
 		t.Fatalf("unexpected LimeTorrents result: %+v", item)
 	}
-	if item := result.Results[21]; item.Provider != "TorrentGalaxy clone" || item.Magnet == "" ||
+	if item := byProvider["TorrentGalaxy clone"]; item.Provider != "TorrentGalaxy clone" || item.Magnet == "" ||
 		item.Size != 18874368 || item.Seeders == nil || *item.Seeders != 8 {
 		t.Fatalf("unexpected TorrentGalaxy result: %+v", item)
+	}
+	if item := byProvider["TheRARBG"]; item.Provider != "TheRARBG" || item.Magnet == "" ||
+		item.Size != 19922944 || item.Seeders == nil || *item.Seeders != 25 {
+		t.Fatalf("unexpected TheRARBG result: %+v", item)
+	}
+	if item := byProvider["EZTV"]; item.Provider != "EZTV" || item.Magnet == "" ||
+		item.Torrent == "" || item.Seeders == nil || *item.Seeders != 19 {
+		t.Fatalf("unexpected EZTV result: %+v", item)
+	}
+	if item := byProvider["RuTor"]; item.Provider != "RuTor" || item.Magnet == "" ||
+		item.Size != 22020096 || item.Seeders == nil || *item.Seeders != 18 {
+		t.Fatalf("unexpected RuTor result: %+v", item)
+	}
+	if item := byProvider["Byrutor"]; item.Provider != "Byrutor" || item.Magnet == "" ||
+		item.Size != 23068672 {
+		t.Fatalf("unexpected Byrutor result: %+v", item)
+	}
+	if item := byProvider["FitGirl Repacks"]; item.Provider != "FitGirl Repacks" || item.Magnet == "" ||
+		item.Size != 24117248 {
+		t.Fatalf("unexpected FitGirl result: %+v", item)
+	}
+	if item := byProvider["Kiwix Library"]; item.Provider != "Kiwix Library" ||
+		item.Torrent != "https://download.kiwix.org/zim/wikipedia/example.zim.torrent" || item.Size != 25165824 {
+		t.Fatalf("unexpected Kiwix result: %+v", item)
+	}
+	if item := byProvider["LinuxTracker"]; item.Provider != "LinuxTracker" || item.Magnet == "" ||
+		item.Size != 26214400 || item.Seeders == nil || *item.Seeders != 17 {
+		t.Fatalf("unexpected LinuxTracker result: %+v", item)
+	}
+	if item := byProvider["DMHY"]; item.Provider != "DMHY" || item.Magnet == "" || item.Size != 26214400 {
+		t.Fatalf("unexpected DMHY result: %+v", item)
+	}
+	if item := byProvider["Tokyo Toshokan"]; item.Provider != "Tokyo Toshokan" || item.Magnet == "" ||
+		item.Size != 27262976 {
+		t.Fatalf("unexpected Tokyo Toshokan result: %+v", item)
+	}
+	if item := byProvider["52BT"]; item.Provider != "52BT" || item.Magnet == "" || item.Size != 28311552 {
+		t.Fatalf("unexpected 52BT result: %+v", item)
 	}
 }
 
