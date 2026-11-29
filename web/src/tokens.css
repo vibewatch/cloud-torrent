@@ -186,8 +186,8 @@
   --border-width: 1px;
   --focus-width: 2px;
   --focus-offset: 3px;
-  --focus-ring: rgb(255 102 112 / 80%);
-  --focus-shadow: 0 0 0 3px rgb(255 102 112 / 15%);
+  --focus-ring: rgb(255 255 255 / 60%);
+  --focus-shadow: 0 0 0 3px rgb(255 255 255 / 12%);
   --focus-input-shadow: 0 0 0 3px rgb(255 255 255 / 10%);
   --focus-inverse: rgb(255 255 255 / 80%);
   --shadow-small: 0 2px 6px rgb(0 0 0 / 20%);
@@ -198,9 +198,9 @@
   --shadow-card-hover: 0 18px 44px rgb(0 0 0 / 50%);
   --shadow-text: 0 1px 3px rgb(0 0 0 / 80%);
   --shadow-icon: 0 1px 2px rgb(0 0 0 / 80%);
-  --selection-menu-shadow: inset 2px 0 var(--accent-hover);
-  --selection-row-shadow: inset 3px 0 var(--accent);
-  --player-active-indicator: inset 0 -2px 0 var(--accent-hover);
+  --selection-menu-shadow: none;
+  --selection-row-shadow: none;
+  --player-active-indicator: none;
   --danger-ring: 0 0 0 2px var(--red-soft);
   --blur-overlay: 6px;
   --blur-header: 18px;

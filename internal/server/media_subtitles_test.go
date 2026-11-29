@@ -2,6 +2,8 @@ package server
 
 import (
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -51,3 +53,132 @@ func TestSubtitleBufferNeverSilentlyTruncatesOrBypassesTheLimit(t *testing.T) {
 		t.Fatal("additional bytes silently accepted or truncated")
 	}
 }
+
+func TestSubtitlePacketHexDumpAndFormatConversion(t *testing.T) {
+	// Hex dump with partial second line and hex-looking ASCII column ("abcdef").
+	subripDump := "\n00000000: e982 a3e6 98af e698 8ee5 aa9a e79a 84e4  abcdef..........\n00000010: b880 e5a4 a9                             abc..\n"
+	assPayload := []byte("12,0,Default,,0,0,0,,{\\fad(150,150)}第一行\\N第二行")
+	assDump := "\n00000000: "
+	for i, b := range assPayload {
+		if i > 0 && i%2 == 0 {
+			assDump += " "
+		}
+		assDump += strings.ToLower(string("0123456789abcdef"[b>>4])) + strings.ToLower(string("0123456789abcdef"[b&0x0f]))
+	}
+	assDump += "  payload\n"
+
+	// mov_text: 2-byte big-endian length (5 -> "Hello") followed by trailing styl box bytes that must be ignored.
+	movDump := "\n00000000: 0005 4865 6c6c 6f00 0000 1073 7479 6c00  ..Hello....styl.\n"
+	drawingDump := "\n00000000: 312c 302c 442c 2c30 2c30 2c30 2c2c 7b5c  1,0,D,,0,0,0,,{\\\n00000010: 7031 7d6d 2030 2030                      p1}m 0 0\n"
+
+	vttSRT, err := buildWebVTTFromPackets("subrip", []ffprobeSubtitlePacket{
+		{PtsTime: "69.361000", DurationTime: "2.127000", Data: subripDump},
+	})
+	if err != nil || !strings.Contains(string(vttSRT), "00:01:09.361 --> 00:01:11.488\n那是明媚的一天\n") {
+		t.Fatalf("unexpected subrip WebVTT output: %v\n%s", err, vttSRT)
+	}
+
+	vttASS, err := buildWebVTTFromPackets("ass", []ffprobeSubtitlePacket{
+		{PtsTime: "5.0", DurationTime: "3.0", Data: assDump},
+		{PtsTime: "9.0", DurationTime: "2.0", Data: drawingDump},
+	})
+	if err != nil || !strings.Contains(string(vttASS), "00:00:05.000 --> 00:00:08.000\n第一行\n第二行\n") || strings.Contains(string(vttASS), "m 0 0") {
+		t.Fatalf("unexpected ASS WebVTT output: %v\n%s", err, vttASS)
+	}
+
+	vttMov, err := buildWebVTTFromPackets("mov_text", []ffprobeSubtitlePacket{
+		{PtsTime: "1.25", DurationTime: "1.75", Data: movDump},
+	})
+	if err != nil || !strings.Contains(string(vttMov), "00:00:01.250 --> 00:00:03.000\nHello\n") || strings.Contains(string(vttMov), "styl") {
+		t.Fatalf("unexpected mov_text WebVTT output: %v\n%s", err, vttMov)
+	}
+}
+
+func TestSubtitlePersistentCacheWindowExtractionAndBackgroundLifecycle(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	s := testServer(t)
+	manager, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.close()
+	s.media = manager
+
+	// Generate a tiny MKV with an embedded SRT subtitle track.
+	dir := s.engine.Config().DownloadDirectory
+	srtPath := dir + "/sample.srt"
+	mkvPath := dir + "/sample.mkv"
+	if err := os.WriteFile(srtPath, []byte("1\n00:00:00,200 --> 00:00:01,500\n你好世界\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=64x64:d=2:r=10",
+		"-i", srtPath,
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:s", "srt",
+		"-y", mkvPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg fixture: %v: %s", err, out)
+	}
+
+	// Before extraction, ?cached=1 returns 204 No Content without blocking.
+	if w := request(s, "GET", "/api/media/subtitles?path=sample.mkv&stream=1&cached=1", ""); w.Code != 204 {
+		t.Fatalf("expected 204 on cold cache poll, got %d", w.Code)
+	}
+
+	// Direct windowed extraction via subtitlesWindow extracts the UTF-8 cue cleanly.
+	f, err := os.Open(mkvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID, err := manager.addSource(f, "sample.mkv")
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	winVTT, winStart, winEnd, err := manager.subtitlesWindow(t.Context(), srcID, "subrip", 1, 0)
+	manager.removeSource(srcID)
+	if err != nil || winStart != 0 || winEnd <= 0 || !strings.Contains(string(winVTT), "你好世界") {
+		t.Fatalf("windowed subtitle extraction failed: start=%v end=%v err=%v vtt=%q", winStart, winEnd, err, winVTT)
+	}
+
+	// Full extraction populates persistent disk cache; subsequent ?cached=1 returns 200 OK.
+	w := request(s, "GET", "/api/media/subtitles?path=sample.mkv&stream=1", "")
+	if w.Code != 200 || w.Header().Get("X-Subtitle-Complete") != "1" || !strings.Contains(w.Body.String(), "你好世界") {
+		t.Fatalf("full subtitle extraction failed: %d %q", w.Code, w.Body.String())
+	}
+	wCached := request(s, "GET", "/api/media/subtitles?path=sample.mkv&stream=1&cached=1", "")
+	if wCached.Code != 200 || wCached.Header().Get("X-Subtitle-Complete") != "1" || !strings.Contains(wCached.Body.String(), "你好世界") {
+		t.Fatalf("expected 200 from persistent disk cache, got %d %q", wCached.Code, wCached.Body.String())
+	}
+
+	// Internal warmer sources never report busy in references(), and releaseReferences cancels bgSubs cleanly.
+	fInternal, err := os.Open(mkvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	internalID, err := manager.addInternalSource(fInternal, mkvPath)
+	if err != nil {
+		fInternal.Close()
+		t.Fatal(err)
+	}
+	if manager.references(mkvPath) {
+		t.Fatal("internal subtitle warmer source must not block references() / deletion")
+	}
+	canceled := false
+	doneCh := make(chan struct{})
+	manager.mu.Lock()
+	manager.bgSubs["key"] = &bgSubtitleJob{
+		name:   mkvPath,
+		cancel: func() { canceled = true; close(doneCh) },
+		done:   doneCh,
+	}
+	manager.mu.Unlock()
+	manager.releaseReferences(mkvPath)
+	if !canceled || manager.hasSource(internalID) {
+		t.Fatalf("releaseReferences did not cancel bgSub (%v) or close internal source", canceled)
+	}
+}
+

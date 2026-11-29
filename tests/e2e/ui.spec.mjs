@@ -8240,6 +8240,109 @@ test('mkv seek/resume avoids false silent-audio remux before continuous playback
   expect(f.errors).toEqual([]);
 });
 
+test('windowed subtitles display immediately and upgrade from background cache while compatible button escalates cleanly', async ({ page }) => {
+  const wav = wavFixture(60);
+  const subtitleQueries = [];
+  const prepares = [];
+  let warmComplete = false;
+  let jobCounter = 0;
+
+  const f = await fixture(page, {
+    media: true,
+    state: {
+      Torrents: {},
+      Downloads: { Children: [{ Name: 'feature.mp4', Size: 2048000 }] },
+    },
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 3600,
+        streams: [
+          { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, pixelFormat: 'yuvj420p' },
+          { index: 1, type: 'audio', codec: 'aac', channels: 6, language: 'yue', default: true },
+          { index: 2, type: 'audio', codec: 'aac', channels: 6, language: 'cmn' },
+          { index: 3, type: 'subtitle', codec: 'subrip', language: 'zho', title: 'Simplified', browserCaptions: true },
+        ],
+      },
+    }),
+    subtitles: async (route, url) => {
+      subtitleQueries.push(url.search);
+      if (url.searchParams.get('cached') === '1') {
+        if (!warmComplete) {
+          await route.fulfill({ status: 204, body: '' });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'X-Subtitle-Complete': '1' },
+          body: 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n开场对白\n\n00:40:00.000 --> 00:40:03.000\n后半段完整对白\n\n',
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'text/vtt; charset=utf-8',
+          'X-Subtitle-Complete': '0',
+          'X-Subtitle-Window': '0-900',
+        },
+        body: 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n开场对白\n\n',
+      });
+    },
+  });
+  await page.route('**/download/feature.mp4', route => fulfillRange(route, wav, 'video/mp4'));
+  await page.route('**/api/media/prepare', async route => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    prepares.push(body);
+    const id = `compat-job-${++jobCounter}`;
+    await route.fulfill({
+      json: {
+        id,
+        status: 'complete',
+        url: '/download/feature.mp4',
+        directVideo: body.mode === 'auto',
+        videoCodec: 'H.264',
+        audioTracks: [1, 2],
+      },
+    });
+  });
+  await page.route('**/api/media/jobs/**', route => route.fulfill({ status: 204, body: '' }));
+
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('[data-key="feature.mp4"] .library-file-target').click();
+  await expect(page.locator('#video .vjs-audio-button')).toBeHidden();
+
+  // Select embedded Chinese subtitle: windowed response displays immediately without sticking on (loading…).
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+  await expect(page.locator('#player-subtitle-option .custom-select-button')).not.toContainText(/loading|加载中/);
+  expect(subtitleQueries[0]).toContain('at=');
+
+  // Open Studio -> Subtitles tab to verify initial windowed cue is live, then flip warmComplete=true and verify seamless upgrade.
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-studio [data-studio-tab="subtitles"]').click();
+  await expect(page.locator('#player-cue-list')).toContainText('开场对白');
+  warmComplete = true;
+  await expect(page.locator('#player-cue-list')).toContainText('后半段完整对白', { timeout: 10000 });
+  await page.locator('#player-studio-close').click();
+
+  // First click on Compatible playback tries lossless auto remux (directVideo: true -> aria-pressed stays false);
+  // second click escalates to full transcode (directVideo: false -> aria-pressed becomes true).
+  expect(prepares).toHaveLength(0);
+  await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'false');
+  await page.locator('#player-compatible').click();
+  await expect.poll(() => prepares.length).toBe(1);
+  expect(prepares[0]).toMatchObject({ path: 'feature.mp4', mode: 'auto' });
+  await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#player-badges')).toContainText('Direct stream · fMP4');
+
+  await page.locator('#player-compatible').click();
+  await expect.poll(() => prepares.length).toBe(2);
+  expect(prepares[1]).toMatchObject({ path: 'feature.mp4', mode: 'transcode' });
+  await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#player-badges')).toContainText('Compatible HLS');
+  expect(f.errors).toEqual([]);
+});
+
+
 
 
 

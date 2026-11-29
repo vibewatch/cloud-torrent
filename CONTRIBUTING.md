@@ -132,9 +132,13 @@ Subtitle selection is browser-rendered and must never call compatible preparatio
 or send a burn-in subtitle index. Extract supported embedded text, rooted sidecar
 files, local `.srt`/`.vtt`/`.ass`/`.ssa` uploads (decoded client-side across
 UTF-8, UTF-16, GB18030, and Big5), and online OpenSubtitles matches
-independently as WebVTT; sort Chinese tracks ahead of non-Chinese text tracks while
-keeping unsupported bitmap tracks disabled at the end; cache per current playback
-and preserve across audio/HLS resets.
+independently as WebVTT; serve embedded text tracks sub-second via windowed
+`ffprobe -read_intervals` packet-to-WebVTT slices (`X-Subtitle-Complete: 0`)
+while warming a persistent `<cacheRoot>/subtitles` full-file WebVTT cache in the
+background (`?cached=1` upgrade) without blocking file deletion or import; sort
+Chinese tracks ahead of non-Chinese text tracks while keeping unsupported bitmap
+tracks disabled at the end; cache per current playback and preserve across
+audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
 Playback processing is strictly client-first: audio DSP (boost up to 300%,
 dialogue/night/bass EQ + dynamics, channel matrix, lip-sync delay via Web Audio

@@ -146,6 +146,7 @@ interface PlayerElements {
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 const convertingStatus = t('Converting… You can seek within the ready portion.');
+const remuxingStatus = t('Remuxing audio tracks (original video untouched)… Ready segments are seekable.');
 const SUBTITLE_STYLE_KEY = 'cloud-torrent:subtitle-style';
 const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
@@ -242,6 +243,10 @@ export class Player {
   captionURLs: string[] = [];
   captionTracks: Caption[] = [];
   captionTexts = new Map<string, string>();
+  partialSubtitles = new Map<string, { start: number; end: number }>();
+  subtitleUpgradeTimer: ReturnType<typeof setTimeout> | undefined;
+  subtitleWindowControllers = new Map<string, AbortController>();
+  subtitleWindowLoading = new Set<string>();
   captionGeneration = 0;
   captionController: AbortController | undefined;
   secondaryCaptionController: AbortController | undefined;
@@ -351,7 +356,7 @@ export class Player {
       liveTracker: { trackingThreshold: 0 },
       playbackRates: this.playbackRates, disablePictureInPicture: true, experimentalSvgIcons: true,
       userActions: { hotkeys: false },
-      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, liveDisplay: false, seekToLive: false },
+      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, audioTrackButton: false, liveDisplay: false, seekToLive: false },
     });
     const root = componentElement(this.media);
     root.tabIndex = 0;
@@ -593,7 +598,7 @@ export class Player {
     $('close').addEventListener('click', () => this.close());
     $('prev').addEventListener('click', () => this.navigate(-1));
     $('next').addEventListener('click', () => this.navigate(1));
-    $('compatible').addEventListener('click', () => { void this.prepare('transcode'); });
+    $('compatible').addEventListener('click', () => { void this.prepare(this.compatible && this.job?.directVideo ? 'transcode' : 'auto'); });
     $('caption-upload-option').addEventListener('click', () => $('caption-upload').click());
     $('audio').addEventListener('change', () => {
       this.syncToolStates();
@@ -633,12 +638,14 @@ export class Player {
     this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
     this.media.on('seeked', () => {
       this.updateSecondaryCaptions();
+      this.refreshSubtitleWindowsForPosition();
       this.gpu.notifyVideoEvent();
     });
     this.media.on('timeupdate', () => {
       this.savePosition();
       this.updatePlaybackOverlays();
       this.updateSecondaryCaptions();
+      this.refreshSubtitleWindowsForPosition();
       this.checkContainerDecodeHealth();
     });
     this.media.on(['loadedmetadata', 'durationchange', 'progress', 'timeupdate', 'emptied'], () => this.updateSeeking());
@@ -2570,6 +2577,12 @@ export class Player {
       caption.element = null;
     }
     if (!revoke) return;
+    clearTimeout(this.subtitleUpgradeTimer);
+    this.subtitleUpgradeTimer = undefined;
+    for (const ctrl of this.subtitleWindowControllers.values()) ctrl.abort();
+    this.subtitleWindowControllers.clear();
+    this.subtitleWindowLoading.clear();
+    this.partialSubtitles.clear();
     this.captionController?.abort();
     this.captionController = undefined;
     this.secondaryCaptionController?.abort();
@@ -2681,24 +2694,144 @@ export class Player {
     this.positionMenus();
   }
 
-  private async fetchSubtitleText(value: string, signal: AbortSignal): Promise<{ text: string; label: string }> {
+  private parseSubtitleWindowHeader(raw: string | null): { start: number; end: number } | null {
+    if (!raw) return null;
+    const match = /^(\d+)-(\d+)$/.exec(raw.trim());
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    return Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end } : null;
+  }
+
+  private currentSubtitleAnchorTime(): number {
+    const pos = this.media.currentTime() || this.pendingResume || 0;
+    return Number.isFinite(pos) && pos > 0 ? pos : 0;
+  }
+
+  private async fetchSubtitleText(
+    value: string,
+    signal: AbortSignal,
+    options?: { at?: number; cachedOnly?: boolean },
+  ): Promise<{ text: string; label: string; complete: boolean; window: { start: number; end: number } | null } | null> {
     const stream = this.subtitleStreams.find(s => String(s.index) === value);
     const sidecar = value.startsWith('sidecar:') ? this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value) : undefined;
     if (!this.path || (!stream && !sidecar)) throw new Error(t('This subtitle track cannot be displayed in the browser. Add an SRT/VTT file instead.'));
     const query = new URLSearchParams(this.itemId ? { itemId: this.itemId } : { path: this.path });
     if (this.streamMode) query.set('streamMode', '1');
     const endpoint = sidecar ? '/api/media/sidecar' : '/api/media/subtitles';
-    if (sidecar) query.set('file', sidecar.id);
-    else query.set('stream', value);
+    if (sidecar) {
+      query.set('file', sidecar.id);
+    } else {
+      query.set('stream', value);
+      if (options?.cachedOnly) {
+        query.set('cached', '1');
+      } else if (options?.at !== undefined && Number.isFinite(options.at) && options.at >= 0) {
+        query.set('at', String(Math.floor(options.at)));
+      }
+    }
     const response = await request(`${endpoint}?${query}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(100000)]),
     });
+    if (response.status === 204) return null;
     const text = await response.text();
     if (!text.trimStart().startsWith('WEBVTT') || new Blob([text]).size > 5 * 1024 * 1024) {
       throw new Error(t('The server returned invalid or oversized subtitles.'));
     }
     const label = sidecar ? this.sidecarLabel(sidecar) : mediaStreamLabel(stream!);
-    return { text, label };
+    const complete = sidecar ? true : response.headers.get('X-Subtitle-Complete') !== '0';
+    const anchor = options?.at ?? 0;
+    const window = complete ? null : (this.parseSubtitleWindowHeader(response.headers.get('X-Subtitle-Window')) ?? {
+      start: Math.max(0, Math.floor(anchor - 30)),
+      end: Math.max(0, Math.floor(anchor + 900)),
+    });
+    return { text, label, complete, window };
+  }
+
+  private replaceCaptionContent(value: string, text: string): void {
+    this.captionTexts.set(value, text);
+    const caption = this.captionTracks.find(item => item.value === value);
+    if (caption) {
+      const nextUrl = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+      this.captionURLs.push(nextUrl);
+      const prevUrl = caption.url;
+      if (caption.element) {
+        this.media.removeRemoteTextTrack(caption.element);
+        caption.element = null;
+      }
+      caption.url = nextUrl;
+      URL.revokeObjectURL(prevUrl);
+      this.captionURLs = this.captionURLs.filter(url => url !== prevUrl);
+      this.attachCaptions();
+    }
+    if (this.selectedSubtitle === value) {
+      this.syncPrimaryCuesFromSelected();
+    }
+    if (this.secondarySubtitle === value) {
+      this.secondaryCues = parseWebVttCues(text);
+      this.updateSecondaryCaptions();
+    }
+  }
+
+  private scheduleSubtitleUpgrade(): void {
+    if (!this.path || !this.partialSubtitles.size || this.subtitleUpgradeTimer) return;
+    const openPath = this.path;
+    this.subtitleUpgradeTimer = setTimeout(() => {
+      this.subtitleUpgradeTimer = undefined;
+      if (!this.path || this.path !== openPath || !this.partialSubtitles.size) return;
+      void (async () => {
+        for (const value of [...this.partialSubtitles.keys()]) {
+          if (!this.path || this.path !== openPath || !this.partialSubtitles.has(value)) break;
+          const controller = new AbortController();
+          try {
+            const upgraded = await this.fetchSubtitleText(value, controller.signal, { cachedOnly: true });
+            if (!upgraded || this.path !== openPath) continue;
+            this.partialSubtitles.delete(value);
+            this.replaceCaptionContent(value, upgraded.text);
+          } catch {
+            // Keep displaying the active window while background extraction completes.
+          }
+        }
+        if (this.path === openPath && this.partialSubtitles.size) {
+          this.scheduleSubtitleUpgrade();
+        }
+      })();
+    }, 3000);
+  }
+
+  private refreshSubtitleWindowsForPosition(): void {
+    if (!this.path || !this.partialSubtitles.size) return;
+    const pos = this.currentSubtitleAnchorTime();
+    const openPath = this.path;
+    for (const value of [this.selectedSubtitle, this.secondarySubtitle]) {
+      if (!value) continue;
+      const win = this.partialSubtitles.get(value);
+      if (!win || this.subtitleWindowLoading.has(value)) continue;
+      if (pos >= win.start && pos <= Math.max(win.start, win.end - 45)) continue;
+      this.subtitleWindowLoading.add(value);
+      this.subtitleWindowControllers.get(value)?.abort();
+      const controller = new AbortController();
+      this.subtitleWindowControllers.set(value, controller);
+      void (async () => {
+        try {
+          const result = await this.fetchSubtitleText(value, controller.signal, { at: pos });
+          if (!result || controller.signal.aborted || this.path !== openPath) return;
+          if (result.complete || !result.window) {
+            this.partialSubtitles.delete(value);
+          } else {
+            this.partialSubtitles.set(value, result.window);
+            this.scheduleSubtitleUpgrade();
+          }
+          this.replaceCaptionContent(value, result.text);
+        } catch {
+          // Ignore transient window refresh errors during rapid scrubbing.
+        } finally {
+          this.subtitleWindowLoading.delete(value);
+          if (this.subtitleWindowControllers.get(value) === controller) {
+            this.subtitleWindowControllers.delete(value);
+          }
+        }
+      })();
+    }
   }
 
   private saveTrackPref(): void {
@@ -2798,6 +2931,7 @@ export class Player {
       this.secondaryCues = parseWebVttCues(cached);
       this.syncSubtitles();
       this.updateSecondaryCaptions();
+      this.refreshSubtitleWindowsForPosition();
       if (persist) this.saveTrackPref();
       return;
     }
@@ -2807,13 +2941,20 @@ export class Player {
     this.secondaryCaptionLoading = value;
     this.syncSubtitles();
     try {
-      const { text, label } = await this.fetchSubtitleText(value, controller.signal);
-      if (controller.signal.aborted || this.secondarySubtitle !== value) return;
+      const loaded = await this.fetchSubtitleText(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
+      if (!loaded || controller.signal.aborted || this.secondarySubtitle !== value) return;
+      const { text, label, complete, window } = loaded;
       this.captionTexts.set(value, text);
       if (!this.captionTracks.some(track => track.value === value)) {
         const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
         this.captionURLs.push(url);
         this.captionTracks.push({ value, label, url, element: null });
+      }
+      if (!complete && window) {
+        this.partialSubtitles.set(value, window);
+        this.scheduleSubtitleUpgrade();
+      } else {
+        this.partialSubtitles.delete(value);
       }
       this.secondaryCues = parseWebVttCues(text);
       this.updateSecondaryCaptions();
@@ -2874,18 +3015,26 @@ export class Player {
     this.attachCaptions();
     if (!needsFetch) {
       this.syncPrimaryCuesFromSelected();
+      this.refreshSubtitleWindowsForPosition();
       if (persist) this.saveTrackPref();
       return;
     }
     const controller = new AbortController();
     this.captionController = controller;
     try {
-      const { text, label } = await this.fetchSubtitleText(value, controller.signal);
-      if (controller.signal.aborted || generation !== this.captionGeneration) return;
+      const loaded = await this.fetchSubtitleText(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
+      if (!loaded || controller.signal.aborted || generation !== this.captionGeneration) return;
+      const { text, label, complete, window } = loaded;
       const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
       this.captionURLs.push(url);
       this.captionTexts.set(value, text);
       this.captionTracks.push({ value, label, url, element: null });
+      if (!complete && window) {
+        this.partialSubtitles.set(value, window);
+        this.scheduleSubtitleUpgrade();
+      } else {
+        this.partialSubtitles.delete(value);
+      }
       this.attachCaptions();
       this.syncPrimaryCuesFromSelected();
       if (persist) this.saveTrackPref();
@@ -3158,7 +3307,9 @@ export class Player {
       if (generation !== this.generation) return;
       const job: MediaJob = await (await request('/api/media/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
       if (generation !== this.generation) { await this.release(job.id); return; }
-      this.job = job; this.syncAutoHdrToneMap(); this.renderBadges(); void this.checkJob(generation);
+      this.job = job;
+      $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
+      this.syncAutoHdrToneMap(); this.renderBadges(); void this.checkJob(generation);
     } catch (error) {
       if (generation === this.generation) {
         this.preparing = false; $('compatible').disabled = false;
@@ -3179,11 +3330,13 @@ export class Player {
     }
     if ((job.status === 'ready' || job.status === 'complete') && this.preparing) {
       this.preparing = false; $('compatible').disabled = false;
+      $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
       this.renderBadges();
       this.loadHLS(job.url || '');
     }
     if (job.status === 'complete') {
-      if ($('status').textContent === convertingStatus) this.status('');
+      $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
+      if ($('status').textContent === convertingStatus || $('status').textContent === remuxingStatus) this.status('');
       return;
     }
     this.jobTimer = setTimeout(async () => {
@@ -3192,7 +3345,9 @@ export class Player {
           signal: AbortSignal.timeout(12000), cache: 'no-store',
         })).json();
         if (generation !== this.generation) return;
-        this.job = { ...job, ...update }; void this.checkJob(generation);
+        this.job = { ...job, ...update };
+        $('compatible').setAttribute('aria-pressed', String(!this.job.directVideo));
+        void this.checkJob(generation);
       } catch (error) {
         if (generation === this.generation) {
           this.preparing = false; $('compatible').disabled = false;
@@ -3208,7 +3363,7 @@ export class Player {
       resolved = new URL(url, location.origin);
       if (resolved.origin !== location.origin || !resolved.pathname.startsWith('/media/')) throw new Error();
     } catch { this.status(t('The server returned an invalid playback URL. Download the original instead.'), 'warning'); return; }
-    this.status(this.job?.status === 'complete' ? '' : convertingStatus);
+    this.status(this.job?.status === 'complete' ? '' : this.job?.directVideo ? remuxingStatus : convertingStatus);
     this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
     this.attachCaptions(); this.media.load();
   }

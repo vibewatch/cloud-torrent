@@ -1744,6 +1744,9 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 }
 
 func (m *mediaLibraryManager) posterURL(catalogID, kind string) string {
+	if kind != "series" {
+		kind = "movie"
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	baseID, _, _ := strings.Cut(catalogID, ":")

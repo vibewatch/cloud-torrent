@@ -136,6 +136,8 @@ type mediaSource struct {
 	info       os.FileInfo
 	openStream func(context.Context) (io.ReadSeekCloser, string, error)
 	name       string
+	cacheKey   string
+	internal   bool
 }
 
 type mediaManager struct {
@@ -145,11 +147,17 @@ type mediaManager struct {
 	hwEncoder       string
 	hasTonemap      bool
 	baseURL, dir    string
+	subDir          string
+	tempSubDir      bool
 	server          *http.Server
 	mu              sync.Mutex
 	jobs            map[string]*mediaJob
 	sources         map[string]*mediaSource
+	probeCache      map[string]mediaInfo
+	bgSubs          map[string]*bgSubtitleJob
 	probes          chan struct{}
+	subSem          chan struct{}
+	bgSubSem        chan struct{}
 	stop            chan struct{}
 	stopped         chan struct{}
 }
@@ -199,7 +207,9 @@ func newMediaManager() (*mediaManager, error) {
 func newMediaManagerWithCacheRoot(cacheRoot string) (*mediaManager, error) {
 	m := &mediaManager{
 		jobs: make(map[string]*mediaJob), sources: make(map[string]*mediaSource),
-		probes: make(chan struct{}, maxMediaJobs), stop: make(chan struct{}), stopped: make(chan struct{}),
+		probeCache: make(map[string]mediaInfo), bgSubs: make(map[string]*bgSubtitleJob),
+		probes: make(chan struct{}, maxMediaJobs), subSem: make(chan struct{}, 4), bgSubSem: make(chan struct{}, 1),
+		stop: make(chan struct{}), stopped: make(chan struct{}),
 	}
 	var err error
 	m.ffmpeg, err = exec.LookPath("ffmpeg")
@@ -212,9 +222,24 @@ func newMediaManagerWithCacheRoot(cacheRoot string) (*mediaManager, error) {
 		if err != nil {
 			return nil, fmt.Errorf("media cache: %w", err)
 		}
+		if trimmedRoot := strings.TrimSpace(cacheRoot); trimmedRoot != "" {
+			subDir := filepath.Join(trimmedRoot, "subtitles")
+			if mkErr := os.MkdirAll(subDir, 0700); mkErr == nil {
+				m.subDir = subDir
+			}
+		}
+		if m.subDir == "" {
+			if subDir, mkErr := os.MkdirTemp("", "cloud-torrent-subtitles-*"); mkErr == nil {
+				m.subDir = subDir
+				m.tempSubDir = true
+			}
+		}
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			os.Remove(m.dir)
+			if m.tempSubDir && m.subDir != "" {
+				_ = os.RemoveAll(m.subDir)
+			}
 			return nil, fmt.Errorf("media source listener: %w", err)
 		}
 		m.baseURL = "http://" + listener.Addr().String()
@@ -302,13 +327,22 @@ func (m *mediaManager) serveSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *mediaManager) addSource(file *os.File, name string) (string, error) {
+	return m.registerSource(file, name, false)
+}
+
+func (m *mediaManager) addInternalSource(file *os.File, name string) (string, error) {
+	return m.registerSource(file, name, true)
+}
+
+func (m *mediaManager) registerSource(file *os.File, name string, internal bool) (string, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return "", err
 	}
 	id := randomID()
+	cacheKey := subtitleFileCacheKey(name, info)
 	m.mu.Lock()
-	m.sources[id] = &mediaSource{file: file, info: info, name: name}
+	m.sources[id] = &mediaSource{file: file, info: info, name: name, cacheKey: cacheKey, internal: internal}
 	m.mu.Unlock()
 	return id, nil
 }
@@ -428,7 +462,43 @@ func classifyChapterKind(title string) string {
 	}
 }
 
+func cloneMediaInfo(info mediaInfo) mediaInfo {
+	out := info
+	if info.Streams != nil {
+		out.Streams = make([]mediaStream, len(info.Streams))
+		for i, st := range info.Streams {
+			if st.BrowserCaptions != nil {
+				val := *st.BrowserCaptions
+				st.BrowserCaptions = &val
+			}
+			out.Streams[i] = st
+		}
+	}
+	if info.Chapters != nil {
+		out.Chapters = append([]mediaChapter(nil), info.Chapters...)
+	}
+	if info.Tags != nil {
+		out.Tags = make(map[string]string, len(info.Tags))
+		for k, v := range info.Tags {
+			out.Tags[k] = v
+		}
+	}
+	out.Sidecars = nil
+	return out
+}
+
 func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, error) {
+	var probeKey string
+	m.mu.Lock()
+	if src := m.sources[sourceID]; src != nil && !src.internal && src.openStream == nil && src.cacheKey != "" && m.ffprobe != "" {
+		probeKey = m.ffprobe + "|" + src.cacheKey
+		if cached, ok := m.probeCache[probeKey]; ok {
+			m.mu.Unlock()
+			return cloneMediaInfo(cached), nil
+		}
+	}
+	m.mu.Unlock()
+
 	select {
 	case m.probes <- struct{}{}:
 		defer func() { <-m.probes }()
@@ -566,6 +636,20 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			Kind:  classifyChapterKind(title),
 		})
 	}
+	if probeKey != "" {
+		m.mu.Lock()
+		if m.probeCache == nil {
+			m.probeCache = make(map[string]mediaInfo)
+		}
+		if len(m.probeCache) >= 256 {
+			for k := range m.probeCache {
+				delete(m.probeCache, k)
+				break
+			}
+		}
+		m.probeCache[probeKey] = cloneMediaInfo(info)
+		m.mu.Unlock()
+	}
 	return info, nil
 }
 
@@ -623,7 +707,8 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		hevcBitDepthOK := !is10Bit || options.AllowHEVC10 == nil || *options.AllowHEVC10
 		proprietaryDoVi := video.isProprietaryDoVi()
 		hevcColorOK := !proprietaryDoVi || options.AllowDolbyVision
-		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p"
+		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" &&
+			(video.PixelFormat == "" || video.PixelFormat == "yuv420p" || video.PixelFormat == "yuvj420p")
 		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && hevcBitDepthOK && hevcColorOK && video.Codec == "hevc"
 		isAV1Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowAV1 && video.Codec == "av1"
 		if isH264Direct {
@@ -685,10 +770,18 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 	multiAudios := selectMultiAudioStreams(info, audio, video != nil && subtitle == nil && options.MultiAudio)
 	if len(multiAudios) >= 2 {
 		useFMP4 = true
+		allAACSameChannels := true
+		firstChannels := multiAudios[0].Channels
+		for _, a := range multiAudios {
+			if a.Codec != "aac" || a.Channels != firstChannels {
+				allAACSameChannels = false
+				break
+			}
+		}
 		for k, a := range multiAudios {
 			idxStr := strconv.Itoa(k)
 			args = append(args, "-map", "0:"+strconv.Itoa(a.Index))
-			if a.Codec == "aac" && (a.Channels == 0 || a.Channels <= 2) && options.Mode != "transcode" {
+			if a.Codec == "aac" && (a.Channels == 0 || a.Channels <= 2 || allAACSameChannels) && options.Mode != "transcode" {
 				args = append(args, "-c:a:"+idxStr, "copy")
 			} else if a.Channels >= 6 {
 				args = append(args, "-filter:a:"+idxStr, "aresample=ocl=stereo:clev=1.0:slev=0.707", "-c:a:"+idxStr, "aac", "-b:a:"+idxStr, "256k", "-ac:a:"+idxStr, "2")
@@ -1141,7 +1234,7 @@ func (m *mediaManager) references(name string) bool {
 		}
 	}
 	for _, source := range m.sources {
-		if overlapsPath(source.name, name) {
+		if !source.internal && overlapsPath(source.name, name) {
 			return true
 		}
 	}
@@ -1150,6 +1243,22 @@ func (m *mediaManager) references(name string) bool {
 
 func (m *mediaManager) releaseReferences(name string) {
 	m.mu.Lock()
+	var bgWait []*bgSubtitleJob
+	for key, bg := range m.bgSubs {
+		if overlapsPath(bg.name, name) {
+			bg.cancel()
+			bgWait = append(bgWait, bg)
+			delete(m.bgSubs, key)
+		}
+	}
+	for key := range m.probeCache {
+		if firstSep := strings.IndexByte(key, '|'); firstSep >= 0 {
+			rest := key[firstSep+1:]
+			if secondSep := strings.IndexByte(rest, '|'); secondSep >= 0 && overlapsPath(rest[:secondSep], name) {
+				delete(m.probeCache, key)
+			}
+		}
+	}
 	var ids []string
 	for id, job := range m.jobs {
 		if overlapsPath(job.name, name) {
@@ -1168,6 +1277,23 @@ func (m *mediaManager) releaseReferences(name string) {
 	}
 	for _, id := range sources {
 		m.removeSource(id)
+	}
+	for _, bg := range bgWait {
+		<-bg.done
+	}
+}
+
+func (m *mediaManager) cancelBackgroundSubtitles() {
+	m.mu.Lock()
+	var bgWait []*bgSubtitleJob
+	for key, bg := range m.bgSubs {
+		bg.cancel()
+		bgWait = append(bgWait, bg)
+		delete(m.bgSubs, key)
+	}
+	m.mu.Unlock()
+	for _, bg := range bgWait {
+		<-bg.done
 	}
 }
 
@@ -1208,8 +1334,13 @@ func (m *mediaManager) expire() {
 }
 
 func (m *mediaManager) close() {
-	close(m.stop)
-	<-m.stopped
+	if m.stop != nil {
+		close(m.stop)
+	}
+	if m.stopped != nil {
+		<-m.stopped
+	}
+	m.cancelBackgroundSubtitles()
 	m.cancelAll()
 	if m.server != nil {
 		m.server.Close()
@@ -1218,6 +1349,9 @@ func (m *mediaManager) close() {
 		if err := os.Remove(m.dir); err != nil {
 			log.Printf("Remove media cache directory: %v", err)
 		}
+	}
+	if m.tempSubDir && m.subDir != "" {
+		_ = os.RemoveAll(m.subDir)
 	}
 }
 
@@ -1342,6 +1476,8 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		expected = &item
 	}
 	var source string
+	var regularStat os.FileInfo
+	var refName string
 	streamingActive := false
 	if !s.mediaFileReady(directory, options.Path) {
 		if !options.Stream || options.ItemID != "" {
@@ -1355,7 +1491,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			return
 		}
 		relPath := options.Path
-		refName := s.mediaReference(directory, relPath)
+		refName = s.mediaReference(directory, relPath)
 		source = s.media.addStreamSource(func(reqCtx context.Context) (io.ReadSeekCloser, string, error) {
 			reader, _, err := s.engine.OpenStreamReader(reqCtx, relPath)
 			if err != nil {
@@ -1410,8 +1546,10 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			w.Write(vtt)
 			return
 		}
+		regularStat = stat
+		refName = s.mediaReference(directory, options.Path)
 		var addErr error
-		source, addErr = s.media.addSource(file, s.mediaReference(directory, options.Path))
+		source, addErr = s.media.addSource(file, refName)
 		s.opMu.Unlock()
 		if addErr != nil {
 			file.Close()
@@ -1440,6 +1578,51 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	if action == "subtitles" {
+		selected, err := selectedSubtitleStream(info, *options.Subtitle)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var fileCacheKey string
+		if !streamingActive && regularStat != nil {
+			fileCacheKey = subtitleFileCacheKey(refName, regularStat)
+		}
+		if fileCacheKey != "" {
+			if cached, ok := s.media.readCachedSubtitle(fileCacheKey, *options.Subtitle); ok {
+				w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Subtitle-Complete", "1")
+				w.Write(cached)
+				return
+			}
+		}
+		if r.URL.Query().Get("cached") == "1" {
+			if fileCacheKey != "" {
+				s.startSubtitleWarmer(directory, options.Path, refName, fileCacheKey, regularStat, info, *options.Subtitle)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !streamingActive && regularStat != nil && regularStat.Size() > windowedSubtitleThreshold {
+			if atRaw := strings.TrimSpace(r.URL.Query().Get("at")); atRaw != "" {
+				if atSec, atErr := strconv.ParseFloat(atRaw, 64); atErr == nil && !math.IsNaN(atSec) && !math.IsInf(atSec, 0) && atSec >= 0 {
+					s.startSubtitleWarmer(directory, options.Path, refName, fileCacheKey, regularStat, info, *options.Subtitle)
+					if windowVTT, winStart, winEnd, winErr := s.media.subtitlesWindow(r.Context(), source, selected.Codec, *options.Subtitle, atSec); winErr == nil {
+						w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+						w.Header().Set("Cache-Control", "private, no-store")
+						complete := winStart == 0 && info.Duration > 0 && winEnd >= info.Duration+1
+						if complete {
+							w.Header().Set("X-Subtitle-Complete", "1")
+						} else {
+							w.Header().Set("X-Subtitle-Complete", "0")
+							w.Header().Set("X-Subtitle-Window", fmt.Sprintf("%d-%d", int(math.Floor(winStart)), int(math.Ceil(winEnd))))
+						}
+						w.Write(windowVTT)
+						return
+					}
+				}
+			}
+		}
 		args, err := subtitleArgs(s.media.baseURL+"/"+source, info, *options.Subtitle)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1450,8 +1633,12 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
+		if fileCacheKey != "" {
+			s.media.writeCachedSubtitle(fileCacheKey, *options.Subtitle, content)
+		}
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Subtitle-Complete", "1")
 		w.Write(content)
 		return
 	}

@@ -3,15 +3,35 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
-const maxSubtitleBytes = 5 << 20
+const (
+	maxSubtitleBytes          = 5 << 20
+	windowedSubtitleThreshold = 64 << 20
+	subtitleWindowLookbehind  = 15.0
+	subtitleWindowDuration    = 210.0
+	maxWarmSubtitleStreams    = 6
+)
+
+type bgSubtitleJob struct {
+	name   string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
 
 func browserSubtitleCodec(codec string) bool {
 	switch codec {
@@ -22,7 +42,7 @@ func browserSubtitleCodec(codec string) bool {
 	}
 }
 
-func subtitleArgs(source string, info mediaInfo, index int) ([]string, error) {
+func selectedSubtitleStream(info mediaInfo, index int) (*mediaStream, error) {
 	var selected *mediaStream
 	for i := range info.Streams {
 		if info.Streams[i].Type == "subtitle" && info.Streams[i].Index == index {
@@ -35,6 +55,13 @@ func subtitleArgs(source string, info mediaInfo, index int) ([]string, error) {
 	}
 	if !browserSubtitleCodec(selected.Codec) {
 		return nil, errors.New("this subtitle format cannot be displayed in the browser; add an SRT/VTT file or use an external player")
+	}
+	return selected, nil
+}
+
+func subtitleArgs(source string, info mediaInfo, index int) ([]string, error) {
+	if _, err := selectedSubtitleStream(info, index); err != nil {
+		return nil, err
 	}
 	return []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
 		"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats, "-i", source,
@@ -53,17 +80,94 @@ func (b *subtitleBuffer) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (m *mediaManager) subtitles(ctx context.Context, source string, args []string) ([]byte, error) {
+func subtitleFileCacheKey(refName string, stat os.FileInfo) string {
+	if refName == "" || stat == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%d", refName, stat.Size(), stat.ModTime().UnixNano())
+}
+
+func (m *mediaManager) subtitleCachePath(fileCacheKey string, index int) string {
+	if m == nil || m.subDir == "" || fileCacheKey == "" || index < 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v1|%s|%d", fileCacheKey, index)))
+	return filepath.Join(m.subDir, hex.EncodeToString(sum[:])+".vtt")
+}
+
+func (m *mediaManager) readCachedSubtitle(fileCacheKey string, index int) ([]byte, bool) {
+	target := m.subtitleCachePath(fileCacheKey, index)
+	if target == "" {
+		return nil, false
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxSubtitleBytes {
+		return nil, false
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || len(data) == 0 || len(data) > maxSubtitleBytes || !bytes.HasPrefix(data, []byte("WEBVTT")) {
+		return nil, false
+	}
+	return data, true
+}
+
+func (m *mediaManager) writeCachedSubtitle(fileCacheKey string, index int, data []byte) {
+	target := m.subtitleCachePath(fileCacheKey, index)
+	if target == "" || len(data) == 0 || len(data) > maxSubtitleBytes || !bytes.HasPrefix(data, []byte("WEBVTT")) {
+		return
+	}
+	if err := os.MkdirAll(m.subDir, 0700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(m.subDir, "sub-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
+func (m *mediaManager) acquireSubtitleSlot(ctx context.Context) (func(), error) {
+	sem := m.subSem
+	if sem == nil {
+		sem = m.probes
+	}
+	if sem == nil {
+		return func() {}, nil
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
 	select {
-	case m.probes <- struct{}{}:
-		defer func() { <-m.probes }()
-	default:
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("subtitle extraction interrupted: %w", ctx.Err())
+	case <-timer.C:
 		return nil, errors.New("subtitle extraction is busy; try again shortly")
 	}
+}
+
+func (m *mediaManager) subtitles(ctx context.Context, source string, args []string) ([]byte, error) {
+	release, err := m.acquireSubtitleSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if !m.hasSource(source) {
 		return nil, errors.New("media was deleted or became unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
 	cmd.WaitDelay = 3 * time.Second
@@ -82,3 +186,388 @@ func (m *mediaManager) subtitles(ctx context.Context, source string, args []stri
 	}
 	return output.data, nil
 }
+
+func parseFFprobeDataDump(dump string) []byte {
+	var out []byte
+	for _, line := range strings.Split(dump, "\n") {
+		colon := strings.IndexByte(line, ':')
+		if colon < 0 || colon+1 >= len(line) {
+			continue
+		}
+		rest := strings.TrimLeft(line[colon+1:], " ")
+		if cut := strings.Index(rest, "  "); cut >= 0 {
+			rest = rest[:cut]
+		}
+		hexClean := strings.ReplaceAll(strings.TrimSpace(rest), " ", "")
+		if len(hexClean)%2 != 0 {
+			hexClean = hexClean[:len(hexClean)-1]
+		}
+		if len(hexClean) == 0 {
+			continue
+		}
+		if decoded, err := hex.DecodeString(hexClean); err == nil {
+			out = append(out, decoded...)
+		}
+	}
+	return out
+}
+
+func stripSubtitleOverrideTags(text string, allBraces bool) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == '{' && (allBraces || (i+1 < len(text) && text[i+1] == '\\')) {
+			if end := strings.IndexByte(text[i+1:], '}'); end >= 0 {
+				i += end + 1
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+	}
+	return b.String()
+}
+
+func hasASSDrawingCommand(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] != '{' {
+			continue
+		}
+		end := strings.IndexByte(text[i+1:], '}')
+		if end < 0 {
+			break
+		}
+		block := text[i+1 : i+1+end]
+		for p := 0; p+2 <= len(block); p++ {
+			if block[p] == '\\' && block[p+1] == 'p' {
+				if p+2 < len(block) && block[p+2] >= '1' && block[p+2] <= '9' {
+					return true
+				}
+			}
+		}
+		i += end + 1
+	}
+	return false
+}
+
+func decodeSubtitlePacketText(codec string, raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if codec == "mov_text" {
+		if len(raw) < 2 {
+			return ""
+		}
+		n := int(binary.BigEndian.Uint16(raw[:2]))
+		if n == 0 {
+			return ""
+		}
+		if 2+n <= len(raw) {
+			raw = raw[2 : 2+n]
+		} else {
+			raw = raw[2:]
+		}
+	}
+	raw = bytes.TrimRight(raw, "\x00")
+	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
+	isASS := codec == "ass" || codec == "ssa"
+	if isASS {
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "Dialogue:") {
+			if parts := strings.SplitN(trimmed, ",", 10); len(parts) == 10 {
+				text = parts[9]
+			}
+		} else if parts := strings.SplitN(text, ",", 9); len(parts) == 9 {
+			text = parts[8]
+		}
+		if hasASSDrawingCommand(text) {
+			return ""
+		}
+	}
+	text = strings.ReplaceAll(text, `\N`, "\n")
+	text = strings.ReplaceAll(text, `\n`, "\n")
+	text = strings.ReplaceAll(text, `\h`, " ")
+	text = stripSubtitleOverrideTags(text, isASS)
+	lines := strings.Split(text, "\n")
+	var cleaned []string
+	for _, line := range lines {
+		line = strings.TrimSpace(strings.ReplaceAll(line, "-->", "-- >"))
+		if line != "" {
+			cleaned = append(cleaned, line)
+		}
+	}
+	return strings.Join(cleaned, "\n")
+}
+
+func formatWebVTTTimestamp(seconds float64) string {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
+		seconds = 0
+	}
+	totalMS := int64(math.Round(seconds * 1000))
+	hours := totalMS / 3_600_000
+	minutes := (totalMS % 3_600_000) / 60_000
+	secs := (totalMS % 60_000) / 1000
+	ms := totalMS % 1000
+	return fmt.Sprintf("%02d:%02d:%02d.%03d", hours, minutes, secs, ms)
+}
+
+type ffprobeSubtitlePacket struct {
+	PtsTime      string `json:"pts_time"`
+	DtsTime      string `json:"dts_time"`
+	DurationTime string `json:"duration_time"`
+	Data         string `json:"data"`
+}
+
+func buildWebVTTFromPackets(codec string, packets []ffprobeSubtitlePacket) ([]byte, error) {
+	var out subtitleBuffer
+	if _, err := out.Write([]byte("WEBVTT\n\n")); err != nil {
+		return nil, err
+	}
+	for _, pkt := range packets {
+		tsRaw := strings.TrimSpace(pkt.PtsTime)
+		if tsRaw == "" || tsRaw == "N/A" {
+			tsRaw = strings.TrimSpace(pkt.DtsTime)
+		}
+		startSec, err := strconv.ParseFloat(tsRaw, 64)
+		if err != nil || math.IsNaN(startSec) || math.IsInf(startSec, 0) || startSec < 0 {
+			continue
+		}
+		durSec, err := strconv.ParseFloat(strings.TrimSpace(pkt.DurationTime), 64)
+		if err != nil || math.IsNaN(durSec) || math.IsInf(durSec, 0) || durSec <= 0 {
+			durSec = 2.5
+		}
+		text := decodeSubtitlePacketText(codec, parseFFprobeDataDump(pkt.Data))
+		if text == "" {
+			continue
+		}
+		cue := fmt.Sprintf("%s --> %s\n%s\n\n", formatWebVTTTimestamp(startSec), formatWebVTTTimestamp(startSec+durSec), text)
+		if _, err := out.Write([]byte(cue)); err != nil {
+			return nil, err
+		}
+	}
+	return out.data, nil
+}
+
+func (m *mediaManager) subtitlesWindow(ctx context.Context, source string, codec string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+	release, err := m.acquireSubtitleSlot(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer release()
+	if !m.hasSource(source) {
+		return nil, 0, 0, errors.New("media was deleted or became unavailable")
+	}
+	winStart := max(0.0, math.Floor(atSec-subtitleWindowLookbehind))
+	winDur := subtitleWindowDuration + subtitleWindowLookbehind
+	winEnd := winStart + winDur
+	interval := fmt.Sprintf("%.0f%%+%.0f", winStart, winDur)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.ffprobe,
+		"-v", "error",
+		"-max_alloc", "268435456",
+		"-protocol_whitelist", "http,tcp",
+		"-format_whitelist", inputFormats,
+		"-read_intervals", interval,
+		"-select_streams", strconv.Itoa(streamIndex),
+		"-show_packets",
+		"-show_data",
+		"-of", "json",
+		m.baseURL+"/"+source,
+	)
+	cmd.WaitDelay = 3 * time.Second
+	output := &limitedBuffer{limit: 12 << 20}
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = output, stderr
+	if err := cmd.Run(); err != nil {
+		return nil, 0, 0, fmt.Errorf("windowed subtitle probe failed: %w (%s)", err, bytes.TrimSpace(stderr.data))
+	}
+	if len(output.data) >= output.limit {
+		return nil, 0, 0, errors.New("windowed subtitle packet dump exceeded buffer")
+	}
+	var parsed struct {
+		Packets []ffprobeSubtitlePacket `json:"packets"`
+	}
+	if err := json.Unmarshal(output.data, &parsed); err != nil {
+		return nil, 0, 0, err
+	}
+	vtt, err := buildWebVTTFromPackets(codec, parsed.Packets)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return vtt, winStart, winEnd, nil
+}
+
+func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey string, expectedStat os.FileInfo, info mediaInfo, priorityStream int) {
+	m := s.media
+	if m == nil || !m.available || m.subDir == "" || fileCacheKey == "" || expectedStat == nil {
+		return
+	}
+	var targets []int
+	seen := make(map[int]bool)
+	addCandidate := func(idx int) {
+		if seen[idx] || len(targets) >= maxWarmSubtitleStreams {
+			return
+		}
+		if _, err := selectedSubtitleStream(info, idx); err != nil {
+			return
+		}
+		if _, ok := m.readCachedSubtitle(fileCacheKey, idx); ok {
+			return
+		}
+		seen[idx] = true
+		targets = append(targets, idx)
+	}
+	addCandidate(priorityStream)
+	for _, stream := range info.Streams {
+		if stream.Type == "subtitle" {
+			addCandidate(stream.Index)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	m.mu.Lock()
+	if m.bgSubs == nil {
+		m.bgSubs = make(map[string]*bgSubtitleJob)
+	}
+	if _, exists := m.bgSubs[fileCacheKey]; exists {
+		m.mu.Unlock()
+		return
+	}
+	select {
+	case <-m.stop:
+		m.mu.Unlock()
+		return
+	default:
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &bgSubtitleJob{name: refName, cancel: cancel, done: make(chan struct{})}
+	m.bgSubs[fileCacheKey] = job
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			if m.bgSubs[fileCacheKey] == job {
+				delete(m.bgSubs, fileCacheKey)
+			}
+			m.mu.Unlock()
+			close(job.done)
+		}()
+
+		if m.bgSubSem != nil {
+			select {
+			case m.bgSubSem <- struct{}{}:
+				defer func() { <-m.bgSubSem }()
+			case <-ctx.Done():
+				return
+			case <-m.stop:
+				return
+			}
+		}
+
+		root, err := openDownloadRoot(directory, relPath)
+		if err != nil {
+			return
+		}
+		file, err := root.Open(relPath)
+		root.Close()
+		if err != nil {
+			return
+		}
+		stat, err := file.Stat()
+		if err != nil || !stat.Mode().IsRegular() || stat.Size() != expectedStat.Size() || !stat.ModTime().Equal(expectedStat.ModTime()) {
+			file.Close()
+			return
+		}
+		sourceID, err := m.addInternalSource(file, refName)
+		if err != nil {
+			file.Close()
+			return
+		}
+		defer m.removeSource(sourceID)
+
+		if err := os.MkdirAll(m.subDir, 0700); err != nil {
+			return
+		}
+		extractTracks := func(indices []int) bool {
+			var pending []int
+			for _, idx := range indices {
+				if _, ok := m.readCachedSubtitle(fileCacheKey, idx); !ok {
+					pending = append(pending, idx)
+				}
+			}
+			if len(pending) == 0 {
+				return true
+			}
+			type tmpOut struct {
+				idx  int
+				path string
+			}
+			var outs []tmpOut
+			cleanupTmp := func() {
+				for _, o := range outs {
+					_ = os.Remove(o.path)
+				}
+			}
+			args := []string{
+				"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
+				"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats,
+				"-i", m.baseURL + "/" + sourceID,
+				"-vn", "-an", "-dn",
+			}
+			for _, idx := range pending {
+				tmp, err := os.CreateTemp(m.subDir, "warm-*.vtt")
+				if err != nil {
+					cleanupTmp()
+					return false
+				}
+				tmpPath := tmp.Name()
+				tmp.Close()
+				outs = append(outs, tmpOut{idx: idx, path: tmpPath})
+				args = append(args, "-map", "0:"+strconv.Itoa(idx), "-c:s", "webvtt", "-f", "webvtt", "-y", tmpPath)
+			}
+			runCtx, runCancel := context.WithTimeout(ctx, 6*time.Minute)
+			cmd := exec.CommandContext(runCtx, m.ffmpeg, args...)
+			cmd.WaitDelay = 3 * time.Second
+			stderr := &limitedBuffer{limit: 16 << 10}
+			cmd.Stderr = stderr
+			runErr := cmd.Run()
+			runCancel()
+			if runErr != nil {
+				cleanupTmp()
+				return false
+			}
+			for _, o := range outs {
+				st, err := os.Stat(o.path)
+				if err != nil || st.Size() == 0 || st.Size() > maxSubtitleBytes {
+					_ = os.Remove(o.path)
+					continue
+				}
+				head := make([]byte, 6)
+				f, err := os.Open(o.path)
+				if err != nil {
+					_ = os.Remove(o.path)
+					continue
+				}
+				n, _ := f.Read(head)
+				f.Close()
+				if n < 6 || string(head) != "WEBVTT" {
+					_ = os.Remove(o.path)
+					continue
+				}
+				finalPath := m.subtitleCachePath(fileCacheKey, o.idx)
+				if finalPath == "" || os.Rename(o.path, finalPath) != nil {
+					_ = os.Remove(o.path)
+				}
+			}
+			return true
+		}
+
+		if !extractTracks(targets) && len(targets) > 1 && ctx.Err() == nil {
+			extractTracks([]int{targets[0]})
+		}
+	}()
+}
+

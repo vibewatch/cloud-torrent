@@ -144,10 +144,14 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id must appear once", http.StatusBadRequest)
 		return
 	}
+	kind := "movie"
+	if r.URL.Query().Get("kind") == "series" {
+		kind = "series"
+	}
 	s.moviesMu.Lock()
 	source := ""
 	releases := s.movies
-	if r.URL.Query().Get("kind") == "series" {
+	if kind == "series" {
 		releases = s.series
 	}
 	for _, movie := range releases {
@@ -158,10 +162,10 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	s.moviesMu.Unlock()
 	if source == "" && s.mediaLibrary != nil {
-		source = s.mediaLibrary.posterURL(ids[0], r.URL.Query().Get("kind"))
+		source = s.mediaLibrary.posterURL(ids[0], kind)
 	}
 	if source == "" {
-		source = s.candidatePosterURL(ids[0], r.URL.Query().Get("kind"))
+		source = s.candidatePosterURL(ids[0], kind)
 	}
 	if source == "" {
 		http.NotFound(w, r)
@@ -169,10 +173,6 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchProviderTimeout)
 	defer cancel()
-	kind := "movie"
-	if r.URL.Query().Get("kind") == "series" {
-		kind = "series"
-	}
 	data, headers, err := s.fetchMoviePoster(ctx, ids[0], kind, source)
 	if err != nil {
 		if r.Context().Err() != nil {

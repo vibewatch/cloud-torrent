@@ -550,6 +550,7 @@ export default {
   'Titles': '项目数量',
   'Playback controls': '播放控制',
   'Converting… You can seek within the ready portion.': '正在转换… 已就绪的部分可以跳转。',
+  'Remuxing audio tracks (original video untouched)… Ready segments are seekable.': '正在无损封装音轨（原画视频零转码）… 已就绪部分可直接跳转。',
   'Space: play or pause. Arrow keys: seek or adjust volume. F: fullscreen. Escape: close.': '空格：播放或暂停。方向键：快进后退或调节音量。F：全屏。Esc：关闭。',
   'Enlarge preview {0}': '放大第 {0} 张预览图',
   'Previous preview': '上一张预览图',

@@ -288,3 +288,33 @@ func TestConcurrentMoviePostersCoalesceAndReferenceCountCancellation(t *testing.
 		t.Fatalf("expected 1 upstream fetch for concurrent callers, got %d", upstream.Load())
 	}
 }
+
+func TestStoredMediaLibraryMoviePosterWithoutKindParam(t *testing.T) {
+	s := testServer(t)
+	s.mediaLibrary = &mediaLibraryManager{
+		items: map[string]mediaLibraryItem{
+			"movie-item": {
+				ID:        "movie-item",
+				Catalog:   movieRelease{ID: "tt9876543", Kind: "movie"},
+				PosterURL: "https://images.metahub.space/poster/small/tt9876543/img",
+			},
+		},
+	}
+
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "images.metahub.space" {
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:       io.NopCloser(strings.NewReader("stored-movie-cover")),
+		}, nil
+	})}
+
+	w := request(s, http.MethodGet, "/api/movies/poster?id=tt9876543", "")
+	if w.Code != http.StatusOK || w.Body.String() != "stored-movie-cover" {
+		t.Fatalf("stored movie poster without kind param failed: status=%d body=%q", w.Code, w.Body.String())
+	}
+}
+

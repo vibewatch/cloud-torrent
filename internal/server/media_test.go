@@ -462,3 +462,32 @@ func TestMultiAudioMasterPlaylistAndCodecSynthesis(t *testing.T) {
 	}
 }
 
+func TestMultiAudioMultichannelAACAndYuvj420pZeroCopyArgs(t *testing.T) {
+	info := mediaInfo{
+		Format: "matroska,webm",
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "h264", PixelFormat: "yuvj420p", Width: 1920, Height: 1080},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 6, Language: "yue", Default: true},
+			{Index: 2, Type: "audio", Codec: "aac", Channels: 6, Language: "cmn"},
+		},
+	}
+	dir := t.TempDir()
+	args, err := mediaArgs("http://127.0.0.1/source", dir, info, mediaOptions{
+		Mode:       "auto",
+		MultiAudio: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := strings.Join(args, " ")
+	for _, want := range []string{"-c:v copy", "-c:a:0 copy", "-c:a:1 copy", "master.m3u8"} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("expected %q in zero-copy multichannel AAC remux args: %s", want, cmd)
+		}
+	}
+	if strings.Contains(cmd, "-b:a:") || strings.Contains(cmd, "libx264") {
+		t.Fatalf("unexpected audio/video re-encoding in zero-copy remux args: %s", cmd)
+	}
+}
+
+

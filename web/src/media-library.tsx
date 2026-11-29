@@ -92,14 +92,17 @@ function LibraryArtwork({ poster, preview, label, kind }: { poster?: string; pre
   </span>;
 }
 
-function LibraryDetailPoster({ poster }: { poster?: string }) {
+function MediaDetailHero({ showPoster, poster, children }: { showPoster: boolean; poster?: string; children: ReactNode }) {
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  if (!poster || failed === poster) return null;
-  return <span className={`movie-poster media-detail-poster${loaded === poster ? ' is-loaded' : ' is-loading'}`} aria-hidden="true">
-    <img key={poster} src={poster} alt="" loading="eager" decoding="async"
-      onLoad={() => setLoaded(poster)} onError={() => setFailed(poster)} />
-  </span>;
+  const visiblePoster = showPoster && poster && failed !== poster ? poster : undefined;
+  return <div className={visiblePoster ? 'media-detail-hero' : undefined}>
+    {visiblePoster && <span className={`movie-poster media-detail-poster${loaded === visiblePoster ? ' is-loaded' : ' is-loading'}`} aria-hidden="true">
+      <img key={visiblePoster} src={visiblePoster} alt="" loading="eager" decoding="async"
+        onLoad={() => setLoaded(visiblePoster)} onError={() => setFailed(visiblePoster)} />
+    </span>}
+    {children}
+  </div>;
 }
 
 export { title as mediaDisplayTitle };
@@ -863,8 +866,7 @@ export class MediaLibraryView {
     const secondaryPlay = playing || (this.inspection && item.storageState === 'staged');
     renderInto(this.content, <Fragment key={group?.id || item.id}>
       <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
-      <div className={showDetailPoster ? 'media-detail-hero' : undefined}>
-        {showDetailPoster && <LibraryDetailPoster poster={item.catalog?.poster} />}
+      <MediaDetailHero showPoster={showDetailPoster} poster={item.catalog?.poster}>
         <div className="media-detail-overview">
           <header className="media-detail-header">
             <div>
@@ -977,7 +979,7 @@ export class MediaLibraryView {
               </p>}
             </MediaDescription>}
         </div>
-      </div>
+      </MediaDetailHero>
     </Fragment>);
     renderInto(this.previewContent, audio ? null : <Fragment key={item.id}>
       <div className="preview-heading">
