@@ -172,8 +172,49 @@ export interface MediaStream {
   codec?: string;
   language?: string;
   title?: string;
+  channels?: number;
+  channelLayout?: string;
+  default?: boolean;
+  forced?: boolean;
   browserCaptions?: boolean;
 }
-export interface MediaInfo { duration?: number; streams?: MediaStream[] }
+export interface SidecarSubtitle {
+  id: string;
+  label: string;
+  language?: string;
+  format?: string;
+}
+export interface MediaInfo { duration?: number; streams?: MediaStream[]; sidecars?: SidecarSubtitle[] }
+export interface OnlineSubtitleResult {
+  id: string;
+  name: string;
+  language: string;
+  langCode: string;
+  format: string;
+  downloads?: number;
+  rating?: number;
+  hashMatched?: boolean;
+  provider?: string;
+}
+export interface WatchlistItem {
+  id: string;
+  catalogId: string;
+  kind: ReleaseKind;
+  imdbId?: string;
+  name: string;
+  year?: number;
+  poster?: string;
+  minQuality?: string;
+  preferChineseSub?: boolean;
+  excludeCam?: boolean;
+  autoDownload?: boolean;
+  lastSeason?: number;
+  lastEpisode?: number;
+  acquiredQuality?: string;
+  acquiredHasZhSub?: boolean;
+  status?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
 export interface MediaJob { id: string; status: string; url?: string; error?: string }
 export type ActionData = Record<string, string | number | boolean | undefined>;

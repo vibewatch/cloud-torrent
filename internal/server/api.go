@@ -138,6 +138,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "catalog/metadata":
 		s.serveCatalogMetadata(w, r)
 		return
+	case action == "watchlist":
+		s.serveWatchlist(w, r)
+		return
+	case strings.HasPrefix(action, "subtitles/"):
+		s.serveSubtitlesAPI(w, r, strings.TrimPrefix(action, "subtitles/"))
+		return
 	case strings.HasPrefix(action, "media/"):
 		s.mediaAPI(w, r, strings.TrimPrefix(action, "media/"))
 		return

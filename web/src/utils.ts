@@ -6,9 +6,11 @@ export function seekStep(duration?: number): number {
     Math.min(60, Math.max(5, Math.round(duration / 1000) * 5)) : 5;
 }
 const mediaCodecNames: Record<string, string> = {
-  aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', flac: 'FLAC',
-  h264: 'H.264', hevc: 'H.265 / HEVC', mp3: 'MP3', mov_text: t('Timed text'),
-  opus: 'Opus', pcm_s16le: 'PCM', subrip: 'SRT', vorbis: 'Vorbis',
+  aac: 'AAC', ac3: 'Dolby Digital', alac: 'ALAC', ass: 'ASS', dts: 'DTS', dvb_subtitle: 'DVB',
+  dvd_subtitle: 'DVD', eac3: 'Dolby Digital Plus', flac: 'FLAC', h264: 'H.264',
+  hdmv_pgs_subtitle: 'Blu-ray PGS', hevc: 'H.265 / HEVC', mp2: 'MP2', mp3: 'MP3',
+  mov_text: t('Timed text'), opus: 'Opus', pcm_s16le: 'PCM', ssa: 'SSA', subrip: 'SRT',
+  truehd: 'Dolby TrueHD', vorbis: 'Vorbis', webvtt: 'WebVTT', xsub: 'XSUB',
 };
 export function bytes(value: unknown) {
   let size = Math.max(0, Number(value) || 0), unit = 0;
@@ -83,24 +85,116 @@ export function srtToVtt(text: string) {
   if (normalized.trimStart().startsWith('WEBVTT')) return normalized;
   return `WEBVTT\n\n${normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}`;
 }
+function assTimestampToVtt(raw: string): string | null {
+  const match = String(raw || '').trim().match(/^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$/);
+  if (!match) return null;
+  const hours = match[1].padStart(2, '0');
+  const millis = match[4].length === 1 ? `${match[4]}00` : match[4].length === 2 ? `${match[4]}0` : match[4].slice(0, 3);
+  return `${hours}:${match[2]}:${match[3]}.${millis}`;
+}
+export function assToVtt(text: string): string {
+  const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (clean.trimStart().startsWith('WEBVTT')) return clean;
+  let inEvents = false;
+  let startIdx = 1, endIdx = 2, textIdx = 9, fieldCount = 10;
+  const cues: string[] = [];
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(';')) continue;
+    if (/^\[.*\]$/.test(line)) {
+      inEvents = /^\[events\]$/i.test(line);
+      continue;
+    }
+    if (!inEvents) continue;
+    if (/^format\s*:/i.test(line)) {
+      const fields = line.slice(line.indexOf(':') + 1).split(',').map(field => field.trim().toLowerCase());
+      const s = fields.indexOf('start'), e = fields.indexOf('end'), tx = fields.indexOf('text');
+      if (s >= 0 && e >= 0 && tx >= 0) {
+        startIdx = s; endIdx = e; textIdx = tx; fieldCount = fields.length;
+      }
+      continue;
+    }
+    if (!/^dialogue\s*:/i.test(line)) continue;
+    const body = rawLine.slice(rawLine.indexOf(':') + 1);
+    const parts: string[] = [];
+    let rest = body;
+    for (let i = 0; i < fieldCount - 1; i++) {
+      const comma = rest.indexOf(',');
+      if (comma < 0) break;
+      parts.push(rest.slice(0, comma).trim());
+      rest = rest.slice(comma + 1);
+    }
+    parts.push(rest);
+    if (parts.length <= Math.max(startIdx, endIdx, textIdx)) continue;
+    const start = assTimestampToVtt(parts[startIdx]), end = assTimestampToVtt(parts[endIdx]);
+    if (!start || !end) continue;
+    const caption = parts[textIdx]
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/\\[Nn]/g, '\n')
+      .replace(/\\h/g, ' ')
+      .split('\n')
+      .map(row => row.trim())
+      .filter(Boolean)
+      .join('\n');
+    if (caption) cues.push(`${start} --> ${end}\n${caption}`);
+  }
+  return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : 'WEBVTT\n\n';
+}
+export function subtitleLanguagePriority(value?: string): number {
+  const normalized = String(value || '').trim().toLowerCase();
+  if (!normalized) return 2;
+  if (/^(?:zh|zho|chi|chs|cht|cmn|yue)(?:[-_]|$)|chinese|中文|简体|繁体|繁體|简繁|双语|雙語|中字|国语|粤语/.test(normalized)) return 0;
+  if (/^(?:en|eng)(?:[-_]|$)|english|英文|英语/.test(normalized)) return 1;
+  return 2;
+}
+export function audioChannelLabel(channels?: number, channelLayout?: string): string {
+  const layout = String(channelLayout || '').trim().toLowerCase();
+  if (layout.includes('7.1')) return '7.1';
+  if (layout.includes('5.1')) return '5.1';
+  if (layout.includes('2.1')) return '2.1';
+  if (layout === 'stereo') return t('Stereo');
+  if (layout === 'mono') return t('Mono');
+  if (channels === 8) return '7.1';
+  if (channels === 6) return '5.1';
+  if (channels === 2) return t('Stereo');
+  if (channels === 1) return t('Mono');
+  if (channels && channels > 2) return `${channels}ch`;
+  return '';
+}
+const streamLanguageAliases: Record<string, string> = {
+  chi: 'zh', zho: 'zh', eng: 'en', fra: 'fr', fre: 'fr', deu: 'de', ger: 'de',
+  jpn: 'ja', kor: 'ko', spa: 'es', rus: 'ru', ita: 'it', por: 'pt',
+};
+export function mediaLanguageName(rawCode?: string): string {
+  const raw = String(rawCode || '').trim();
+  const lower = raw.toLowerCase();
+  if (!raw || lower === 'und' || lower === 'unk' || lower === 'unknown' || lower === 'mul' || lower === 'zxx') return '';
+  if (lower === 'chs') return uiLanguage() === 'zh-CN' ? '简体中文' : 'Simplified Chinese';
+  if (lower === 'cht') return uiLanguage() === 'zh-CN' ? '繁体中文' : 'Traditional Chinese';
+  const lookup = streamLanguageAliases[lower] || lower;
+  try {
+    const displayName = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([uiLanguage()], { type: 'language' }).of(lookup) : '';
+    if (displayName && displayName.toLowerCase() !== lookup && displayName.toLowerCase() !== lower) return displayName;
+  } catch {}
+  return raw.length <= 3 ? raw.toUpperCase() : raw;
+}
 export function timeLabel(seconds: number | undefined) {
   seconds = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
   return `${hours ? `${hours}:` : ''}${hours ? String(minutes).padStart(2, '0') : minutes}:${String(seconds % 60).padStart(2, '0')}`;
 }
 export function mediaStreamLabel(stream: MediaStream) {
-  const language = String(stream.language || '').trim().toLowerCase();
-  let name = String(stream.title || '').trim();
-  if (!name && language && language !== 'und') {
-    name = language.toUpperCase();
-    try {
-      const displayName = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([uiLanguage()], { type: 'language' }).of(language) : '';
-      if (displayName && displayName.toLowerCase() !== language) name = displayName;
-    } catch {}
-  }
+  const title = String(stream.title || '').trim();
+  const langName = mediaLanguageName(stream.language);
+  let name = title;
+  if (!name && langName) name = langName;
+  else if (title && langName && !title.toLowerCase().includes(langName.toLowerCase())) name = `${langName} (${title})`;
   if (!name) name = t`Track ${Number(stream.index) + 1}`;
   const codec = String(stream.codec || stream.type || '').trim().toLowerCase();
-  return codec ? `${name} · ${mediaCodecNames[codec] || codec.toUpperCase()}` : name;
+  const codecLabel = codec.startsWith('pcm_') ? 'PCM' : (codec ? mediaCodecNames[codec] || codec.toUpperCase() : '');
+  const channels = audioChannelLabel(stream.channels, stream.channelLayout);
+  const forced = stream.forced && !/forced|强制/i.test(name) ? t('Forced') : '';
+  return [name, codecLabel, channels, forced].filter(Boolean).join(' · ');
 }
 export class RequestError extends Error {
   constructor(message: string, public status: number, public requestID = '', public data?: unknown) {

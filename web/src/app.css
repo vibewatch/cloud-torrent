@@ -577,7 +577,21 @@ button.movie-card-open:focus-visible { outline: var(--focus-width) solid var(--i
 .movie-download-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-5); border-radius: var(--radius-control); padding: var(--space-5); background: var(--surface-soft); }
 .movie-download-copy { display: grid; min-width: 0; flex: 1 1 250px; gap: var(--space-2); font-size: var(--text-meta); }
 .movie-download-copy strong { overflow-wrap: anywhere; color: var(--ink); }
-.movie-download-copy span { color: var(--muted); }
+.movie-download-copy > span { color: var(--muted); }
+.movie-download-badges { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.movie-release-badge { display: inline-flex; align-items: center; padding: var(--space-1) var(--space-3); border: var(--border-width) solid var(--line); border-radius: var(--radius-small); color: var(--ink-secondary); background: var(--surface); font-size: var(--text-caption); font-weight: var(--weight-badge); line-height: var(--leading-caption); }
+.movie-release-badge-sub { border-color: var(--line-success); color: var(--green); background: var(--green-soft); }
+.movie-release-badge-hdr { border-color: var(--line-warning); color: var(--orange); background: var(--surface-warm); }
+.movie-release-badge-cam { border-color: var(--line-danger); color: var(--red); background: var(--red-soft); }
+.movie-watchlist-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-5); margin-bottom: var(--space-6); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--surface-soft); }
+.movie-watchlist-copy { display: grid; gap: var(--space-2); min-width: 0; flex: 1 1 240px; font-size: var(--text-meta); }
+.movie-watchlist-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.movie-watchlist-copy strong { color: var(--ink); font-size: var(--text-body); }
+.movie-watchlist-copy > span { color: var(--muted); }
+.movie-watchlist-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); }
+.movie-watchlist-controls select { width: auto; min-width: 112px; }
+.movie-watchlist-check { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-height); color: var(--ink-secondary); font-size: var(--text-meta); cursor: pointer; }
+.movie-watchlist-check input { width: 16px; height: 16px; margin: 0; }
 .movie-download-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .movie-download-actions button { min-height: var(--control-height); }
 .movie-more-action { display: flex; justify-content: center; padding: 0 var(--space-6) var(--space-7); }
@@ -790,6 +804,13 @@ input.readonly-input:hover { border-color: var(--control-border); }
 .player-shortcuts dd { margin: 0; color: var(--ink-secondary); }
 #video .player-shortcuts button { min-height: var(--control-touch); padding-inline: var(--space-4); border: var(--border-width) solid var(--line); border-radius: var(--radius-control); }
 #video .player-shortcuts button:hover, #video .player-shortcuts button:active { border: var(--border-width) solid var(--line-strong); background: var(--surface-soft); }
+.player-online-subtitles-form { display: flex; gap: var(--space-3); margin-bottom: var(--space-4); }
+.player-online-subtitles-form input { flex: 1 1 auto; min-width: 0; }
+.player-online-subtitles-results { display: grid; gap: var(--space-3); max-height: 240px; overflow: auto; }
+.player-online-subtitle-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--overlay-line); border-radius: var(--radius-control); background: var(--surface); }
+.player-online-subtitle-copy { display: grid; gap: var(--space-1); min-width: 0; flex: 1 1 auto; }
+.player-online-subtitle-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--text-meta); }
+.player-online-subtitle-copy span { color: var(--muted); font-size: var(--text-caption); }
 #video { width: 100%; background: var(--player-surface); font-family: inherit; }
 #video:focus-visible { outline: none; }
 .player-panel:has(#video:focus-visible:not(.vjs-fullscreen)) { border-color: var(--focus-inverse); }

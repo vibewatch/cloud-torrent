@@ -76,6 +76,14 @@ interface Elements {
   'player-caption-upload': HTMLElementTagNameMap['input'];
   'player-compatible': HTMLElementTagNameMap['button'];
   'player-shortcuts': HTMLElementTagNameMap['div'];
+  'player-online-subtitles-toggle': HTMLElementTagNameMap['button'];
+  'player-online-subtitles': HTMLElementTagNameMap['div'];
+  'player-online-subtitles-close': HTMLElementTagNameMap['button'];
+  'player-online-subtitles-form': HTMLElementTagNameMap['form'];
+  'player-online-subtitles-query': HTMLElementTagNameMap['input'];
+  'player-online-subtitles-submit': HTMLElementTagNameMap['button'];
+  'player-online-subtitles-status': HTMLElementTagNameMap['p'];
+  'player-online-subtitles-results': HTMLElementTagNameMap['div'];
   'player-keyboard-help': HTMLElementTagNameMap['p'];
   'library-view': HTMLElementTagNameMap['section'];
   'library-breadcrumbs': HTMLElementTagNameMap['nav'];

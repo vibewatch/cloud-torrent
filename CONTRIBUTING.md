@@ -54,7 +54,8 @@ repeated shortcuts in every file/folder action menu.
 Use distinct role-and-item React keys for import and metadata sections; preview
 refreshes must preserve one editor and the user's naming draft.
 Enhanced selects must forward native label activation and focus to the visible
-control, and keyboard navigation must skip hidden and disabled choices.
+control, host their popover inside open modal `<dialog>` elements so options stay
+interactive in the top layer, and skip hidden and disabled choices during keyboard navigation.
 Video.js popup menus (`.vjs-menu-content`) must use manual top-layer popovers so
 fixed navigation and size-contained panels cannot obscure or offset them.
 All icon SVG subpaths must start inside the `24x24` `viewBox`.
@@ -67,9 +68,9 @@ Reset search filters restores categories, providers, server channel (`all`), and
 Search server channel presets (`All channels / 全部频道`, `Film & TV / 影视剧集`,
 `Books & Archives / 资料文献`, `Games / 游戏`, `Anime / 动漫`, `Software & OS / 软件系统`)
 must not collide with top-level navigation accessible names (`Movies & TV / 影视发现`).
-Persistent provider and tracker health snapshots (`provider-health.json` and
-`tracker-health.json`) belong in `config/state` alongside engine state, never in
-`Downloads`, and background provider probes must mark `catalogProviderRequest`
+Persistent provider, tracker, and watchlist snapshots (`provider-health.json`,
+`tracker-health.json`, and `watchlist.json`) belong in `config/state` alongside
+engine state, never in `Downloads`, and background provider probes must mark `catalogProviderRequest`
 so half the shared outbound slot budget remains reserved for interactive requests.
 Import naming guidance must describe the selected media type.
 Leaving Movies & TV must cancel its poster requests so slow images cannot
@@ -127,8 +128,11 @@ panel above the control bar; player track menus open upward and close competing
 player menus or help overlays. Clicking the active Media library category tab
 while viewing details returns to the gallery and restores scroll position.
 Subtitle selection is browser-rendered and must never call compatible preparation
-or send a burn-in subtitle index. Extract supported embedded text independently;
-cache it only for the current playback and preserve it across audio/HLS resets.
+or send a burn-in subtitle index. Extract supported embedded text, rooted sidecar
+files, local `.srt`/`.vtt`/`.ass`/`.ssa` uploads, and online OpenSubtitles matches
+independently as WebVTT; sort Chinese tracks ahead of non-Chinese text tracks while
+keeping unsupported bitmap tracks disabled at the end; cache per current playback
+and preserve across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information

@@ -208,7 +208,8 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 
 func (s *Server) fetchPosterImage(ctx context.Context, address string) ([]byte, http.Header, error) {
 	data, headers, status, err := s.fetchProviderData(ctx, address, maxMoviePoster,
-		"yts.gg", "img.yts.gg", "images.metahub.space", "live.metahub.space", "static.tvmaze.com")
+		"yts.gg", "img.yts.gg", "images.metahub.space", "live.metahub.space", "static.tvmaze.com",
+		"image.tmdb.org", "lain.bgm.tv")
 	if err != nil {
 		return nil, nil, err
 	}

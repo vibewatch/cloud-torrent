@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -77,11 +76,11 @@ func (s *Server) loadRecentKnabenMovies(ctx context.Context, now time.Time) ([]m
 				}
 				candidate.variants++
 				formatted := published.Format(time.RFC3339)
-				candidate.downloads = append(candidate.downloads, movieTorrent{
+				candidate.downloads = append(candidate.downloads, enrichMovieTorrent(movieTorrent{
 					Name: boundedSearchValue(hit.Title, 200), Magnet: magnet, Torrent: torrent,
 					Provider: "Knaben", Size: max(hit.Bytes, 0), Seeders: max(hit.Seeders, 0),
 					Leechers: max(hit.Peers, 0), Published: formatted,
-				})
+				}))
 				if formatted > candidate.published {
 					candidate.published = formatted
 				}
@@ -161,54 +160,41 @@ func (s *Server) fetchRecentKnabenMovies(ctx context.Context, year, offset int) 
 }
 
 func (s *Server) matchKnabenMovies(ctx context.Context, candidates []knabenMovieCandidate) []movieRelease {
+	return s.matchTitleMovieCandidates(ctx, candidates, "Knaben")
+}
+
+func (s *Server) matchTitleMovieCandidates(ctx context.Context, candidates []knabenMovieCandidate, sourceName string) []movieRelease {
 	type result struct {
 		release movieRelease
 		ok      bool
 	}
 	results := make(chan result, len(candidates))
+	sem := make(chan struct{}, 8)
+	launched := 0
 	for _, candidate := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		launched++
+		sem <- struct{}{}
 		go func(candidate knabenMovieCandidate) {
+			defer func() { <-sem }()
 			item := result{}
-			address := "https://v3-cinemeta.strem.io/catalog/movie/top/search=" +
-				url.PathEscape(candidate.title) + ".json"
-			data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, "v3-cinemeta.strem.io")
-			if err != nil {
-				results <- item
-				return
-			}
-			var response struct {
-				Metas []struct {
-					ID          string `json:"id"`
-					Name        string `json:"name"`
-					ReleaseInfo string `json:"releaseInfo"`
-				} `json:"metas"`
-			}
-			if json.Unmarshal(data, &response) != nil {
-				results <- item
-				return
-			}
-			normalized := normalizeMovieTitle(candidate.title)
-			for _, meta := range response.Metas {
-				year, _ := strconv.Atoi(strings.TrimSpace(meta.ReleaseInfo))
-				id := strings.ToLower(strings.TrimSpace(meta.ID))
-				if year != candidate.year || normalizeMovieTitle(meta.Name) != normalized ||
-					!strings.HasPrefix(id, "tt") {
-					continue
-				}
+			id, name, ok := s.resolveMovieTitleToIMDb(ctx, candidate.title, candidate.year)
+			if ok {
 				item.ok = true
 				item.release = movieRelease{
-					ID: id, Kind: "movie", Name: boundedSearchValue(meta.Name, 300), Year: year,
-					Published: candidate.published, SearchQuery: strings.TrimSpace(meta.Name + " " + strconv.Itoa(year)),
-					Variants: candidate.variants, Sources: []string{"Knaben"},
+					ID: id, Kind: "movie", Name: name, Year: candidate.year,
+					Published: candidate.published, SearchQuery: strings.TrimSpace(name + " " + strconv.Itoa(candidate.year)),
+					Variants: candidate.variants, Sources: []string{sourceName},
 					Torrents: rankedMovieTorrents(candidate.downloads, 8),
 				}
-				break
 			}
 			results <- item
 		}(candidate)
 	}
-	releases := make([]movieRelease, 0, len(candidates))
-	for range candidates {
+	releases := make([]movieRelease, 0, launched)
+	for range launched {
 		if item := <-results; item.ok {
 			releases = append(releases, item.release)
 		}

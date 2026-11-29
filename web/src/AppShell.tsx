@@ -144,6 +144,7 @@ export function AppShell() {
         <div className="panel-heading player-heading">
           <h2 id="player-title"></h2>
           <div className="player-heading-actions">
+            <button id="player-online-subtitles-toggle" className="player-overlay-button" type="button" aria-label={t("Online subtitles")} title={t("Online subtitles")} aria-expanded="false" aria-controls="player-online-subtitles" hidden>{actionIcon('captions')}</button>
             <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">?</button>
             <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
@@ -168,13 +169,23 @@ export function AppShell() {
               <label className="sr-only" htmlFor="player-subtitle">{t("Subtitles")}</label>{actionIcon('captions')}
               <Select id="player-subtitle" aria-label={t("Subtitles")}><option value="">{t("Off")}</option></Select>
             </div>
-            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add SRT or VTT subtitles")}>{actionIcon('addCaptions')}</button>
-            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt" aria-label={t("Add SRT or VTT subtitles")} />
+            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add SRT, VTT, or ASS subtitles")}>{actionIcon('addCaptions')}</button>
+            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt,.ass,.ssa" aria-label={t("Add SRT, VTT, or ASS subtitles")} />
             <button id="player-compatible" type="button" aria-label={t("Compatible playback")} title={t("Convert on the server if picture or sound is missing. The original file is unchanged.")}>{actionIcon('compatible')}</button>
           </div>
           <a id="player-download" className="player-tool-button" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. F: fullscreen. Escape: close.")}</p>
+        <div id="player-online-subtitles" className="player-shortcuts player-online-subtitles" role="region" aria-label={t("Online subtitles")} tabIndex={-1} hidden>
+          <div className="player-shortcuts-heading"><h3>{t("Online subtitles")}</h3><button id="player-online-subtitles-close" type="button">{t("Close")}</button></div>
+          <p>{t("Search Chinese and English subtitles by file hash, IMDb ID, or title.")}</p>
+          <form id="player-online-subtitles-form" className="player-online-subtitles-form">
+            <input id="player-online-subtitles-query" type="search" aria-label={t("Subtitle search query")} placeholder={t("Movie or episode title")} />
+            <button id="player-online-subtitles-submit" type="submit">{t("Search")}</button>
+          </form>
+          <p id="player-online-subtitles-status" role="status" hidden></p>
+          <div id="player-online-subtitles-results" className="player-online-subtitles-results"></div>
+        </div>
         <div id="player-shortcuts" className="player-shortcuts" role="region" aria-label={t("Keyboard shortcuts")} tabIndex={-1} hidden>
           <div className="player-shortcuts-heading"><h3>{t("Keyboard shortcuts")}</h3><button id="player-shortcuts-close" type="button">{t("Close")}</button></div>
           <p>{t("Shortcuts work while the player is focused. Tab moves between controls.")}</p>

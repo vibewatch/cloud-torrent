@@ -173,5 +173,6 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) (result catalogRe
 		result.persistence = err
 		log.Printf("Save local media catalog: %v", err)
 	}
+	s.evaluateWatchlist(ctx)
 	return
 }

@@ -383,6 +383,7 @@ func TestCompleteTorrentHonorsSeedingRetentionAndSaveRollback(t *testing.T) {
 	}
 
 	requireOK(t, e.Configure(config))
+	waitFor(t, "auto-complete torrent re-verification", func() bool { return e.GetTorrents()[hash].Ready })
 	statePath := filepath.Join(e.cacheDir, "state.json")
 	backup := filepath.Join(e.cacheDir, "state-backup.json")
 	requireOK(t, os.Rename(statePath, backup))

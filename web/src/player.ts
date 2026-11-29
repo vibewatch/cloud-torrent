@@ -5,11 +5,11 @@ import type VideoJSButton from 'video.js/dist/types/button';
 import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
 import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
-import { extension, fileKind, fileURL, mediaStreamLabel, request, seekStep, srtToVtt, timeLabel } from './utils.js';
+import { assToVtt, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, request, seekStep, srtToVtt, subtitleLanguagePriority, timeLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
-import type { AppState, MediaInfo, MediaJob, MediaStream } from './types.js';
+import type { AppState, MediaInfo, MediaJob, MediaStream, OnlineSubtitleResult, SidecarSubtitle } from './types.js';
 
 interface PlayerElements {
   dialog: HTMLElement;
@@ -31,6 +31,14 @@ interface PlayerElements {
   shortcuts: HTMLElement;
   'shortcuts-toggle': HTMLButtonElement;
   'shortcuts-close': HTMLButtonElement;
+  'online-subtitles': HTMLElement;
+  'online-subtitles-toggle': HTMLButtonElement;
+  'online-subtitles-close': HTMLButtonElement;
+  'online-subtitles-form': HTMLFormElement;
+  'online-subtitles-query': HTMLInputElement;
+  'online-subtitles-submit': HTMLButtonElement;
+  'online-subtitles-status': HTMLElement;
+  'online-subtitles-results': HTMLElement;
   'seek-help': HTMLElement;
   'skip-help': HTMLElement;
 }
@@ -117,7 +125,11 @@ export class Player {
   captionError = '';
   nextLocalCaption = 0;
   subtitleStreams: MediaStream[] = [];
+  sidecarSubtitles: SidecarSubtitle[] = [];
   selectedSubtitle = '';
+  onlineSubtitlesController: AbortController | undefined;
+  onlineSubtitlesSearched = false;
+  onlineSubtitleLoading = '';
   pendingReleases = new Set<string>();
   releasing = new Map<string, Promise<boolean>>();
   path: string | null = null;
@@ -166,9 +178,22 @@ export class Player {
     const heading = this.panel.querySelector<HTMLElement>('.player-heading');
     if (!heading) throw new Error('Required player heading not found.');
     this.heading = heading;
-    root.append($('shortcuts'));
+    root.append($('online-subtitles'), $('shortcuts'));
     $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts($('shortcuts').hidden));
     $('shortcuts-close').addEventListener('click', () => this.showShortcuts(false));
+    $('online-subtitles-toggle').addEventListener('click', () => this.showOnlineSubtitles($('online-subtitles').hidden));
+    $('online-subtitles-close').addEventListener('click', () => this.showOnlineSubtitles(false));
+    $('online-subtitles-form').addEventListener('submit', event => {
+      event.preventDefault();
+      void this.searchOnlineSubtitles($('online-subtitles-query').value.trim());
+    });
+    $('online-subtitles').addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.showOnlineSubtitles(false);
+      }
+    });
     const controls = this.media.getChild('ControlBar');
     if (!controls) throw new Error('Video.js control bar not found.');
     const progress = controls.getChild('ProgressControl');
@@ -366,6 +391,12 @@ export class Player {
     if (!(target instanceof HTMLElement) || target.isContentEditable ||
       target.closest('input, select, textarea, [role="textbox"], [role="combobox"], .vjs-menu, .vjs-menu-button.vjs-hover')) return;
     const key = event.key.toLowerCase();
+    if (!$('online-subtitles').hidden && key === 'escape') {
+      event.preventDefault(); event.stopPropagation();
+      if (!event.repeat) this.showOnlineSubtitles(false);
+      return;
+    }
+    if (!$('online-subtitles').hidden) return;
     if (key === '?' || !$('shortcuts').hidden && key === 'escape') {
       event.preventDefault(); event.stopPropagation();
       if (!event.repeat) this.showShortcuts(key === '?' && $('shortcuts').hidden);
@@ -418,12 +449,145 @@ export class Player {
   }
 
   showShortcuts(open: boolean): void {
-    if (open) this.closeControlMenus();
+    if (open) {
+      this.closeControlMenus();
+      this.showOnlineSubtitles(false, false);
+    }
     $('shortcuts').hidden = !open;
     $('shortcuts-toggle').setAttribute('aria-expanded', String(open));
     this.media.userActive(true);
     if (open) $('shortcuts-close').focus({ preventScroll: true });
     else componentElement(this.media).focus({ preventScroll: true });
+  }
+
+  showOnlineSubtitles(open: boolean, restoreFocus = true): void {
+    if (open) {
+      this.closeControlMenus();
+      $('shortcuts').hidden = true;
+      $('shortcuts-toggle').setAttribute('aria-expanded', 'false');
+    }
+    $('online-subtitles').hidden = !open;
+    $('online-subtitles-toggle').setAttribute('aria-expanded', String(open));
+    this.media.userActive(true);
+    if (open) {
+      $('online-subtitles-query').focus({ preventScroll: true });
+      if (!this.onlineSubtitlesSearched) {
+        void this.searchOnlineSubtitles($('online-subtitles-query').value.trim());
+      }
+    } else if (restoreFocus) {
+      if (!$('online-subtitles-toggle').hidden) $('online-subtitles-toggle').focus({ preventScroll: true });
+      else componentElement(this.media).focus({ preventScroll: true });
+    }
+  }
+
+  private sidecarLabel(sidecar: SidecarSubtitle): string {
+    const lang = mediaLanguageName(sidecar.language);
+    if (lang && !sidecar.label.toLowerCase().includes(lang.toLowerCase())) {
+      return `${lang} · ${sidecar.label}`;
+    }
+    return sidecar.label;
+  }
+
+  async searchOnlineSubtitles(queryOverride = ''): Promise<void> {
+    if (!this.path) return;
+    this.onlineSubtitlesController?.abort();
+    const controller = new AbortController();
+    this.onlineSubtitlesController = controller;
+    this.onlineSubtitlesSearched = true;
+    const statusNode = $('online-subtitles-status');
+    const resultsNode = $('online-subtitles-results');
+    $('online-subtitles-submit').disabled = true;
+    statusNode.hidden = false;
+    statusNode.textContent = t('Searching online subtitles…');
+    try {
+      const params = new URLSearchParams(this.itemId ? { itemId: this.itemId } : { path: this.path });
+      if (queryOverride) params.set('query', queryOverride);
+      const response = await request(`/api/subtitles/search?${params}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+      });
+      const payload = await response.json() as { results?: OnlineSubtitleResult[]; query?: string };
+      if (controller.signal.aborted) return;
+      const results = Array.isArray(payload?.results) ? payload.results : [];
+      if (payload?.query && !$('online-subtitles-query').value.trim()) {
+        $('online-subtitles-query').value = payload.query;
+      }
+      resultsNode.replaceChildren(...results.map(item => {
+        const value = `online:${item.id}`;
+        const loaded = this.captionTracks.some(track => track.value === value);
+        const active = this.selectedSubtitle === value;
+        const meta = [
+          item.language || item.langCode,
+          item.format ? item.format.toUpperCase() : '',
+          item.hashMatched ? t('Exact file match') : '',
+          item.downloads ? t`${item.downloads} downloads` : '',
+        ].filter(Boolean).join(' · ');
+        const btn = element('button', {
+          type: 'button',
+          class: 'small secondary',
+          disabled: this.onlineSubtitleLoading === item.id || active,
+        }, active ? t('In use') : this.onlineSubtitleLoading === item.id ? t('Loading…') : loaded ? t('Use') : t('Load'));
+        btn.addEventListener('click', () => { void this.loadOnlineSubtitle(item); });
+        return element('div', { class: 'player-online-subtitle-row' },
+          element('div', { class: 'player-online-subtitle-copy' },
+            element('strong', {}, item.name),
+            element('span', {}, meta),
+          ),
+          btn,
+        );
+      }));
+      statusNode.hidden = results.length > 0;
+      statusNode.textContent = results.length ? '' : t('No matching online subtitles found. Try editing the title above.');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      statusNode.hidden = false;
+      statusNode.textContent = t`Online subtitle search failed: ${errorMessage(error)}`;
+    } finally {
+      if (this.onlineSubtitlesController === controller) {
+        this.onlineSubtitlesController = undefined;
+        $('online-subtitles-submit').disabled = false;
+      }
+    }
+  }
+
+  async loadOnlineSubtitle(item: OnlineSubtitleResult): Promise<void> {
+    if (!this.path || this.onlineSubtitleLoading) return;
+    const value = `online:${item.id}`;
+    const existing = this.captionTracks.find(track => track.value === value);
+    if (existing) {
+      await this.selectSubtitle(value);
+      this.showOnlineSubtitles(false);
+      this.status(t`Online subtitles loaded: ${item.name}`);
+      return;
+    }
+    const generation = this.captionGeneration;
+    this.onlineSubtitleLoading = item.id;
+    const statusNode = $('online-subtitles-status');
+    statusNode.hidden = false;
+    statusNode.textContent = t('Downloading subtitle…');
+    try {
+      const response = await request(`/api/subtitles/download?id=${encodeURIComponent(item.id)}`, {
+        signal: AbortSignal.timeout(25000),
+      });
+      const text = await response.text();
+      if (generation !== this.captionGeneration || !this.path) return;
+      if (!text.trimStart().startsWith('WEBVTT') || new Blob([text]).size > 5 * 1024 * 1024) {
+        throw new Error(t('The server returned invalid or oversized subtitles.'));
+      }
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+      this.captionURLs.push(url);
+      const label = [item.language || item.langCode, item.name].filter(Boolean).join(' · ');
+      this.captionTracks.push({ value, label, url, element: null });
+      await this.selectSubtitle(value);
+      this.showOnlineSubtitles(false);
+      if (!this.preparing && this.selectedSubtitle === value) {
+        this.status(t`Online subtitles loaded: ${item.name}`);
+      }
+    } catch (error) {
+      statusNode.hidden = false;
+      statusNode.textContent = t`Could not download subtitle: ${errorMessage(error)}`;
+    } finally {
+      this.onlineSubtitleLoading = '';
+    }
   }
 
   seek(position: number): void {
@@ -543,7 +707,7 @@ export class Player {
     ++this.captionGeneration;
     for (const url of this.captionURLs) URL.revokeObjectURL(url);
     this.captionURLs = []; this.captionTracks = []; $('caption-upload').value = '';
-    this.selectedSubtitle = ''; this.subtitleStreams = [];
+    this.selectedSubtitle = ''; this.subtitleStreams = []; this.sidecarSubtitles = [];
     this.nextLocalCaption = 0;
   }
 
@@ -578,15 +742,31 @@ export class Player {
 
   syncSubtitles(): void {
     const select = $('subtitle');
+    const supportedStreams = this.subtitleStreams
+      .filter(stream => stream.browserCaptions !== false)
+      .slice()
+      .sort((a, b) => subtitleLanguagePriority(`${a.language || ''} ${a.title || ''}`) - subtitleLanguagePriority(`${b.language || ''} ${b.title || ''}`) || a.index - b.index);
+    const unsupportedStreams = this.subtitleStreams.filter(stream => stream.browserCaptions === false);
+    const sortedSidecars = this.sidecarSubtitles
+      .slice()
+      .sort((a, b) => subtitleLanguagePriority(`${a.language || ''} ${a.label}`) - subtitleLanguagePriority(`${b.language || ''} ${b.label}`));
     select.replaceChildren(new Option(t('Off'), ''),
-      ...this.subtitleStreams.map(stream => {
-        const supported = stream.browserCaptions !== false;
-        const label = String(stream.index) === this.captionLoading ? t('{0} (loading…)', mediaStreamLabel(stream)) : mediaStreamLabel(stream);
-        const option = new Option(supported ? label : t('{0} (not supported in browser)', label), String(stream.index));
-        option.disabled = !supported;
-        return option;
+      ...sortedSidecars.map(sidecar => {
+        const value = `sidecar:${sidecar.id}`;
+        const base = this.sidecarLabel(sidecar);
+        const label = value === this.captionLoading ? t('{0} (loading…)', base) : base;
+        return new Option(label, value);
       }),
-      ...this.captionTracks.filter(caption => caption.value.startsWith('local:')).map(caption => new Option(caption.label, caption.value)));
+      ...supportedStreams.map(stream => {
+        const label = String(stream.index) === this.captionLoading ? t('{0} (loading…)', mediaStreamLabel(stream)) : mediaStreamLabel(stream);
+        return new Option(label, String(stream.index));
+      }),
+      ...this.captionTracks.filter(caption => caption.value.startsWith('local:') || caption.value.startsWith('online:')).map(caption => new Option(caption.label, caption.value)),
+      ...unsupportedStreams.map(stream => {
+        const option = new Option(t('{0} (not supported in browser)', mediaStreamLabel(stream)), String(stream.index));
+        option.disabled = true;
+        return option;
+      }));
     select.value = this.selectedSubtitle;
     select.disabled = select.options.length === 1;
     $('subtitle-option').hidden = this.panel.classList.contains('audio-only') || select.disabled;
@@ -598,7 +778,8 @@ export class Player {
   async selectSubtitle(value: string): Promise<void> {
     if (!this.path) return;
     const stream = this.subtitleStreams.find(stream => String(stream.index) === value);
-    if (value && !stream && !this.captionTracks.some(caption => caption.value === value) || stream?.browserCaptions === false) {
+    const sidecar = value.startsWith('sidecar:') ? this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value) : undefined;
+    if (value && !stream && !sidecar && !this.captionTracks.some(caption => caption.value === value) || stream?.browserCaptions === false) {
       this.status(t('This subtitle track cannot be displayed in the browser. Add an SRT/VTT file instead.'), 'warning');
       this.syncSubtitles();
       return;
@@ -609,17 +790,20 @@ export class Player {
     const generation = ++this.captionGeneration;
     this.captionController?.abort();
     this.captionController = undefined;
-    this.captionLoading = stream && !this.captionTracks.some(caption => caption.value === value) ? value : '';
+    const needsFetch = Boolean((stream || sidecar) && !this.captionTracks.some(caption => caption.value === value));
+    this.captionLoading = needsFetch ? value : '';
     this.selectedSubtitle = value;
     this.syncSubtitles();
     this.attachCaptions();
-    if (!stream || this.captionTracks.some(caption => caption.value === value)) return;
+    if (!needsFetch) return;
     const controller = new AbortController();
     this.captionController = controller;
     try {
       const query = new URLSearchParams(this.itemId ? { itemId: this.itemId } : { path: this.path });
-      query.set('stream', value);
-      const response = await request(`/api/media/subtitles?${query}`, {
+      const endpoint = sidecar ? '/api/media/sidecar' : '/api/media/subtitles';
+      if (sidecar) query.set('file', sidecar.id);
+      else query.set('stream', value);
+      const response = await request(`${endpoint}?${query}`, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(100000)]),
       });
       const text = await response.text();
@@ -627,7 +811,8 @@ export class Player {
       if (!text.trimStart().startsWith('WEBVTT') || new Blob([text]).size > 5 * 1024 * 1024) throw new Error(t('The server returned invalid or oversized subtitles.'));
       const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
       this.captionURLs.push(url);
-      this.captionTracks.push({ value, label: mediaStreamLabel(stream), url, element: null });
+      const label = sidecar ? this.sidecarLabel(sidecar) : mediaStreamLabel(stream!);
+      this.captionTracks.push({ value, label, url, element: null });
       this.attachCaptions();
     } catch (error) {
       if (controller.signal.aborted || generation !== this.captionGeneration) return;
@@ -657,6 +842,15 @@ export class Player {
     this.hideMenus();
     $('shortcuts').hidden = true;
     $('shortcuts-toggle').setAttribute('aria-expanded', 'false');
+    $('online-subtitles').hidden = true;
+    $('online-subtitles-toggle').setAttribute('aria-expanded', 'false');
+    this.onlineSubtitlesController?.abort();
+    this.onlineSubtitlesController = undefined;
+    this.onlineSubtitlesSearched = false;
+    this.onlineSubtitleLoading = '';
+    $('online-subtitles-results').replaceChildren();
+    $('online-subtitles-status').hidden = true;
+    $('online-subtitles-status').textContent = '';
     this.lastSaved = 0; this.savePosition(); ++this.generation;
     this.probeController?.abort(); this.clearMedia();
     void this.release(this.job?.id); this.job = null;
@@ -686,6 +880,8 @@ export class Player {
     this.media.audioOnlyMode(kind === 'audio'); this.panel.classList.toggle('audio-only', kind === 'audio');
     $('audio-option').hidden = true; $('subtitle-option').hidden = true;
     $('caption-upload-option').hidden = kind !== 'video'; $('compatible').hidden = !conversionAvailable;
+    $('online-subtitles-toggle').hidden = kind !== 'video';
+    $('online-subtitles-query').value = displayName.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ').trim();
     $('tracks').hidden = kind === 'audio' && !conversionAvailable;
     this.pendingResume = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.autoplayRequested = autoplay;
@@ -706,7 +902,7 @@ export class Player {
     const sourceType = item?.fileName ? nativeMediaTypes[extension(item.fileName)] : undefined;
     this.media.src(sourceType ? { src: sourceURL, type: sourceType } : sourceURL); this.media.load();
     // Native playback remains usable without FFmpeg or a successful probe.
-    if (this.getState().Media?.Available) {
+    if (conversionAvailable || kind === 'video') {
       const controller = new AbortController(); this.probeController = controller;
       try {
         const infoQuery = item ? `itemId=${encodeURIComponent(item.itemId)}` : `path=${encodeURIComponent(path)}`;
@@ -714,16 +910,19 @@ export class Player {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
-        if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) this.sourceDuration = info.duration;
-        this.updateSeeking();
-        this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), t('Original audio'));
-        this.subtitleStreams = (info.streams || []).filter(stream => stream.type === 'subtitle');
+        this.sidecarSubtitles = Array.isArray(info.sidecars) ? info.sidecars : [];
+        if (conversionAvailable) {
+          if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) this.sourceDuration = info.duration;
+          this.updateSeeking();
+          this.setOptions('audio', (info.streams || []).filter(stream => stream.type === 'audio'), t('Original audio'));
+          this.subtitleStreams = (info.streams || []).filter(stream => stream.type === 'subtitle');
+          $('audio-option').hidden = $('audio').options.length < 3;
+        }
         this.syncSubtitles();
-        $('audio-option').hidden = $('audio').options.length < 3;
         $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
         this.positionMenus();
       } catch (error) {
-        if (!controller.signal.aborted && path === this.path && !(error instanceof Error && error.name === 'AbortError') && !this.compatible && !this.preparing) {
+        if (conversionAvailable && !controller.signal.aborted && path === this.path && !(error instanceof Error && error.name === 'AbortError') && !this.compatible && !this.preparing) {
           this.status(t`Original playback is available. Track information unavailable: ${errorMessage(error)}`, 'warning');
         }
       }
@@ -842,11 +1041,12 @@ export class Player {
     if (!file || !this.path) return;
     let generation = this.captionGeneration;
     try {
-      if (!/\.(srt|vtt)$/i.test(file.name)) throw new Error(t('Choose a .vtt or .srt subtitle file'));
+      if (!/\.(srt|vtt|ass|ssa)$/i.test(file.name)) throw new Error(t('Choose a .vtt, .srt, or .ass subtitle file'));
       if (file.size > 5 * 1024 * 1024) throw new Error(t('Subtitle files must be smaller than 5 MB'));
       const content = await file.text();
       if (generation !== this.captionGeneration) return;
-      const url = URL.createObjectURL(new Blob([srtToVtt(content)], { type: 'text/vtt' }));
+      const vtt = /\.(ass|ssa)$/i.test(file.name) ? assToVtt(content) : srtToVtt(content);
+      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
       this.captionURLs.push(url);
       const caption: Caption = { value: `local:${this.nextLocalCaption++}`, label: file.name, url, element: null };
       this.captionTracks.push(caption);

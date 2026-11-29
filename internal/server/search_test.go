@@ -208,7 +208,7 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 				<pubDate>Tue, 16 Sep 2025 12:00:00 +0000</pubDate>
 				<content:encoded><![CDATA[<p>Repack Size: 23 MiB</p><a href="magnet:?xt=urn:btih:1000000000000000000000000000000000000005">magnet</a>]]></content:encoded>
 				</item></channel></rss>`), nil
-		case "library.kiwix.org":
+		case "library.kiwix.org", "opds.library.kiwix.org":
 			return searchHTTPResponse(`<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry>
 				<title>Kiwix example</title><summary>Offline Wikipedia archive</summary>
 				<updated>2025-09-16T12:00:00Z</updated>

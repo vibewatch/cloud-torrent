@@ -94,6 +94,10 @@ type Server struct {
 	trackerHealthMu          sync.Mutex
 	trackerMetrics           map[string]trackerHealthRecord
 	publicMetadataFallback   bool
+	multiSourceCatalog       bool
+	catalogDownloadsMu       sync.Mutex
+	catalogDownloadsCache    map[string]catalogDownloadsCacheEntry
+	catalogDownloadsFlights  map[string]*catalogDownloadsFlight
 	moviesMu                 sync.Mutex
 	posterMu                 sync.Mutex
 	posterFallbacks          map[string]moviePosterSource
@@ -111,6 +115,11 @@ type Server struct {
 	seriesNextPage           int
 	chineseMetadataMu        sync.Mutex
 	chineseMetadata          *chineseMetadataCache
+	subtitleCacheMu          sync.Mutex
+	subtitleSearchCache      map[string]cachedSubtitleDownload
+	watchlistMu              sync.Mutex
+	watchlistLoaded          bool
+	watchlist                map[string]watchlistItem
 	version                  string
 	started                  time.Time
 	eventLog                 *slog.Logger
@@ -133,6 +142,7 @@ func (s *Server) Run(version string) error {
 	}
 	s.version, s.started = version, time.Now()
 	s.publicMetadataFallback = true
+	s.multiSourceCatalog = true
 	s.eventLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()

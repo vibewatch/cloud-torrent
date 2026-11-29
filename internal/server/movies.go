@@ -52,6 +52,10 @@ type movieTorrent struct {
 	Quality   string `json:"quality,omitempty"`
 	Type      string `json:"type,omitempty"`
 	Codec     string `json:"codec,omitempty"`
+	HDR       string `json:"hdr,omitempty"`
+	Audio     string `json:"audio,omitempty"`
+	Subtitles string `json:"subtitles,omitempty"`
+	Cam       bool   `json:"cam,omitempty"`
 	Size      int64  `json:"size,omitempty"`
 	Seeders   int    `json:"seeders,omitempty"`
 	Leechers  int    `json:"leechers,omitempty"`
@@ -77,12 +81,14 @@ func (s *Server) serveCatalogDownloads(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, release := range releases {
 		if release.ID == ids[0] {
-			options := append([]movieTorrent{}, release.Torrents...)
+			snapshot := release
+			snapshot.Torrents = append([]movieTorrent(nil), release.Torrents...)
 			s.moviesMu.Unlock()
+			options := s.resolveLiveCatalogDownloads(r.Context(), snapshot)
 			writeJSON(w, struct {
 				Downloads   []movieTorrent `json:"downloads"`
 				SearchQuery string         `json:"searchQuery"`
-			}{options, release.SearchQuery})
+			}{options, snapshot.SearchQuery})
 			return
 		}
 	}
@@ -218,12 +224,20 @@ func (s *Server) recentMovies(ctx context.Context) ([]movieRelease, time.Time, e
 	return movies, updated, nil
 }
 
+func movieReleaseCutoff(now time.Time) time.Time {
+	return time.Date(now.UTC().Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+}
+
 func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRelease, error) {
 	candidates := make([]movieRelease, 0, 200)
 	seen := make(map[string]struct{})
 	var ytsErr error
-	uploadCutoff := time.Date(now.UTC().Year(), 1, 1, 0, 0, 0, 0, time.UTC)
-	for page := 1; page <= movieFeedPages; page++ {
+	uploadCutoff := movieReleaseCutoff(now)
+	maxPages := movieFeedPages
+	if s.multiSourceCatalog {
+		maxPages = 8
+	}
+	for page := 1; page <= maxPages; page++ {
 		params := url.Values{
 			"limit":    {"50"},
 			"page":     {strconv.Itoa(page)},
@@ -289,13 +303,13 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 				if published.After(newest) {
 					newest = published
 				}
-				release.Torrents = append(release.Torrents, movieTorrent{
+				release.Torrents = append(release.Torrents, enrichMovieTorrent(movieTorrent{
 					Name:   movieTorrentName(torrent.Quality, torrent.Type, torrent.VideoCodec),
 					Magnet: magnet, Provider: "YTS", Quality: boundedSearchValue(torrent.Quality, 30),
 					Type: boundedSearchValue(torrent.Type, 30), Codec: boundedSearchValue(torrent.VideoCodec, 30),
 					Size: max(int64(torrent.SizeBytes), 0), Seeders: max(torrent.Seeds, 0),
 					Leechers: max(torrent.Peers, 0), Published: published.Format(time.RFC3339),
-				})
+				}))
 			}
 			if release.Name == "" || len(release.Torrents) == 0 {
 				continue
@@ -311,30 +325,38 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 		}
 	}
 
-	knaben, knabenErr := s.loadRecentKnabenMovies(ctx, now)
-	for _, movie := range knaben {
-		if _, exists := seen[movie.ID]; exists {
-			for candidateIndex := range candidates {
-				if candidates[candidateIndex].ID != movie.ID {
-					continue
+	mergeDiscoveredMovies := func(discovered []movieRelease, sourceLabel string) {
+		for _, movie := range discovered {
+			if _, exists := seen[movie.ID]; exists {
+				for candidateIndex := range candidates {
+					if candidates[candidateIndex].ID != movie.ID {
+						continue
+					}
+					candidates[candidateIndex].Sources = addMovieSource(candidates[candidateIndex].Sources, sourceLabel)
+					candidates[candidateIndex].Variants += movie.Variants
+					candidates[candidateIndex].Torrents = rankedMovieTorrents(
+						append(candidates[candidateIndex].Torrents, movie.Torrents...), 8,
+					)
+					if movie.Published > candidates[candidateIndex].Published {
+						candidates[candidateIndex].Published = movie.Published
+					}
+					break
 				}
-				candidates[candidateIndex].Sources = addMovieSource(candidates[candidateIndex].Sources, "Knaben")
-				candidates[candidateIndex].Variants += movie.Variants
-				candidates[candidateIndex].Torrents = rankedMovieTorrents(
-					append(candidates[candidateIndex].Torrents, movie.Torrents...), 8,
-				)
-				if movie.Published > candidates[candidateIndex].Published {
-					candidates[candidateIndex].Published = movie.Published
-				}
-				break
+				continue
 			}
-			continue
+			seen[movie.ID] = struct{}{}
+			candidates = append(candidates, movie)
 		}
-		seen[movie.ID] = struct{}{}
-		candidates = append(candidates, movie)
 	}
-	if len(candidates) == 0 && ytsErr != nil && knabenErr != nil {
-		return nil, errors.Join(ytsErr, knabenErr)
+
+	knaben, knabenErr := s.loadRecentKnabenMovies(ctx, now)
+	mergeDiscoveredMovies(knaben, "Knaben")
+
+	rarbg, rarbgErr := s.loadRecentTheRARBGMovies(ctx, now)
+	mergeDiscoveredMovies(rarbg, "TheRARBG")
+
+	if len(candidates) == 0 && ytsErr != nil && knabenErr != nil && (!s.multiSourceCatalog || rarbgErr != nil) {
+		return nil, errors.Join(ytsErr, knabenErr, rarbgErr)
 	}
 	s.enrichReleaseMetadata(ctx, candidates, "movie")
 	metadataAvailable := false
@@ -344,12 +366,6 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 		if !movie.Metadata || !isCurrentYearMovie(movie, now) {
 			continue
 		}
-		sort.SliceStable(movie.Torrents, func(i, j int) bool {
-			if movie.Torrents[i].Seeders != movie.Torrents[j].Seeders {
-				return movie.Torrents[i].Seeders > movie.Torrents[j].Seeders
-			}
-			return movie.Torrents[i].Size > movie.Torrents[j].Size
-		})
 		movie.Torrents = rankedMovieTorrents(movie.Torrents, 8)
 		movies = append(movies, movie)
 	}
@@ -506,6 +522,9 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 				}
 			}
 		}
+		if !movie.Metadata {
+			s.fallbackVerifyReleaseMetadata(ctx, movie, kind)
+		}
 	}
 }
 
@@ -519,35 +538,7 @@ func addMovieSource(sources []string, source string) []string {
 }
 
 func rankedMovieTorrents(torrents []movieTorrent, limit int) []movieTorrent {
-	sort.SliceStable(torrents, func(i, j int) bool {
-		if torrents[i].Seeders != torrents[j].Seeders {
-			return torrents[i].Seeders > torrents[j].Seeders
-		}
-		if torrents[i].Size != torrents[j].Size {
-			return torrents[i].Size > torrents[j].Size
-		}
-		return torrents[i].Published > torrents[j].Published
-	})
-	seen := make(map[string]struct{}, len(torrents))
-	ranked := torrents[:0]
-	for _, torrent := range torrents {
-		key := torrent.Magnet
-		if key == "" {
-			key = torrent.Torrent
-		}
-		if key == "" {
-			continue
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		ranked = append(ranked, torrent)
-		if len(ranked) == limit {
-			break
-		}
-	}
-	return ranked
+	return deduplicateAndRankMovieTorrents(torrents, limit)
 }
 
 func parseMovieRating(data json.RawMessage) float64 {

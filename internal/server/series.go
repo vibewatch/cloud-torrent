@@ -87,7 +87,8 @@ func (s *Server) loadRecentSeries(ctx context.Context, now time.Time) ([]movieRe
 	resume, refreshed := s.seriesNextPage, s.seriesUpdated
 	s.moviesMu.Unlock()
 	items, next, err := s.scanRecentSeries(ctx, now, resume, refreshed)
-	items = mergeRecentSeries(nil, items, now)
+	supplemental := s.loadSupplementalSeries(ctx, now)
+	items = mergeRecentSeries(items, supplemental, now)
 	if err != nil && len(items) == 0 {
 		return nil, err
 	}
@@ -100,18 +101,28 @@ func (s *Server) loadRecentSeries(ctx context.Context, now time.Time) ([]movieRe
 	return items, nil
 }
 
+func (s *Server) seriesFeedMirrors() []string {
+	if s.multiSourceCatalog {
+		return eztvMirrors
+	}
+	return []string{"eztvx.to"}
+}
+
 func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int, refreshed time.Time) ([]movieRelease, int, error) {
 	collected := []movieRelease{}
 	cutoff := now.UTC().AddDate(0, -12, 0)
 	seenPages := make(map[[sha256.Size]byte]struct{})
 	page := 1
 	next := max(resume, 1)
+	mirrors := s.seriesFeedMirrors()
 	for {
 		if err := ctx.Err(); err != nil {
 			return collected, next, err
 		}
 		params := url.Values{"limit": {"100"}, "page": {strconv.Itoa(page)}}
-		data, err := s.fetchProviderBytes(ctx, seriesAPIBase+"?"+params.Encode(), maxSearchResponseBytes, "eztvx.to")
+		data, _, err := s.fetchProviderMirrorBytes(ctx, maxSearchResponseBytes, func(host string) string {
+			return "https://" + host + "/api/get-torrents?" + params.Encode()
+		}, mirrors...)
 		if err != nil {
 			return collected, next, err
 		}
@@ -200,11 +211,11 @@ func (s *Server) seriesPage(ctx context.Context, torrents []eztvTorrent, now tim
 			releases[key] = release
 			order = append(order, key)
 		}
-		release.Torrents = append(release.Torrents, movieTorrent{
+		release.Torrents = append(release.Torrents, enrichMovieTorrent(movieTorrent{
 			Name: boundedSearchValue(seriesQuality(torrent.Title), 120), Magnet: magnet, Provider: "EZTV",
 			Size: max(int64(torrent.SizeBytes), 0), Seeders: max(torrent.Seeds, 0),
 			Leechers: max(torrent.Peers, 0), Published: published.Format(time.RFC3339),
-		})
+		}, torrent.Title))
 	}
 	items := make([]movieRelease, 0, len(order))
 	for _, key := range order {
@@ -250,6 +261,10 @@ func mergeRecentSeries(previous, incoming []movieRelease, now time.Time) []movie
 			setEpisodeID(&item)
 			if old, exists := byID[item.ID]; exists {
 				item.Torrents = rankedMovieTorrents(append(append([]movieTorrent(nil), item.Torrents...), old.Torrents...), 8)
+				item.Sources = append([]string(nil), item.Sources...)
+				for _, source := range old.Sources {
+					item.Sources = addMovieSource(item.Sources, source)
+				}
 				item.Variants = max(item.Variants, old.Variants, len(item.Torrents))
 				if old.Published > item.Published {
 					item.Published = old.Published

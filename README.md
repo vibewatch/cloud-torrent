@@ -18,13 +18,17 @@ every device.
   with domain channel presets, EWMA provider health/weight ranking, mirror failover,
   verified BEP-15 UDP/HTTPS tracker auto-injection, and category/result sorting;
   no indexer service required.
-- Current movie/TV release catalogs with manual checks, background collection,
-  automatic outage recovery, and persistent download choices.
+- Current movie/TV release catalogs across YTS, TheRARBG, EZTV mirrors, and Knaben,
+  with TVmaze/TMDB metadata verification, live multi-provider torrent enrichment,
+  release quality/HDR/audio/Chinese-subtitle/CAM badges, and a persistent watchlist
+  for automatic quality upgrades and TV episode following.
 - Single-folder, paginated library with file-type icons, directory search, sorting, and
   shareable folder links; HTTP range downloads and folder ZIPs.
 - Embedded Video.js audio/video playback with HLS, speed control, keyboard
   shortcuts, playlists, resume position, captions, and fullscreen.
-- Local SRT/WebVTT captions, audio-track selection, and embedded text subtitles.
+- Local SRT/WebVTT/ASS/SSA captions, rooted sidecar subtitle auto-discovery with
+  Chinese charset decoding, online OpenSubtitles search, audio-track selection
+  with channel-layout labels, and embedded text subtitles.
 - Optional FFmpeg compatible playback for formats the browser cannot decode.
 - A single Go binary with locally embedded UI assets; no CDN or frontend build
   server is needed at runtime.

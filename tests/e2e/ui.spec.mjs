@@ -7575,6 +7575,149 @@ test('expanded downloading folder keeps desktop columns aligned, sorts pending e
   expect(f.errors).toEqual([]);
 });
 
+test('player prioritizes Chinese subtitles, loads sidecars and ASS files, and fetches online subtitles', async ({ page }) => {
+  const f = await keyboardPlayer(page, {
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 60,
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc' },
+          { index: 1, type: 'audio', codec: 'truehd', language: 'eng', channels: 8, channelLayout: '7.1' },
+          { index: 2, type: 'audio', codec: 'eac3', language: 'chi', title: '国语配音', channels: 6 },
+          { index: 3, type: 'subtitle', codec: 'subrip', language: 'eng', browserCaptions: true },
+          { index: 4, type: 'subtitle', codec: 'ass', language: 'chs', title: '简繁双语', browserCaptions: true },
+        ],
+        sidecars: [
+          { id: 'Subs/Film.chs.srt', label: 'Film.chs.srt', language: 'chs', format: 'srt' },
+        ],
+      },
+    }),
+    sidecar: route => route.fulfill({
+      contentType: 'text/vtt',
+      body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\n外挂简中字幕测试\n',
+    }),
+    subtitleSearch: route => route.fulfill({
+      json: {
+        query: 'keyboard',
+        results: [
+          { id: 'os-zh-1', name: 'Keyboard.2026.2160p.WEB-DL.简繁双语.ass', language: 'Simplified Chinese', langCode: 'zh-cn', format: 'ass', downloads: 1280, hashMatched: true },
+        ],
+      },
+    }),
+    subtitleDownload: route => route.fulfill({
+      contentType: 'text/vtt',
+      body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\n在线匹配双语字幕\n',
+    }),
+  });
+
+  // Audio channel layout labels appear cleanly
+  await expect(page.locator('#player-audio')).toContainText('English · Dolby TrueHD · 7.1');
+  await expect(page.locator('#player-audio')).toContainText('Dolby Digital Plus · 5.1');
+
+  // Chinese embedded subtitle sorts ahead of English embedded subtitle, and sidecar is available
+  const subtitleValues = await page.locator('#player-subtitle option').evaluateAll(opts => opts.map(opt => opt.value));
+  expect(subtitleValues).toEqual(['', 'sidecar:Subs/Film.chs.srt', '4', '3']);
+
+  // Select sidecar subtitle -> renders in browser without conversion
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('sidecar:Subs/Film.chs.srt');
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('外挂简中字幕测试');
+
+  // Upload local .ass subtitle -> converts to WebVTT in browser
+  const assSample = `[Script Info]\nTitle: Local ASS\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:01:00.00,Default,,0,0,0,,{\\b1}本地ASS特效清理字幕\n`;
+  await page.locator('#player-caption-upload').setInputFiles({
+    name: 'bilingual.ass',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(assSample),
+  });
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('本地ASS特效清理字幕');
+
+  // Open online subtitle search overlay, verify hash match badge, 1-click load
+  await page.locator('#player-online-subtitles-toggle').click();
+  await expect(page.locator('#player-online-subtitles')).toBeVisible();
+  await expect(page.locator('#player-online-subtitles')).toContainText('Exact file match');
+  await page.locator('#player-online-subtitles-results button').first().click();
+  await expect(page.locator('#player-online-subtitles')).toBeHidden();
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('在线匹配双语字幕');
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
+test('movie detail dialog displays release quality/subtitle/CAM badges and persists watchlist auto-upgrade toggle', async ({ page }) => {
+  const watched = new Map();
+  const f = await fixture(page, {
+    url: '/?view=movies',
+    movies: {
+      movies: [{
+        id: 'tt9988776', kind: 'movie', name: 'Project Hail Mary', year: 2026, rating: 8.6, runtime: 156,
+        genres: ['Sci-Fi', 'Adventure'], published: new Date().toISOString(),
+        summary: 'An astronaut wakes up alone on a spacecraft.',
+        poster: '/api/movies/poster?id=tt9988776&kind=movie',
+        sources: ['YTS', 'TheRARBG'], searchQuery: 'Project Hail Mary 2026', variants: 2,
+      }],
+      updatedAt: new Date().toISOString(),
+    },
+    catalogDownloads: {
+      downloads: [
+        {
+          name: 'Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1.Atmos.HEVC-GRP.简繁中字',
+          provider: 'TheRARBG',
+          magnet: `magnet:?xt=urn:btih:${'d'.repeat(40)}`,
+          quality: '2160p',
+          type: 'REMUX',
+          codec: 'HEVC',
+          hdr: 'DV · HDR',
+          audio: 'TrueHD Atmos',
+          subtitles: '简繁中字',
+          size: 42949672960,
+          seeders: 128,
+        },
+        {
+          name: 'Project.Hail.Mary.2026.1080p.HDCAM',
+          provider: 'Knaben',
+          magnet: `magnet:?xt=urn:btih:${'e'.repeat(40)}`,
+          quality: '1080p',
+          type: 'CAM',
+          cam: true,
+          size: 2147483648,
+          seeders: 15,
+        },
+      ],
+      searchQuery: 'Project Hail Mary 2026',
+    },
+    watchlist: (route, url, req) => {
+      if (req.method() === 'GET') return route.fulfill({ json: { items: [...watched.values()] } });
+      if (req.method() === 'DELETE') {
+        watched.delete(url.searchParams.get('id'));
+        return route.fulfill({ status: 204, body: '' });
+      }
+      const body = JSON.parse(req.postData() || '{}');
+      const saved = { id: `${body.kind}:${body.catalogId}`, ...body, status: 'watching' };
+      watched.set(saved.id, saved);
+      return route.fulfill({ json: saved });
+    },
+  });
+
+  await page.locator('.movie-card').first().getByRole('button').click();
+  const dialog = page.getByRole('dialog', { name: 'Project Hail Mary' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.movie-release-badge-sub')).toContainText('简繁中字');
+  await expect(dialog.locator('.movie-release-badge-hdr').first()).toContainText('DV · HDR');
+  await expect(dialog.locator('.movie-release-badge-cam')).toContainText('CAM / Telesync');
+
+  await dialog.getByRole('combobox', { name: /Minimum quality/ }).click();
+  await page.getByRole('option', { name: '4K (2160p)' }).click();
+  await dialog.getByRole('button', { name: 'Watch & auto-upgrade', exact: true }).click();
+  await expect(dialog).toContainText('Watching');
+  expect(watched.get('movie:tt9988776')?.minQuality).toBe('2160p');
+
+  await dialog.getByRole('button', { name: 'Remove watchlist', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Watch & auto-upgrade', exact: true })).toBeVisible();
+  expect(watched.size).toBe(0);
+  expect(f.errors).toEqual([]);
+});
+
+
 
 
 

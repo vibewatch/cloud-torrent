@@ -2,7 +2,7 @@ import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode
 import { t, language } from './i18n.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
-import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent } from './types.js';
+import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent, WatchlistItem } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { CatalogRefresh } from './catalog-refresh';
@@ -13,7 +13,22 @@ const RELEASE_BATCH_SIZE = 24;
 interface Filters { query: string; genre: string; source: string; period: string; runtime: string; sort: string }
 interface CatalogRelease extends Release { variants?: number }
 interface Season extends CatalogRelease { episodes: CatalogRelease[] }
-interface DownloadOption { name: string; magnet?: string; torrent?: string; provider?: string; quality?: string; size?: number; seeders?: number }
+interface DownloadOption {
+  name: string;
+  magnet?: string;
+  torrent?: string;
+  provider?: string;
+  quality?: string;
+  type?: string;
+  codec?: string;
+  hdr?: string;
+  audio?: string;
+  subtitles?: string;
+  cam?: boolean;
+  size?: number;
+  seeders?: number;
+  leechers?: number;
+}
 interface DownloadState { loading: boolean; items: DownloadOption[]; error: string }
 export type MovieButton = (label: ReactNode, action: string, data?: ActionData, className?: string,
   props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
@@ -111,10 +126,24 @@ function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
 
 function validDownload(option: unknown): option is DownloadOption {
   return isRecord(option) && typeof option.name === 'string' &&
-    ['magnet', 'torrent', 'provider', 'quality'].every(key => option[key] == null || typeof option[key] === 'string') &&
-    ['size', 'seeders'].every(key => option[key] == null || typeof option[key] === 'number') &&
+    ['magnet', 'torrent', 'provider', 'quality', 'type', 'codec', 'hdr', 'audio', 'subtitles'].every(key => option[key] == null || typeof option[key] === 'string') &&
+    ['size', 'seeders', 'leechers'].every(key => option[key] == null || typeof option[key] === 'number') &&
+    (option.cam == null || typeof option.cam === 'boolean') &&
     (typeof option.magnet === 'string' && /^magnet:\?/i.test(option.magnet) ||
       typeof option.torrent === 'string' && /^https?:\/\//i.test(option.torrent));
+}
+
+export function releaseBadges(option: DownloadOption): { label: string; tone: 'cam' | 'sub' | 'hdr' | 'tech' }[] {
+  const badges: { label: string; tone: 'cam' | 'sub' | 'hdr' | 'tech' }[] = [];
+  if (option.cam) badges.push({ label: t('CAM / Telesync'), tone: 'cam' });
+  if (option.subtitles) badges.push({ label: option.subtitles, tone: 'sub' });
+  if (option.hdr) badges.push({ label: option.hdr, tone: 'hdr' });
+  if (option.type && !option.cam && !['TORRENT', 'MAGNET'].includes(option.type.toUpperCase())) {
+    badges.push({ label: option.type, tone: option.type.toUpperCase() === 'REMUX' ? 'hdr' : 'tech' });
+  }
+  if (option.codec) badges.push({ label: option.codec, tone: 'tech' });
+  if (option.audio) badges.push({ label: option.audio, tone: 'tech' });
+  return badges;
 }
 
 function isSeason(movie: CatalogRelease | Season): movie is Season {
@@ -143,6 +172,11 @@ export class MovieView {
   titlesLoaded = false;
   titlesError = '';
   titlesTask?: Promise<void>;
+  watchlist = new Map<string, WatchlistItem>();
+  watchlistLoaded = false;
+  watchlistPending = new Set<string>();
+  watchlistDraftQuality = new Map<string, string>();
+  watchlistDraftZhSub = new Map<string, boolean>();
   anotherVersions = new Set<string>();
   failedPosters = new Set<string>();
   loadedPosters = new Set<string>();
@@ -412,6 +446,121 @@ export class MovieView {
     this.dialog.scrollTop = 0;
     requiredElement('movie-detail-close').focus({ preventScroll: true });
     void this.loadDownloads(id, kind);
+    if (!this.watchlistLoaded) void this.loadWatchlist();
+  }
+
+  private watchlistIdFor(movie: Release): string {
+    const base = movie.kind === 'series' ? movie.id.split(':')[0] : movie.id;
+    return `${movie.kind}:${base}`;
+  }
+
+  async loadWatchlist(): Promise<void> {
+    try {
+      const response = await request('/api/watchlist', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      const text = await response.text();
+      if (!text.trim().startsWith('{')) return;
+      const data: unknown = JSON.parse(text);
+      if (!isRecord(data) || !Array.isArray(data.items)) return;
+      this.watchlist.clear();
+      for (const item of data.items) {
+        if (isRecord(item) && typeof item.id === 'string' && typeof item.catalogId === 'string') {
+          this.watchlist.set(item.id, item as unknown as WatchlistItem);
+        }
+      }
+      this.watchlistLoaded = true;
+      if (this.dialog.open) this.renderDetails();
+    } catch {
+      // Optional watchlist state does not block release browsing.
+    }
+  }
+
+  async toggleWatchlist(movie: Release): Promise<void> {
+    const watchId = this.watchlistIdFor(movie);
+    if (this.watchlistPending.has(watchId)) return;
+    const existing = this.watchlist.get(watchId);
+    const catalogId = movie.kind === 'series' ? movie.id.split(':')[0] : movie.id;
+    const minQuality = this.watchlistDraftQuality.get(watchId) ?? existing?.minQuality ?? '1080p';
+    const preferChineseSub = this.watchlistDraftZhSub.get(watchId) ?? existing?.preferChineseSub ?? (language() === 'zh-CN');
+    this.watchlistPending.add(watchId);
+    this.renderDetails();
+    try {
+      if (existing) {
+        await request(`/api/watchlist?id=${encodeURIComponent(watchId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) });
+        this.watchlist.delete(watchId);
+        this.messages.set(releaseKey(movie), { text: t('Removed from watchlist.'), error: false });
+      } else {
+        const response = await request('/api/watchlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            catalogId,
+            kind: movie.kind,
+            name: movie.name,
+            year: movie.year,
+            poster: movie.poster || '',
+            minQuality,
+            preferChineseSub,
+            excludeCam: true,
+            autoDownload: true,
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const saved = await response.json() as WatchlistItem;
+        if (saved && typeof saved.id === 'string') {
+          this.watchlist.set(saved.id, saved);
+        }
+        this.messages.set(releaseKey(movie), {
+          text: movie.kind === 'series' ?
+            t('Added to auto-follow. New episodes will download automatically.') :
+            t('Added to watchlist. Verified HD releases will download automatically.'),
+          error: false,
+        });
+      }
+    } catch (error) {
+      this.messages.set(releaseKey(movie), { text: errorMessage(error), error: true });
+    } finally {
+      this.watchlistPending.delete(watchId);
+      this.renderDetails();
+    }
+  }
+
+  watchlistPanel(movie: Release): ReactNode {
+    const watchId = this.watchlistIdFor(movie);
+    const existing = this.watchlist.get(watchId);
+    const pending = this.watchlistPending.has(watchId);
+    const minQuality = this.watchlistDraftQuality.get(watchId) ?? existing?.minQuality ?? '1080p';
+    const preferZh = this.watchlistDraftZhSub.get(watchId) ?? existing?.preferChineseSub ?? (language() === 'zh-CN');
+    const isSeries = movie.kind === 'series';
+    return <div className="movie-watchlist-bar" data-watching={existing ? 'true' : 'false'}>
+      <div className="movie-watchlist-copy">
+        <div className="movie-watchlist-title">
+          <strong>{isSeries ? t('Auto-follow series') : t('Auto-download & upgrade')}</strong>
+          {existing && <span className="movie-release-badge movie-release-badge-sub">{isSeries ? t('Following') : t('Watching')}</span>}
+        </div>
+        <span>{isSeries ?
+          t('Automatically downloads new episodes when verified sources appear.') :
+          t('Skips CAM releases and upgrades when higher quality or Chinese subtitles arrive.')}</span>
+      </div>
+      <div className="movie-watchlist-controls">
+        <select aria-label={t('Minimum quality')} value={minQuality} disabled={pending || !!existing}
+          onChange={event => { this.watchlistDraftQuality.set(watchId, event.currentTarget.value); this.renderDetails(); }}>
+          <option value="2160p">4K (2160p)</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="any">{t('Any quality')}</option>
+        </select>
+        <label className="movie-watchlist-check">
+          <input type="checkbox" checked={preferZh} disabled={pending || !!existing}
+            onChange={event => { this.watchlistDraftZhSub.set(watchId, event.currentTarget.checked); this.renderDetails(); }} />
+          <span>{t('Chinese subs preferred')}</span>
+        </label>
+        <button type="button" className={existing ? 'small secondary' : 'small secondary'} disabled={pending}
+          onClick={() => { void this.toggleWatchlist(movie); }}>
+          {pending ? t('Saving…') : existing ? (isSeries ? t('Stop following') : t('Remove watchlist')) :
+            (isSeries ? t('Follow new episodes') : t('Watch & auto-upgrade'))}
+        </button>
+      </div>
+    </div>;
   }
 
   closeDetails(restore = true): void {
@@ -529,8 +678,15 @@ export class MovieView {
             if (option.quality) metadata.push(option.quality);
             if (option.size && option.size > 0) metadata.push(bytes(option.size));
             if (Number.isInteger(option.seeders)) metadata.push(t`${option.seeders} seeders`);
+            const badges = releaseBadges(option);
             return <div className="movie-download-row" data-key={source} key={source}>
-              <div className="movie-download-copy"><strong>{option.name || t('Torrent release')}</strong><span>{metadata.join(' · ')}</span></div>
+              <div className="movie-download-copy">
+                <strong>{option.name || t('Torrent release')}</strong>
+                {badges.length > 0 && <div className="movie-download-badges">
+                  {badges.map(badge => <span key={`${badge.tone}:${badge.label}`} className={`movie-release-badge movie-release-badge-${badge.tone}`}>{badge.label}</span>)}
+                </div>}
+                <span>{metadata.join(' · ')}</span>
+              </div>
               <div className="movie-download-actions">
                 {this.button(added ? t('Added') : pending ? t('Adding…') : t('Download'), 'catalog-add',
                   { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) }, 'small primary', { disabled: added || pending })}
@@ -589,6 +745,7 @@ export class MovieView {
         </div>
       </div>
       <div className="movie-detail-downloads" data-key="downloads" key="downloads">
+        {this.watchlistPanel(movie)}
         {titleStatus && <div className="movie-detail-owned">
           <div className="movie-detail-owned-copy">
             <strong role="status">{titleStatusLabel(titleStatus)}</strong>

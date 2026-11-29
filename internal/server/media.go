@@ -36,6 +36,10 @@ type mediaStream struct {
 	Codec           string `json:"codec"`
 	Language        string `json:"language"`
 	Title           string `json:"title"`
+	Channels        int    `json:"channels,omitempty"`
+	ChannelLayout   string `json:"channelLayout,omitempty"`
+	Default         bool   `json:"default,omitempty"`
+	Forced          bool   `json:"forced,omitempty"`
 	PixelFormat     string `json:"-"`
 	BrowserCaptions *bool  `json:"browserCaptions,omitempty"`
 }
@@ -45,6 +49,7 @@ type mediaInfo struct {
 	Duration    float64           `json:"duration"`
 	Format      string            `json:"format"`
 	Streams     []mediaStream     `json:"streams"`
+	Sidecars    []sidecarSubtitle `json:"sidecars,omitempty"`
 	Transcoding bool              `json:"transcoding"`
 }
 
@@ -219,16 +224,20 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 	}
 	var raw struct {
 		Streams []struct {
-			Index       int    `json:"index"`
-			CodecType   string `json:"codec_type"`
-			CodecName   string `json:"codec_name"`
-			PixelFormat string `json:"pix_fmt"`
-			Tags        struct {
+			Index         int    `json:"index"`
+			CodecType     string `json:"codec_type"`
+			CodecName     string `json:"codec_name"`
+			PixelFormat   string `json:"pix_fmt"`
+			Channels      int    `json:"channels"`
+			ChannelLayout string `json:"channel_layout"`
+			Tags          struct {
 				Language string `json:"language"`
 				Title    string `json:"title"`
 			} `json:"tags"`
 			Disposition struct {
 				AttachedPic int `json:"attached_pic"`
+				Default     int `json:"default"`
+				Forced      int `json:"forced"`
 			} `json:"disposition"`
 		} `json:"streams"`
 		Format struct {
@@ -257,8 +266,18 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			continue
 		}
 		if stream.CodecType == "audio" || stream.CodecType == "video" || stream.CodecType == "subtitle" {
-			item := mediaStream{Index: stream.Index, Type: stream.CodecType, Codec: stream.CodecName,
-				Language: stream.Tags.Language, Title: stream.Tags.Title, PixelFormat: stream.PixelFormat}
+			item := mediaStream{
+				Index:         stream.Index,
+				Type:          stream.CodecType,
+				Codec:         stream.CodecName,
+				Language:      stream.Tags.Language,
+				Title:         stream.Tags.Title,
+				Channels:      max(stream.Channels, 0),
+				ChannelLayout: boundedSearchValue(stream.ChannelLayout, 32),
+				Default:       stream.Disposition.Default != 0,
+				Forced:        stream.Disposition.Forced != 0,
+				PixelFormat:   stream.PixelFormat,
+			}
 			if stream.CodecType == "subtitle" {
 				supported := browserSubtitleCodec(stream.CodecName)
 				item.BrowserCaptions = &supported
@@ -611,7 +630,8 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	options := mediaOptions{Mode: "auto"}
-	if action == "info" || action == "subtitles" {
+	sidecarFile := ""
+	if action == "info" || action == "subtitles" || action == "sidecar" {
 		if r.Method != http.MethodGet {
 			methodError(w, "GET")
 			return
@@ -625,6 +645,12 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 				return
 			}
 			options.Subtitle = &index
+		} else if action == "sidecar" {
+			sidecarFile = strings.TrimSpace(r.URL.Query().Get("file"))
+			if !validDownloadPath(sidecarFile) || supportedSidecarExt(sidecarFile) == "" {
+				http.Error(w, "Specify a valid sidecar subtitle file", http.StatusBadRequest)
+				return
+			}
 		}
 	} else if action == "prepare" {
 		if r.Method != http.MethodPost {
@@ -664,9 +690,22 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "Invalid media path or playback mode", http.StatusBadRequest)
 		return
 	}
-	if !s.media.available {
+	if !s.media.available && action != "sidecar" {
 		if action == "info" {
-			writeJSON(w, mediaInfo{Streams: []mediaStream{}, Transcoding: false})
+			var sidecars []sidecarSubtitle
+			s.opMu.Lock()
+			dir := s.engine.Config().DownloadDirectory
+			mediaRel := options.Path
+			if options.ItemID != "" {
+				if item, ok := s.mediaLibrary.playbackItem(options.ItemID); ok {
+					mediaRel, dir = item.Path, item.DownloadDirectory
+				}
+			}
+			if s.mediaFileReady(dir, mediaRel) {
+				sidecars = discoverSidecarSubtitles(dir, mediaRel)
+			}
+			s.opMu.Unlock()
+			writeJSON(w, mediaInfo{Streams: []mediaStream{}, Sidecars: sidecars, Transcoding: false})
 		} else if action == "subtitles" {
 			http.Error(w, "Install ffmpeg and ffprobe to extract embedded subtitles, or add an SRT/VTT file", http.StatusNotImplemented)
 		} else {
@@ -719,6 +758,23 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
 		return
 	}
+	if action == "sidecar" {
+		file.Close()
+		s.opMu.Unlock()
+		vtt, err := readSidecarSubtitleWebVTT(directory, options.Path, sidecarFile)
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Write(vtt)
+		return
+	}
 	source, err := s.media.addSource(file, s.mediaReference(directory, options.Path))
 	s.opMu.Unlock()
 	if err != nil {
@@ -738,6 +794,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		return
 	}
 	if action == "info" {
+		info.Sidecars = discoverSidecarSubtitles(directory, options.Path)
 		writeJSON(w, info)
 		return
 	}

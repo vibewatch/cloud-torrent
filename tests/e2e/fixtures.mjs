@@ -48,6 +48,19 @@ export async function fixture(page, options = {}) {
     if (url.pathname === '/api/media/info') return options.mediaInfo ? options.mediaInfo(route, url) : route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English', browserCaptions: true }] } });
     if (url.pathname === '/api/media/subtitles') return options.subtitles ? options.subtitles(route, url) :
       route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nEmbedded subtitle fixture\n' });
+    if (url.pathname === '/api/media/sidecar') return options.sidecar ? options.sidecar(route, url) :
+      route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nSidecar subtitle fixture\n' });
+    if (url.pathname === '/api/subtitles/search') return options.subtitleSearch ? options.subtitleSearch(route, url) :
+      route.fulfill({ json: { results: [], query: url.searchParams.get('query') || '' } });
+    if (url.pathname === '/api/subtitles/download') return options.subtitleDownload ? options.subtitleDownload(route, url) :
+      route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nOnline subtitle fixture\n' });
+    if (url.pathname === '/api/watchlist') {
+      if (options.watchlist) return options.watchlist(route, url, req);
+      if (req.method() === 'GET') return route.fulfill({ json: { items: [] } });
+      if (req.method() === 'DELETE') return route.fulfill({ status: 204, body: '' });
+      const body = JSON.parse(req.postData() || '{}');
+      return route.fulfill({ json: { id: `${body.kind}:${body.catalogId}`, ...body, status: 'watching' } });
+    }
     if (url.pathname === '/api/media/prepare') return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/media/jobs/job1') return route.fulfill(req.method() === 'DELETE' ? { body: 'OK' } : { json: { id: 'job1', status: 'ready', url: '/media/job1/index.m3u8' } });
     if (url.pathname === '/api/search/options') {

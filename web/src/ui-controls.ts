@@ -241,7 +241,7 @@ class CustomSelect {
     openSelect?.close();
     openSelect = this;
     this.renderOptions();
-    const host = this.select.closest('[popover]') || document.fullscreenElement || document.body;
+    const host = this.select.closest('[popover], dialog[open]') || document.fullscreenElement || document.body;
     if (this.list.parentElement !== host) host.append(this.list);
     this.list.hidden = false;
     this.list.showPopover();
@@ -384,7 +384,7 @@ function showTooltip(target: HTMLElement, delay: number): void {
     if (!target.isConnected || !target.dataset.tooltip) return;
     if (tooltipTarget && tooltipTarget !== target) hideTooltip();
     tooltipTarget = target;
-    const host = document.fullscreenElement?.contains(target) ? document.fullscreenElement : document.body;
+    const host = target.closest('dialog[open]') || (document.fullscreenElement?.contains(target) ? document.fullscreenElement : document.body);
     if (tooltip.parentElement !== host) host.append(tooltip);
     tooltip.textContent = target.dataset.tooltip;
     tooltip.hidden = false;
@@ -453,5 +453,14 @@ export function enhanceUIControls(): void {
   document.addEventListener('toggle', event => {
     if (event instanceof ToggleEvent && event.newState === 'closed' && openSelect &&
       event.target instanceof Node && event.target.contains(openSelect.select)) openSelect.close();
+  }, true);
+  document.addEventListener('cancel', event => {
+    if (openSelect && event.target instanceof HTMLDialogElement && event.target.contains(openSelect.select)) {
+      event.preventDefault();
+      openSelect.close();
+    }
+  }, true);
+  document.addEventListener('close', event => {
+    if (openSelect && event.target instanceof HTMLDialogElement && event.target.contains(openSelect.select)) openSelect.close();
   }, true);
 }

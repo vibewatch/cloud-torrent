@@ -28,11 +28,18 @@ import (
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	port := freeIncomingPort(t)
 	s := &Server{Title: "Test Cloud", ConfigPath: filepath.Join(t.TempDir(), "config.json"), engine: engine.New(),
 		static: http.NotFoundHandler(), remote: remoteClient()}
 	t.Cleanup(func() { s.engine.Close() })
-	if err := s.reconfigure(engine.Config{DownloadDirectory: t.TempDir(), IncomingPort: port}); err != nil {
+	dir := t.TempDir()
+	var err error
+	for range 5 {
+		err = s.reconfigure(engine.Config{DownloadDirectory: dir, IncomingPort: freeIncomingPort(t)})
+		if err == nil || !strings.Contains(err.Error(), "address already in use") {
+			break
+		}
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -47,10 +54,16 @@ func freeIncomingPort(t *testing.T) int {
 		}
 
 		port := listener.Addr().(*net.TCPAddr).Port
-		packet, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+		packet4, err4 := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+		packet6, err6 := net.ListenUDP("udp6", &net.UDPAddr{Port: port})
 		listener.Close()
-		if err == nil {
-			packet.Close()
+		if packet4 != nil {
+			packet4.Close()
+		}
+		if packet6 != nil {
+			packet6.Close()
+		}
+		if err4 == nil && err6 == nil {
 			return port
 		}
 	}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { episodeLabel, filterReleases, groupSeasons, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
+import { episodeLabel, filterReleases, groupSeasons, releaseBadges, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
@@ -76,4 +76,20 @@ test('unnumbered TV specials format cleanly without undefined labels and align s
   assert.equal(seasons[0].id, 'tt0057765:0');
   assert.equal(seasonLabel(seasons[0]), 'Specials');
   assert.equal(seasons[1].poster, '/api/movies/poster?id=tt1%3A1%3A3&kind=series');
+});
+
+test('release quality badges highlight CAM warnings, Chinese subtitles, HDR, and audio formats', () => {
+  assert.deepEqual(releaseBadges({
+    name: 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1.Atmos.HEVC.简繁中字',
+    type: 'REMUX', codec: 'HEVC', hdr: 'DV · HDR', audio: 'TrueHD Atmos', subtitles: '简繁中字',
+  }), [
+    { label: '简繁中字', tone: 'sub' },
+    { label: 'DV · HDR', tone: 'hdr' },
+    { label: 'REMUX', tone: 'hdr' },
+    { label: 'HEVC', tone: 'tech' },
+    { label: 'TrueHD Atmos', tone: 'tech' },
+  ]);
+  assert.deepEqual(releaseBadges({ name: 'Movie.2026.HDCAM', type: 'CAM', cam: true }), [
+    { label: 'CAM / Telesync', tone: 'cam' },
+  ]);
 });
