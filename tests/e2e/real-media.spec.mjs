@@ -223,6 +223,26 @@ test.describe('real integrated media server', () => {
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('');
     await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
+    // Verify client GPU shader engine preserves hardware overlay when idle, renders real decoded frames on WebGPU/WebGL2 when active, and returns to overlay when disabled.
+    await page.locator('#player-studio-toggle').click();
+    await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+    await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');
+    await page.locator('#player-sharpen').click();
+    await page.locator('#player-deband').click();
+    await expect.poll(async () => ({
+      gpuActive: await page.locator('#video').getAttribute('data-gpu-active'),
+      canvasReady: await page.locator('#video .player-gpu-canvas').evaluate(c => !c.hidden && c.width > 0 && c.height > 0),
+      telemetry: await page.locator('#player-telemetry').textContent(),
+    })).toEqual({
+      gpuActive: 'true',
+      canvasReady: true,
+      telemetry: expect.stringMatching(/WebGPU zero-copy shader|WebGL2 low-latency shader/),
+    });
+    await page.locator('#player-sharpen').click();
+    await page.locator('#player-deband').click();
+    await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');
+    await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+    await page.locator('#player-studio-close').click();
     await page.getByLabel('Close player').click();
     await expect(mediaTech(page)).not.toHaveAttribute('src');
     await open(page, 'native movie #1.mp4');

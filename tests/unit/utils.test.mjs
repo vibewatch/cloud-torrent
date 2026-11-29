@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { bytes, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { DEFAULT_SHADER_PARAMS, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 
@@ -125,3 +126,43 @@ test('status codes keep errors and unfinished verification distinct from complet
     assert.equal(torrentStatusCode({ Loaded: true, Started: true, Percent: percent }), 'downloading');
   }
 });
+test('client subtitle decoder handles GB18030, UTF-16LE BOM and UTF-8 BOM, and WebVTT cue parser extracts clean text', () => {
+  // "中文字幕" in GBK / GB18030: D6 D0 CE C4 D7 D6 C4 BB
+  const gbkBytes = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0xd7, 0xd6, 0xc4, 0xbb]);
+  assert.equal(decodeSubtitleBuffer(gbkBytes.buffer), '中文字幕');
+
+  const utf16leBytes = new Uint8Array([0xff, 0xfe, 0x2d, 0x4e, 0x87, 0x65]); // BOM + "中文"
+  assert.equal(decodeSubtitleBuffer(utf16leBytes.buffer), '中文');
+
+  const utf8BomBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x48, 0x69]);
+  assert.equal(decodeSubtitleBuffer(utf8BomBytes.buffer), 'Hi');
+
+  const cues = parseWebVttCues([
+    'WEBVTT',
+    '',
+    'NOTE ignored block',
+    '',
+    '1',
+    '00:00:05.000 --> 00:00:09.500 line:85%',
+    '<i>Hello</i> &amp; welcome',
+    '',
+    '01:02.000 --> 01:06.000',
+    '<v Speaker>双语第二行</v>',
+  ].join('\r\n'));
+  assert.deepEqual(cues, [
+    { start: 5, end: 9.5, text: 'Hello & welcome' },
+    { start: 62, end: 66, text: '双语第二行' },
+  ]);
+});
+
+test('needsShaderPass preserves zero-power OS hardware overlay when neutral and activates on any GPU effect', () => {
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS }), false);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, casStrength: 0.72 }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, deband: true }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, hdrToneMap: true }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, superRes: true }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, warmth: 0.35 }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, brightness: 115 }), true);
+});
+
+

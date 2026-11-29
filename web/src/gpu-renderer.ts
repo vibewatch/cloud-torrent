@@ -1,0 +1,807 @@
+export type GpuBackendKind = 'overlay' | 'webgpu' | 'webgl2' | 'css';
+
+export interface VideoShaderParams {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  warmth: number;
+  casStrength: number;
+  deband: boolean;
+  hdrToneMap: boolean;
+  superRes: boolean;
+}
+
+export const DEFAULT_SHADER_PARAMS: VideoShaderParams = {
+  brightness: 100,
+  contrast: 100,
+  saturation: 100,
+  warmth: 0,
+  casStrength: 0,
+  deband: false,
+  hdrToneMap: false,
+  superRes: false,
+};
+
+export function needsShaderPass(p: VideoShaderParams): boolean {
+  return (
+    p.casStrength > 0.001 ||
+    p.deband ||
+    p.hdrToneMap ||
+    p.superRes ||
+    Math.abs(p.brightness - 100) > 0.1 ||
+    Math.abs(p.contrast - 100) > 0.1 ||
+    Math.abs(p.saturation - 100) > 0.1 ||
+    Math.abs(p.warmth) > 0.001
+  );
+}
+
+// Minimal strict WebGPU interfaces so tsconfig needs no external @webgpu/types dependency.
+interface WGpuBindGroup {}
+interface WGpuBindGroupLayout {}
+interface WGpuSampler {}
+interface WGpuBuffer {
+  destroy(): void;
+}
+interface WGpuRenderPipeline {
+  getBindGroupLayout(index: number): WGpuBindGroupLayout;
+}
+interface WGpuRenderPassEncoder {
+  setPipeline(pipeline: WGpuRenderPipeline): void;
+  setBindGroup(index: number, bindGroup: WGpuBindGroup): void;
+  draw(vertexCount: number): void;
+  end(): void;
+}
+interface WGpuCommandEncoder {
+  beginRenderPass(descriptor: {
+    colorAttachments: {
+      view: unknown;
+      loadOp: 'clear';
+      storeOp: 'store';
+      clearValue: { r: number; g: number; b: number; a: number };
+    }[];
+  }): WGpuRenderPassEncoder;
+  finish(): unknown;
+}
+interface WGpuQueue {
+  writeBuffer(buffer: WGpuBuffer, bufferOffset: number, data: Float32Array | ArrayBuffer): void;
+  submit(commandBuffers: unknown[]): void;
+}
+interface WGpuDevice {
+  readonly queue: WGpuQueue;
+  readonly lost: Promise<unknown>;
+  createShaderModule(descriptor: { code: string }): unknown;
+  createSampler(descriptor: { magFilter: 'linear'; minFilter: 'linear'; addressModeU: 'clamp-to-edge'; addressModeV: 'clamp-to-edge' }): WGpuSampler;
+  createBuffer(descriptor: { size: number; usage: number }): WGpuBuffer;
+  createRenderPipeline(descriptor: unknown): WGpuRenderPipeline;
+  importExternalTexture(descriptor: { source: HTMLVideoElement }): unknown;
+  createBindGroup(descriptor: { layout: WGpuBindGroupLayout; entries: { binding: number; resource: unknown }[] }): WGpuBindGroup;
+  createCommandEncoder(): WGpuCommandEncoder;
+  destroy(): void;
+}
+interface WGpuAdapter {
+  requestDevice(): Promise<WGpuDevice>;
+}
+interface WGpuCanvasContext {
+  configure(configuration: { device: WGpuDevice; format: string; alphaMode: 'opaque' }): void;
+  unconfigure(): void;
+  getCurrentTexture(): { createView(): unknown };
+}
+interface NavigatorGpu {
+  getPreferredCanvasFormat(): string;
+  requestAdapter(options?: { powerPreference?: 'high-performance' | 'low-power' }): Promise<WGpuAdapter | null>;
+}
+
+type VideoFrameCallback = (now: number, metadata: { presentedFrames: number; mediaTime: number }) => void;
+type VideoWithRVFC = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: VideoFrameCallback) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+const GPUBufferUsageUniformCopyDst = 0x0040 | 0x0008; // UNIFORM | COPY_DST
+
+const WGSL_SHADER = /* wgsl */ `
+struct Params {
+  srcSize: vec2<f32>,
+  invSrcSize: vec2<f32>,
+  brightness: f32,
+  contrast: f32,
+  saturation: f32,
+  warmth: f32,
+  casStrength: f32,
+  deband: f32,
+  hdrToneMap: f32,
+  superRes: f32,
+  frameSeed: f32,
+  pad0: f32,
+  pad1: f32,
+  pad2: f32,
+};
+
+struct VertexOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var videoSampler: sampler;
+@group(0) @binding(1) var videoTex: texture_external;
+@group(0) @binding(2) var<uniform> u: Params;
+
+@vertex
+fn vsMain(@builtin(vertex_index) idx: u32) -> VertexOut {
+  var out: VertexOut;
+  let x = select(-1.0, 3.0, idx == 1u);
+  let y = select(-1.0, 3.0, idx == 2u);
+  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+  return out;
+}
+
+fn sampleVideo(uv: vec2<f32>) -> vec3<f32> {
+  return textureSampleBaseClampToEdge(videoTex, videoSampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
+}
+
+fn sampleCatmullRom5(uv: vec2<f32>) -> vec3<f32> {
+  let pos = uv * u.srcSize;
+  let tc = floor(pos - 0.5) + 0.5;
+  let f = pos - tc;
+  let f2 = f * f;
+  let f3 = f2 * f;
+  let w0 = f2 - 0.5 * (f3 + f);
+  let w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+  let w3 = 0.5 * (f3 - f2);
+  let w2 = 1.0 - w0 - w1 - w3;
+  let w12 = w1 + w2;
+  let tc0 = (tc - 1.0) * u.invSrcSize;
+  let tc3 = (tc + 2.0) * u.invSrcSize;
+  let tc12 = (tc + w2 / max(w12, vec2<f32>(1e-4))) * u.invSrcSize;
+  let s0 = sampleVideo(vec2<f32>(tc12.x, tc0.y)) * (w12.x * w0.y);
+  let s1 = sampleVideo(vec2<f32>(tc0.x, tc12.y)) * (w0.x * w12.y);
+  let s2 = sampleVideo(vec2<f32>(tc12.x, tc12.y)) * (w12.x * w12.y);
+  let s3 = sampleVideo(vec2<f32>(tc3.x, tc12.y)) * (w3.x * w12.y);
+  let s4 = sampleVideo(vec2<f32>(tc12.x, tc3.y)) * (w12.x * w3.y);
+  let totalWeight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn acesFilm(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
+  var col = select(sampleVideo(in.uv), sampleCatmullRom5(in.uv), u.superRes > 0.5);
+
+  if (u.casStrength > 0.001) {
+    let n = sampleVideo(in.uv + vec2<f32>(0.0, -u.invSrcSize.y));
+    let s = sampleVideo(in.uv + vec2<f32>(0.0,  u.invSrcSize.y));
+    let w = sampleVideo(in.uv + vec2<f32>(-u.invSrcSize.x, 0.0));
+    let e = sampleVideo(in.uv + vec2<f32>( u.invSrcSize.x, 0.0));
+    let mn = min(min(min(n, s), min(w, e)), col);
+    let mx = max(max(max(n, s), max(w, e)), col);
+    let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
+    let peak = -1.0 / mix(8.0, 4.6, u.casStrength);
+    let wg = amp * peak;
+    col = clamp((col + (n + s + w + e) * wg) / (vec3<f32>(1.0) + 4.0 * wg), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  if (u.deband > 0.5) {
+    let ign = fract(52.9829189 * fract(dot(in.pos.xy + vec2<f32>(u.frameSeed), vec2<f32>(0.06711056, 0.00583715))));
+    let ang = ign * 6.2831853;
+    let dir = vec2<f32>(cos(ang), sin(ang)) * u.invSrcSize * 10.0;
+    let avg = 0.25 * (
+      sampleVideo(in.uv + dir) +
+      sampleVideo(in.uv - dir) +
+      sampleVideo(in.uv + vec2<f32>(-dir.y, dir.x)) +
+      sampleVideo(in.uv + vec2<f32>(dir.y, -dir.x))
+    );
+    let diff = abs(col - avg);
+    let maxDiff = max(diff.r, max(diff.g, diff.b));
+    col = mix(avg, col, smoothstep(0.008, 0.026, maxDiff));
+    col = col + vec3<f32>((ign - 0.5) * (1.5 / 255.0));
+  }
+
+  if (u.hdrToneMap > 0.5) {
+    let lin = pow(max(col, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.45;
+    let rec709 = vec3<f32>(
+      dot(lin, vec3<f32>(1.3436, -0.2822, -0.0614)),
+      dot(lin, vec3<f32>(-0.0653, 1.0758, -0.0105)),
+      dot(lin, vec3<f32>(0.0028, -0.0196, 1.0168))
+    );
+    col = pow(acesFilm(max(rec709, vec3<f32>(0.0))), vec3<f32>(1.0 / 2.2));
+  }
+
+  col = col * u.brightness;
+  col = (col - 0.5) * u.contrast + 0.5;
+  col = col + vec3<f32>(u.warmth * 0.045, u.warmth * 0.012, -u.warmth * 0.055);
+  let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+  col = clamp(mix(vec3<f32>(luma), col, u.saturation), vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+const GLSL_VS = `#version 300 es
+out vec2 vUv;
+void main() {
+  float x = (gl_VertexID == 1) ? 3.0 : -1.0;
+  float y = (gl_VertexID == 2) ? 3.0 : -1.0;
+  gl_Position = vec4(x, y, 0.0, 1.0);
+  vUv = vec2((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+}
+`;
+
+const GLSL_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uTex;
+uniform vec2 uSrcSize;
+uniform vec2 uInvSrcSize;
+uniform vec4 uColor;   // x=brightness, y=contrast, z=saturation, w=warmth
+uniform vec4 uEffects; // x=casStrength, y=deband, z=hdrToneMap, w=superRes
+uniform float uFrameSeed;
+
+vec3 sampleVideo(vec2 uv) {
+  return texture(uTex, clamp(uv, 0.0, 1.0)).rgb;
+}
+
+vec3 sampleCatmullRom5(vec2 uv) {
+  vec2 pos = uv * uSrcSize;
+  vec2 tc = floor(pos - 0.5) + 0.5;
+  vec2 f = pos - tc;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = f2 - 0.5 * (f3 + f);
+  vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+  vec2 w3 = 0.5 * (f3 - f2);
+  vec2 w2 = 1.0 - w0 - w1 - w3;
+  vec2 w12 = w1 + w2;
+  vec2 tc0 = (tc - 1.0) * uInvSrcSize;
+  vec2 tc3 = (tc + 2.0) * uInvSrcSize;
+  vec2 tc12 = (tc + w2 / max(w12, vec2(1e-4))) * uInvSrcSize;
+  vec3 s0 = sampleVideo(vec2(tc12.x, tc0.y)) * (w12.x * w0.y);
+  vec3 s1 = sampleVideo(vec2(tc0.x, tc12.y)) * (w0.x * w12.y);
+  vec3 s2 = sampleVideo(vec2(tc12.x, tc12.y)) * (w12.x * w12.y);
+  vec3 s3 = sampleVideo(vec2(tc3.x, tc12.y)) * (w3.x * w12.y);
+  vec3 s4 = sampleVideo(vec2(tc12.x, tc3.y)) * (w12.x * w3.y);
+  float totalWeight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), 0.0, 1.0);
+}
+
+vec3 acesFilm(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+  vec3 col = (uEffects.w > 0.5) ? sampleCatmullRom5(vUv) : sampleVideo(vUv);
+
+  if (uEffects.x > 0.001) {
+    vec3 n = sampleVideo(vUv + vec2(0.0, -uInvSrcSize.y));
+    vec3 s = sampleVideo(vUv + vec2(0.0,  uInvSrcSize.y));
+    vec3 w = sampleVideo(vUv + vec2(-uInvSrcSize.x, 0.0));
+    vec3 e = sampleVideo(vUv + vec2( uInvSrcSize.x, 0.0));
+    vec3 mn = min(min(min(n, s), min(w, e)), col);
+    vec3 mx = max(max(max(n, s), max(w, e)), col);
+    vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+    float peak = -1.0 / mix(8.0, 4.6, uEffects.x);
+    vec3 wg = amp * peak;
+    col = clamp((col + (n + s + w + e) * wg) / (1.0 + 4.0 * wg), 0.0, 1.0);
+  }
+
+  if (uEffects.y > 0.5) {
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(uFrameSeed), vec2(0.06711056, 0.00583715))));
+    float ang = ign * 6.2831853;
+    vec2 dir = vec2(cos(ang), sin(ang)) * uInvSrcSize * 10.0;
+    vec3 avg = 0.25 * (
+      sampleVideo(vUv + dir) +
+      sampleVideo(vUv - dir) +
+      sampleVideo(vUv + vec2(-dir.y, dir.x)) +
+      sampleVideo(vUv + vec2(dir.y, -dir.x))
+    );
+    vec3 diff = abs(col - avg);
+    float maxDiff = max(diff.r, max(diff.g, diff.b));
+    col = mix(avg, col, smoothstep(0.008, 0.026, maxDiff));
+    col += vec3((ign - 0.5) * (1.5 / 255.0));
+  }
+
+  if (uEffects.z > 0.5) {
+    vec3 lin = pow(max(col, vec3(0.0)), vec3(2.2)) * 1.45;
+    vec3 rec709 = vec3(
+      dot(lin, vec3(1.3436, -0.2822, -0.0614)),
+      dot(lin, vec3(-0.0653, 1.0758, -0.0105)),
+      dot(lin, vec3(0.0028, -0.0196, 1.0168))
+    );
+    col = pow(acesFilm(max(rec709, vec3(0.0))), vec3(1.0 / 2.2));
+  }
+
+  col *= uColor.x;
+  col = (col - 0.5) * uColor.y + 0.5;
+  col += vec3(uColor.w * 0.045, uColor.w * 0.012, -uColor.w * 0.055);
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = clamp(mix(vec3(luma), col, uColor.z), 0.0, 1.0);
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+interface WebGpuState {
+  device: WGpuDevice;
+  ctx: WGpuCanvasContext;
+  pipeline: WGpuRenderPipeline;
+  sampler: WGpuSampler;
+  uniformBuffer: WGpuBuffer;
+  uniformData: Float32Array;
+}
+
+interface WebGl2State {
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  tex: WebGLTexture;
+  uSrcSize: WebGLUniformLocation | null;
+  uInvSrcSize: WebGLUniformLocation | null;
+  uColor: WebGLUniformLocation | null;
+  uEffects: WebGLUniformLocation | null;
+  uFrameSeed: WebGLUniformLocation | null;
+}
+
+export class VideoGpuRenderer {
+  readonly host: HTMLElement;
+  readonly getVideo: () => HTMLVideoElement;
+  readonly onBackendChange: () => void;
+  canvas: HTMLCanvasElement | null = null;
+  params: VideoShaderParams = { ...DEFAULT_SHADER_PARAMS };
+  backend: GpuBackendKind = 'overlay';
+  hwTier: 'webgpu' | 'webgl2' | 'css' | null = null;
+  initPromise: Promise<void> | null = null;
+  webgpu: WebGpuState | null = null;
+  webgl2: WebGl2State | null = null;
+  webgpuBlocked = false;
+  running = false;
+  rvfcHandle = 0;
+  rvfcVideo: VideoWithRVFC | null = null;
+  rafHandle = 0;
+  frameCounter = 0;
+  renderedFrames = 0;
+  lastFrameTimeMs = 0;
+
+  constructor(host: HTMLElement, getVideo: () => HTMLVideoElement, onBackendChange: () => void = () => {}) {
+    this.host = host;
+    this.getVideo = getVideo;
+    this.onBackendChange = onBackendChange;
+  }
+
+  get isShaderActive(): boolean {
+    return (this.backend === 'webgpu' || this.backend === 'webgl2') && Boolean(this.canvas && !this.canvas.hidden);
+  }
+
+  describeRenderer(): { kind: GpuBackendKind; renderedFrames: number; frameCostMs: number } {
+    return {
+      kind: this.backend,
+      renderedFrames: this.renderedFrames,
+      frameCostMs: this.lastFrameTimeMs,
+    };
+  }
+
+  setParams(next: VideoShaderParams): void {
+    this.params = { ...next };
+    this.syncState();
+  }
+
+  notifyVideoEvent(): void {
+    if (!needsShaderPass(this.params)) {
+      this.deactivateToOverlay();
+      return;
+    }
+    this.syncState();
+    if (this.isShaderActive) {
+      this.renderOnce();
+    }
+  }
+
+  stop(): void {
+    this.cancelLoop();
+    this.deactivateToOverlay();
+  }
+
+  captureProcessedBlob(callback: (blob: Blob | null) => void): boolean {
+    if (!this.isShaderActive || !this.canvas) return false;
+    if (!this.renderOnce()) return false;
+    this.canvas.toBlob(callback, 'image/png');
+    return true;
+  }
+
+  private syncState(): void {
+    if (!needsShaderPass(this.params)) {
+      this.deactivateToOverlay();
+      return;
+    }
+    if (!this.webgpu && !this.webgl2 && this.hwTier !== 'css') {
+      if (!this.initPromise) {
+        this.initPromise = this.initializeHardware().finally(() => {
+          this.initPromise = null;
+          this.syncState();
+        });
+      }
+      return;
+    }
+    if (this.hwTier === 'css' || (!this.webgpu && !this.webgl2)) {
+      if (this.canvas) this.canvas.hidden = true;
+      delete this.host.dataset.gpuActive;
+      this.setBackend('css');
+      return;
+    }
+    const activeBackend: GpuBackendKind = this.webgpu ? 'webgpu' : 'webgl2';
+    this.setBackend(activeBackend);
+    if (!this.renderOnce()) {
+      if (this.canvas) this.canvas.hidden = true;
+      delete this.host.dataset.gpuActive;
+    }
+    this.ensureLoop();
+  }
+
+  private deactivateToOverlay(): void {
+    this.cancelLoop();
+    if (this.canvas) this.canvas.hidden = true;
+    delete this.host.dataset.gpuActive;
+    this.setBackend('overlay');
+  }
+
+  private setBackend(next: GpuBackendKind): void {
+    if (this.backend === next) return;
+    this.backend = next;
+    this.onBackendChange();
+  }
+
+  private mountFreshCanvas(): HTMLCanvasElement {
+    this.canvas?.remove();
+    const el = document.createElement('canvas');
+    el.className = 'player-gpu-canvas player-video-only';
+    el.setAttribute('aria-hidden', 'true');
+    el.hidden = true;
+    const ref = this.host.querySelector('.vjs-poster, .vjs-text-track-display, .vjs-control-bar');
+    if (ref) this.host.insertBefore(el, ref);
+    else this.host.append(el);
+    this.canvas = el;
+    return el;
+  }
+
+  private async initializeHardware(): Promise<void> {
+    if (!this.webgpuBlocked && await this.tryInitWebGpu()) {
+      this.hwTier = 'webgpu';
+      return;
+    }
+    if (this.tryInitWebGl2()) {
+      this.hwTier = 'webgl2';
+      return;
+    }
+    this.hwTier = 'css';
+  }
+
+  private async tryInitWebGpu(): Promise<boolean> {
+    const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
+    if (!gpu || typeof gpu.requestAdapter !== 'function') return false;
+    try {
+      const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter) return false;
+      const device = await adapter.requestDevice();
+      const canvas = this.mountFreshCanvas();
+      const ctx = canvas.getContext('webgpu') as unknown as WGpuCanvasContext | null;
+      if (!ctx) {
+        device.destroy();
+        return false;
+      }
+      const format = gpu.getPreferredCanvasFormat();
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+      const module = device.createShaderModule({ code: WGSL_SHADER });
+      const pipeline = device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vsMain' },
+        fragment: { module, entryPoint: 'fsMain', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
+      });
+      const sampler = device.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      const uniformData = new Float32Array(16);
+      const uniformBuffer = device.createBuffer({
+        size: uniformData.byteLength,
+        usage: GPUBufferUsageUniformCopyDst,
+      });
+      this.webgpu = { device, ctx, pipeline, sampler, uniformBuffer, uniformData };
+      void device.lost.then(() => {
+        if (this.webgpu?.device === device) {
+          this.webgpu = null;
+          this.webgpuBlocked = true;
+          this.hwTier = null;
+          this.syncState();
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private tryInitWebGl2(): boolean {
+    try {
+      const canvas = this.mountFreshCanvas();
+      const gl = canvas.getContext('webgl2', {
+        alpha: false,
+        depth: false,
+        stencil: false,
+        antialias: false,
+        preserveDrawingBuffer: false,
+        desynchronized: true,
+        powerPreference: 'high-performance',
+      });
+      if (!gl) return false;
+
+      const compile = (type: number, src: string): WebGLShader | null => {
+        const sh = gl.createShader(type);
+        if (!sh) return null;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+      const vs = compile(gl.VERTEX_SHADER, GLSL_VS);
+      const fs = compile(gl.FRAGMENT_SHADER, GLSL_FS);
+      if (!vs || !fs) return false;
+      const program = gl.createProgram();
+      if (!program) return false;
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        gl.deleteProgram(program);
+        return false;
+      }
+
+      const vao = gl.createVertexArray();
+      const tex = gl.createTexture();
+      if (!vao || !tex) return false;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+      gl.useProgram(program);
+      const uTex = gl.getUniformLocation(program, 'uTex');
+      if (uTex) gl.uniform1i(uTex, 0);
+
+      canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        this.webgl2 = null;
+        this.hwTier = null;
+        delete this.host.dataset.gpuActive;
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        this.syncState();
+      });
+
+      this.webgl2 = {
+        gl,
+        program,
+        vao,
+        tex,
+        uSrcSize: gl.getUniformLocation(program, 'uSrcSize'),
+        uInvSrcSize: gl.getUniformLocation(program, 'uInvSrcSize'),
+        uColor: gl.getUniformLocation(program, 'uColor'),
+        uEffects: gl.getUniformLocation(program, 'uEffects'),
+        uFrameSeed: gl.getUniformLocation(program, 'uFrameSeed'),
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private updateTargetDimensions(srcW: number, srcH: number): { dstW: number; dstH: number; effectiveSuperRes: boolean } {
+    if (!this.canvas) return { dstW: srcW, dstH: srcH, effectiveSuperRes: false };
+    let dstW = srcW;
+    let dstH = srcH;
+    let effectiveSuperRes = false;
+    if (this.params.superRes) {
+      const rect = this.host.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const displayW = Math.round(rect.width * dpr);
+      if (displayW > srcW * 1.08 && srcW > 0 && srcH > 0) {
+        const scale = Math.min(2.0, 3840 / srcW, 2160 / srcH, displayW / srcW);
+        if (scale > 1.05) {
+          dstW = Math.max(2, Math.round(srcW * scale));
+          dstH = Math.max(2, Math.round(srcH * scale));
+          effectiveSuperRes = true;
+        }
+      }
+    }
+    if (this.canvas.width !== dstW || this.canvas.height !== dstH) {
+      this.canvas.width = dstW;
+      this.canvas.height = dstH;
+    }
+    return { dstW, dstH, effectiveSuperRes };
+  }
+
+  renderOnce(): boolean {
+    const video = this.getVideo();
+    if (!this.canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return false;
+    }
+    const t0 = performance.now();
+    const srcW = video.videoWidth;
+    const srcH = video.videoHeight;
+    const { dstW, dstH, effectiveSuperRes } = this.updateTargetDimensions(srcW, srcH);
+    this.frameCounter = (this.frameCounter + 1) % 4096;
+    const p = this.params;
+
+    if (this.webgpu) {
+      try {
+        const s = this.webgpu;
+        const extTex = s.device.importExternalTexture({ source: video });
+        const d = s.uniformData;
+        d[0] = srcW;
+        d[1] = srcH;
+        d[2] = 1 / srcW;
+        d[3] = 1 / srcH;
+        d[4] = p.brightness / 100;
+        d[5] = p.contrast / 100;
+        d[6] = p.saturation / 100;
+        d[7] = p.warmth;
+        d[8] = p.casStrength;
+        d[9] = p.deband ? 1 : 0;
+        d[10] = p.hdrToneMap ? 1 : 0;
+        d[11] = effectiveSuperRes ? 1 : 0;
+        d[12] = this.frameCounter * 0.75487766;
+        s.device.queue.writeBuffer(s.uniformBuffer, 0, d);
+
+        const bindGroup = s.device.createBindGroup({
+          layout: s.pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: s.sampler },
+            { binding: 1, resource: extTex },
+            { binding: 2, resource: { buffer: s.uniformBuffer } },
+          ],
+        });
+        const encoder = s.device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: s.ctx.getCurrentTexture().createView(),
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          }],
+        });
+        pass.setPipeline(s.pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(3);
+        pass.end();
+        s.device.queue.submit([encoder.finish()]);
+        this.canvas.hidden = false;
+        this.host.dataset.gpuActive = 'true';
+        this.renderedFrames++;
+        this.lastFrameTimeMs = Math.round((performance.now() - t0) * 100) / 100;
+        return true;
+      } catch {
+        // If zero-copy importExternalTexture fails on a specific platform/stream, fall through cleanly to WebGL2.
+        this.webgpu = null;
+        this.webgpuBlocked = true;
+        this.hwTier = null;
+        this.syncState();
+        return false;
+      }
+    }
+
+    if (this.webgl2) {
+      try {
+        const s = this.webgl2;
+        const { gl } = s;
+        gl.viewport(0, 0, dstW, dstH);
+        gl.useProgram(s.program);
+        gl.bindVertexArray(s.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, s.tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        if (s.uSrcSize) gl.uniform2f(s.uSrcSize, srcW, srcH);
+        if (s.uInvSrcSize) gl.uniform2f(s.uInvSrcSize, 1 / srcW, 1 / srcH);
+        if (s.uColor) gl.uniform4f(s.uColor, p.brightness / 100, p.contrast / 100, p.saturation / 100, p.warmth);
+        if (s.uEffects) {
+          gl.uniform4f(
+            s.uEffects,
+            p.casStrength,
+            p.deband ? 1 : 0,
+            p.hdrToneMap ? 1 : 0,
+            effectiveSuperRes ? 1 : 0,
+          );
+        }
+        if (s.uFrameSeed) gl.uniform1f(s.uFrameSeed, this.frameCounter * 0.75487766);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.canvas.hidden = false;
+        this.host.dataset.gpuActive = 'true';
+        this.renderedFrames++;
+        this.lastFrameTimeMs = Math.round((performance.now() - t0) * 100) / 100;
+        return true;
+      } catch {
+        this.webgl2 = null;
+        this.hwTier = 'css';
+        delete this.host.dataset.gpuActive;
+        this.setBackend('css');
+        return false;
+      }
+    }
+
+    return false;
+  }
+
+  private ensureLoop(): void {
+    const video = this.getVideo() as VideoWithRVFC;
+    if (video.paused || video.ended || !needsShaderPass(this.params)) {
+      this.cancelLoop();
+      return;
+    }
+    if (this.running && this.rvfcVideo === video) return;
+    this.cancelLoop();
+    this.running = true;
+    this.rvfcVideo = video;
+
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const tick: VideoFrameCallback = () => {
+        if (!this.running) return;
+        const current = this.getVideo() as VideoWithRVFC;
+        if (current.paused || current.ended || !needsShaderPass(this.params)) {
+          this.cancelLoop();
+          return;
+        }
+        this.renderOnce();
+        if (typeof current.requestVideoFrameCallback === 'function') {
+          this.rvfcVideo = current;
+          this.rvfcHandle = current.requestVideoFrameCallback(tick);
+        }
+      };
+      this.rvfcHandle = video.requestVideoFrameCallback(tick);
+      return;
+    }
+
+    let lastMediaTime = -1;
+    const rafTick = (): void => {
+      if (!this.running) return;
+      const current = this.getVideo();
+      if (current.paused || current.ended || !needsShaderPass(this.params)) {
+        this.cancelLoop();
+        return;
+      }
+      if (current.currentTime !== lastMediaTime) {
+        lastMediaTime = current.currentTime;
+        this.renderOnce();
+      }
+      this.rafHandle = requestAnimationFrame(rafTick);
+    };
+    this.rafHandle = requestAnimationFrame(rafTick);
+  }
+
+  private cancelLoop(): void {
+    this.running = false;
+    if (this.rvfcHandle && this.rvfcVideo && typeof this.rvfcVideo.cancelVideoFrameCallback === 'function') {
+      this.rvfcVideo.cancelVideoFrameCallback(this.rvfcHandle);
+    }
+    this.rvfcHandle = 0;
+    this.rvfcVideo = null;
+    if (this.rafHandle) {
+      cancelAnimationFrame(this.rafHandle);
+      this.rafHandle = 0;
+    }
+  }
+}

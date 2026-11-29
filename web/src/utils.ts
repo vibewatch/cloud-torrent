@@ -221,3 +221,61 @@ export async function request(url: string, { body, method = 'GET', ...options }:
   }
   return response;
 }
+export interface ParsedVttCue { start: number; end: number; text: string }
+function parseVttTimestamp(raw: string): number {
+  const parts = raw.trim().split(':');
+  if (parts.length < 2 || parts.length > 3) return NaN;
+  const seconds = Number(parts[parts.length - 1].replace(',', '.'));
+  const minutes = Number(parts[parts.length - 2]);
+  const hours = parts.length === 3 ? Number(parts[0]) : 0;
+  if (!Number.isFinite(seconds) || !Number.isFinite(minutes) || !Number.isFinite(hours)) return NaN;
+  return hours * 3600 + minutes * 60 + seconds;
+}
+export function parseWebVttCues(vtt: string): ParsedVttCue[] {
+  const blocks = String(vtt || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
+  const cues: ParsedVttCue[] = [];
+  for (const block of blocks) {
+    const lines = block.trim().split('\n');
+    if (!lines.length || /^(WEBVTT|NOTE\b|STYLE\b|REGION\b)/.test(lines[0])) continue;
+    const arrowIdx = lines.findIndex(line => line.includes('-->'));
+    if (arrowIdx < 0) continue;
+    const [rawStart, rawRest] = lines[arrowIdx].split('-->');
+    const rawEnd = (rawRest || '').trim().split(/\s+/)[0] || '';
+    const start = parseVttTimestamp(rawStart);
+    const end = parseVttTimestamp(rawEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const text = lines
+      .slice(arrowIdx + 1)
+      .join('\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&')
+      .trim();
+    if (text) cues.push({ start, end, text });
+  }
+  return cues;
+}
+export function decodeSubtitleBuffer(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    for (const enc of ['gb18030', 'big5', 'windows-1252']) {
+      try {
+        return new TextDecoder(enc, { fatal: true }).decode(bytes);
+      } catch { /* try next */ }
+    }
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}

@@ -171,6 +171,7 @@ export function AppShell() {
           </div>
         </div>
         <div id="video-host" />
+        <div id="player-secondary-captions" className="player-secondary-captions player-video-only" aria-live="off" hidden></div>
         <div id="player-hud" className="player-hud player-video-only" aria-hidden="true" hidden></div>
         <button id="player-skip-chapter" type="button" className="player-skip-chapter player-video-only" hidden></button>
         <div id="player-up-next" className="player-up-next player-video-only" role="region" aria-label={t("Up next")} hidden>
@@ -208,8 +209,9 @@ export function AppShell() {
           </div>
           <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
             <button id="player-studio-tab-stream" type="button" role="tab" className="small active" data-studio-tab="stream" aria-selected="true">{t("Stream & picture")}</button>
+            <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{t("Audio")}</button>
             <button id="player-studio-tab-subtitles" type="button" role="tab" className="small" data-studio-tab="subtitles" aria-selected="false">{t("Subtitles")}</button>
-            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false" hidden>{t("Chapters")}</button>
+            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false">{t("Chapters & bookmarks")}</button>
           </div>
           <div id="player-studio-panel-stream" className="player-studio-panel">
             <dl id="player-telemetry" className="player-telemetry"></dl>
@@ -228,7 +230,18 @@ export function AppShell() {
                 <button type="button" className="small active" data-aspect="contain" aria-pressed="true">{t("Fit")}</button>
                 <button type="button" className="small" data-aspect="cover" aria-pressed="false">{t("Fill crop")}</button>
                 <button type="button" className="small" data-aspect="16:9" aria-pressed="false">16:9</button>
+                <button type="button" className="small" data-aspect="21:9" aria-pressed="false">21:9</button>
                 <button type="button" className="small" data-aspect="4:3" aria-pressed="false">4:3</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Orientation & zoom")}</span>
+              <div className="player-pill-group">
+                <button id="player-rotate" type="button" className="small secondary">{t("Rotate 90°")}</button>
+                <button id="player-mirror" type="button" className="small secondary" aria-pressed="false">{t("Mirror")}</button>
+                <button type="button" className="small active" data-zoom="1" aria-pressed="true">100%</button>
+                <button type="button" className="small" data-zoom="1.25" aria-pressed="false">125%</button>
+                <button type="button" className="small" data-zoom="1.5" aria-pressed="false">150%</button>
               </div>
             </div>
             <div className="player-studio-group">
@@ -238,6 +251,45 @@ export function AppShell() {
                 <button type="button" className="small" data-picture="warm" aria-pressed="false">{t("Cinema warm")}</button>
                 <button type="button" className="small" data-picture="vivid" aria-pressed="false">{t("Vivid")}</button>
                 <button type="button" className="small" data-picture="night" aria-pressed="false">{t("Night comfort")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("GPU video engine")}</span>
+              <div className="player-pill-group" role="group" aria-label={t("GPU video engine")}>
+                <button id="player-sharpen" type="button" className="small secondary" aria-pressed="false">{t("CAS sharpen")}</button>
+                <button id="player-deband" type="button" className="small secondary" aria-pressed="false">{t("Deband")}</button>
+                <button id="player-hdr-tonemap" type="button" className="small secondary" aria-pressed="false">{t("HDR tone-map")}</button>
+                <button id="player-super-res" type="button" className="small secondary" aria-pressed="false">{t("Super-resolution")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <div className="player-shortcuts-heading">
+                <span className="player-studio-label">{t("Fine picture tuning")}</span>
+                <button id="player-fine-picture-reset" type="button" className="small secondary">{t("Reset")}</button>
+              </div>
+              <div className="player-slider-grid">
+                <label className="player-slider-row"><span>{t("Brightness")}</span><input id="player-brightness" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Brightness")} /><span id="player-brightness-value" className="player-slider-value">100%</span></label>
+                <label className="player-slider-row"><span>{t("Contrast")}</span><input id="player-contrast" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Contrast")} /><span id="player-contrast-value" className="player-slider-value">100%</span></label>
+                <label className="player-slider-row"><span>{t("Saturation")}</span><input id="player-saturation" type="range" min="0" max="200" step="5" defaultValue="100" aria-label={t("Saturation")} /><span id="player-saturation-value" className="player-slider-value">100%</span></label>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("After playback")}</span>
+              <div id="player-end-mode-group" className="player-pill-group" role="group" aria-label={t("After playback")}>
+                <button type="button" className="small active" data-end-mode="next" aria-pressed="true">{t("Auto-play next")}</button>
+                <button type="button" className="small" data-end-mode="loop" aria-pressed="false">{t("Loop video")}</button>
+                <button type="button" className="small" data-end-mode="pause" aria-pressed="false">{t("Pause at end")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Sleep timer")}</span>
+              <div id="player-sleep-group" className="player-pill-group" role="group" aria-label={t("Sleep timer")}>
+                <button type="button" className="small active" data-sleep="0" aria-pressed="true">{t("Off")}</button>
+                <button type="button" className="small" data-sleep="15" aria-pressed="false">{t("15 min")}</button>
+                <button type="button" className="small" data-sleep="30" aria-pressed="false">{t("30 min")}</button>
+                <button type="button" className="small" data-sleep="60" aria-pressed="false">{t("60 min")}</button>
+                <button type="button" className="small" data-sleep="end" aria-pressed="false">{t("End of video")}</button>
+                <span id="player-sleep-status" className="player-sync-readout" hidden></span>
               </div>
             </div>
             <div className="player-studio-group">
@@ -253,7 +305,50 @@ export function AppShell() {
               <div id="player-external-links" className="player-pill-group"></div>
             </div>
           </div>
+          <div id="player-studio-panel-audio" className="player-studio-panel" hidden>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Volume boost (client DSP)")}</span>
+              <div id="player-audio-boost-group" className="player-pill-group" role="group" aria-label={t("Volume boost (client DSP)")}>
+                <button type="button" className="small active" data-audio-boost="100" aria-pressed="true">100%</button>
+                <button type="button" className="small" data-audio-boost="150" aria-pressed="false">150%</button>
+                <button type="button" className="small" data-audio-boost="200" aria-pressed="false">200%</button>
+                <button type="button" className="small" data-audio-boost="300" aria-pressed="false">300%</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Sound mode")}</span>
+              <div id="player-audio-preset-group" className="player-pill-group" role="group" aria-label={t("Sound mode")}>
+                <button type="button" className="small active" data-audio-preset="standard" aria-pressed="true">{t("Standard")}</button>
+                <button type="button" className="small" data-audio-preset="dialogue" aria-pressed="false">{t("Clear dialogue")}</button>
+                <button type="button" className="small" data-audio-preset="night" aria-pressed="false">{t("Night mode")}</button>
+                <button type="button" className="small" data-audio-preset="bass" aria-pressed="false">{t("Cinema bass")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Channel output")}</span>
+              <div id="player-audio-channel-group" className="player-pill-group" role="group" aria-label={t("Channel output")}>
+                <button type="button" className="small active" data-audio-channel="stereo" aria-pressed="true">{t("Stereo")}</button>
+                <button type="button" className="small" data-audio-channel="mono" aria-pressed="false">{t("Mono mix")}</button>
+                <button type="button" className="small" data-audio-channel="left" aria-pressed="false">{t("Left channel")}</button>
+                <button type="button" className="small" data-audio-channel="right" aria-pressed="false">{t("Right channel")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Audio delay (client sync)")}</span>
+              <div className="player-pill-group player-sync-controls">
+                <button type="button" className="small secondary" data-audio-delay="-0.1">-0.1s</button>
+                <span id="player-audio-delay-value" className="player-sync-readout">0.0s</span>
+                <button type="button" className="small secondary" data-audio-delay="0.1">+0.1s</button>
+                <button type="button" className="small secondary" data-audio-delay="0.25">+0.25s</button>
+                <button id="player-audio-delay-reset" type="button" className="small secondary">{t("Reset")}</button>
+              </div>
+            </div>
+          </div>
           <div id="player-studio-panel-subtitles" className="player-studio-panel" hidden>
+            <div className="player-studio-group">
+              <label className="player-studio-label" htmlFor="player-secondary-subtitle">{t("Secondary subtitle (bilingual)")}</label>
+              <Select id="player-secondary-subtitle" aria-label={t("Secondary subtitle (bilingual)")}><option value="">{t("Off")}</option></Select>
+            </div>
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Subtitle timing sync")}</span>
               <div className="player-pill-group player-sync-controls">
@@ -298,8 +393,23 @@ export function AppShell() {
                 <button id="player-studio-upload-subtitles" type="button" className="small secondary">{t("Add SRT, VTT, or ASS subtitles")}</button>
               </div>
             </div>
+            <div id="player-cue-browser" className="player-studio-group" hidden>
+              <label className="player-studio-label" htmlFor="player-cue-search">{t("Subtitle lines")}</label>
+              <div className="player-cue-search-row">
+                <input id="player-cue-search" type="search" placeholder={t("Search subtitle lines…")} aria-label={t("Search subtitle lines")} />
+              </div>
+              <div id="player-cue-list" className="player-chapters-list player-cue-list"></div>
+            </div>
           </div>
           <div id="player-studio-panel-chapters" className="player-studio-panel" hidden>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Bookmarks")}</span>
+              <div className="player-pill-group">
+                <button id="player-bookmark-add" type="button" className="small secondary">{t("Add bookmark")}</button>
+                <button id="player-bookmark-clear" type="button" className="small secondary" hidden>{t("Clear bookmarks")}</button>
+              </div>
+              <div id="player-bookmarks-list" className="player-chapters-list" hidden></div>
+            </div>
             <div id="player-chapters-list" className="player-chapters-list"></div>
           </div>
         </div>
@@ -330,9 +440,11 @@ export function AppShell() {
           <dl className="player-video-only">
             <div><dt>F</dt><dd>{t("Fullscreen")}</dd></div>
             <div><dt>, / .</dt><dd>{t("Previous / next frame (while paused)")}</dd></div>
+            <div><dt>{t("< / >")}</dt><dd>{t("Playback speed -0.25× / +0.25×")}</dd></div>
             <div><dt>[ / ]</dt><dd>{t("Subtitle sync -0.1s / +0.1s")}</dd></div>
             <div><dt>C</dt><dd>{t("Toggle subtitles")}</dd></div>
             <div><dt>{t("A / P / S")}</dt><dd>{t("Aspect ratio / Picture-in-Picture / Screenshot")}</dd></div>
+            <div><dt>{t("V / R / B")}</dt><dd>{t("Sound mode / Rotate / Bookmark")}</dd></div>
           </dl>
         </div>
       </section>

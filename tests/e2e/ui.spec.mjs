@@ -7940,6 +7940,147 @@ test('watchlist tab renders tracked titles and media library displays cross-devi
   expect(f.errors).toEqual([]);
 });
 
+test('client-first player handles native audioTracks, Web Audio DSP, dual subtitles, GB18030 SRT, cue search, GPU geometry, bookmarks, and hold 2x without server transcoding', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = await keyboardPlayer(page, {
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 60,
+        streams: [
+          { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, frameRate: 24 },
+          { index: 1, type: 'audio', codec: 'aac', language: 'eng', channels: 2 },
+          { index: 2, type: 'audio', codec: 'aac', language: 'zho', title: '国语', channels: 2 },
+          { index: 3, type: 'subtitle', codec: 'subrip', language: 'eng', browserCaptions: true },
+        ],
+        sidecars: [
+          { id: 'keyboard.zh.srt', label: '简体中文', language: 'zh' },
+        ],
+      },
+    }),
+    subtitles: route => route.fulfill({
+      contentType: 'text/vtt',
+      body: 'WEBVTT\n\n00:00:00.000 --> 00:00:25.000\nWelcome aboard the Odyssey\n\n00:00:26.000 --> 00:00:55.000\nEngage hyperdrive now\n',
+    }),
+  });
+  await page.route('**/api/media/sidecar**', route => route.fulfill({
+    contentType: 'text/vtt',
+    body: 'WEBVTT\n\n00:00:00.000 --> 00:00:25.000\n欢迎登上奥德赛号\n\n00:00:26.000 --> 00:00:55.000\n立即启动超空间引擎\n',
+  }));
+
+  // 1. Client-side native audioTracks switching executes in 0ms without calling /api/media/prepare
+  await mediaTech(page).evaluate(video => {
+    const fakeTracks = [
+      { id: '0', language: 'eng', enabled: true },
+      { id: '1', language: 'zho', enabled: false },
+    ];
+    Object.defineProperty(video, 'audioTracks', { configurable: true, value: fakeTracks });
+  });
+  await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
+  await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+  expect(await mediaTech(page).evaluate(video => [video.audioTracks[0].enabled, video.audioTracks[1].enabled])).toEqual([false, true]);
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+
+  // 2. Client-side Dual Subtitles + Live Cue Search + GB18030 local SRT decoding
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('sidecar:keyboard.zh.srt');
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('欢迎登上奥德赛号');
+
+  await page.locator('#player-studio-toggle').click();
+  const studio = page.locator('#player-studio');
+  await page.locator('#player-studio-tab-subtitles').click();
+  await page.getByLabel('Secondary subtitle (bilingual)', { exact: true }).selectOption('3');
+  await expect(page.locator('#player-secondary-captions')).toBeVisible();
+  await expect(page.locator('#player-secondary-captions')).toContainText('Welcome aboard the Odyssey');
+
+  // Cue search filters lines and jumps directly on click
+  await expect(page.locator('#player-cue-browser')).toBeVisible();
+  await page.locator('#player-cue-search').fill('超空间');
+  await expect(page.locator('#player-cue-list button')).toHaveCount(1);
+  await page.locator('#player-cue-list button').first().click();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeGreaterThanOrEqual(25.5);
+  await expect(page.locator('#player-secondary-captions')).toContainText('Engage hyperdrive now');
+
+  // Upload GB18030-encoded Chinese .srt file -> decoded purely in browser without garbling
+  // "你好世界" in GB18030: C4 E3 BA C3 CA C0 BD E7
+  const gbkSrt = Buffer.concat([
+    Buffer.from('1\r\n00:00:00,000 --> 00:00:59,000\r\n', 'ascii'),
+    Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7]),
+    Buffer.from('\r\n\r\n', 'ascii'),
+  ]);
+  await page.locator('#player-caption-upload').setInputFiles({
+    name: 'gbk-chinese.srt',
+    mimeType: 'application/x-subrip',
+    buffer: gbkSrt,
+  });
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('你好世界');
+
+  // 3. Client Web Audio DSP tab (Volume boost, Sound mode, Channel routing, Audio lip-sync delay)
+  await page.locator('#player-studio-tab-audio').click();
+  await expect(page.locator('#player-studio-panel-audio')).toBeVisible();
+  await studio.locator('[data-audio-boost="200"]').click();
+  await expect(studio.locator('[data-audio-boost="200"]')).toHaveAttribute('aria-pressed', 'true');
+  await studio.locator('[data-audio-preset="dialogue"]').click();
+  await expect(studio.locator('[data-audio-preset="dialogue"]')).toHaveAttribute('aria-pressed', 'true');
+  await studio.locator('[data-audio-channel="mono"]').click();
+  await expect(studio.locator('[data-audio-channel="mono"]')).toHaveAttribute('aria-pressed', 'true');
+  await studio.locator('[data-audio-delay="0.25"]').click();
+  await expect(page.locator('#player-audio-delay-value')).toHaveText('+0.25s');
+
+  // 4. Client GPU video engine toggles (CAS sharpen, Deband, HDR tone-map, Super-resolution), geometry, sliders, Sleep timer, and End mode
+  await page.locator('#player-studio-tab-stream').click();
+  await expect(page.locator('#player-sharpen-filter')).toHaveCount(0);
+  await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+  await studio.locator('[data-aspect="21:9"]').click();
+  await expect(page.locator('#video')).toHaveAttribute('data-aspect', '21:9');
+  await page.locator('#player-rotate').click();
+  await page.locator('#player-mirror').click();
+  await studio.locator('[data-zoom="1.25"]').click();
+  await page.locator('#player-sharpen').click();
+  await page.locator('#player-deband').click();
+  await page.locator('#player-hdr-tonemap').click();
+  await page.locator('#player-super-res').click();
+  for (const id of ['#player-sharpen', '#player-deband', '#player-hdr-tonemap', '#player-super-res']) {
+    await expect(page.locator(id)).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.locator('#player-brightness').fill('115');
+  await page.locator('#player-brightness').dispatchEvent('input');
+  await expect(page.locator('#video')).toHaveAttribute('data-custom-filter', 'true');
+  const videoVars = await page.locator('#video').evaluate(el => ({
+    filter: el.style.getPropertyValue('--player-video-filter'),
+    transform: el.style.getPropertyValue('--player-video-transform'),
+  }));
+  expect(videoVars.filter).toContain('brightness(1.15)');
+  expect(videoVars.filter).not.toContain('player-sharpen-filter');
+  expect(videoVars.transform).toContain('rotate(90deg)');
+  await studio.locator('[data-sleep="end"]').click();
+  await expect(page.locator('#player-sleep-status')).toHaveText('End of video');
+  await studio.locator('[data-end-mode="loop"]').click();
+  await page.locator('#player-studio-close').click();
+
+  // 5. Keyboard shortcuts: B adds bookmark, > increases speed, and long-press holds 2.0x speed
+  await page.locator('#video').focus();
+  await page.keyboard.press('b');
+  await expect.poll(() => page.locator('#player-chapter-ticks .player-bookmark-tick').count()).toBe(1);
+  await page.keyboard.press('>');
+  expect(await mediaTech(page).evaluate(v => v.playbackRate)).toBe(1.25);
+
+  await mediaTech(page).evaluate(v => v.play());
+  await expect.poll(() => mediaTech(page).evaluate(v => v.paused)).toBe(false);
+  const videoBox = await page.locator('#video').boundingBox();
+  await page.mouse.move(videoBox.x + videoBox.width / 2, videoBox.y + videoBox.height / 3);
+  await page.mouse.down();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.playbackRate), { timeout: 2000 }).toBe(2);
+  await expect(page.locator('#player-hud')).toHaveText('2.0× Hold speed');
+  await page.mouse.up();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.playbackRate)).toBe(1.25);
+  expect(await mediaTech(page).evaluate(v => v.paused)).toBe(false);
+
+  // Zero server transcode jobs were needed for the entire cinema session!
+  expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
+  expect(f.errors).toEqual([]);
+});
+
+
 
 
 

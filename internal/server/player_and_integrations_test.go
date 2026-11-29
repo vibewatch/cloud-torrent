@@ -44,10 +44,30 @@ func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.
 		t.Fatalf("unexpected error for 720p NVENC HDR transcode: %v", err)
 	}
 	joined := strings.Join(transcodeArgs, " ")
-	for _, want := range []string{"tonemap=tonemap=hable", "scale=-2:'min(ih,720)'", "h264_nvenc", "4500k"} {
+	for _, want := range []string{"tonemap=tonemap=hable", "scale=-2:'min(ih,720)'", "h264_nvenc", "4500k", "aresample=ocl=stereo:clev=1.0:slev=0.707", "256k"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in transcode args: %s", want, joined)
 		}
+	}
+
+	// 3. Direct AV1 fMP4 copy + AAC copy when client supports AV1 natively.
+	av1Info := mediaInfo{
+		Duration: 3600,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "av1", Width: 3840, Height: 2160, PixelFormat: "yuv420p10le", HDR: "HDR10"},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 6, Language: "eng"},
+		},
+	}
+	av1Args, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job3", av1Info, mediaOptions{
+		Mode:     "auto",
+		AllowAV1: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for AV1 direct stream: %v", err)
+	}
+	av1Joined := strings.Join(av1Args, " ")
+	if !strings.Contains(av1Joined, "-c:v copy") || !strings.Contains(av1Joined, "-c:a copy") || !slices.Contains(av1Args, "fmp4") {
+		t.Fatalf("expected zero-transcode fMP4 AV1+AAC copy, got: %v", av1Args)
 	}
 }
 

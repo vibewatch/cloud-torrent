@@ -79,6 +79,7 @@ type mediaOptions struct {
 	MaxHeight int     `json:"maxHeight,omitempty"`
 	Start     float64 `json:"start,omitempty"`
 	AllowHEVC bool    `json:"allowHevc,omitempty"`
+	AllowAV1  bool    `json:"allowAv1,omitempty"`
 	Stream    bool    `json:"stream,omitempty"`
 	hwEncoder string
 	tonemap   bool
@@ -552,11 +553,15 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
 		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p"
 		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && video.Codec == "hevc"
+		isAV1Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowAV1 && video.Codec == "av1"
 		if isH264Direct {
 			args = append(args, "-c:v", "copy")
 		} else if isHEVCDirect {
 			useFMP4 = true
 			args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
+		} else if isAV1Direct {
+			useFMP4 = true
+			args = append(args, "-c:v", "copy")
 		} else {
 			is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "p010")
 			scaleExpr := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
@@ -606,6 +611,8 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		args = append(args, "-map", "0:"+strconv.Itoa(audio.Index))
 		if audio.Codec == "aac" && options.Mode != "transcode" {
 			args = append(args, "-c:a", "copy")
+		} else if audio.Channels >= 6 {
+			args = append(args, "-af", "aresample=ocl=stereo:clev=1.0:slev=0.707", "-c:a", "aac", "-b:a", "256k", "-ac", "2")
 		} else {
 			args = append(args, "-c:a", "aac", "-b:a", "192k", "-ac", "2")
 		}
@@ -681,6 +688,8 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 		if st.Type == "audio" && (options.Audio == nil && audioCodec == "" || options.Audio != nil && st.Index == *options.Audio) {
 			if st.Codec == "aac" && options.Mode != "transcode" {
 				audioCodec = "AAC Copy"
+			} else if st.Channels >= 6 {
+				audioCodec = "AAC Cinema Stereo"
 			} else {
 				audioCodec = "AAC Stereo"
 			}
@@ -1174,6 +1183,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	}
 	if !s.preferDirectStream() {
 		options.AllowHEVC = false
+		options.AllowAV1 = false
 	}
 	s.opMu.Lock()
 	if !s.mediaDirectoryAvailable(directory) || r.Context().Err() != nil || !s.media.hasSource(source) {

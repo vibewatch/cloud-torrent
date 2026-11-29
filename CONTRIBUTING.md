@@ -130,11 +130,24 @@ player menus or help overlays. Clicking the active Media library category tab
 while viewing details returns to the gallery and restores scroll position.
 Subtitle selection is browser-rendered and must never call compatible preparation
 or send a burn-in subtitle index. Extract supported embedded text, rooted sidecar
-files, local `.srt`/`.vtt`/`.ass`/`.ssa` uploads, and online OpenSubtitles matches
+files, local `.srt`/`.vtt`/`.ass`/`.ssa` uploads (decoded client-side across
+UTF-8, UTF-16, GB18030, and Big5), and online OpenSubtitles matches
 independently as WebVTT; sort Chinese tracks ahead of non-Chinese text tracks while
 keeping unsupported bitmap tracks disabled at the end; cache per current playback
 and preserve across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
+Playback processing is strictly client-first: audio DSP (boost up to 300%,
+dialogue/night/bass EQ + dynamics, channel matrix, lip-sync delay via Web Audio
+API), native `audioTracks` switching, secondary bilingual subtitle rendering,
+live cue search, custom GPU video shaders (`web/src/gpu-renderer.ts` — Tier 0 OS
+hardware overlay when neutral, Tier 1 zero-copy WebGPU `importExternalTexture`
+WGSL, Tier 2 low-latency `desynchronized` WebGL2 GLSL ES 3.00, paced by
+`requestVideoFrameCallback` for CAS sharpening, 16-bit IGN debanding, ACES HDR
+tone-mapping, and Catmull-Rom super-resolution without CPU/SVG `<feConvolveMatrix>`
+filters), rotation/mirror/zoom, bookmarks, sleep timer, and hold-2x gestures must
+run in the browser without starting server transcode jobs. Reserve server FFmpeg
+strictly for container remuxing (`-c:v copy` / `-c:a copy` in `auto` mode, including
+H.264, HEVC `hvc1`, and AV1 fMP4) or codecs the browser cannot decode natively.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
 lives in the header-action **Status** native popover, while the brand link returns home.
