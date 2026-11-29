@@ -9,7 +9,7 @@ import { assToVtt, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLang
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
-import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from './codec-capabilities.js';
+import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities, subscribeBrowserMediaCapabilities } from './codec-capabilities.js';
 import { inspectHardwareVideoFrame, type DecodedFrameMetadata, VideoGpuRenderer } from './gpu-renderer.js';
 import type { AppState, MediaChapter, MediaInfo, MediaJob, MediaStream, OnlineSubtitleResult, SidecarSubtitle } from './types.js';
 
@@ -170,6 +170,7 @@ interface Preparation {
   audio?: number;
   allowHevc?: boolean;
   allowHevc10?: boolean;
+  allowDolbyVision?: boolean;
   allowAv1?: boolean;
   maxHeight?: number;
   stream?: boolean;
@@ -272,6 +273,7 @@ export class Player {
   superResEnabled = false;
   decodedFrame: DecodedFrameMetadata | null = null;
   containerAutoRemuxed = false;
+  healthCheckAnchorTime: number | null = null;
   brightness = 100;
   contrast = 100;
   saturation = 100;
@@ -360,6 +362,13 @@ export class Player {
     this.gpu = new VideoGpuRenderer(root, () => this.techVideo, () => {
       this.renderBadges();
       this.updateTelemetry();
+    });
+    subscribeBrowserMediaCapabilities(() => {
+      if (this.path && !this.panel.hidden) {
+        this.syncAutoHdrToneMap();
+        this.renderBadges();
+        this.updateTelemetry();
+      }
     });
     void probeBrowserMediaCapabilities();
     root.append($('secondary-captions'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
@@ -546,7 +555,21 @@ export class Player {
       }
       this.gpu.notifyVideoEvent();
     });
+    this.media.on('playing', () => {
+      this.gpu.notifyVideoEvent();
+    });
+    this.media.on('waiting', () => {
+      this.healthCheckAnchorTime = null;
+    });
+    this.media.on('seeking', () => {
+      this.healthCheckAnchorTime = null;
+    });
+    this.media.on('emptied', () => {
+      this.healthCheckAnchorTime = null;
+      this.gpu.resetForSourceChange();
+    });
     this.media.on('pause', () => {
+      this.healthCheckAnchorTime = null;
       this.endPointerHold();
       this.panel.classList.remove('controls-idle');
       this.syncServerWatchHistory(true);
@@ -665,11 +688,17 @@ export class Player {
     document.addEventListener('scroll', positionMenus, { capture: true, passive: true });
     window.visualViewport?.addEventListener('resize', positionMenus);
     window.visualViewport?.addEventListener('scroll', positionMenus);
-    document.addEventListener('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); });
-    this.media.on('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); });
+    document.addEventListener('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); this.gpu.notifyVideoEvent(); });
+    this.media.on('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); this.gpu.notifyVideoEvent(); });
     this.menuResizeObserver = new ResizeObserver(positionMenus);
     this.menuResizeObserver.observe(root);
-    this.media.on('playerresize', positionMenus);
+    this.media.on('playerresize', () => { positionMenus(); this.gpu.notifyVideoEvent(); });
+    document.addEventListener('enterpictureinpicture', event => {
+      if (event.target === this.techVideo) this.gpu.setPictureInPicture(true);
+    }, true);
+    document.addEventListener('leavepictureinpicture', event => {
+      if (event.target === this.techVideo) this.gpu.setPictureInPicture(false);
+    }, true);
     window.addEventListener('pagehide', () => this.cleanup());
   }
 
@@ -1103,7 +1132,7 @@ export class Player {
     if (!this.path || this.maxHeight === height && (height > 0 ? this.compatible : !this.compatible)) return;
     this.maxHeight = height;
     this.syncPillGroup($('quality-group'), 'quality', String(height));
-    if (height === 0 && $('audio').value === '' && this.rawSourceURL) {
+    if (height === 0 && !this.containerAutoRemuxed && $('audio').value === '' && this.rawSourceURL) {
       const position = this.media.currentTime() || this.pendingResume || 0;
       const wasPlaying = !this.media.paused();
       const prevJob = this.job?.id;
@@ -1212,16 +1241,32 @@ export class Player {
     if (!this.path || this.compatible || this.preparing || this.containerAutoRemuxed || !this.getState().Media?.Available) {
       return;
     }
+    if (this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported) {
+      this.containerAutoRemuxed = true;
+      this.healthCheckAnchorTime = null;
+      void this.prepare('auto');
+      return;
+    }
     const ext = this.sourceType === 'video/x-matroska' ? 'mkv' : extension(this.path);
     if (!['mkv', 'ts', 'm2ts', 'avi'].includes(ext)) return;
     const el = this.techVideo as HTMLVideoElement & { webkitAudioDecodedByteCount?: number };
-    if (el.paused || (this.media.currentTime() ?? 0) < 0.7) return;
+    if (el.paused || el.seeking || el.readyState < 2) {
+      this.healthCheckAnchorTime = null;
+      return;
+    }
+    const now = this.media.currentTime() ?? 0;
+    if (this.healthCheckAnchorTime === null || now < this.healthCheckAnchorTime || now - this.healthCheckAnchorTime > 4.0) {
+      this.healthCheckAnchorTime = now;
+      return;
+    }
+    if (now - this.healthCheckAnchorTime < 0.85) return;
     const missingVideo = Boolean(this.videoStream) && el.videoWidth === 0;
     const silentAudio = this.audioStreams.length > 0 && el.videoWidth > 0
       && typeof el.webkitAudioDecodedByteCount === 'number'
       && el.webkitAudioDecodedByteCount === 0;
     if (missingVideo || silentAudio) {
       this.containerAutoRemuxed = true;
+      this.healthCheckAnchorTime = null;
       void this.prepare('auto');
     }
   }
@@ -2751,6 +2796,9 @@ export class Player {
 
   clearMedia(preserveCaptions = false): void {
     clearTimeout(this.jobTimer);
+    this.healthCheckAnchorTime = null;
+    this.decodedFrame = null;
+    this.gpu.resetForSourceChange();
     const preferences = { volume: this.media.volume(), muted: this.media.muted(), rate: this.media.playbackRate() };
     this.media.pause(); this.clearCaptions(!preserveCaptions); this.media.reset();
     this.media.playbackRates(this.playbackRates);
@@ -2908,6 +2956,11 @@ export class Player {
         if (kind === 'video') this.restoreTrackPref();
         $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
         this.positionMenus();
+        if (conversionAvailable && !this.compatible && !this.preparing && !this.containerAutoRemuxed
+          && this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported) {
+          this.containerAutoRemuxed = true;
+          void this.prepare('auto');
+        }
       } catch (error) {
         if (conversionAvailable && !controller.signal.aborted && path === this.path && !(error instanceof Error && error.name === 'AbortError') && !this.compatible && !this.preparing && !this.streamMode) {
           this.status(t`Original playback is available. Track information unavailable: ${errorMessage(error)}`, 'warning');
@@ -2976,6 +3029,7 @@ export class Player {
       payload.allowHevc = true;
       payload.allowHevc10 = caps.hevc10.mseSupported;
     }
+    if (caps.dolbyVision.mseSupported) payload.allowDolbyVision = true;
     if (caps.av1.mseSupported) payload.allowAv1 = true;
     if (this.maxHeight > 0) payload.maxHeight = this.maxHeight;
     if (this.streamMode) payload.stream = true;

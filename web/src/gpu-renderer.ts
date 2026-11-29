@@ -103,6 +103,7 @@ interface WGpuQueue {
 interface WGpuDevice {
   readonly queue: WGpuQueue;
   readonly lost: Promise<unknown>;
+  readonly limits?: { readonly maxTextureDimension2D?: number };
   createShaderModule(descriptor: { code: string }): unknown;
   createSampler(descriptor: { magFilter: 'linear'; minFilter: 'linear'; addressModeU: 'clamp-to-edge'; addressModeV: 'clamp-to-edge' }): WGpuSampler;
   createBuffer(descriptor: { size: number; usage: number }): WGpuBuffer;
@@ -180,7 +181,7 @@ fn sampleVideo(uv: vec2<f32>) -> vec3<f32> {
   return textureSampleBaseClampToEdge(videoTex, videoSampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
 }
 
-fn sampleCatmullRom5(uv: vec2<f32>) -> vec3<f32> {
+fn sampleCatmullRom5(uv: vec2<f32>, upper: vec3<f32>) -> vec3<f32> {
   let pos = uv * u.srcSize;
   let tc = floor(pos - 0.5) + 0.5;
   let f = pos - tc;
@@ -200,7 +201,7 @@ fn sampleCatmullRom5(uv: vec2<f32>) -> vec3<f32> {
   let s3 = sampleVideo(vec2<f32>(tc3.x, tc12.y)) * (w3.x * w12.y);
   let s4 = sampleVideo(vec2<f32>(tc12.x, tc3.y)) * (w12.x * w3.y);
   let totalWeight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
+  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), vec3<f32>(0.0), upper);
 }
 
 fn acesFilm(x: vec3<f32>) -> vec3<f32> {
@@ -212,9 +213,15 @@ fn acesFilm(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn acesToneMapNormalized(lin: vec3<f32>) -> vec3<f32> {
+  let whiteScale = vec3<f32>(1.0) / max(acesFilm(vec3<f32>(1.18)), vec3<f32>(1e-4));
+  return clamp(acesFilm(max(lin, vec3<f32>(0.0)) * 0.68) * whiteScale, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
-  var col = select(sampleVideo(in.uv), sampleCatmullRom5(in.uv), u.superRes > 0.5);
+  let upper = vec3<f32>(max(1.0, u.hdrHeadroom));
+  var col = select(sampleVideo(in.uv), sampleCatmullRom5(in.uv, upper), u.superRes > 0.5);
 
   if (u.casStrength > 0.001) {
     let n = sampleVideo(in.uv + vec2<f32>(0.0, -u.invSrcSize.y));
@@ -223,10 +230,10 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
     let e = sampleVideo(in.uv + vec2<f32>( u.invSrcSize.x, 0.0));
     let mn = min(min(min(n, s), min(w, e)), col);
     let mx = max(max(max(n, s), max(w, e)), col);
-    let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
+    let amp = sqrt(clamp(min(mn, max(upper - mx, vec3<f32>(0.0))) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
     let peak = -1.0 / mix(8.0, 4.6, u.casStrength);
     let wg = amp * peak;
-    col = clamp((col + (n + s + w + e) * wg) / (vec3<f32>(1.0) + 4.0 * wg), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = clamp((col + (n + s + w + e) * wg) / (vec3<f32>(1.0) + 4.0 * wg), vec3<f32>(0.0), upper);
   }
 
   if (u.deband > 0.5) {
@@ -246,16 +253,13 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
   }
 
   if (u.hdrToneMap > 0.5) {
-    let lin = pow(max(col, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.45;
-    let rec709 = vec3<f32>(
-      dot(lin, vec3<f32>(1.3436, -0.2822, -0.0614)),
-      dot(lin, vec3<f32>(-0.0653, 1.0758, -0.0105)),
-      dot(lin, vec3<f32>(0.0028, -0.0196, 1.0168))
-    );
-    col = pow(acesFilm(max(rec709, vec3<f32>(0.0))), vec3<f32>(1.0 / 2.2));
+    let lin = pow(max(col, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let mapped = acesToneMapNormalized(lin);
+    let mappedLuma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let perceptual = clamp(mix(vec3<f32>(mappedLuma), mapped, 1.08), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = pow(perceptual, vec3<f32>(1.0 / 2.2));
   }
 
-  let upper = vec3<f32>(max(1.0, u.hdrHeadroom));
   col = col * u.brightness;
   col = (col - 0.5) * u.contrast + 0.5;
   col = col + vec3<f32>(u.warmth * 0.045, u.warmth * 0.012, -u.warmth * 0.055);
@@ -351,13 +355,16 @@ void main() {
   }
 
   if (uEffects.z > 0.5) {
-    vec3 lin = pow(max(col, vec3(0.0)), vec3(2.2)) * 1.45;
+    vec3 lin = pow(max(col, vec3(0.0)), vec3(2.2));
     vec3 rec709 = vec3(
       dot(lin, vec3(1.3436, -0.2822, -0.0614)),
       dot(lin, vec3(-0.0653, 1.0758, -0.0105)),
       dot(lin, vec3(0.0028, -0.0196, 1.0168))
     );
-    col = pow(acesFilm(max(rec709, vec3(0.0))), vec3(1.0 / 2.2));
+    vec3 gamutAssisted = mix(lin, max(rec709, vec3(0.0)), 0.35);
+    vec3 whiteScale = vec3(1.0) / max(acesFilm(vec3(1.18)), vec3(1e-4));
+    vec3 mapped = clamp(acesFilm(gamutAssisted * 0.68) * whiteScale, 0.0, 1.0);
+    col = pow(mapped, vec3(1.0 / 2.2));
   }
 
   col *= uColor.x;
@@ -410,6 +417,8 @@ export class VideoGpuRenderer {
   renderedFrames = 0;
   lastFrameTimeMs = 0;
   colorSpaceLabel = 'sRGB';
+  inPiP = false;
+  maxTexDim = 4096;
 
   constructor(host: HTMLElement, getVideo: () => HTMLVideoElement, onBackendChange: () => void = () => {}) {
     this.host = host;
@@ -435,8 +444,25 @@ export class VideoGpuRenderer {
     this.syncState();
   }
 
+  setPictureInPicture(active: boolean): void {
+    if (this.inPiP === active) return;
+    this.inPiP = active;
+    this.syncState();
+  }
+
+  /**
+   * Called before swapping media sources or calling `video.load()` on the same `<video>` element.
+   * Browsers silently drop pending `requestVideoFrameCallback` registrations across `video.load()`,
+   * so we must clear `running` / `rvfcVideo` and hide the stale frame until new `loadeddata` arrives.
+   */
+  resetForSourceChange(): void {
+    this.cancelLoop();
+    if (this.canvas) this.canvas.hidden = true;
+    delete this.host.dataset.gpuActive;
+  }
+
   notifyVideoEvent(): void {
-    if (!needsShaderPass(this.params)) {
+    if (!needsShaderPass(this.params) || this.inPiP) {
       this.deactivateToOverlay();
       return;
     }
@@ -447,6 +473,7 @@ export class VideoGpuRenderer {
   }
 
   stop(): void {
+    this.inPiP = false;
     this.cancelLoop();
     this.deactivateToOverlay();
   }
@@ -459,7 +486,7 @@ export class VideoGpuRenderer {
   }
 
   private syncState(): void {
-    if (!needsShaderPass(this.params)) {
+    if (!needsShaderPass(this.params) || this.inPiP) {
       this.deactivateToOverlay();
       return;
     }
@@ -587,6 +614,8 @@ export class VideoGpuRenderer {
         size: uniformData.byteLength,
         usage: GPUBufferUsageUniformCopyDst,
       });
+      const hwMax = Number(device.limits?.maxTextureDimension2D) || 0;
+      if (hwMax >= 2048) this.maxTexDim = Math.min(hwMax, 8192);
       this.webgpu = { device, ctx, pipeline, sampler, uniformBuffer, uniformData };
       void device.lost.then(() => {
         if (this.webgpu?.device === device) {
@@ -683,6 +712,8 @@ export class VideoGpuRenderer {
         uEffects: gl.getUniformLocation(program, 'uEffects'),
         uFrameSeed: gl.getUniformLocation(program, 'uFrameSeed'),
       };
+      const glMax = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0;
+      if (glMax >= 2048) this.maxTexDim = Math.min(glMax, 8192);
       return true;
     } catch {
       return false;
@@ -706,6 +737,12 @@ export class VideoGpuRenderer {
           effectiveSuperRes = true;
         }
       }
+    }
+    const maxDim = Math.max(2048, this.maxTexDim);
+    if (dstW > maxDim || dstH > maxDim) {
+      const down = Math.min(maxDim / dstW, maxDim / dstH);
+      dstW = Math.max(2, Math.floor(dstW * down));
+      dstH = Math.max(2, Math.floor(dstH * down));
     }
     if (this.canvas.width !== dstW || this.canvas.height !== dstH) {
       this.canvas.width = dstW;

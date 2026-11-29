@@ -231,13 +231,25 @@ test.describe('real integrated media server', () => {
     await page.locator('#player-deband').click();
     await expect.poll(async () => ({
       gpuActive: await page.locator('#video').getAttribute('data-gpu-active'),
+      techOpacity: await mediaTech(page).evaluate(v => getComputedStyle(v).opacity),
       canvasReady: await page.locator('#video .player-gpu-canvas').evaluate(c => !c.hidden && c.width > 0 && c.height > 0),
       telemetry: await page.locator('#player-telemetry').textContent(),
     })).toEqual({
       gpuActive: 'true',
+      techOpacity: '0.001',
       canvasReady: true,
       telemetry: expect.stringMatching(/WebGPU zero-copy shader|WebGL2 low-latency shader/),
     });
+    // Verify continuous active playback keeps advancing rVFC shader frame count without zero-opacity decoder suspension.
+    const parseRenderedFrames = text => {
+      const m = /(\d+)\s+frames/i.exec(text || '');
+      return m ? Number(m[1]) : 0;
+    };
+    const initialFrames = parseRenderedFrames(await page.locator('#player-telemetry').textContent());
+    await mediaTech(page).evaluate(v => v.play());
+    await expect.poll(async () => parseRenderedFrames(await page.locator('#player-telemetry').textContent()), { timeout: 8000 })
+      .toBeGreaterThan(initialFrames + 2);
+    await mediaTech(page).evaluate(v => v.pause());
     await page.locator('#player-sharpen').click();
     await page.locator('#player-deband').click();
     await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');

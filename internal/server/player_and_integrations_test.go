@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,25 +102,88 @@ func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.
 	if err != nil || !slices.Contains(hevc8Args, "hvc1") || !slices.Contains(hevc8Args, "copy") {
 		t.Fatalf("expected 8-bit HEVC direct copy when allowHevc10=false, got: %v (err=%v)", hevc8Args, err)
 	}
+
+	// 5. Dolby Vision Profile 5 (proprietary IPT-PQ-C2, no HDR10 base layer) must NOT be copied as hvc1
+	// onto browsers without native Dolby Vision (avoiding purple/green output), while Safari (AllowDolbyVision=true)
+	// gets fMP4 -tag:v dvh1, and Profile 8 (HDR10 base layer) still copies directly as hvc1 everywhere.
+	doviP5Info := mediaInfo{
+		Duration: 3600,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, PixelFormat: "yuv420p10le", HDR: "Dolby Vision", DoViProfile: 5},
+			{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, Language: "eng"},
+		},
+	}
+	doviP5NonSafari, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job6", doviP5Info, mediaOptions{
+		Mode:      "auto",
+		AllowHEVC: true,
+	})
+	if err != nil || slices.Contains(doviP5NonSafari, "hvc1") || strings.Contains(strings.Join(doviP5NonSafari, " "), "-c:v copy") {
+		t.Fatalf("expected DoVi Profile 5 to avoid hvc1 copy when AllowDolbyVision=false, got: %v (err=%v)", doviP5NonSafari, err)
+	}
+
+	doviP5Safari, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job7", doviP5Info, mediaOptions{
+		Mode:             "auto",
+		AllowHEVC:        true,
+		AllowDolbyVision: true,
+	})
+	if err != nil || !slices.Contains(doviP5Safari, "dvh1") || !slices.Contains(doviP5Safari, "fmp4") {
+		t.Fatalf("expected DoVi Profile 5 to direct-copy as dvh1 fMP4 when AllowDolbyVision=true, got: %v (err=%v)", doviP5Safari, err)
+	}
+
+	doviP8Info := mediaInfo{
+		Duration: 3600,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, PixelFormat: "yuv420p10le", ColorTransfer: "smpte2084", HDR: "Dolby Vision", DoViProfile: 8, DoViCompatID: 1},
+		},
+	}
+	doviP8Args, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job8", doviP8Info, mediaOptions{
+		Mode:      "auto",
+		AllowHEVC: true,
+	})
+	if err != nil || !slices.Contains(doviP8Args, "hvc1") || !slices.Contains(doviP8Args, "copy") {
+		t.Fatalf("expected DoVi Profile 8 (HDR10 base layer) to direct-copy as hvc1, got: %v (err=%v)", doviP8Args, err)
+	}
 }
 
 func TestProbeHelpersDetectHDRFrameRateAndChapterKinds(t *testing.T) {
 	if fps := parseProbeFrameRate("24000/1001"); fps < 23.97 || fps > 23.98 {
 		t.Fatalf("unexpected parsed frame rate: %v", fps)
 	}
-	if hdr := detectProbeHDR("smpte2084", "bt2020nc", nil); hdr != "HDR10" {
-		t.Fatalf("expected HDR10, got %q", hdr)
+	if hdr, prof, _ := detectProbeHDR("smpte2084", "bt2020nc", "", nil); hdr != "HDR10" || prof != 0 {
+		t.Fatalf("expected HDR10 profile 0, got %q profile %d", hdr, prof)
 	}
-	if hdr := detectProbeHDR("smpte2084", "bt2020nc", []struct {
-		Type string `json:"side_data_type"`
-	}{{Type: "DOVI configuration record"}}); hdr != "Dolby Vision" {
-		t.Fatalf("expected Dolby Vision, got %q", hdr)
+	if hdr, prof, compat := detectProbeHDR("", "bt2020nc", "dvh1", []probeSideData{
+		{Type: "DOVI configuration record", DvProfile: 5, DvCompatID: 0},
+	}); hdr != "Dolby Vision" || prof != 5 || compat != 0 {
+		t.Fatalf("expected Dolby Vision profile 5 compat 0, got %q profile %d compat %d", hdr, prof, compat)
 	}
 	if kind := classifyChapterKind("Opening Credits"); kind != "intro" {
 		t.Fatalf("expected intro chapter kind, got %q", kind)
 	}
 	if kind := classifyChapterKind("End Credits"); kind != "credits" {
 		t.Fatalf("expected credits chapter kind, got %q", kind)
+	}
+
+	// Verify playlistHasPlayableSegment guards fMP4 init.mp4 non-empty readiness.
+	dir := t.TempDir()
+	fmp4M3u8 := "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.000,\n000000.m4s\n"
+	if err := os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte(fmp4M3u8), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if playlistHasPlayableSegment(dir) {
+		t.Fatalf("expected fMP4 playlist without init.mp4 to remain not-yet-ready")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init.mp4"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if playlistHasPlayableSegment(dir) {
+		t.Fatalf("expected fMP4 playlist with 0-byte init.mp4 to remain not-yet-ready")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init.mp4"), []byte("ftypisom"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !playlistHasPlayableSegment(dir) {
+		t.Fatalf("expected fMP4 playlist with populated init.mp4 to be ready")
 	}
 }
 

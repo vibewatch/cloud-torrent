@@ -183,6 +183,7 @@ export interface MediaStream {
   frameRate?: number;
   pixelFormat?: string;
   hdr?: string;
+  doviProfile?: number;
   bitRate?: number;
   channels?: number;
   channelLayout?: string;

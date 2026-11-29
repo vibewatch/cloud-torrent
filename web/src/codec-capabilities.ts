@@ -15,6 +15,7 @@ export interface BrowserMediaCapabilities {
   p3Gamut: boolean;
   hevc8: CodecSupportDetail;
   hevc10: CodecSupportDetail;
+  dolbyVision: CodecSupportDetail;
   av1: CodecSupportDetail;
   vp9Hdr: CodecSupportDetail;
   audio: {
@@ -50,6 +51,12 @@ const HEVC_10_MIMES = [
   'video/mp4; codecs="hvc1.2.4.L153.B0"',
   'video/mp4; codecs="hev1.2.4.L153.B0"',
   'video/mp4; codecs="hvc1.2.4.L120.90"',
+];
+
+const DOVI_MIMES = [
+  'video/mp4; codecs="dvh1.05.06"',
+  'video/mp4; codecs="dvhe.05.06"',
+  'video/mp4; codecs="dvh1.08.06"',
 ];
 
 const AV1_MIMES = [
@@ -119,6 +126,8 @@ function buildInitialCapabilities(): BrowserMediaCapabilities {
   const hevc8Elem = checkElementCanPlay(HEVC_8_MIMES);
   const hevc10Mse = checkMseOrNativeHlsMime(HEVC_10_MIMES);
   const hevc10Elem = checkElementCanPlay(HEVC_10_MIMES);
+  const doviMse = checkMseOrNativeHlsMime(DOVI_MIMES);
+  const doviElem = checkElementCanPlay(DOVI_MIMES);
   const av1Mse = checkMseOrNativeHlsMime(AV1_MIMES);
   const av1Elem = checkElementCanPlay(AV1_MIMES);
   const vp9Mse = checkMseOrNativeHlsMime(VP9_HDR_MIMES);
@@ -161,6 +170,12 @@ function buildInitialCapabilities(): BrowserMediaCapabilities {
       mseSupported: hevc10Mse,
       webCodecsSupported: false,
     },
+    dolbyVision: {
+      supported: doviMse || doviElem,
+      hardwareAccelerated: false,
+      mseSupported: doviMse,
+      webCodecsSupported: false,
+    },
     av1: {
       supported: av1Mse || av1Elem,
       hardwareAccelerated: false,
@@ -185,12 +200,39 @@ function buildInitialCapabilities(): BrowserMediaCapabilities {
 
 let cachedCaps: BrowserMediaCapabilities | null = null;
 let probeInFlight: Promise<BrowserMediaCapabilities> | null = null;
+let displayWatcherAttached = false;
 const listeners = new Set<(caps: BrowserMediaCapabilities) => void>();
+
+function notifyCapabilitiesListeners(caps: BrowserMediaCapabilities): void {
+  for (const cb of listeners) {
+    try { cb(caps); } catch { /* ignore */ }
+  }
+}
+
+function attachDisplayRangeWatchers(): void {
+  if (displayWatcherAttached || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  displayWatcherAttached = true;
+  try {
+    const hdrQuery = window.matchMedia('(dynamic-range: high)');
+    const p3Query = window.matchMedia('(color-gamut: p3)');
+    const syncDisplay = (): void => {
+      if (!cachedCaps) return;
+      const nextHdr = hdrQuery.matches;
+      const nextP3 = p3Query.matches;
+      if (cachedCaps.hdrDisplay === nextHdr && cachedCaps.p3Gamut === nextP3) return;
+      cachedCaps = { ...cachedCaps, hdrDisplay: nextHdr, p3Gamut: nextP3 };
+      notifyCapabilitiesListeners(cachedCaps);
+    };
+    hdrQuery.addEventListener?.('change', syncDisplay);
+    p3Query.addEventListener?.('change', syncDisplay);
+  } catch { /* ignore */ }
+}
 
 export function getBrowserMediaCapabilities(): BrowserMediaCapabilities {
   if (!cachedCaps) {
     cachedCaps = buildInitialCapabilities();
   }
+  attachDisplayRangeWatchers();
   return cachedCaps;
 }
 
@@ -275,19 +317,23 @@ export async function probeBrowserMediaCapabilities(): Promise<BrowserMediaCapab
     const [
       hevc8Mc,
       hevc10Mc,
+      doviMc,
       av1Mc,
       vp9Mc,
       hevc8Wc,
       hevc10Wc,
+      doviWc,
       av1Wc,
       webgpuCheck,
     ] = await Promise.all([
       probeMediaCapDecode('video/mp4; codecs="hvc1.1.6.L120.90"', 1920, 1080, false),
       probeMediaCapDecode('video/mp4; codecs="hvc1.2.4.L153.B0"', 3840, 2160, true),
+      probeMediaCapDecode('video/mp4; codecs="dvh1.05.06"', 3840, 2160, true),
       probeMediaCapDecode('video/mp4; codecs="av01.0.08M.08"', 1920, 1080, false),
       probeMediaCapDecode('video/webm; codecs="vp09.02.10.10.01.09.16.09.01"', 3840, 2160, true),
       probeWebCodecsHardware('hvc1.1.6.L120.90', 1920, 1080),
       probeWebCodecsHardware('hvc1.2.4.L153.B0', 3840, 2160),
+      probeWebCodecsHardware('dvh1.05.06', 3840, 2160),
       probeWebCodecsHardware('av01.0.08M.08', 1920, 1080),
       (async (): Promise<{ ok: boolean; adapterName: string }> => {
         try {
@@ -333,6 +379,12 @@ export async function probeBrowserMediaCapabilities(): Promise<BrowserMediaCapab
         hardwareAccelerated: hevc10Mc.powerEfficient || hevc10Wc.hw,
         mseSupported: base.hevc10.mseSupported || hevc10Mc.supported,
         webCodecsSupported: hevc10Wc.supported,
+      },
+      dolbyVision: {
+        supported: base.dolbyVision.supported || doviMc.supported || doviWc.supported,
+        hardwareAccelerated: doviMc.powerEfficient || doviWc.hw,
+        mseSupported: base.dolbyVision.mseSupported || doviMc.supported,
+        webCodecsSupported: doviWc.supported,
       },
       av1: {
         supported: base.av1.supported || av1Mc.supported || av1Wc.supported,

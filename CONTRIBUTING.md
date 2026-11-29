@@ -146,13 +146,18 @@ WGSL, Tier 2 low-latency `desynchronized` WebGL2 GLSL ES 3.00, paced by
 tone-mapping, and Catmull-Rom super-resolution without CPU/SVG `<feConvolveMatrix>`
 filters, with `display-p3` / `rgba16float` extended HDR headroom and WebCodecs
 `VideoFrame` surface inspection), browser codec/ASIC probing (`web/src/codec-capabilities.ts`
-for 8-bit/10-bit HEVC `hvc1`, AV1, Safari `ManagedMediaSource` / native HLS, and
-automatic client HDR-to-SDR tone-mapping on SDR displays), rotation/mirror/zoom,
-bookmarks, sleep timer, and hold-2x gestures must run in the browser without
-starting server transcode jobs. Reserve server FFmpeg strictly for container
-remuxing (`-c:v copy` / `-c:a copy` in `auto` mode, including H.264, 8-bit/10-bit
-HEVC `hvc1` via `allowHevc` + `allowHevc10`, AV1 fMP4 via `allowAv1`, and active-playback
-`.mkv`/`.ts` silent-track remuxing) or codecs the browser cannot decode natively.
+for 8-bit/10-bit HEVC `hvc1`, Dolby Vision `dvh1` vs Profile 5 `IPT-PQ-C2` guard,
+AV1, Safari `ManagedMediaSource` / native HLS, and automatic client HDR-to-SDR
+tone-mapping on SDR displays), rotation/mirror/zoom, bookmarks, sleep timer, and
+hold-2x gestures must run in the browser without starting server transcode jobs.
+Keep `.vjs-tech` at non-zero opacity (`0.001`) behind the active GPU canvas and
+reset `requestVideoFrameCallback` across source loads so browsers never suspend
+hardware video decoding. Reserve server FFmpeg strictly for container remuxing
+(`-c:v copy` / `-c:a copy` in `auto` mode, including H.264, 8-bit/10-bit HEVC
+`hvc1` via `allowHevc` + `allowHevc10`, Dolby Vision `dvh1` via `allowDolbyVision`,
+AV1 fMP4 via `allowAv1`, and seek-safe active-playback `.mkv`/`.ts` silent-track
+remuxing) or codecs/profiles (such as proprietary Dolby Vision Profile 5 on
+non-DoVi browsers) that the browser cannot decode natively.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
 lives in the header-action **Status** native popover, while the brand link returns home.

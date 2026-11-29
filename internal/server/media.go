@@ -41,13 +41,29 @@ type mediaStream struct {
 	Height          int     `json:"height,omitempty"`
 	FrameRate       float64 `json:"frameRate,omitempty"`
 	HDR             string  `json:"hdr,omitempty"`
+	DoViProfile     int     `json:"doviProfile,omitempty"`
 	BitRate         int64   `json:"bitRate,omitempty"`
 	Channels        int     `json:"channels,omitempty"`
 	ChannelLayout   string  `json:"channelLayout,omitempty"`
 	Default         bool    `json:"default,omitempty"`
 	Forced          bool    `json:"forced,omitempty"`
 	PixelFormat     string  `json:"-"`
+	ColorTransfer   string  `json:"-"`
+	DoViCompatID    int     `json:"-"`
 	BrowserCaptions *bool   `json:"browserCaptions,omitempty"`
+}
+
+func (s mediaStream) isProprietaryDoVi() bool {
+	if s.DoViProfile == 5 {
+		return true
+	}
+	if s.HDR == "Dolby Vision" && s.DoViProfile != 0 && s.DoViProfile != 7 && s.DoViProfile != 8 && s.DoViCompatID == 0 {
+		tr := strings.ToLower(strings.TrimSpace(s.ColorTransfer))
+		if tr != "smpte2084" && tr != "arib-std-b67" {
+			return true
+		}
+	}
+	return false
 }
 
 type mediaChapter struct {
@@ -78,9 +94,10 @@ type mediaOptions struct {
 	Mode        string  `json:"mode"`
 	MaxHeight   int     `json:"maxHeight,omitempty"`
 	Start       float64 `json:"start,omitempty"`
-	AllowHEVC   bool    `json:"allowHevc,omitempty"`
-	AllowHEVC10 *bool   `json:"allowHevc10,omitempty"`
-	AllowAV1    bool    `json:"allowAv1,omitempty"`
+	AllowHEVC        bool    `json:"allowHevc,omitempty"`
+	AllowHEVC10      *bool   `json:"allowHevc10,omitempty"`
+	AllowDolbyVision bool    `json:"allowDolbyVision,omitempty"`
+	AllowAV1         bool    `json:"allowAv1,omitempty"`
 	Stream      bool    `json:"stream,omitempty"`
 	hwEncoder   string
 	tonemap     bool
@@ -322,29 +339,37 @@ func parseProbeFrameRate(raw string) float64 {
 	return 0
 }
 
-func detectProbeHDR(colorTransfer, colorSpace string, sideData []struct {
-	Type string `json:"side_data_type"`
-}) string {
+func detectProbeHDR(colorTransfer, colorSpace, codecTag string, sideData []probeSideData) (hdr string, doviProfile, doviCompat int) {
 	for _, sd := range sideData {
 		lower := strings.ToLower(sd.Type)
-		if strings.Contains(lower, "dovi") || strings.Contains(lower, "dolby vision") {
-			return "Dolby Vision"
+		if strings.Contains(lower, "dovi") || strings.Contains(lower, "dolby vision") || sd.DvProfile > 0 {
+			return "Dolby Vision", sd.DvProfile, sd.DvCompatID
 		}
 		if strings.Contains(lower, "hdr10+") || strings.Contains(lower, "dynamic hdr") {
-			return "HDR10+"
+			return "HDR10+", 0, 0
 		}
+	}
+	tagLower := strings.ToLower(strings.TrimSpace(codecTag))
+	if strings.HasPrefix(tagLower, "dvh1") || strings.HasPrefix(tagLower, "dvhe") {
+		return "Dolby Vision", 0, 0
 	}
 	switch strings.ToLower(strings.TrimSpace(colorTransfer)) {
 	case "smpte2084":
-		return "HDR10"
+		return "HDR10", 0, 0
 	case "arib-std-b67":
-		return "HLG"
+		return "HLG", 0, 0
 	}
 	if strings.Contains(strings.ToLower(colorSpace), "bt2020") && strings.TrimSpace(colorTransfer) != "" &&
 		!strings.EqualFold(colorTransfer, "bt709") {
-		return "HDR"
+		return "HDR", 0, 0
 	}
-	return ""
+	return "", 0, 0
+}
+
+type probeSideData struct {
+	Type       string `json:"side_data_type"`
+	DvProfile  int    `json:"dv_profile"`
+	DvCompatID int    `json:"dv_bl_signal_compatibility_id"`
 }
 
 func classifyChapterKind(title string) string {
@@ -382,22 +407,21 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 	}
 	var raw struct {
 		Streams []struct {
-			Index         int    `json:"index"`
-			CodecType     string `json:"codec_type"`
-			CodecName     string `json:"codec_name"`
-			PixelFormat   string `json:"pix_fmt"`
-			Width         int    `json:"width"`
-			Height        int    `json:"height"`
-			AvgFrameRate  string `json:"avg_frame_rate"`
-			RFrameRate    string `json:"r_frame_rate"`
-			ColorTransfer string `json:"color_transfer"`
-			ColorSpace    string `json:"color_space"`
-			BitRate       string `json:"bit_rate"`
-			Channels      int    `json:"channels"`
-			ChannelLayout string `json:"channel_layout"`
-			SideDataList  []struct {
-				Type string `json:"side_data_type"`
-			} `json:"side_data_list"`
+			Index          int             `json:"index"`
+			CodecType      string          `json:"codec_type"`
+			CodecName      string          `json:"codec_name"`
+			CodecTagString string          `json:"codec_tag_string"`
+			PixelFormat    string          `json:"pix_fmt"`
+			Width          int             `json:"width"`
+			Height         int             `json:"height"`
+			AvgFrameRate   string          `json:"avg_frame_rate"`
+			RFrameRate     string          `json:"r_frame_rate"`
+			ColorTransfer  string          `json:"color_transfer"`
+			ColorSpace     string          `json:"color_space"`
+			BitRate        string          `json:"bit_rate"`
+			Channels       int             `json:"channels"`
+			ChannelLayout  string          `json:"channel_layout"`
+			SideDataList   []probeSideData `json:"side_data_list"`
 			Tags struct {
 				Language string `json:"language"`
 				Title    string `json:"title"`
@@ -468,9 +492,10 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 				Default:       stream.Disposition.Default != 0,
 				Forced:        stream.Disposition.Forced != 0,
 				PixelFormat:   stream.PixelFormat,
+				ColorTransfer: stream.ColorTransfer,
 			}
 			if stream.CodecType == "video" {
-				item.HDR = detectProbeHDR(stream.ColorTransfer, stream.ColorSpace, stream.SideDataList)
+				item.HDR, item.DoViProfile, item.DoViCompatID = detectProbeHDR(stream.ColorTransfer, stream.ColorSpace, stream.CodecTagString, stream.SideDataList)
 			}
 			if stream.CodecType == "subtitle" {
 				supported := browserSubtitleCodec(stream.CodecName)
@@ -554,14 +579,20 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
 		is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "12")
 		hevcBitDepthOK := !is10Bit || options.AllowHEVC10 == nil || *options.AllowHEVC10
+		proprietaryDoVi := video.isProprietaryDoVi()
+		hevcColorOK := !proprietaryDoVi || options.AllowDolbyVision
 		isH264Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && video.Codec == "h264" && video.PixelFormat == "yuv420p"
-		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && hevcBitDepthOK && video.Codec == "hevc"
+		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && hevcBitDepthOK && hevcColorOK && video.Codec == "hevc"
 		isAV1Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowAV1 && video.Codec == "av1"
 		if isH264Direct {
 			args = append(args, "-c:v", "copy")
 		} else if isHEVCDirect {
 			useFMP4 = true
-			args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
+			if proprietaryDoVi && options.AllowDolbyVision {
+				args = append(args, "-c:v", "copy", "-tag:v", "dvh1", "-strict", "unofficial")
+			} else {
+				args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
+			}
 		} else if isAV1Direct {
 			useFMP4 = true
 			args = append(args, "-c:v", "copy")
@@ -743,16 +774,13 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 			case err := <-finished:
 				return playlistReady, err, stderr.data
 			case <-ticker.C:
-				if !playlistReady {
-					playlist, err := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
-					if err == nil && strings.Contains(string(playlist), "#EXTINF") {
-						playlistReady = true
-						m.mu.Lock()
-						if job.Status == "starting" {
-							job.Status = "ready"
-						}
-						m.mu.Unlock()
+				if !playlistReady && playlistHasPlayableSegment(job.dir) {
+					playlistReady = true
+					m.mu.Lock()
+					if job.Status == "starting" {
+						job.Status = "ready"
 					}
+					m.mu.Unlock()
 				}
 				if err := mediaCacheBudget(job.dir); err != nil {
 					m.fail(job, err.Error())
@@ -779,8 +807,7 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 		m.fail(job, err.Error())
 		return
 	}
-	playlist, readErr := os.ReadFile(filepath.Join(job.dir, "index.m3u8"))
-	if readErr != nil || !strings.Contains(string(playlist), "#EXTINF") {
+	if !playlistHasPlayableSegment(job.dir) {
 		m.fail(job, "Conversion produced no playable media")
 		return
 	}
@@ -788,6 +815,24 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	job.Status = "complete"
 	m.mu.Unlock()
 	_ = ready
+}
+
+func playlistHasPlayableSegment(directory string) bool {
+	playlist, err := os.ReadFile(filepath.Join(directory, "index.m3u8"))
+	if err != nil {
+		return false
+	}
+	content := string(playlist)
+	if !strings.Contains(content, "#EXTINF") {
+		return false
+	}
+	if strings.Contains(content, "#EXT-X-MAP:") {
+		st, err := os.Stat(filepath.Join(directory, "init.mp4"))
+		if err != nil || st.Size() <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func mediaCacheBudget(directory string) error {

@@ -8166,6 +8166,81 @@ test('browser HEVC capability negotiation reports 8-bit/10-bit MSE support, surf
   expect(f.errors).toEqual([]);
 });
 
+test('mkv seek/resume avoids false silent-audio remux before continuous playback, and Original/Direct preserves remuxed audio', async ({ page }) => {
+  const prepares = [];
+  let jobCounter = 0;
+  const f = await keyboardPlayer(page, {
+    path: 'cinema.mkv',
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 60,
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc', width: 3840, height: 2160, frameRate: 24, hdr: 'HDR10' },
+          { index: 1, type: 'audio', codec: 'eac3', language: 'eng', channels: 6 },
+        ],
+      },
+    }),
+  });
+  await page.route('**/api/media/prepare', async route => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    prepares.push(body);
+    const id = `mkv-job-${++jobCounter}`;
+    await route.fulfill({
+      json: {
+        id,
+        status: 'complete',
+        url: '/download/cinema.mkv',
+        directVideo: body.mode === 'auto' && !body.maxHeight,
+        videoCodec: body.maxHeight ? 'H.264' : 'HEVC',
+      },
+    });
+  });
+  await page.route('**/api/media/jobs/**', route => route.fulfill({ status: 204, body: '' }));
+
+  // Simulate an immediate resume at t=35s (>0.7s) AND a seek jump to t=120s with zero decoded audio bytes:
+  // neither must false-trigger prepare('auto') before 0.85s of continuous unpaused playback!
+  await mediaTech(page).evaluate(video => {
+    let mockTime = 35.0;
+    (window).__setMockVideoTime = (next, seeking = false) => {
+      mockTime = next;
+      if (seeking) video.dispatchEvent(new Event('seeking'));
+      video.dispatchEvent(new Event('timeupdate'));
+    };
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => mockTime, set: v => { mockTime = Number(v) || 0; } });
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 3840 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 2160 });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'seeking', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 });
+    Object.defineProperty(video, 'webkitAudioDecodedByteCount', { configurable: true, get: () => 0 });
+    (window).__setMockVideoTime(35.0);
+    (window).__setMockVideoTime(35.4);
+    (window).__setMockVideoTime(120.0, true);
+    (window).__setMockVideoTime(120.5);
+  });
+  expect(prepares).toHaveLength(0);
+
+  // Once continuous unpaused playback advances >= 0.85s from the post-seek anchor (120.0 -> 121.0) with silent audio, auto-remux triggers cleanly.
+  await page.evaluate(() => {
+    (window).__setMockVideoTime(121.0);
+  });
+  await expect.poll(() => prepares.length).toBe(1);
+  expect(prepares[0]).toMatchObject({ path: 'cinema.mkv', mode: 'auto' });
+
+  // Switching to 720p transcode and back to Original / Direct (0) keeps remuxed audio instead of raw silent .mkv.
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-quality-group [data-quality="720"]').click();
+  await expect.poll(() => prepares.length).toBe(2);
+  expect(prepares[1]).toMatchObject({ mode: 'transcode', maxHeight: 720 });
+  await page.locator('#player-quality-group [data-quality="0"]').click();
+  await expect.poll(() => prepares.length).toBe(3);
+  expect(prepares[2]).toMatchObject({ mode: 'auto' });
+  expect(prepares[2].maxHeight).toBeUndefined();
+  expect(f.errors).toEqual([]);
+});
+
+
 
 
 

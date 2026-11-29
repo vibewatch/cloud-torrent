@@ -192,6 +192,7 @@ test('inspectHardwareVideoFrame extracts 10-bit HDR WebCodecs metadata and close
   const caps = getBrowserMediaCapabilities();
   assert.equal(typeof caps.hevc8.mseSupported, 'boolean');
   assert.equal(typeof caps.hevc10.mseSupported, 'boolean');
+  assert.equal(typeof caps.dolbyVision.mseSupported, 'boolean');
   assert.equal(typeof caps.av1.mseSupported, 'boolean');
 });
 

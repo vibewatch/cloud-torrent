@@ -1007,7 +1007,8 @@ input.readonly-input:hover { border-color: var(--control-border); }
   transition: transform var(--motion-fast) var(--ease-out);
 }
 #video .player-gpu-canvas[hidden] { display: none !important; }
-#video[data-gpu-active="true"] .vjs-tech { opacity: 0; filter: none !important; }
+/* Keep non-zero opacity (0.001) behind the opaque GPU canvas so Blink/WebKit never suspend hardware video decoding or rVFC. */
+#video[data-gpu-active="true"] .vjs-tech { opacity: 0.001; filter: none !important; }
 #video[data-aspect="cover"] .vjs-tech, #video[data-aspect="cover"] .player-gpu-canvas { object-fit: cover !important; }
 #video[data-aspect="16:9"] .vjs-tech, #video[data-aspect="16:9"] .player-gpu-canvas { object-fit: fill !important; aspect-ratio: 16 / 9; margin: auto; }
 #video[data-aspect="21:9"] .vjs-tech, #video[data-aspect="21:9"] .player-gpu-canvas { object-fit: fill !important; aspect-ratio: 21 / 9; margin: auto; }
