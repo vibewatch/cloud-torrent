@@ -16,6 +16,11 @@ import (
 
 // Credentials stay on the server; public sources still work without a TMDB key.
 func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
+	if metadataDoubanID.MatchString(imdb) {
+		doubanCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return s.fetchDoubanSubjectChineseMetadata(doubanCtx, strings.TrimPrefix(imdb, "db"), kind)
+	}
 	key := s.tmdbAPIKey()
 	if key == "" {
 		wikidataCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -25,10 +30,23 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 			publicCtx, cancelPublic := context.WithTimeout(ctx, 8*time.Second)
 			fallback, fallbackErr := s.fetchPublicTMDBChineseMetadata(publicCtx, imdb, kind)
 			cancelPublic()
+			if fallbackErr == nil && fallback.Metadata.available() {
+				return fallback, nil
+			}
+			doubanCtx, cancelDouban := context.WithTimeout(ctx, 8*time.Second)
+			doubanEntry, doubanErr := s.fetchDoubanChineseMetadata(doubanCtx, imdb, kind)
+			cancelDouban()
+			if doubanErr == nil {
+				if fallback.Metadata.available() {
+					mergeChineseMetadata(&fallback.Metadata, doubanEntry.Metadata)
+					return fallback, nil
+				}
+				return doubanEntry, nil
+			}
 			if fallbackErr == nil {
 				return fallback, nil
 			}
-			return chineseMetadataEntry{}, errors.Join(err, fallbackErr)
+			return chineseMetadataEntry{}, errors.Join(err, fallbackErr, doubanErr)
 		}
 		return entry, err
 	}
@@ -314,6 +332,168 @@ func (s *Server) fetchPublicTMDBChineseMetadata(ctx context.Context, imdb, kind 
 		return chineseMetadataEntry{}, nil
 	}
 	return chineseMetadataEntry{Metadata: metadata, TMDBID: tmdbID, TMDBKind: tmdbKind}, nil
+}
+
+type doubanSubjectDetail struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	AKA       []string `json:"aka"`
+	Year      string   `json:"year"`
+	Type      string   `json:"type"`
+	Subtype   string   `json:"subtype"`
+	Genres    []string `json:"genres"`
+	Intro     string   `json:"intro"`
+	Durations []string `json:"durations"`
+	Pubdate   []string `json:"pubdate"`
+	Directors []struct {
+		Name string `json:"name"`
+	} `json:"directors"`
+	Actors []struct {
+		Name string `json:"name"`
+	} `json:"actors"`
+	Rating struct {
+		Value float64 `json:"value"`
+	} `json:"rating"`
+	Pic struct {
+		Normal string `json:"normal"`
+		Large  string `json:"large"`
+	} `json:"pic"`
+}
+
+func (s *Server) fetchDoubanChineseMetadata(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
+	if !metadataIMDbID.MatchString(imdb) {
+		return chineseMetadataEntry{}, errors.New("Douban IMDb lookup requires an IMDb identity")
+	}
+	searchURL := "https://m.douban.com/rexxar/api/v2/search?q=" + url.QueryEscape(imdb)
+	data, err := s.fetchProviderBytes(ctx, searchURL, maxSearchResponseBytes, "m.douban.com")
+	if err != nil {
+		return chineseMetadataEntry{}, fmt.Errorf("m.douban.com search: %w", err)
+	}
+	var payload struct {
+		Subjects struct {
+			Items []struct {
+				TargetID   string `json:"target_id"`
+				TargetType string `json:"target_type"`
+				Target     struct {
+					ID string `json:"id"`
+				} `json:"target"`
+			} `json:"items"`
+		} `json:"subjects"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return chineseMetadataEntry{}, fmt.Errorf("m.douban.com invalid JSON: %w", err)
+	}
+	type candidate struct {
+		id         string
+		targetType string
+	}
+	var exact, all []candidate
+	wantType := "movie"
+	if kind == "series" {
+		wantType = "tv"
+	}
+	for _, item := range payload.Subjects.Items {
+		if item.TargetType != "movie" && item.TargetType != "tv" {
+			continue
+		}
+		id := strings.TrimSpace(item.TargetID)
+		if id == "" {
+			id = strings.TrimSpace(item.Target.ID)
+		}
+		if !metadataDoubanID.MatchString("db" + id) {
+			continue
+		}
+		c := candidate{id: id, targetType: item.TargetType}
+		all = append(all, c)
+		if kind == "" || item.TargetType == wantType {
+			exact = append(exact, c)
+		}
+	}
+	chosen := exact
+	if len(chosen) == 0 {
+		chosen = all
+	}
+	if len(chosen) != 1 {
+		return chineseMetadataEntry{}, nil
+	}
+	return s.fetchDoubanSubjectChineseMetadataWithType(ctx, chosen[0].id, chosen[0].targetType)
+}
+
+func (s *Server) fetchDoubanSubjectChineseMetadata(ctx context.Context, subjectID, kind string) (chineseMetadataEntry, error) {
+	types := []string{"movie", "tv"}
+	if kind == "series" {
+		types = []string{"tv", "movie"}
+	}
+	var lastErr error
+	for _, targetType := range types {
+		entry, err := s.fetchDoubanSubjectChineseMetadataWithType(ctx, subjectID, targetType)
+		if err == nil && entry.Metadata.available() {
+			return entry, nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+	return chineseMetadataEntry{}, lastErr
+}
+
+func (s *Server) fetchDoubanSubjectChineseMetadataWithType(ctx context.Context, subjectID, targetType string) (chineseMetadataEntry, error) {
+	detail, err := s.fetchDoubanSubjectDetail(ctx, subjectID, targetType)
+	if err != nil {
+		return chineseMetadataEntry{}, err
+	}
+	metadata := localizedMetadata{
+		SourceName: "Douban",
+		SourceURL:  "https://movie.douban.com/subject/" + subjectID + "/",
+	}
+	if hasChineseText(detail.Title) {
+		metadata.Name = strings.TrimSpace(detail.Title)
+	}
+	if hasChineseText(detail.Intro) {
+		metadata.Summary = boundedSearchValue(strings.TrimSpace(detail.Intro), 2000)
+	}
+	for _, director := range detail.Directors {
+		if name := strings.TrimSpace(director.Name); hasChineseText(name) {
+			metadata.Director = append(metadata.Director, name)
+			if len(metadata.Director) == 10 {
+				break
+			}
+		}
+	}
+	for _, actor := range detail.Actors {
+		if name := strings.TrimSpace(actor.Name); hasChineseText(name) {
+			metadata.Stars = append(metadata.Stars, name)
+			if len(metadata.Stars) == 12 {
+				break
+			}
+		}
+	}
+	if !metadata.available() {
+		return chineseMetadataEntry{}, nil
+	}
+	return chineseMetadataEntry{Metadata: metadata}, nil
+}
+
+func (s *Server) fetchDoubanSubjectDetail(ctx context.Context, subjectID, targetType string) (doubanSubjectDetail, error) {
+	if !metadataDoubanID.MatchString("db" + subjectID) {
+		return doubanSubjectDetail{}, errors.New("invalid Douban subject ID")
+	}
+	if targetType != "movie" && targetType != "tv" {
+		targetType = "movie"
+	}
+	detailURL := "https://m.douban.com/rexxar/api/v2/" + targetType + "/" + url.PathEscape(subjectID)
+	data, err := s.fetchProviderBytes(ctx, detailURL, maxSearchResponseBytes, "m.douban.com")
+	if err != nil {
+		return doubanSubjectDetail{}, fmt.Errorf("m.douban.com detail: %w", err)
+	}
+	var detail doubanSubjectDetail
+	if err := json.Unmarshal(data, &detail); err != nil {
+		return doubanSubjectDetail{}, fmt.Errorf("m.douban.com detail JSON: %w", err)
+	}
+	if strings.TrimSpace(detail.ID) != subjectID {
+		return doubanSubjectDetail{}, errors.New("m.douban.com detail ID mismatch")
+	}
+	return detail, nil
 }
 
 func extractOpenGraphMeta(root *html.Node) (title, description string) {

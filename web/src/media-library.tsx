@@ -7,6 +7,7 @@ import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNoti
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
 import { MediaImportEditor, validNaming } from './MediaImportEditor';
+import { MediaMetadataMatcher, type MetadataCandidate } from './MediaMetadataMatcher';
 
 const POLL_INTERVAL = 3000;
 interface LibraryPlayer {
@@ -101,9 +102,20 @@ function LibraryDetailPoster({ poster }: { poster?: string }) {
   </span>;
 }
 
+export { title as mediaDisplayTitle };
+
+function titleCompareKey(value?: string): string {
+  return (value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
 function title(item: LibraryItem): string {
-  if (item.libraryTitle && item.libraryTitle.trim().toLowerCase() !== item.catalog?.name?.trim().toLowerCase()) return item.libraryTitle;
-  return localizedRelease(item.catalog)?.name || item.libraryTitle || item.fileName || t('Untitled media');
+  if (item.libraryTitle) {
+    const libKey = titleCompareKey(item.libraryTitle);
+    const catKey = titleCompareKey(item.catalog?.name);
+    const origKey = titleCompareKey(item.catalog?.originalName);
+    if (!catKey || (libKey !== catKey && (!origKey || libKey !== origKey))) return item.libraryTitle;
+  }
+  return localizedRelease(item.catalog)?.name || item.catalog?.name || item.libraryTitle || item.fileName || t('Untitled media');
 }
 
 function playbackTitle(item: LibraryItem, multiMember: boolean): string {
@@ -238,6 +250,7 @@ export class MediaLibraryView {
   catalogSelection = '';
   armedDelete = '';
   armedGroupDelete = '';
+  metadataMatchGroup = '';
   loading = false;
   loadError = '';
   retryFilter?: string;
@@ -531,6 +544,7 @@ export class MediaLibraryView {
     this.inspectionId = '';
     this.selected = '';
     this.detailOpen = false;
+    this.metadataMatchGroup = '';
     renderInto(this.content, null);
     this.inspectionAnchor?.focus({ preventScroll: true });
     this.inspectionAnchor = undefined;
@@ -842,6 +856,9 @@ export class MediaLibraryView {
       loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
       loadChineseEpisode(item.catalog, this.metadataUpdated, true);
     });
+    const hasCatalogDetails = !!(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length || chineseNotice);
+    const metadataGroupKey = group?.id || item.id;
+    const metadataMatcherOpen = !audio && item.contentState === 'ready' && this.metadataMatchGroup === metadataGroupKey;
     const showDetailPoster = this.detailOpen && !this.inspection && !playing && !!item.catalog?.poster;
     const secondaryPlay = playing || (this.inspection && item.storageState === 'staged');
     renderInto(this.content, <Fragment key={group?.id || item.id}>
@@ -929,7 +946,19 @@ export class MediaLibraryView {
             <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
           </p>}
           {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
-          {(genres || item.catalog?.summary || item.catalog?.stars?.length || item.catalog?.director?.length || !!chineseNotice) &&
+          {metadataMatcherOpen &&
+            <MediaMetadataMatcher key={`matcher:${metadataGroupKey}`} item={item} multiMember={multiMember} disabled={cannotMutate || importing}
+              onApply={candidate => this.applyMetadata(item, group, candidate)}
+              onAutoMatch={() => this.applyMetadata(item, group)}
+              onClose={() => { this.metadataMatchGroup = ''; this.renderDetail(); }} />}
+          {!audio && item.contentState === 'ready' && !hasCatalogDetails && !metadataMatcherOpen &&
+            <div className="media-metadata-empty">
+              <span className="muted">{t('No movie or TV details matched yet.')}</span>
+              <button type="button" className="secondary compact" data-media-action="open-metadata-match" disabled={cannotMutate || importing}>
+                {t('Match metadata')}
+              </button>
+            </div>}
+          {hasCatalogDetails &&
             <MediaDescription key={`description:${item.id}:${this.inspection ? 'inspect' : 'stored'}:${multiMember ? 'multi' : 'single'}`}
               defaultOpen={!this.inspection && !multiMember}>
               {genres && <p className="media-detail-genres">{genres}</p>}
@@ -941,6 +970,11 @@ export class MediaLibraryView {
                 <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
               </p>}
               {chineseNotice}
+              {!audio && item.contentState === 'ready' && !metadataMatcherOpen && <p className="media-metadata-actions">
+                <button type="button" className="text-button" data-media-action="open-metadata-match" disabled={cannotMutate || importing}>
+                  {t('Change or refresh metadata')}
+                </button>
+              </p>}
             </MediaDescription>}
         </div>
       </div>
@@ -1019,6 +1053,7 @@ export class MediaLibraryView {
     this.detailOpen = false;
     this.armedDelete = '';
     this.armedGroupDelete = '';
+    this.metadataMatchGroup = '';
     this.showStatus('');
     this.render();
     this.list.scrollTo({ top: this.galleryScroll.top, left: this.galleryScroll.left, behavior: 'instant' });
@@ -1097,6 +1132,12 @@ export class MediaLibraryView {
       }
       return;
     }
+    if (action === 'open-metadata-match') {
+      this.metadataMatchGroup = group?.id || item.id;
+      this.renderDetail();
+      this.detail.querySelector<HTMLInputElement>('.media-metadata-query input')?.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'cancel-delete' || action === 'cancel-group-delete') {
       this.armedGroupDelete = '';
       this.armedDelete = '';
@@ -1160,4 +1201,28 @@ export class MediaLibraryView {
       }
     }
   }
+
+  private async applyMetadata(item: LibraryItem, group: { id: string; members: LibraryItem[] } | undefined, candidate?: MetadataCandidate): Promise<void> {
+    const scope: 'group' | 'item' = group && group.members.length > 1 ? 'group' : 'item';
+    const body = candidate
+      ? { id: candidate.id, kind: candidate.kind, scope }
+      : { refresh: true, scope };
+    const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/metadata`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45000),
+    });
+    await response.json();
+    this.metadataMatchGroup = '';
+    await this.load(false, true);
+    const refreshed = this.items.filter(member => scope === 'group' && group ? group.members.some(other => other.id === member.id) : member.id === item.id);
+    const catalogs = refreshed.flatMap(member => member.catalog ? [member.catalog] : []);
+    if (catalogs.length) {
+      loadChineseMetadata(catalogs, this.metadataUpdated, true, true);
+      for (const catalog of catalogs) loadChineseEpisode(catalog, this.metadataUpdated, true);
+    }
+    this.notice(t('Movie & TV metadata updated.'));
+  }
 }
+

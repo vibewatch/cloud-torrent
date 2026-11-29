@@ -100,6 +100,8 @@ type Server struct {
 	posterMu                 sync.Mutex
 	posterFallbacks          map[string]moviePosterSource
 	posterFlights            map[string]*moviePosterFlight
+	candidatePosters         map[string]string
+	candidatePosterOrder     []string
 	catalogRefreshMu         sync.Mutex
 	catalogSavePending       bool
 	catalogScheduleMu        sync.Mutex
@@ -163,7 +165,7 @@ func (s *Server) Run(version string) error {
 	if err := s.reconfigure(c); err != nil {
 		return fmt.Errorf("initial configuration: %w", err)
 	}
-	s.media, err = newMediaManager()
+	s.media, err = newMediaManagerWithCacheRoot(s.mediaCacheRoot())
 	if err != nil {
 		return err
 	}

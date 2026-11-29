@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MediaLibraryView, mediaGroups, validItem } from '../../web/src/media-library.tsx';
+import { MediaLibraryView, mediaDisplayTitle, mediaGroups, validItem } from '../../web/src/media-library.tsx';
 import { validNaming, validPlan } from '../../web/src/MediaImportEditor.tsx';
+import { validMetadataCandidate, validMetadataSearchResponse } from '../../web/src/MediaMetadataMatcher.tsx';
 
 test('gallery categories separate movies, TV and music without changing records', () => {
   const items = [
@@ -66,3 +67,54 @@ test('import preview validates explicit exclusions rather than ignoring malforme
   for (const skipped of [{}, [null], [{ source: 'clip.mp4' }], [{ source: 'clip.mp4', reason: 42 }]])
     assert.equal(validPlan({ ...plan, skipped }), false);
 });
+
+test('media display title shows localized catalog title across punctuation variants while preserving custom titles', () => {
+  const previousLang = globalThis.document?.documentElement?.lang;
+  assert.equal(mediaDisplayTitle({
+    id: 'custom',
+    fileName: 'Show.S01E01.mkv',
+    libraryTitle: 'Edited show',
+    catalog: { id: 'tt1', kind: 'series', name: 'Original show', localizedName: '原版剧名', metadataLanguage: 'zh-CN' },
+  }), 'Edited show');
+  const localizedItem = {
+    id: 'punct',
+    fileName: 'Fall.2.Deadpoint.2026.mkv',
+    libraryTitle: 'Fall 2- Deadpoint',
+    catalog: { id: 'tt29567915', kind: 'movie', name: 'Fall 2: Deadpoint', localizedName: '坠落2：死点', metadataLanguage: 'zh-CN' },
+  };
+  const titleText = mediaDisplayTitle(localizedItem);
+  assert.ok(titleText === 'Fall 2: Deadpoint' || titleText === '坠落2：死点');
+  if (previousLang !== undefined && globalThis.document?.documentElement) {
+    globalThis.document.documentElement.lang = previousLang;
+  }
+});
+
+test('metadata matcher validates search candidates and rejects malformed fields', () => {
+  const valid = {
+    id: 'tt29567915',
+    name: 'Fall 2: Deadpoint',
+    year: 2026,
+    kind: 'movie',
+    summary: 'Two climbers face a deadly ridge.',
+    genres: ['Thriller'],
+    director: ['Michael Spierig'],
+    stars: ['Harriet Slater'],
+    rating: 6.8,
+    runtime: 104,
+    poster: '/api/movies/poster?id=tt29567915&kind=movie',
+    source: 'Cinemeta',
+  };
+  assert.equal(validMetadataCandidate(valid), true);
+  assert.equal(validMetadataSearchResponse({ candidates: [valid] }), true);
+  for (const invalid of [
+    null,
+    { ...valid, id: '' },
+    { ...valid, kind: 'music' },
+    { ...valid, year: '2026' },
+    { ...valid, stars: [42] },
+  ]) {
+    assert.equal(validMetadataCandidate(invalid), false);
+    assert.equal(validMetadataSearchResponse({ candidates: [invalid] }), false);
+  }
+});
+

@@ -24,8 +24,9 @@ const (
 )
 
 var (
-	metadataIMDbID = regexp.MustCompile(`^tt[0-9]{7,12}$`)
-	metadataQID    = regexp.MustCompile(`^Q[1-9][0-9]*$`)
+	metadataIMDbID   = regexp.MustCompile(`^tt[0-9]{7,12}$`)
+	metadataDoubanID = regexp.MustCompile(`^db[1-9][0-9]{4,12}$`)
+	metadataQID      = regexp.MustCompile(`^Q[1-9][0-9]*$`)
 )
 
 type localizedMetadata struct {
@@ -114,13 +115,13 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 		writeChineseMetadataError(w, "scope must be episode for a series", http.StatusBadRequest)
 		return
 	}
-	release, ok := s.metadataCatalogRelease(id, kind)
+	release, ok := s.metadataCatalogRelease(id, kind, !episode)
 	if !ok {
 		writeChineseMetadataError(w, "catalog entry not found", http.StatusNotFound)
 		return
 	}
 	imdb, _, _ := strings.Cut(release.ID, ":")
-	if !metadataIMDbID.MatchString(imdb) {
+	if !metadataIMDbID.MatchString(imdb) && (episode || !metadataDoubanID.MatchString(imdb)) {
 		writeChineseMetadataError(w, "catalog entry has no supported IMDb identity", http.StatusUnprocessableEntity)
 		return
 	}
@@ -166,20 +167,24 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response)
 }
 
-func (s *Server) metadataCatalogRelease(id, kind string) (movieRelease, bool) {
+func (s *Server) metadataCatalogRelease(id, kind string, allowSeriesBase bool) (movieRelease, bool) {
 	if release, ok := s.catalogRelease(id, kind); ok {
 		return release, true
+	}
+	seriesPrefix := ""
+	if allowSeriesBase && kind == "series" && !strings.Contains(id, ":") {
+		seriesPrefix = id + ":"
 	}
 	if s.mediaLibrary != nil {
 		s.mediaLibrary.mu.Lock()
 		defer s.mediaLibrary.mu.Unlock()
 		for _, item := range s.mediaLibrary.items {
-			if item.Catalog.ID == id && item.Catalog.Kind == kind {
+			if item.Catalog.Kind == kind && (item.Catalog.ID == id || (seriesPrefix != "" && strings.HasPrefix(item.Catalog.ID, seriesPrefix))) {
 				return item.Catalog, true
 			}
 		}
 		for _, acquisition := range s.mediaLibrary.acquisitions {
-			if acquisition.Catalog.ID == id && acquisition.Catalog.Kind == kind {
+			if acquisition.Catalog.Kind == kind && (acquisition.Catalog.ID == id || (seriesPrefix != "" && strings.HasPrefix(acquisition.Catalog.ID, seriesPrefix))) {
 				return acquisition.Catalog, true
 			}
 		}

@@ -138,26 +138,34 @@ and preserve across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
 Playback processing is strictly client-first: audio DSP (boost up to 300%,
 dialogue/night/bass EQ + dynamics, channel matrix, lip-sync delay via Web Audio
-API), native `audioTracks` switching, secondary bilingual subtitle rendering,
-live cue search, custom GPU video shaders (`web/src/gpu-renderer.ts` — Tier 0 OS
-hardware overlay when neutral, Tier 1 zero-copy WebGPU `importExternalTexture`
-WGSL, Tier 2 low-latency `desynchronized` WebGL2 GLSL ES 3.00, paced by
-`requestVideoFrameCallback` for CAS sharpening, 16-bit IGN debanding, ACES HDR
-tone-mapping, and Catmull-Rom super-resolution without CPU/SVG `<feConvolveMatrix>`
-filters, with `display-p3` / `rgba16float` extended HDR headroom and WebCodecs
-`VideoFrame` surface inspection), browser codec/ASIC probing (`web/src/codec-capabilities.ts`
-for 8-bit/10-bit HEVC `hvc1`, Dolby Vision `dvh1` vs Profile 5 `IPT-PQ-C2` guard,
-AV1, Safari `ManagedMediaSource` / native HLS, and automatic client HDR-to-SDR
-tone-mapping on SDR displays), rotation/mirror/zoom, bookmarks, sleep timer, and
-hold-2x gestures must run in the browser without starting server transcode jobs.
+API with an upstream 2-channel `'speakers'` downmix node before `ChannelSplitterNode`
+so 5.1/7.1 surround Center dialogue is never dropped), client-side audio track
+switching across both native `HTMLMediaElement.audioTracks` and multi-audio fMP4
+HLS `#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`, with exact
+RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),
+secondary bilingual subtitle rendering, live cue search, custom GPU video shaders
+(`web/src/gpu-renderer.ts` — Tier 0 OS hardware overlay when neutral, Tier 1
+zero-copy WebGPU `importExternalTexture` WGSL, Tier 2 low-latency `desynchronized`
+WebGL2 GLSL ES 3.00, paced by `requestVideoFrameCallback` for CAS sharpening,
+16-bit IGN debanding, ACES HDR tone-mapping, and Catmull-Rom super-resolution
+without CPU/SVG `<feConvolveMatrix>` filters, with live `display-p3` / `rgba16float`
+extended HDR reconfiguration and tone-mapped SDR PNG screenshot capture), browser
+codec/ASIC probing (`web/src/codec-capabilities.ts` for 8-bit/10-bit HEVC `hvc1`,
+Dolby Vision `dvh1` vs Profile 5 `IPT-PQ-C2` guard, AV1, Safari `ManagedMediaSource`
+/ native HLS, and automatic client HDR-to-SDR tone-mapping on SDR displays),
+aspect-aware 90°/270° rotation/mirror/zoom, bookmarks, sleep timer, and hold-2x
+gestures must run in the browser without starting server transcode jobs.
 Keep `.vjs-tech` at non-zero opacity (`0.001`) behind the active GPU canvas and
 reset `requestVideoFrameCallback` across source loads so browsers never suspend
-hardware video decoding. Reserve server FFmpeg strictly for container remuxing
-(`-c:v copy` / `-c:a copy` in `auto` mode, including H.264, 8-bit/10-bit HEVC
-`hvc1` via `allowHevc` + `allowHevc10`, Dolby Vision `dvh1` via `allowDolbyVision`,
-AV1 fMP4 via `allowAv1`, and seek-safe active-playback `.mkv`/`.ts` silent-track
-remuxing) or codecs/profiles (such as proprietary Dolby Vision Profile 5 on
-non-DoVi browsers) that the browser cannot decode natively.
+hardware video decoding. Store ephemeral HLS segment caches under `XDG_CACHE_HOME`
+or `<configDir>/.cache/cloud-torrent-media` with disk-free headroom guards rather
+than small `/tmp` root partitions. Reserve server FFmpeg strictly for container
+remuxing (`-c:v copy` / `-c:a copy` in `auto` mode, including H.264, 8-bit/10-bit
+HEVC `hvc1` via `allowHevc` + `allowHevc10`, Dolby Vision `dvh1` via `allowDolbyVision`,
+AV1 fMP4 via `allowAv1`, multi-audio `master.m3u8` rendition packaging, and
+seek-safe active-playback `.mkv`/`.ts` silent-track remuxing) or codecs/profiles
+(such as proprietary Dolby Vision Profile 5 on non-DoVi browsers) that the browser
+cannot decode natively.
 Media rows must not shrink below their artwork/text height, even with many
 items; use background/focus cues rather than card borders. Status information
 lives in the header-action **Status** native popover, while the brand link returns home.
@@ -203,6 +211,13 @@ not import intent. Generic season/download folders are not TV title identity.
 Within a batch, identical-source subtitles may share a destination; different
 sources colliding at the same target remain errors. Preserve source subtitles
 while another original media file uses them, including after single-file imports.
+Background media-library metadata backfill (`metadataWorker`) resolves missing or
+incomplete catalog entries (posters, synopses, cast, directors, ratings, episode
+titles, and `zh-CN` localization via TMDB/Wikidata/Douban fallback) using
+marked background provider capacity (`catalogProviderRequest{}`). Only auto-match
+videos with a valid release year or series episode code so personal yearless clips
+remain untouched, while `/api/media-library/{id}/metadata` supports interactive
+title/IMDb/Douban search and manual matching across single files or series groups.
 
 ### Application boundaries and recovery contracts
 

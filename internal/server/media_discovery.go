@@ -29,6 +29,7 @@ func (m *mediaLibraryManager) discoveryWorker(ctx context.Context) {
 			log.Printf("Discover existing media: %v", err)
 		}
 		m.mu.Unlock()
+		m.wakeMetadata()
 		timer := time.NewTimer(mediaDiscoveryInterval)
 		select {
 		case <-ctx.Done():

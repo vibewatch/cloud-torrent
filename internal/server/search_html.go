@@ -173,6 +173,12 @@ func (s *Server) fetchProviderData(
 		return nil, nil, 0, errors.New("invalid provider request")
 	}
 	request.Header.Set("User-Agent", providerUserAgent)
+	switch {
+	case host == "m.douban.com":
+		request.Header.Set("Referer", "https://m.douban.com/movie/")
+	case host == "movie.douban.com" || strings.HasSuffix(host, ".doubanio.com"):
+		request.Header.Set("Referer", "https://movie.douban.com/")
+	}
 	client := providerHTTPClient(s.remote, hosts...)
 	started := time.Now()
 	response, err := client.Do(request)

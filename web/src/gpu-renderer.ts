@@ -72,6 +72,7 @@ export function needsShaderPass(p: VideoShaderParams): boolean {
 // Minimal strict WebGPU interfaces so tsconfig needs no external @webgpu/types dependency.
 interface WGpuBindGroup {}
 interface WGpuBindGroupLayout {}
+interface WGpuShaderModule {}
 interface WGpuSampler {}
 interface WGpuBuffer {
   destroy(): void;
@@ -104,7 +105,7 @@ interface WGpuDevice {
   readonly queue: WGpuQueue;
   readonly lost: Promise<unknown>;
   readonly limits?: { readonly maxTextureDimension2D?: number };
-  createShaderModule(descriptor: { code: string }): unknown;
+  createShaderModule(descriptor: { code: string }): WGpuShaderModule;
   createSampler(descriptor: { magFilter: 'linear'; minFilter: 'linear'; addressModeU: 'clamp-to-edge'; addressModeV: 'clamp-to-edge' }): WGpuSampler;
   createBuffer(descriptor: { size: number; usage: number }): WGpuBuffer;
   createRenderPipeline(descriptor: unknown): WGpuRenderPipeline;
@@ -379,6 +380,8 @@ void main() {
 interface WebGpuState {
   device: WGpuDevice;
   ctx: WGpuCanvasContext;
+  module: WGpuShaderModule;
+  format: string;
   pipeline: WGpuRenderPipeline;
   sampler: WGpuSampler;
   uniformBuffer: WGpuBuffer;
@@ -480,9 +483,41 @@ export class VideoGpuRenderer {
 
   captureProcessedBlob(callback: (blob: Blob | null) => void): boolean {
     if (!this.isShaderActive || !this.canvas) return false;
-    if (!this.renderOnce()) return false;
-    this.canvas.toBlob(callback, 'image/png');
+    const needsHdrSafeCapture = Boolean(this.webgpu && this.colorSpaceLabel === 'HDR P3' && !this.params.hdrToneMap);
+    if (!this.renderOnce(needsHdrSafeCapture)) return false;
+    this.canvas.toBlob(blob => {
+      if (needsHdrSafeCapture && this.isShaderActive) this.renderOnce(false);
+      callback(blob);
+    }, 'image/png');
     return true;
+  }
+
+  refreshDisplayColorSpace(): void {
+    if (this.webgpu) {
+      const { device, ctx, module, format: prevFormat } = this.webgpu;
+      const nextFormat = this.configureWebGpuCanvas(device, ctx);
+      if (nextFormat !== prevFormat) {
+        this.webgpu.format = nextFormat;
+        this.webgpu.pipeline = device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: { module, entryPoint: 'fsMain', targets: [{ format: nextFormat }] },
+          primitive: { topology: 'triangle-list' },
+        });
+      }
+      if (this.isShaderActive) this.renderOnce();
+      return;
+    }
+    if (this.webgl2) {
+      try {
+        const p3 = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(color-gamut: p3)').matches);
+        if ('drawingBufferColorSpace' in this.webgl2.gl) {
+          (this.webgl2.gl as WebGL2RenderingContext & { drawingBufferColorSpace?: string }).drawingBufferColorSpace = p3 ? 'display-p3' : 'srgb';
+          this.colorSpaceLabel = p3 ? 'P3' : 'sRGB';
+        }
+      } catch { /* ignore */ }
+      if (this.isShaderActive) this.renderOnce();
+    }
   }
 
   private syncState(): void {
@@ -552,6 +587,42 @@ export class VideoGpuRenderer {
     this.hwTier = 'css';
   }
 
+  private configureWebGpuCanvas(device: WGpuDevice, ctx: WGpuCanvasContext): string {
+    const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
+    let format = gpu ? gpu.getPreferredCanvasFormat() : 'bgra8unorm';
+    const hdrDisplay = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(dynamic-range: high)').matches;
+    const p3Gamut = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(color-gamut: p3)').matches;
+    let configured = false;
+    if (hdrDisplay) {
+      try {
+        ctx.configure({
+          device,
+          format: 'rgba16float',
+          alphaMode: 'opaque',
+          colorSpace: 'display-p3',
+          toneMapping: { mode: 'extended' },
+        });
+        format = 'rgba16float';
+        this.colorSpaceLabel = 'HDR P3';
+        configured = true;
+      } catch { /* fallback below */ }
+    }
+    if (!configured && p3Gamut) {
+      try {
+        ctx.configure({ device, format, alphaMode: 'opaque', colorSpace: 'display-p3' });
+        this.colorSpaceLabel = 'P3';
+        configured = true;
+      } catch { /* fallback below */ }
+    }
+    if (!configured) {
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+      this.colorSpaceLabel = 'sRGB';
+    }
+    return format;
+  }
+
   private async tryInitWebGpu(): Promise<boolean> {
     const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
     if (!gpu || typeof gpu.requestAdapter !== 'function') return false;
@@ -565,37 +636,7 @@ export class VideoGpuRenderer {
         device.destroy();
         return false;
       }
-      let format = gpu.getPreferredCanvasFormat();
-      const hdrDisplay = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        && window.matchMedia('(dynamic-range: high)').matches;
-      const p3Gamut = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        && window.matchMedia('(color-gamut: p3)').matches;
-      let configured = false;
-      if (hdrDisplay) {
-        try {
-          ctx.configure({
-            device,
-            format: 'rgba16float',
-            alphaMode: 'opaque',
-            colorSpace: 'display-p3',
-            toneMapping: { mode: 'extended' },
-          });
-          format = 'rgba16float';
-          this.colorSpaceLabel = 'HDR P3';
-          configured = true;
-        } catch { /* fallback below */ }
-      }
-      if (!configured && p3Gamut) {
-        try {
-          ctx.configure({ device, format, alphaMode: 'opaque', colorSpace: 'display-p3' });
-          this.colorSpaceLabel = 'P3';
-          configured = true;
-        } catch { /* fallback below */ }
-      }
-      if (!configured) {
-        ctx.configure({ device, format, alphaMode: 'opaque' });
-        this.colorSpaceLabel = 'sRGB';
-      }
+      const format = this.configureWebGpuCanvas(device, ctx);
       const module = device.createShaderModule({ code: WGSL_SHADER });
       const pipeline = device.createRenderPipeline({
         layout: 'auto',
@@ -616,7 +657,7 @@ export class VideoGpuRenderer {
       });
       const hwMax = Number(device.limits?.maxTextureDimension2D) || 0;
       if (hwMax >= 2048) this.maxTexDim = Math.min(hwMax, 8192);
-      this.webgpu = { device, ctx, pipeline, sampler, uniformBuffer, uniformData };
+      this.webgpu = { device, ctx, module, format, pipeline, sampler, uniformBuffer, uniformData };
       void device.lost.then(() => {
         if (this.webgpu?.device === device) {
           this.webgpu = null;
@@ -751,7 +792,7 @@ export class VideoGpuRenderer {
     return { dstW, dstH, effectiveSuperRes };
   }
 
-  renderOnce(): boolean {
+  renderOnce(forceSdrCapture = false): boolean {
     const video = this.getVideo();
     if (!this.canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
       return false;
@@ -767,6 +808,7 @@ export class VideoGpuRenderer {
       try {
         const s = this.webgpu;
         const extTex = s.device.importExternalTexture({ source: video });
+        const toneMapPass = p.hdrToneMap || forceSdrCapture;
         const d = s.uniformData;
         d[0] = srcW;
         d[1] = srcH;
@@ -778,10 +820,10 @@ export class VideoGpuRenderer {
         d[7] = p.warmth;
         d[8] = p.casStrength;
         d[9] = p.deband ? 1 : 0;
-        d[10] = p.hdrToneMap ? 1 : 0;
+        d[10] = toneMapPass ? 1 : 0;
         d[11] = effectiveSuperRes ? 1 : 0;
         d[12] = this.frameCounter * 0.75487766;
-        d[13] = this.colorSpaceLabel === 'HDR P3' && !p.hdrToneMap ? 4.0 : 1.0;
+        d[13] = this.colorSpaceLabel === 'HDR P3' && !toneMapPass ? 4.0 : 1.0;
         s.device.queue.writeBuffer(s.uniformBuffer, 0, d);
 
         const bindGroup = s.device.createBindGroup({

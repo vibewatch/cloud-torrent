@@ -161,6 +161,9 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 		source = s.mediaLibrary.posterURL(ids[0], r.URL.Query().Get("kind"))
 	}
 	if source == "" {
+		source = s.candidatePosterURL(ids[0], r.URL.Query().Get("kind"))
+	}
+	if source == "" {
 		http.NotFound(w, r)
 		return
 	}

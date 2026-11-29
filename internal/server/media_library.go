@@ -128,12 +128,14 @@ type mediaLibraryManager struct {
 	queued         map[string]struct{}
 	jobs           map[string]*previewJob
 	archiveJobs    map[string]*previewJob
-	discoveryWake  chan struct{}
-	reconcileWake  chan struct{}
-	discoveryError string
-	archiveError   string
-	reviewRevision uint64
-	reconcileDirty bool
+	discoveryWake    chan struct{}
+	reconcileWake    chan struct{}
+	metadataWake     chan struct{}
+	metadataAttempts map[string]metadataAttempt
+	discoveryError   string
+	archiveError     string
+	reviewRevision   uint64
+	reconcileDirty   bool
 }
 
 func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
@@ -143,9 +145,11 @@ func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
 		previewRoot:  filepath.Join(directory, mediaPreviewDirectory),
 		acquisitions: make(map[string]mediaAcquisition), items: make(map[string]mediaLibraryItem),
 		queue: make(chan string, 128), queued: make(map[string]struct{}), jobs: make(map[string]*previewJob),
-		archiveJobs:   make(map[string]*previewJob),
-		discoveryWake: make(chan struct{}, 1),
-		reconcileWake: make(chan struct{}, 1),
+		archiveJobs:      make(map[string]*previewJob),
+		discoveryWake:    make(chan struct{}, 1),
+		reconcileWake:    make(chan struct{}, 1),
+		metadataWake:     make(chan struct{}, 1),
+		metadataAttempts: make(map[string]metadataAttempt),
 	}
 	if err := os.MkdirAll(manager.previewRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create media preview directory: %w", err)
@@ -320,6 +324,12 @@ func (m *mediaLibraryManager) run(ctx context.Context) {
 		m.previewWorker(ctx)
 	}()
 	defer func() { <-workerDone }()
+	metadataDone := make(chan struct{})
+	go func() {
+		defer close(metadataDone)
+		m.metadataWorker(ctx)
+	}()
+	defer func() { <-metadataDone }()
 	m.reconcile(ctx)
 	ticker := time.NewTicker(mediaReconcileInterval)
 	defer ticker.Stop()
@@ -587,6 +597,9 @@ acquisitionsLoop:
 	m.mu.Unlock()
 	for _, id := range pending {
 		m.enqueue(id)
+	}
+	if changed {
+		m.wakeMetadata()
 	}
 }
 
@@ -1604,6 +1617,8 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 	switch parts[1] {
 	case "playlist.m3u":
 		s.serveMediaPlaylistM3U(w, r, item)
+	case "metadata":
+		s.serveMediaMetadata(w, r, id)
 	case "import":
 		s.serveMediaImport(w, r, id)
 	case "decision":
@@ -1731,11 +1746,20 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 func (m *mediaLibraryManager) posterURL(catalogID, kind string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	baseID, _, _ := strings.Cut(catalogID, ":")
+	fallback := ""
 	for _, item := range m.items {
-		if item.Catalog.ID == catalogID && item.Catalog.Kind == kind && item.PosterURL != "" &&
-			item.DeleteState != "deleted" {
+		if item.Catalog.Kind != kind || item.PosterURL == "" || item.DeleteState == "deleted" {
+			continue
+		}
+		if item.Catalog.ID == catalogID {
 			return item.PosterURL
 		}
+		if fallback == "" && baseID != "" {
+			if itemBase, _, _ := strings.Cut(item.Catalog.ID, ":"); itemBase == baseID {
+				fallback = item.PosterURL
+			}
+		}
 	}
-	return ""
+	return fallback
 }

@@ -471,8 +471,15 @@ func (s *Server) enrichFromOMDbByIMDb(ctx context.Context, movie *movieRelease, 
 	if rating, err := strconv.ParseFloat(strings.TrimSpace(payload.IMDbRating), 64); err == nil && rating > 0 {
 		movie.Rating = rating
 	}
-	if poster := strings.TrimSpace(payload.Poster); strings.HasPrefix(poster, "https://") && movie.Poster == "" {
-		movie.Poster = poster
+	if poster := strings.TrimSpace(payload.Poster); exactProviderURL(poster, "m.media-amazon.com") && movie.posterURL == "" {
+		movie.posterURL = poster
+		if movie.Poster == "" && movie.ID != "" {
+			query := url.Values{"id": {movie.ID}}
+			if movie.Kind == "series" {
+				query.Set("kind", "series")
+			}
+			movie.Poster = "/api/movies/poster?" + query.Encode()
+		}
 	}
 	if movie.Name != "" && movie.Year > 0 {
 		movie.Metadata = true

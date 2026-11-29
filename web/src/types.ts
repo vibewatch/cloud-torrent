@@ -304,5 +304,6 @@ export interface MediaJob {
   resolution?: string;
   directVideo?: boolean;
   hwAccel?: string;
+  audioTracks?: number[];
 }
 export type ActionData = Record<string, string | number | boolean | undefined>;

@@ -51,6 +51,8 @@ type mediaImportSkip struct {
 }
 
 var organizationEpisode = regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})((?:-?(?:S\d{1,2})?E\d{1,3})*)\b`)
+var organizationStandaloneEpisode = regexp.MustCompile(`(?i)\bEP(\d{1,3})\b`)
+var organizationTrailingYear = regexp.MustCompile(`\s*[\[(](19\d{2}|20\d{2}|21\d{2})[\])]\s*$`)
 var organizationPart = regexp.MustCompile(`(?i)\b(?:part|pt|cd|disc)[ ._-]?(\d{1,2})\b`)
 var organizationResolution = regexp.MustCompile(`(?i)\b(2160p|1080p|1080i|720p|576p|480p|4K|8K)\b`)
 var organizationSource = regexp.MustCompile(`(?i)\b(BluRay[ .-]REMUX|BDREMUX|WEB[- .]?DL|WEBRip|BluRay|BDRip|BRRip|HDTV|DVDRip|DVD|REMUX)\b`)
@@ -59,6 +61,7 @@ var organizationAudio = regexp.MustCompile(`(?i)\b(DD[P+]?[257]\.[01]|DTS(?:-HD(
 var organizationTrack = regexp.MustCompile(`^(\d{1,3})[ ._-]+(.+)$`)
 var organizationClipDate = regexp.MustCompile(`(?:^|[ ._-])(?:\d{2}|\d{4})[._-](?:0[1-9]|1[0-2])[._-](?:0[1-9]|[12]\d|3[01])(?:[ ._-]|$)`)
 var organizationExtraName = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:sample|trailer|teaser|featurette)(?:$|[ ._-]+(?:2160p|1080p|720p|480p|WEB|BluRay|x264|x265)\b)`)
+var organizationDeletedScene = regexp.MustCompile(`(?i)(?:^|[ ._-])deleted[ ._-]+scenes?(?:$|[ ._-]*\d+\b|[ ._-]+(?:2160p|1080p|720p|480p|WEB|BluRay|x264|x265)\b)`)
 var organizationSeasonFolder = regexp.MustCompile(`(?i)^(?:season[ ._-]*|s)\d{1,2}$`)
 
 func seriesTitleFromFolder(directory string) string {
@@ -80,14 +83,21 @@ func seriesTitleFromFolder(directory string) string {
 func nonFeatureVideo(item mediaLibraryItem) bool {
 	for _, directory := range strings.Split(strings.ToLower(path.Dir(item.Path)), "/") {
 		switch directory {
-		case "extras", "featurettes", "featurette", "samples", "sample", "trailers", "trailer", "clips", "bonus", "bonus features", "interviews", "teasers":
+		case "extras", "featurettes", "featurette", "samples", "sample", "trailers", "trailer", "clips", "bonus", "bonus features", "deleted scenes", "interviews", "teasers":
 			return true
 		}
 	}
 	stem := strings.TrimSuffix(item.FileName, path.Ext(item.FileName))
 	name := strings.ToLower(strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(stem)), " "))
 	switch name {
-	case "sample", "trailer", "teaser", "interview", "meet the filmmakers", "behind the scenes":
+	case "sample", "trailer", "teaser", "interview", "meet the filmmakers", "behind the scenes", "deleted scene", "deleted scenes":
+		if item.Catalog.Kind == "movie" && item.Catalog.Year >= 1888 && item.Catalog.Year <= 2200 &&
+			strings.EqualFold(strings.TrimSpace(item.Catalog.Name), name) {
+			return false
+		}
+		return true
+	}
+	if organizationDeletedScene.MatchString(stem) {
 		if item.Catalog.Kind == "movie" && item.Catalog.Year >= 1888 && item.Catalog.Year <= 2200 &&
 			strings.EqualFold(strings.TrimSpace(item.Catalog.Name), name) {
 			return false
@@ -95,7 +105,8 @@ func nonFeatureVideo(item mediaLibraryItem) bool {
 		return true
 	}
 	return organizationExtraName.MatchString(stem) ||
-		item.Catalog.Name == "" && organizationClipDate.MatchString(stem) && !organizationEpisode.MatchString(stem)
+		item.Catalog.Name == "" && organizationClipDate.MatchString(stem) &&
+			!organizationEpisode.MatchString(stem) && !organizationStandaloneEpisode.MatchString(stem)
 }
 
 func identifiedVideo(item mediaLibraryItem) bool {
@@ -111,7 +122,7 @@ func identifiedVideo(item mediaLibraryItem) bool {
 	}
 	stem := strings.TrimSuffix(item.FileName, path.Ext(item.FileName))
 	if naming.Category == "series" {
-		return organizationEpisode.MatchString(stem)
+		return organizationEpisode.MatchString(stem) || organizationStandaloneEpisode.MatchString(stem)
 	}
 	title, year := parseTorrentMovieTitle(stem)
 	return title != "" && year > 0 &&
@@ -198,15 +209,30 @@ func suggestMediaOrganization(item mediaLibraryItem) mediaOrganization {
 		if naming.Title == "" {
 			naming.Title = seriesTitleFromFolder(path.Dir(item.Path))
 		}
-		remainder := stem[strings.Index(strings.ToLower(stem), strings.ToLower(match[0]))+len(match[0]):]
-		boundary := len(remainder)
-		for _, pattern := range []*regexp.Regexp{organizationResolution, organizationSource, organizationAudio, organizationCodec} {
-			if offset := pattern.FindStringIndex(remainder); offset != nil && offset[0] < boundary {
-				boundary = offset[0]
+		naming.Title, naming.Year = splitSeriesTitleYear(naming.Title)
+		if naming.Year == 0 {
+			if folderTitle, folderYear := splitSeriesTitleYear(seriesTitleFromFolder(path.Dir(item.Path))); folderYear > 0 && strings.EqualFold(naming.Title, folderTitle) {
+				naming.Year = folderYear
 			}
 		}
-		if boundary < len(remainder) {
-			naming.EpisodeTitle = strings.Trim(strings.NewReplacer(".", " ", "_", " ").Replace(remainder[:boundary]), " _-")
+		remainder := stem[strings.Index(strings.ToLower(stem), strings.ToLower(match[0]))+len(match[0]):]
+		naming.EpisodeTitle = extractEpisodeTitleRemainder(remainder)
+	} else if loc := organizationStandaloneEpisode.FindStringSubmatchIndex(stem); loc != nil {
+		ep, _ := strconv.Atoi(stem[loc[2]:loc[3]])
+		if ep > 0 {
+			naming.Category = "series"
+			naming.Season, naming.Episode = 1, ep
+			naming.Title = strings.Trim(stem[:loc[0]], " ._-[]()")
+			if naming.Title == "" {
+				naming.Title = seriesTitleFromFolder(path.Dir(item.Path))
+			}
+			naming.Title, naming.Year = splitSeriesTitleYear(naming.Title)
+			if naming.Year == 0 {
+				if folderTitle, folderYear := splitSeriesTitleYear(seriesTitleFromFolder(path.Dir(item.Path))); folderYear > 0 && strings.EqualFold(naming.Title, folderTitle) {
+					naming.Year = folderYear
+				}
+			}
+			naming.EpisodeTitle = extractEpisodeTitleRemainder(stem[loc[1]:])
 		}
 	} else {
 		candidate := stem
@@ -223,6 +249,34 @@ func suggestMediaOrganization(item mediaLibraryItem) mediaOrganization {
 	}
 	naming.Title = strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ").Replace(naming.Title)), " ")
 	return naming
+}
+
+func splitSeriesTitleYear(raw string) (string, int) {
+	cleaned := strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ").Replace(strings.Trim(raw, " ._-"))), " ")
+	if match := organizationTrailingYear.FindStringSubmatch(cleaned); match != nil {
+		prefix := strings.Trim(cleaned[:len(cleaned)-len(match[0])], " _-")
+		if prefix != "" {
+			year, _ := strconv.Atoi(match[1])
+			return prefix, year
+		}
+	}
+	if title, year := parseTorrentMovieTitle(raw); year > 0 && title != "" {
+		return title, year
+	}
+	return cleaned, 0
+}
+
+func extractEpisodeTitleRemainder(remainder string) string {
+	boundary := len(remainder)
+	for _, pattern := range []*regexp.Regexp{organizationResolution, organizationSource, organizationAudio, organizationCodec} {
+		if offset := pattern.FindStringIndex(remainder); offset != nil && offset[0] < boundary {
+			boundary = offset[0]
+		}
+	}
+	if boundary < len(remainder) {
+		return strings.Trim(strings.NewReplacer(".", " ", "_", " ").Replace(remainder[:boundary]), " _-([")
+	}
+	return ""
 }
 
 func validateMediaOrganization(naming mediaOrganization) (mediaOrganization, error) {
@@ -375,7 +429,8 @@ func storedMediaCategory(item mediaLibraryItem) string {
 	if !isVideoPath(item.Path) {
 		return "music"
 	}
-	if item.Catalog.Kind == "series" || strings.HasPrefix(item.Path, "TV/") || organizationEpisode.MatchString(item.FileName) {
+	if item.Catalog.Kind == "series" || strings.HasPrefix(item.Path, "TV/") ||
+		organizationEpisode.MatchString(item.FileName) || organizationStandaloneEpisode.MatchString(item.FileName) {
 		return "series"
 	}
 	return "movie"

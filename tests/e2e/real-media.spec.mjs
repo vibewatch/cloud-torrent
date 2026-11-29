@@ -339,22 +339,31 @@ test.describe('real integrated media server', () => {
     await page.locator('#video').focus();
     await page.keyboard.press('Space');
     await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(false);
+    expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toMatch(/\/master\.m3u8$/);
     await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
     await expect(page.getByLabel('Subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
-    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(2);
+    await expect.poll(() => page.evaluate(() => {
+      const list = videojs.getPlayer('video').audioTracks();
+      return list.length >= 2 && !list[0].enabled && !!list[1].enabled;
+    }), { timeout: 15000 }).toBe(true);
+    expect(prepared).toHaveLength(1);
     await playAndAdvance(page);
     await page.evaluate(() => { const player = videojs.getPlayer('video'); player.pause(); player.currentTime(5); });
     const subtitleSource = await mediaTech(page).evaluate(video => video.currentSrc);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
     await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent playback integration');
-    expect(prepared).toHaveLength(2);
+    expect(prepared).toHaveLength(1);
     expect(await mediaTech(page).evaluate(video => video.currentSrc)).toBe(subtitleSource);
     expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(5, 0);
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.evaluate(() => { window.obsoleteCaption = videojs.getPlayer('video').remoteTextTrackEls()[0]; });
     await page.getByLabel('Audio track', { exact: true }).selectOption('1');
-    await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(3);
+    await expect.poll(() => page.evaluate(() => {
+      const list = videojs.getPlayer('video').audioTracks();
+      return list.length >= 2 && !!list[0].enabled && !list[1].enabled;
+    }), { timeout: 15000 }).toBe(true);
+    expect(prepared).toHaveLength(1);
     await playAndAdvance(page);
     await page.evaluate(() => window.obsoleteCaption.dispatchEvent(new Event('error')));
     await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent playback integration');
@@ -362,7 +371,7 @@ test.describe('real integrated media server', () => {
     await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();
     await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('');
-    expect(prepared).toHaveLength(3);
+    expect(prepared).toHaveLength(1);
     expect(await page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
     await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
     await page.getByLabel('Close player').click();

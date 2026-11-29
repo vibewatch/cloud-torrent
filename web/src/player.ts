@@ -32,6 +32,7 @@ interface PlayerBookmark {
 }
 interface WebAudioGraph {
   ctx: AudioContext;
+  downmix: GainNode;
   splitter: ChannelSplitterNode;
   connectedEl: HTMLMediaElement | null;
   connectedSource: MediaElementAudioSourceNode | null;
@@ -168,6 +169,7 @@ interface Preparation {
   itemId?: string;
   mode: 'auto' | 'transcode';
   audio?: number;
+  multiAudio?: boolean;
   allowHevc?: boolean;
   allowHevc10?: boolean;
   allowDolbyVision?: boolean;
@@ -364,6 +366,7 @@ export class Player {
       this.updateTelemetry();
     });
     subscribeBrowserMediaCapabilities(() => {
+      this.gpu.refreshDisplayColorSpace();
       if (this.path && !this.panel.hidden) {
         this.syncAutoHdrToneMap();
         this.renderBadges();
@@ -601,6 +604,9 @@ export class Player {
     $('caption-upload').addEventListener('change', () => { void this.addCaption($('caption-upload').files?.[0]); });
     this.media.on('loadedmetadata', () => {
       if (this.path) {
+        this.syncNativeAudioStreams();
+        this.trySwitchClientAudioTrack(false);
+        if (this.rotation === 90 || this.rotation === 270) this.applyVideoVisuals();
         this.applyAudioDSP();
         this.applyResume();
         this.renderBadges();
@@ -692,7 +698,11 @@ export class Player {
     this.media.on('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); this.gpu.notifyVideoEvent(); });
     this.menuResizeObserver = new ResizeObserver(positionMenus);
     this.menuResizeObserver.observe(root);
-    this.media.on('playerresize', () => { positionMenus(); this.gpu.notifyVideoEvent(); });
+    this.media.on('playerresize', () => {
+      positionMenus();
+      if (this.rotation === 90 || this.rotation === 270) this.applyVideoVisuals();
+      this.gpu.notifyVideoEvent();
+    });
     document.addEventListener('enterpictureinpicture', event => {
       if (event.target === this.techVideo) this.gpu.setPictureInPicture(true);
     }, true);
@@ -1317,6 +1327,22 @@ export class Player {
     if (notify) this.flashHUD(t('Zoom {0}%', Math.round(zoom * 100)));
   }
 
+  private computeQuarterTurnScale(root: HTMLElement): number {
+    const el = this.techVideo;
+    const vidW = el.videoWidth || this.videoStream?.width || 0;
+    const vidH = el.videoHeight || this.videoStream?.height || 0;
+    const rect = root.getBoundingClientRect();
+    const boxW = rect.width || root.clientWidth || 0;
+    const boxH = rect.height || root.clientHeight || 0;
+    if (vidW <= 0 || vidH <= 0 || boxW <= 0 || boxH <= 0) return 0.5625;
+    const fit = Math.min(boxW / vidW, boxH / vidH);
+    const contentW = vidW * fit;
+    const contentH = vidH * fit;
+    if (contentW <= 0 || contentH <= 0) return 0.5625;
+    const scale = Math.min(boxW / contentH, boxH / contentW);
+    return Math.max(0.25, Math.min(4, scale));
+  }
+
   private applyVideoVisuals(): void {
     const root = componentElement(this.media);
     const presetParams: Record<PicturePreset, { b: number; c: number; s: number; w: number }> = {
@@ -1361,14 +1387,17 @@ export class Player {
       root.style.removeProperty('--player-video-filter');
     }
     const transforms: string[] = [];
-    if (this.rotation !== 0) transforms.push(`rotate(${this.rotation}deg)`);
-    const quarterTurnScale = this.rotation === 90 || this.rotation === 270 ? 0.5625 : 1;
+    const quarterTurnScale = this.rotation === 90 || this.rotation === 270
+      ? this.computeQuarterTurnScale(root)
+      : 1;
     const totalScale = this.zoomLevel * quarterTurnScale;
     const sx = (this.mirrored ? -1 : 1) * totalScale;
     const sy = totalScale;
+    // Apply scale in screen space before rotation so horizontal mirror stays horizontal even at 90°/270°.
     if (Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001) {
       transforms.push(`scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`);
     }
+    if (this.rotation !== 0) transforms.push(`rotate(${this.rotation}deg)`);
     if (transforms.length) {
       root.style.setProperty('--player-video-transform', transforms.join(' '));
     } else {
@@ -1440,7 +1469,16 @@ export class Player {
       if (!Ctor) return null;
       try {
         const ctx = new Ctor();
+        // ChannelSplitterNode(2) has fixed 'discrete' channelInterpretation, which drops channels 2..N
+        // (including Channel 2 = Front Center dialogue on 5.1/7.1 surround tracks!). Downmix upstream
+        // through a 2-channel 'speakers' GainNode so ITU-R BS.775 folds Center/Surround into L/R cleanly.
+        const downmix = ctx.createGain();
+        downmix.gain.value = 1;
+        downmix.channelCount = 2;
+        downmix.channelCountMode = 'explicit';
+        downmix.channelInterpretation = 'speakers';
         const splitter = ctx.createChannelSplitter(2);
+        downmix.connect(splitter);
         const merger = ctx.createChannelMerger(2);
         const gainLL = ctx.createGain();
         const gainLR = ctx.createGain();
@@ -1510,7 +1548,7 @@ export class Player {
         limiter.connect(ctx.destination);
 
         this.audioGraph = {
-          ctx, splitter, connectedEl: null, connectedSource: null,
+          ctx, downmix, splitter, connectedEl: null, connectedSource: null,
           gainLL, gainLR, gainRL, gainRR, delay, hp, low, mid, high, comp, boost,
         };
       } catch {
@@ -1526,7 +1564,7 @@ export class Player {
           src = graph.ctx.createMediaElementSource(el);
           this.mediaElementSources.set(el, src);
         }
-        src.connect(graph.splitter);
+        src.connect(graph.downmix);
         graph.connectedEl = el;
         graph.connectedSource = src;
       } catch {
@@ -1634,30 +1672,95 @@ export class Player {
     if (notify) this.flashHUD(t('Audio delay {0}', formatted));
   }
 
-  private trySwitchClientAudioTrack(): boolean {
-    if (this.compatible) return false;
+  private syncNativeAudioStreams(): void {
+    if (this.compatible || this.audioStreams.length > 0) return;
     const el = this.techVideo as HTMLVideoElement & {
-      audioTracks?: { length: number; [index: number]: { enabled: boolean } };
+      audioTracks?: { length: number; [index: number]: { id?: string; label?: string; language?: string; enabled: boolean } };
+    };
+    const nativeTracks = el.audioTracks;
+    if (!nativeTracks || nativeTracks.length < 2) return;
+    this.audioStreams = Array.from({ length: nativeTracks.length }, (_, idx) => ({
+      index: idx,
+      type: 'audio',
+      language: nativeTracks[idx]?.language || '',
+      title: nativeTracks[idx]?.label || '',
+    }));
+    this.setOptions('audio', this.audioStreams, t('Original audio'));
+    $('tracks').hidden = false;
+    $('audio-option').hidden = $('audio').options.length < 3;
+    this.positionMenus();
+  }
+
+  private trySwitchClientAudioTrack(notify = true): boolean {
+    const el = this.techVideo as HTMLVideoElement & {
+      audioTracks?: { length: number; [index: number]: { id?: string; label?: string; enabled: boolean } };
     };
     const vjsTracks = (this.media as unknown as {
-      audioTracks?: () => { length: number; [index: number]: { enabled: boolean } };
+      audioTracks?: () => { length: number; [index: number]: { id?: string; label?: string; enabled: boolean } };
     }).audioTracks?.();
+    const selectedVal = $('audio').value;
+
+    if (this.compatible) {
+      const packaged = this.job?.audioTracks;
+      if (!packaged || packaged.length < 2) return false;
+      const targetStreamIndex = selectedVal === ''
+        ? (this.audioStreams[0]?.index ?? packaged[0])
+        : Number(selectedVal);
+      const ordinal = packaged.indexOf(targetStreamIndex);
+      if (ordinal < 0) return false;
+      const trackList = vjsTracks && vjsTracks.length >= packaged.length
+        ? vjsTracks
+        : el.audioTracks && el.audioTracks.length >= packaged.length
+          ? el.audioTracks
+          : undefined;
+      if (!trackList) return false;
+      const expectedLabel = `audio_${ordinal + 1}`;
+      let matchIdx = -1;
+      for (let i = 0; i < trackList.length; i++) {
+        if (trackList[i]?.label === expectedLabel) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx < 0) {
+        if (ordinal >= trackList.length) return false;
+        matchIdx = ordinal;
+      }
+      if (trackList[matchIdx] && !trackList[matchIdx].enabled) {
+        trackList[matchIdx].enabled = true;
+      }
+      for (let i = 0; i < trackList.length; i++) {
+        if (i !== matchIdx && trackList[i]?.enabled) trackList[i].enabled = false;
+      }
+      if (notify) {
+        this.renderBadges();
+        this.updateTelemetry();
+        const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
+        this.flashHUD(label);
+      }
+      return true;
+    }
+
     const nativeTracks = el.audioTracks && el.audioTracks.length >= 2
       ? el.audioTracks
       : vjsTracks && vjsTracks.length >= 2 ? vjsTracks : undefined;
     if (!nativeTracks || nativeTracks.length < 2) return false;
-    const selectedVal = $('audio').value;
     const ordinal = selectedVal === ''
       ? 0
       : this.audioStreams.findIndex(stream => String(stream.index) === selectedVal);
     if (ordinal < 0 || ordinal >= nativeTracks.length) return false;
-    for (let i = 0; i < nativeTracks.length; i++) {
-      nativeTracks[i].enabled = i === ordinal;
+    if (nativeTracks[ordinal] && !nativeTracks[ordinal].enabled) {
+      nativeTracks[ordinal].enabled = true;
     }
-    this.renderBadges();
-    this.updateTelemetry();
-    const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
-    this.flashHUD(label);
+    for (let i = 0; i < nativeTracks.length; i++) {
+      if (i !== ordinal && nativeTracks[i]?.enabled) nativeTracks[i].enabled = false;
+    }
+    if (notify) {
+      this.renderBadges();
+      this.updateTelemetry();
+      const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
+      this.flashHUD(label);
+    }
     return true;
   }
 
@@ -1997,6 +2100,10 @@ export class Player {
     return d != null && Number.isFinite(d) && d > 0 ? d : (this.sourceDuration || 0);
   }
 
+  private contentDuration(): number {
+    return Math.max(this.effectiveDuration(), this.sourceDuration || 0);
+  }
+
   private bookmarkStorageMap(): Record<string, PlayerBookmark[]> {
     const raw = this.storage(() => localStorage.getItem(BOOKMARKS_STORAGE_KEY));
     if (!raw) return {};
@@ -2195,10 +2302,11 @@ export class Player {
       }
     }
     // 3. Up Next episode card in final 15s of playlist items
-    const duration = this.effectiveDuration();
+    const duration = this.contentDuration();
+    const endKnown = !this.compatible || this.job?.status === 'complete' || (this.sourceDuration ?? 0) > 0;
     const nextIdx = this.playlist.indexOf(this.path) + 1;
     const nextKey = nextIdx > 0 && nextIdx < this.playlist.length ? this.playlist[nextIdx] : '';
-    if (this.endMode === 'next' && !this.upNextDismissed && nextKey && duration > 30 && duration - now <= 15 && duration - now > 0.4) {
+    if (this.endMode === 'next' && !this.upNextDismissed && nextKey && endKnown && duration > 30 && duration - now <= 15 && duration - now > 0.4) {
       const nextLabel = this.playlistTitles[nextKey] || nextKey.replace(/^item:/, '').split('/').pop() || nextKey;
       $('up-next-title').textContent = nextLabel;
       $('up-next').hidden = false;
@@ -2390,12 +2498,16 @@ export class Player {
     const now = Date.now();
     if (!force && now - this.lastServerSaved < 15000) return;
     this.lastServerSaved = now;
+    const fullDuration = this.contentDuration();
+    const reportDuration = (!this.compatible || this.job?.status === 'complete' || (this.sourceDuration ?? 0) > 0) && fullDuration > 0
+      ? fullDuration
+      : undefined;
     const payload: Record<string, unknown> = {
       path: this.itemId ? undefined : this.path,
       itemId: this.itemId || undefined,
       title: $('title').textContent || '',
       position,
-      duration: this.effectiveDuration() || undefined,
+      duration: reportDuration,
       subtitleKey: this.selectedSubtitle || undefined,
     };
     if ($('audio').value !== '') payload.audioTrack = Number($('audio').value);
@@ -3024,6 +3136,9 @@ export class Player {
     this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload: Preparation = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
+    if (!this.panel.classList.contains('audio-only') && this.audioStreams.length >= 2) {
+      payload.multiAudio = true;
+    }
     const caps = getBrowserMediaCapabilities();
     if (caps.hevc8.mseSupported) {
       payload.allowHevc = true;

@@ -374,3 +374,27 @@ test('folder ready-to-import pill opens inspection in one click and preserves st
   expect(f.errors).toEqual([]);
 });
 
+for (const language of ['en', 'zh-CN']) {
+  test(`stored media missing catalog info can search and apply movie & TV metadata (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const f = await organizedFixture(page, { language, metadata: false });
+    await page.locator('.main-nav [data-view="media"]').click();
+    await page.locator('#media-list .media-list-card').first().click();
+    const matchBtn = page.locator('#media-detail [data-media-action="open-metadata-match"]');
+    await expect(matchBtn).toBeVisible();
+    await matchBtn.click();
+    const matcher = page.locator('#media-detail .media-metadata-matcher');
+    await expect(matcher).toBeVisible();
+    const candidateBtn = matcher.locator('.media-metadata-candidate button').first();
+    await expect(candidateBtn).toBeVisible();
+    await candidateBtn.click();
+    await expect(matcher).toBeHidden();
+    await expect(page.locator('#media-detail .media-description')).toContainText('Hunter and a new climber face a deadly climb.');
+    await expect(page.locator('#media-detail .media-description')).toContainText('Harriet Slater');
+    await expect(page.locator('#media-detail [data-media-action="open-metadata-match"]')).toBeVisible();
+    expect(f.calls.some(call => call.path === '/api/media-library/stored-0/metadata' && call.method === 'POST')).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+}
+
+

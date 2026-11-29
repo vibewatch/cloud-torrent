@@ -51,6 +51,47 @@ export async function organizedFixture(page, { language = 'en', audio = false, f
         }
         return route.fulfill({ json: plan });
       }
+      if (url.pathname.endsWith('/metadata')) {
+        const itemId = decodeURIComponent(url.pathname.split('/')[3]);
+        const target = items.find(entry => entry.id === itemId);
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ json: {
+            query: url.searchParams.get('q') || '',
+            kind: url.searchParams.get('kind') || 'movie',
+            candidates: [{
+              id: 'tt29567915',
+              name: 'Fall 2',
+              year: 2026,
+              kind: 'movie',
+              rating: 6.4,
+              runtime: 98,
+              genres: ['Thriller'],
+              director: ['Michael Spierig', 'Peter Spierig'],
+              stars: ['Harriet Slater', 'Arsema Thomas'],
+              summary: 'Hunter and a new climber face a deadly climb.',
+              poster: '/api/media-library/staged/previews/1',
+              source: 'IMDb',
+            }],
+          } });
+        }
+        const body = route.request().postDataJSON();
+        if (target) {
+          target.catalog = {
+            id: body.id || 'tt29567915',
+            name: 'Fall 2',
+            kind: body.kind || 'movie',
+            year: 2026,
+            rating: 6.4,
+            runtime: 98,
+            genres: ['Thriller'],
+            director: ['Michael Spierig', 'Peter Spierig'],
+            stars: ['Harriet Slater', 'Arsema Thomas'],
+            summary: 'Hunter and a new climber face a deadly climb.',
+            poster: '/api/media-library/staged/previews/1',
+          };
+        }
+        return route.fulfill({ json: { updated: 1, item: target } });
+      }
       if (url.pathname.endsWith('/previews')) return route.fulfill({ json: {
         status: 'ready', images: Array.from({ length: 12 }, (_, i) => ({ index: i + 1, url: `/api/media-library/staged/previews/${i + 1}` })),
       } });

@@ -416,3 +416,49 @@ func TestAudioCompatibilityIntegration(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiAudioMasterPlaylistAndCodecSynthesis(t *testing.T) {
+	info := mediaInfo{Streams: []mediaStream{
+		{Index: 0, Type: "video", Codec: "hevc", PixelFormat: "yuv420p10le"},
+		{Index: 1, Type: "audio", Codec: "aac", Channels: 2, Language: "eng", Default: true},
+		{Index: 2, Type: "audio", Codec: "eac3", Channels: 6, Language: "zho"},
+		{Index: 3, Type: "audio", Codec: "truehd", Channels: 8, Language: "jpn"},
+	}}
+	selected := selectMultiAudioStreams(info, nil, true)
+	if len(selected) != 3 || selected[0].Index != 1 || selected[1].Index != 2 || selected[2].Index != 3 {
+		t.Fatalf("unexpected multi-audio selection: %+v", selected)
+	}
+
+	dir := t.TempDir()
+	// Synthesize minimal fMP4 init segment with an hvcC box (Main 10, Tier 0, Level 150 -> hvc1.2.4.L150.90)
+	hvccPayload := make([]byte, 23)
+	hvccPayload[0] = 1
+	hvccPayload[1] = 0x02 // general_profile_space=0, tier=0, general_profile_idc=2 (Main 10)
+	hvccPayload[2] = 0x20 // profile compatibility reverse bits -> 4
+	hvccPayload[6] = 0x90 // constraint indicator flags
+	hvccPayload[12] = 150 // general_level_idc
+	boxLen := uint32(8 + len(hvccPayload))
+	initMP4 := []byte{
+		byte(boxLen >> 24), byte(boxLen >> 16), byte(boxLen >> 8), byte(boxLen),
+		'h', 'v', 'c', 'C',
+	}
+	initMP4 = append(initMP4, hvccPayload...)
+	if err := os.WriteFile(filepath.Join(dir, "init_v0.mp4"), initMP4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	audioBox := []byte{0, 0, 0, 12, 'm', 'p', '4', 'a', 0, 0, 0, 0}
+	if err := os.WriteFile(filepath.Join(dir, "init_a0.mp4"), audioBox, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codec := inferFMP4VideoCodec(initMP4)
+	if !strings.HasPrefix(codec, "hvc1.2.") || !strings.Contains(codec, ".L150.") {
+		t.Fatalf("unexpected synthesized HEVC RFC-6381 codec string: %q", codec)
+	}
+
+	rawMaster := []byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",DEFAULT=YES,URI=\"a0.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Chinese\",DEFAULT=NO,URI=\"a1.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=8500000,RESOLUTION=3840x2160,AUDIO=\"aud\"\nv0.m3u8\n")
+	patched := ensureMasterPlaylistCodecs(dir, rawMaster)
+	if !strings.Contains(string(patched), `CODECS="`+codec+`,mp4a.40.2"`) {
+		t.Fatalf("master.m3u8 missing synthesized CODECS attribute:\n%s", string(patched))
+	}
+}
+

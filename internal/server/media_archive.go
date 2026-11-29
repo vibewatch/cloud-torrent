@@ -123,6 +123,7 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 			m.setImportError(id, err)
 		} else {
 			m.setImportError(id, nil)
+			m.wakeMetadata()
 		}
 	}
 	for _, item := range archived {
