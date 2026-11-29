@@ -734,7 +734,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 				filters = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," + scaleExpr + ",format=yuv420p"
 			}
 			if subtitle != nil {
-				if !browserSubtitleCodec(subtitle.Codec) {
+				if !textSubtitleCodec(subtitle.Codec) {
 					return nil, errors.New("bitmap subtitles are not supported by compatible playback; upload an SRT/VTT subtitle or use an external player")
 				}
 				filters = "subtitles=filename='" + strings.ReplaceAll(source, ":", `\:`) + "':si=" + strconv.Itoa(subtitleOrdinal) + "," + filters
@@ -1019,6 +1019,12 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 		MaxHeight: options.MaxHeight, VideoCodec: videoCodec, AudioCodec: audioCodec, AudioTracks: audioTracks, Resolution: resolution,
 		name: input.name, dir: directory, touched: time.Now(), cancel: cancel, done: make(chan struct{}), readMu: &sync.RWMutex{},
 	}
+	decision := "transcode"
+	if directVideo {
+		decision = "lossless-video-remux"
+	}
+	log.Printf("[playback] prepare job=%s source=%q mode=%s decision=%s video=%s audio=%s res=%s start=%.1fs hw=%q multiAudio=%d",
+		id, input.name, options.Mode, decision, videoCodec, audioCodec, resolution, startOffset, hwUsed, len(audioTracks))
 	m.jobs[id] = job
 	go m.run(ctx, job, source, args, fallbackArgs)
 	return *job, nil
@@ -1028,6 +1034,7 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	defer close(job.done)
 	defer job.cancel()
 	defer m.removeSource(source)
+	startedAt := time.Now()
 	ctx, finish := startOperation(ctx, "media.convert", slog.String("job_id", job.ID))
 	defer func() {
 		m.mu.Lock()
@@ -1079,6 +1086,7 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 						job.Status = "ready"
 					}
 					m.mu.Unlock()
+					log.Printf("[playback] job-ready job=%s source=%q first_segment=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond))
 				}
 				if err := mediaCacheBudgetWithLimit(job.dir, budgetLimit); err != nil {
 					m.fail(job, err.Error())
@@ -1097,31 +1105,31 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	}
 	ready, err, stderrData := runAttempt(args)
 	if err != nil && !ready && len(fallbackArgs) > 0 && ctx.Err() == nil {
-		log.Printf("Hardware encoder %s failed (%v), retrying with software libx264", job.HWAccel, err)
+		log.Printf("[playback] hw-fallback job=%s encoder=%s err=%v -> retrying software libx264", job.ID, job.HWAccel, err)
 		m.mu.Lock()
 		job.HWAccel = ""
 		m.mu.Unlock()
 		ready, err, stderrData = runAttempt(fallbackArgs)
 	}
 	if err != nil {
-		log.Printf("Compatible playback: %v: %s", err, stderrData)
+		log.Printf("[playback] job-failed job=%s source=%q elapsed=%s err=%v stderr=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond), err, bytes.TrimSpace(stderrData))
 		m.fail(job, "Media conversion failed. Try another track, or download the original for an external player.")
 		return
 	}
 	if err := mediaCacheBudgetWithLimit(job.dir, budgetLimit); err != nil {
+		log.Printf("[playback] job-budget-exceeded job=%s source=%q err=%v", job.ID, job.name, err)
 		m.fail(job, err.Error())
 		return
 	}
 	if !playlistHasPlayableSegment(job.dir) {
-		if len(stderrData) > 0 {
-			log.Printf("Compatible playback produced no playable segment: %s", stderrData)
-		}
+		log.Printf("[playback] job-empty job=%s source=%q elapsed=%s stderr=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond), bytes.TrimSpace(stderrData))
 		m.fail(job, "Conversion produced no playable media")
 		return
 	}
 	m.mu.Lock()
 	job.Status = "complete"
 	m.mu.Unlock()
+	log.Printf("[playback] job-complete job=%s source=%q directVideo=%v hw=%q elapsed=%s", job.ID, job.name, job.DirectVideo, job.HWAccel, time.Since(startedAt).Round(time.Millisecond))
 	_ = ready
 }
 
@@ -1395,8 +1403,88 @@ func (m *mediaManager) close() {
 	}
 }
 
+type mediaDiagnosticEvent struct {
+	Event    string `json:"event"`
+	ItemID   string `json:"itemId,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Video    string `json:"video,omitempty"`
+	Audio    string `json:"audio,omitempty"`
+	Subtitle string `json:"subtitle,omitempty"`
+	GPU      string `json:"gpu,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+func summarizeProbedStreams(info mediaInfo) (videoSummary, audioSummary, subSummary string) {
+	var vParts, aParts, sParts []string
+	for _, st := range info.Streams {
+		switch st.Type {
+		case "video":
+			tag := st.Codec
+			if st.Width > 0 && st.Height > 0 {
+				tag += fmt.Sprintf("(%dx%d)", st.Width, st.Height)
+			}
+			if st.HDR != "" {
+				tag += "[" + st.HDR + "]"
+			}
+			vParts = append(vParts, tag)
+		case "audio":
+			tag := st.Codec
+			if st.Channels > 0 {
+				tag += fmt.Sprintf("(%dch)", st.Channels)
+			}
+			if st.Language != "" {
+				tag += ":" + st.Language
+			}
+			aParts = append(aParts, tag)
+		case "subtitle":
+			tag := st.Codec
+			if st.Language != "" {
+				tag += ":" + st.Language
+			}
+			sParts = append(sParts, tag)
+		}
+	}
+	return strings.Join(vParts, ","), strings.Join(aParts, ","), strings.Join(sParts, ",")
+}
+
 func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string) {
-	if s.media == nil {
+	if action == "diagnostic" {
+		if r.Method != http.MethodPost {
+			methodError(w, "POST")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2048)
+		defer r.Body.Close()
+		var ev mediaDiagnosticEvent
+		dec := json.NewDecoder(r.Body)
+		if err := dec.Decode(&ev); err != nil {
+			http.Error(w, "Invalid diagnostic payload", http.StatusBadRequest)
+			return
+		}
+		evName := boundedSearchValue(strings.TrimSpace(ev.Event), 48)
+		if evName == "" {
+			http.Error(w, "Missing diagnostic event", http.StatusBadRequest)
+			return
+		}
+		target := boundedSearchValue(strings.TrimSpace(ev.Path), 160)
+		if target == "" {
+			target = boundedSearchValue(strings.TrimSpace(ev.ItemID), 80)
+		}
+		log.Printf("[playback-client] event=%s target=%q mode=%q gpu=%q video=%q audio=%q sub=%q detail=%q",
+			evName,
+			target,
+			boundedSearchValue(ev.Mode, 48),
+			boundedSearchValue(ev.GPU, 48),
+			boundedSearchValue(ev.Video, 80),
+			boundedSearchValue(ev.Audio, 80),
+			boundedSearchValue(ev.Subtitle, 80),
+			boundedSearchValue(ev.Detail, 240),
+		)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if s.media == nil && action != "sidecar" {
 		http.Error(w, "Media service unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -1479,7 +1567,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		http.Error(w, "Invalid media path or playback mode", http.StatusBadRequest)
 		return
 	}
-	if !s.media.available && action != "sidecar" {
+	if (s.media == nil || !s.media.available) && action != "sidecar" {
 		if action == "info" {
 			var sidecars []sidecarSubtitle
 			s.opMu.Lock()
@@ -1572,18 +1660,23 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		if action == "sidecar" {
 			file.Close()
 			s.opMu.Unlock()
-			vtt, err := readSidecarSubtitleWebVTT(directory, options.Path, sidecarFile)
+			subStart := time.Now()
+			payload, contentType, subFormat, err := readSidecarSubtitle(directory, options.Path, sidecarFile)
 			if errors.Is(err, os.ErrNotExist) {
 				http.NotFound(w, r)
 				return
 			}
 			if err != nil {
+				log.Printf("[playback] sidecar-error path=%q file=%q err=%v", options.Path, sidecarFile, err)
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 				return
 			}
-			w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+			log.Printf("[playback] subtitles path=%q sidecar=%q format=%s bytes=%d elapsed=%s",
+				options.Path, sidecarFile, subFormat, len(payload), time.Since(subStart).Round(time.Millisecond))
+			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("Cache-Control", "private, no-store")
-			w.Write(vtt)
+			w.Header().Set("X-Subtitle-Format", subFormat)
+			w.Write(payload)
 			return
 		}
 		regularStat = stat
@@ -1614,23 +1707,37 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		}
 		info.Streaming = streamingActive
 		info.HardwareEncoder = s.media.detectedHardwareEncoder()
+		vSum, aSum, sSum := summarizeProbedStreams(info)
+		log.Printf("[playback] probe path=%q duration=%.1fs video=[%s] audio=[%s] subs=[%s] sidecars=%d hw=%q streaming=%v",
+			options.Path, info.Duration, vSum, aSum, sSum, len(info.Sidecars), info.HardwareEncoder, streamingActive)
 		writeJSON(w, info)
 		return
 	}
 	if action == "subtitles" {
+		subStart := time.Now()
 		selected, err := selectedSubtitleStream(info, *options.Subtitle)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		isPGS := bitmapSubtitleCodec(selected.Codec)
+		contentType := "text/vtt; charset=utf-8"
+		subFormat := "vtt"
+		if isPGS {
+			contentType = "application/x-pgs-sup"
+			subFormat = "pgs"
 		}
 		var fileCacheKey string
 		if !streamingActive && regularStat != nil {
 			fileCacheKey = subtitleFileCacheKey(refName, regularStat)
 		}
 		if fileCacheKey != "" {
-			if cached, ok := s.media.readCachedSubtitle(fileCacheKey, *options.Subtitle); ok {
-				w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+			if cached, ok := s.media.readCachedSubtitleFormat(fileCacheKey, *options.Subtitle, isPGS); ok {
+				log.Printf("[playback] subtitles path=%q stream=%d codec=%s format=%s delivery=cache bytes=%d elapsed=%s",
+					options.Path, *options.Subtitle, selected.Codec, subFormat, len(cached), time.Since(subStart).Round(time.Millisecond))
+				w.Header().Set("Content-Type", contentType)
 				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Subtitle-Format", subFormat)
 				w.Header().Set("X-Subtitle-Complete", "1")
 				w.Write(cached)
 				return
@@ -1647,9 +1754,20 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			if atRaw := strings.TrimSpace(r.URL.Query().Get("at")); atRaw != "" {
 				if atSec, atErr := strconv.ParseFloat(atRaw, 64); atErr == nil && !math.IsNaN(atSec) && !math.IsInf(atSec, 0) && atSec >= 0 {
 					s.startSubtitleWarmer(directory, options.Path, refName, fileCacheKey, regularStat, info, *options.Subtitle)
-					if windowVTT, winStart, winEnd, winErr := s.media.subtitlesWindow(r.Context(), source, selected.Codec, *options.Subtitle, atSec); winErr == nil {
-						w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+					var windowData []byte
+					var winStart, winEnd float64
+					var winErr error
+					if isPGS {
+						windowData, winStart, winEnd, winErr = s.media.pgsSubtitlesWindow(r.Context(), source, *options.Subtitle, atSec)
+					} else {
+						windowData, winStart, winEnd, winErr = s.media.subtitlesWindow(r.Context(), source, selected.Codec, *options.Subtitle, atSec)
+					}
+					if winErr == nil {
+						log.Printf("[playback] subtitles path=%q stream=%d codec=%s format=%s delivery=window(%.0f-%.0fs) bytes=%d elapsed=%s",
+							options.Path, *options.Subtitle, selected.Codec, subFormat, winStart, winEnd, len(windowData), time.Since(subStart).Round(time.Millisecond))
+						w.Header().Set("Content-Type", contentType)
 						w.Header().Set("Cache-Control", "private, no-store")
+						w.Header().Set("X-Subtitle-Format", subFormat)
 						complete := winStart == 0 && info.Duration > 0 && winEnd >= info.Duration+1
 						if complete {
 							w.Header().Set("X-Subtitle-Complete", "1")
@@ -1657,27 +1775,46 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 							w.Header().Set("X-Subtitle-Complete", "0")
 							w.Header().Set("X-Subtitle-Window", fmt.Sprintf("%d-%d", int(math.Floor(winStart)), int(math.Ceil(winEnd))))
 						}
-						w.Write(windowVTT)
+						w.Write(windowData)
 						return
 					}
 				}
 			}
 		}
-		args, err := subtitleArgs(s.media.baseURL+"/"+source, info, *options.Subtitle)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		content, err := s.media.subtitles(r.Context(), source, args)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-			return
+		var content []byte
+		if isPGS {
+			args, err := pgsSubtitleArgs(s.media.baseURL+"/"+source, info, *options.Subtitle)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			content, err = s.media.pgsSubtitles(r.Context(), source, args)
+			if err != nil {
+				log.Printf("[playback] subtitles-error path=%q stream=%d codec=%s err=%v", options.Path, *options.Subtitle, selected.Codec, err)
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+		} else {
+			args, err := subtitleArgs(s.media.baseURL+"/"+source, info, *options.Subtitle)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			content, err = s.media.subtitles(r.Context(), source, args)
+			if err != nil {
+				log.Printf("[playback] subtitles-error path=%q stream=%d codec=%s err=%v", options.Path, *options.Subtitle, selected.Codec, err)
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
 		}
 		if fileCacheKey != "" {
-			s.media.writeCachedSubtitle(fileCacheKey, *options.Subtitle, content)
+			s.media.writeCachedSubtitleFormat(fileCacheKey, *options.Subtitle, isPGS, content)
 		}
-		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+		log.Printf("[playback] subtitles path=%q stream=%d codec=%s format=%s delivery=full bytes=%d elapsed=%s",
+			options.Path, *options.Subtitle, selected.Codec, subFormat, len(content), time.Since(subStart).Round(time.Millisecond))
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Subtitle-Format", subFormat)
 		w.Header().Set("X-Subtitle-Complete", "1")
 		w.Write(content)
 		return

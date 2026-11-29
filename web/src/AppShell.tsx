@@ -156,9 +156,11 @@ export function AppShell() {
             <div id="player-badges" className="player-badges player-video-only" hidden></div>
           </div>
           <div className="player-heading-actions">
+            <button id="player-quick-screenshot" className="player-overlay-button player-video-only player-quick-desktop" type="button" aria-label={t("Capture frame")} title={t("Capture frame")} hidden>{actionIcon('camera')}</button>
+            <button id="player-quick-pip" className="player-overlay-button player-video-only player-quick-desktop" type="button" aria-label={t("Picture in Picture")} title={t("Picture in Picture")} hidden>{actionIcon('pip')}</button>
             <button id="player-online-subtitles-toggle" className="player-overlay-button" type="button" aria-label={t("Online subtitles")} title={t("Online subtitles")} aria-expanded="false" aria-controls="player-online-subtitles" hidden>{actionIcon('captions')}</button>
-            <button id="player-studio-toggle" className="player-overlay-button player-video-only" type="button" aria-label={t("Playback & subtitle studio")} title={t("Playback & subtitle studio")} aria-expanded="false" aria-controls="player-studio" hidden>{actionIcon('settings')}</button>
-            <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">?</button>
+            <button id="player-studio-toggle" className="player-overlay-button player-video-only" type="button" aria-label={t("Playback settings")} title={t("Playback settings")} aria-expanded="false" aria-controls="player-studio" hidden>{actionIcon('settings')}</button>
+            <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
             <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
             </button>
@@ -171,6 +173,8 @@ export function AppShell() {
           </div>
         </div>
         <div id="video-host" />
+        <canvas id="player-ambilight" className="player-ambilight player-video-only" aria-hidden="true" hidden></canvas>
+        <canvas id="player-bitmap-captions" className="player-bitmap-captions player-video-only" aria-hidden="true" hidden></canvas>
         <div id="player-secondary-captions" className="player-secondary-captions player-video-only" aria-live="off" hidden></div>
         <div id="player-hud" className="player-hud player-video-only" aria-hidden="true" hidden></div>
         <button id="player-skip-chapter" type="button" className="player-skip-chapter player-video-only" hidden></button>
@@ -195,33 +199,60 @@ export function AppShell() {
               <label className="sr-only" htmlFor="player-subtitle">{t("Subtitles")}</label>{actionIcon('captions')}
               <Select id="player-subtitle" aria-label={t("Subtitles")}><option value="">{t("Off")}</option></Select>
             </div>
-            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add SRT, VTT, or ASS subtitles")}>{actionIcon('addCaptions')}</button>
-            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt,.ass,.ssa" aria-label={t("Add SRT, VTT, or ASS subtitles")} />
-            <button id="player-compatible" type="button" aria-label={t("Compatible playback")} title={t("Convert on the server if picture or sound is missing. The original file is unchanged.")}>{actionIcon('compatible')}</button>
+            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add subtitle file (.srt, .vtt, .ass, .sup)")}>{actionIcon('addCaptions')}</button>
+            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt,.ass,.ssa,.sup" aria-label={t("Add subtitle file (.srt, .vtt, .ass, .sup)")} />
+            <button id="player-compatible" type="button" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
           </div>
           <a id="player-download" className="player-tool-button" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. Comma and period step frames while paused. Bracket keys shift subtitle timing. F: fullscreen. Escape: close.")}</p>
-        <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback & subtitle studio")} tabIndex={-1} hidden>
+        <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback settings")} tabIndex={-1} hidden>
           <div className="player-shortcuts-heading">
-            <h3>{t("Playback & subtitle studio")}</h3>
+            <h3>{t("Playback settings")}</h3>
             <button id="player-studio-close" type="button">{t("Close")}</button>
           </div>
           <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
-            <button id="player-studio-tab-stream" type="button" role="tab" className="small active" data-studio-tab="stream" aria-selected="true">{t("Stream & picture")}</button>
-            <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{t("Audio")}</button>
-            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small" data-studio-tab="subtitles" aria-selected="false">{t("Subtitles")}</button>
-            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false">{t("Chapters & bookmarks")}</button>
+            <button id="player-studio-tab-stream" type="button" role="tab" className="small active" data-studio-tab="stream" aria-selected="true">{actionIcon('picture')}{t("Picture & view")}</button>
+            <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{actionIcon('audio')}{t("Sound")}</button>
+            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small" data-studio-tab="subtitles" aria-selected="false">{actionIcon('captions')}{t("Subtitles")}</button>
+            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false">{actionIcon('bookmark')}{t("Chapters & marks")}</button>
           </div>
           <div id="player-studio-panel-stream" className="player-studio-panel">
-            <dl id="player-telemetry" className="player-telemetry"></dl>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Streaming quality")}</span>
-              <div id="player-quality-group" className="player-pill-group" role="group" aria-label={t("Streaming quality")}>
-                <button type="button" className="small active" data-quality="0" aria-pressed="true">{t("Original / Direct")}</button>
+              <span className="player-studio-label">{t("Video quality")}</span>
+              <div id="player-quality-group" className="player-pill-group" role="group" aria-label={t("Video quality")}>
+                <button type="button" className="small active" data-quality="0" aria-pressed="true">{t("Original")}</button>
                 <button type="button" className="small" data-quality="1080" aria-pressed="false">{t("1080p HD")}</button>
                 <button type="button" className="small" data-quality="720" aria-pressed="false">{t("720p")}</button>
                 <button type="button" className="small" data-quality="480" aria-pressed="false">{t("480p Saver")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Picture style")}</span>
+              <div id="player-picture-group" className="player-pill-group" role="group" aria-label={t("Picture style")}>
+                <button type="button" className="small active" data-picture="standard" aria-pressed="true">{t("Standard")}</button>
+                <button type="button" className="small" data-picture="warm" aria-pressed="false">{t("Cinema warm")}</button>
+                <button type="button" className="small" data-picture="vivid" aria-pressed="false">{t("Vivid")}</button>
+                <button type="button" className="small" data-picture="night" aria-pressed="false">{t("Night comfort")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Picture enhancement")}</span>
+              <div className="player-pill-group" role="group" aria-label={t("Picture enhancement")}>
+                <button id="player-ambilight-toggle" type="button" className="small secondary" aria-pressed="false">{actionIcon('sparkles')}{t("Ambient glow")}</button>
+                <button id="player-sharpen" type="button" className="small secondary" aria-pressed="false">{t("Clarity boost")}</button>
+                <button id="player-deband" type="button" className="small secondary" aria-pressed="false">{t("Smooth gradients")}</button>
+                <button id="player-hdr-tonemap" type="button" className="small secondary" aria-pressed="false">{t("HDR balance")}</button>
+                <button id="player-super-res" type="button" className="small secondary" aria-pressed="false">{t("Detail upscale")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("View mode")}</span>
+              <div id="player-projection-group" className="player-pill-group" role="group" aria-label={t("View mode")}>
+                <button type="button" className="small active" data-projection="flat" aria-pressed="true">{t("Standard")}</button>
+                <button type="button" className="small" data-projection="vr180" aria-pressed="false">{actionIcon('globe')}{t("180° Panorama")}</button>
+                <button type="button" className="small" data-projection="vr360" aria-pressed="false">{actionIcon('globe')}{t("360° VR")}</button>
+                <button id="player-vr-reset" type="button" className="small secondary" hidden>{t("Center view")}</button>
               </div>
             </div>
             <div className="player-studio-group">
@@ -237,7 +268,7 @@ export function AppShell() {
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Orientation & zoom")}</span>
               <div className="player-pill-group">
-                <button id="player-rotate" type="button" className="small secondary">{t("Rotate 90°")}</button>
+                <button id="player-rotate" type="button" className="small secondary">{actionIcon('rotate')}{t("Rotate 90°")}</button>
                 <button id="player-mirror" type="button" className="small secondary" aria-pressed="false">{t("Mirror")}</button>
                 <button type="button" className="small active" data-zoom="1" aria-pressed="true">100%</button>
                 <button type="button" className="small" data-zoom="1.25" aria-pressed="false">125%</button>
@@ -245,26 +276,8 @@ export function AppShell() {
               </div>
             </div>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Picture preset")}</span>
-              <div id="player-picture-group" className="player-pill-group" role="group" aria-label={t("Picture preset")}>
-                <button type="button" className="small active" data-picture="standard" aria-pressed="true">{t("Standard")}</button>
-                <button type="button" className="small" data-picture="warm" aria-pressed="false">{t("Cinema warm")}</button>
-                <button type="button" className="small" data-picture="vivid" aria-pressed="false">{t("Vivid")}</button>
-                <button type="button" className="small" data-picture="night" aria-pressed="false">{t("Night comfort")}</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
-              <span className="player-studio-label">{t("GPU video engine")}</span>
-              <div className="player-pill-group" role="group" aria-label={t("GPU video engine")}>
-                <button id="player-sharpen" type="button" className="small secondary" aria-pressed="false">{t("CAS sharpen")}</button>
-                <button id="player-deband" type="button" className="small secondary" aria-pressed="false">{t("Deband")}</button>
-                <button id="player-hdr-tonemap" type="button" className="small secondary" aria-pressed="false">{t("HDR tone-map")}</button>
-                <button id="player-super-res" type="button" className="small secondary" aria-pressed="false">{t("Super-resolution")}</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
               <div className="player-shortcuts-heading">
-                <span className="player-studio-label">{t("Fine picture tuning")}</span>
+                <span className="player-studio-label">{t("Color adjustment")}</span>
                 <button id="player-fine-picture-reset" type="button" className="small secondary">{t("Reset")}</button>
               </div>
               <div className="player-slider-grid">
@@ -293,22 +306,26 @@ export function AppShell() {
               </div>
             </div>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Cinema tools")}</span>
+              <span className="player-studio-label">{t("Quick tools")}</span>
               <div className="player-pill-group">
-                <button id="player-picture-in-picture" type="button" className="small secondary">{t("Picture in Picture")}</button>
-                <button id="player-screenshot" type="button" className="small secondary">{t("Capture frame")}</button>
-                <button id="player-ab-loop" type="button" className="small secondary">{t("Loop A–B")}</button>
+                <button id="player-picture-in-picture" type="button" className="small secondary">{actionIcon('pip')}{t("Picture in Picture")}</button>
+                <button id="player-screenshot" type="button" className="small secondary">{actionIcon('camera')}{t("Capture frame")}</button>
+                <button id="player-ab-loop" type="button" className="small secondary">{actionIcon('loop')}{t("Loop A–B")}</button>
               </div>
             </div>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("External player")}</span>
+              <span className="player-studio-label">{t("Open in app")}</span>
               <div id="player-external-links" className="player-pill-group"></div>
             </div>
           </div>
           <div id="player-studio-panel-audio" className="player-studio-panel" hidden>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Volume boost (client DSP)")}</span>
-              <div id="player-audio-boost-group" className="player-pill-group" role="group" aria-label={t("Volume boost (client DSP)")}>
+              <span className="player-studio-label">{t("Output level")}</span>
+              <div className="player-audio-meter" aria-hidden="true"><div id="player-audio-meter-fill" className="player-audio-meter-fill"></div></div>
+            </div>
+            <div className="player-studio-group">
+              <span className="player-studio-label">{t("Volume boost")}</span>
+              <div id="player-audio-boost-group" className="player-pill-group" role="group" aria-label={t("Volume boost")}>
                 <button type="button" className="small active" data-audio-boost="100" aria-pressed="true">100%</button>
                 <button type="button" className="small" data-audio-boost="150" aria-pressed="false">150%</button>
                 <button type="button" className="small" data-audio-boost="200" aria-pressed="false">200%</button>
@@ -322,6 +339,20 @@ export function AppShell() {
                 <button type="button" className="small" data-audio-preset="dialogue" aria-pressed="false">{t("Clear dialogue")}</button>
                 <button type="button" className="small" data-audio-preset="night" aria-pressed="false">{t("Night mode")}</button>
                 <button type="button" className="small" data-audio-preset="bass" aria-pressed="false">{t("Cinema bass")}</button>
+                <button id="player-spatial-audio" type="button" className="small secondary" aria-pressed="false">{actionIcon('sparkles')}{t("Spatial sound")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
+              <div className="player-shortcuts-heading">
+                <span className="player-studio-label">{t("Equalizer")}</span>
+                <button id="player-eq-reset" type="button" className="small secondary">{t("Reset")}</button>
+              </div>
+              <div id="player-eq-sliders" className="player-slider-grid">
+                <label className="player-slider-row"><span>60 Hz</span><input id="player-eq-0" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="0" aria-label="60 Hz" /><span id="player-eq-value-0" className="player-slider-value">0 dB</span></label>
+                <label className="player-slider-row"><span>230 Hz</span><input id="player-eq-1" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="1" aria-label="230 Hz" /><span id="player-eq-value-1" className="player-slider-value">0 dB</span></label>
+                <label className="player-slider-row"><span>910 Hz</span><input id="player-eq-2" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="2" aria-label="910 Hz" /><span id="player-eq-value-2" className="player-slider-value">0 dB</span></label>
+                <label className="player-slider-row"><span>3.6 kHz</span><input id="player-eq-3" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="3" aria-label="3.6 kHz" /><span id="player-eq-value-3" className="player-slider-value">0 dB</span></label>
+                <label className="player-slider-row"><span>14 kHz</span><input id="player-eq-4" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="4" aria-label="14 kHz" /><span id="player-eq-value-4" className="player-slider-value">0 dB</span></label>
               </div>
             </div>
             <div className="player-studio-group">
@@ -334,7 +365,7 @@ export function AppShell() {
               </div>
             </div>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Audio delay (client sync)")}</span>
+              <span className="player-studio-label">{t("Audio sync")}</span>
               <div className="player-pill-group player-sync-controls">
                 <button type="button" className="small secondary" data-audio-delay="-0.1">-0.1s</button>
                 <span id="player-audio-delay-value" className="player-sync-readout">0.0s</span>
@@ -389,8 +420,8 @@ export function AppShell() {
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Subtitle sources")}</span>
               <div className="player-pill-group">
-                <button id="player-studio-online-subtitles" type="button" className="small secondary">{t("Online subtitles")}</button>
-                <button id="player-studio-upload-subtitles" type="button" className="small secondary">{t("Add SRT, VTT, or ASS subtitles")}</button>
+                <button id="player-studio-online-subtitles" type="button" className="small secondary">{actionIcon('globe')}{t("Online subtitles")}</button>
+                <button id="player-studio-upload-subtitles" type="button" className="small secondary">{actionIcon('addCaptions')}{t("Add subtitle file")}</button>
               </div>
             </div>
             <div id="player-cue-browser" className="player-studio-group" hidden>

@@ -225,9 +225,9 @@ test.describe('real integrated media server', () => {
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('');
     await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
-    // Verify client GPU shader engine preserves hardware overlay when idle, renders real decoded frames on WebGPU/WebGL2 when active, and returns to overlay when disabled.
+    // Verify client GPU shader engine preserves hardware overlay when idle, renders real decoded frames on WebGPU/WebGL2 when active without technical UI clutter, and returns to overlay when disabled.
     await page.locator('#player-studio-toggle').click();
-    await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+    await expect(page.locator('#player-telemetry')).toHaveCount(0);
     await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');
     await page.locator('#player-sharpen').click();
     await page.locator('#player-deband').click();
@@ -235,27 +235,24 @@ test.describe('real integrated media server', () => {
       gpuActive: await page.locator('#video').getAttribute('data-gpu-active'),
       techOpacity: await mediaTech(page).evaluate(v => getComputedStyle(v).opacity),
       canvasReady: await page.locator('#video .player-gpu-canvas').evaluate(c => !c.hidden && c.width > 0 && c.height > 0),
-      telemetry: await page.locator('#player-telemetry').textContent(),
+      backend: await page.locator('#video .player-gpu-canvas').evaluate(c => c.dataset.gpuBackend || ''),
     })).toEqual({
       gpuActive: 'true',
       techOpacity: '0.001',
       canvasReady: true,
-      telemetry: expect.stringMatching(/WebGPU zero-copy shader|WebGL2 low-latency shader/),
+      backend: expect.stringMatching(/^(webgpu|webgl2)$/),
     });
     // Verify continuous active playback keeps advancing rVFC shader frame count without zero-opacity decoder suspension.
-    const parseRenderedFrames = text => {
-      const m = /(\d+)\s+frames/i.exec(text || '');
-      return m ? Number(m[1]) : 0;
-    };
-    const initialFrames = parseRenderedFrames(await page.locator('#player-telemetry').textContent());
+    const readRenderedFrames = () => page.locator('#video .player-gpu-canvas').evaluate(c => Number(c.dataset.gpuFrames || '0'));
+    const initialFrames = await readRenderedFrames();
     await mediaTech(page).evaluate(v => v.play());
-    await expect.poll(async () => parseRenderedFrames(await page.locator('#player-telemetry').textContent()), { timeout: 8000 })
+    await expect.poll(readRenderedFrames, { timeout: 8000 })
       .toBeGreaterThan(initialFrames + 2);
     await mediaTech(page).evaluate(v => v.pause());
     await page.locator('#player-sharpen').click();
     await page.locator('#player-deband').click();
     await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');
-    await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+    await expect(page.locator('#video .player-gpu-canvas')).toBeHidden();
     await page.locator('#player-studio-close').click();
     await page.getByLabel('Close player').click();
     await expect(mediaTech(page)).not.toHaveAttribute('src');

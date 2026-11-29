@@ -205,7 +205,7 @@ func requestRoute(value string) string {
 		"/api/movies/poster", "/api/catalog/downloads", "/api/catalog/metadata", "/api/catalog/refresh", "/api/acquisitions",
 		"/api/media-library", "/api/torrent/files", "/api/configure", "/api/url", "/api/magnet",
 		"/api/torrentfile", "/api/torrent", "/api/torrents", "/api/file", "/api/selection",
-		"/api/media/info", "/api/media/prepare":
+		"/api/media/info", "/api/media/prepare", "/api/media/subtitles", "/api/media/sidecar", "/api/media/diagnostic":
 		return value
 	}
 	for _, prefix := range []string{"/api/media-library/", "/api/media/jobs/", "/download/", "/media/", "/app/", "/vendor/", "/fonts/", "/licenses/"} {

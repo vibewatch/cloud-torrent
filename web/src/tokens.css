@@ -211,6 +211,9 @@
   --danger-ring: 0 0 0 2px var(--red-soft);
   --blur-overlay: 6px;
   --blur-header: 18px;
+  --blur-ambilight: 42px;
+  --shadow-ambilight: 0 12px 48px rgb(229 9 20 / 16%), 0 8px 32px rgb(0 0 0 / 55%);
+  --meter-gradient: linear-gradient(90deg, var(--green) 0%, var(--green) 68%, var(--orange) 88%, var(--accent) 100%);
   --layer-sticky: 10;
   --layer-selection: 12;
   --layer-header: 30;

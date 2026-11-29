@@ -27,7 +27,7 @@ export function fileKind(path: string) {
   if (/^(mp3|mp2|m4a|m4b|mka|weba|aac|ac3|ogg|oga|opus|wav|flac|aiff|aif|aifc|wma|amr|ape)$/.test(ext)) return 'audio';
   if (/^(jpg|jpeg|png|gif|webp|avif|svg|bmp|heic|tif|tiff)$/.test(ext)) return 'image';
   if (/^(zip|rar|7z|tar|gz|bz2|xz)$/.test(ext)) return 'archive';
-  if (/^(srt|vtt|ass|ssa|sub)$/.test(ext)) return 'subtitle';
+  if (/^(srt|vtt|ass|ssa|sub|sup)$/.test(ext)) return 'subtitle';
   if (ext === 'torrent') return 'torrent';
   if (/^(txt|md|pdf|doc|docx|odt|rtf|epub|csv|xls|xlsx|ppt|pptx)$/.test(ext)) return 'document';
   return 'file';
@@ -93,6 +93,92 @@ function assTimestampToVtt(raw: string): string | null {
   const millis = match[4].length === 1 ? `${match[4]}00` : match[4].length === 2 ? `${match[4]}0` : match[4].slice(0, 3);
   return `${hours}:${match[2]}:${match[3]}.${millis}`;
 }
+function escapeVttInlineText(raw: string): string {
+  return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+interface AssInlineState {
+  italic: boolean;
+  bold: boolean;
+  underline: boolean;
+  drawing: boolean;
+}
+
+function formatAssCueLineToVtt(rawLine: string, state: AssInlineState): string {
+  const openStack: ('i' | 'b' | 'u')[] = [];
+  let out = '';
+  const syncStyle = (wantI: boolean, wantB: boolean, wantU: boolean) => {
+    const mismatch = openStack.findIndex(tag =>
+      (tag === 'i' && !wantI) || (tag === 'b' && !wantB) || (tag === 'u' && !wantU));
+    if (mismatch >= 0) {
+      for (let k = openStack.length - 1; k >= mismatch; k--) out += `</${openStack[k]}>`;
+      openStack.length = mismatch;
+    }
+    const ensure = (tag: 'i' | 'b' | 'u', want: boolean) => {
+      if (want && !openStack.includes(tag)) {
+        out += `<${tag}>`;
+        openStack.push(tag);
+      }
+    };
+    ensure('i', wantI);
+    ensure('b', wantB);
+    ensure('u', wantU);
+  };
+
+  let idx = 0;
+  while (idx < rawLine.length) {
+    const braceStart = rawLine.indexOf('{', idx);
+    const plainChunk = braceStart < 0 ? rawLine.slice(idx) : rawLine.slice(idx, braceStart);
+    const trimmedChunk = !out ? plainChunk.replace(/^\s+/, '') : plainChunk;
+    if (trimmedChunk && !state.drawing) {
+      syncStyle(state.italic, state.bold, state.underline);
+      out += escapeVttInlineText(trimmedChunk);
+    }
+    if (braceStart < 0) break;
+    const braceEnd = rawLine.indexOf('}', braceStart + 1);
+    if (braceEnd < 0) break;
+    const tagBlock = rawLine.slice(braceStart + 1, braceEnd);
+    let pos = 0;
+    while (pos < tagBlock.length) {
+      const slash = tagBlock.indexOf('\\', pos);
+      if (slash < 0) break;
+      const rest = tagBlock.slice(slash + 1);
+      if (rest.startsWith('fn')) {
+        const nextSlash = rest.indexOf('\\', 2);
+        pos = nextSlash < 0 ? tagBlock.length : slash + 1 + nextSlash;
+        continue;
+      }
+      if (rest.startsWith('t(')) {
+        const closeParen = rest.indexOf(')');
+        pos = closeParen < 0 ? tagBlock.length : slash + 1 + closeParen + 1;
+        continue;
+      }
+      if (rest.startsWith('r') && (rest.length === 1 || !/[a-z]/i.test(rest[1]))) {
+        state.italic = false; state.bold = false; state.underline = false;
+      } else {
+        const drawMatch = rest.match(/^p(\d+)/);
+        if (drawMatch) {
+          state.drawing = Number(drawMatch[1]) > 0;
+        } else {
+          const styleMatch = rest.match(/^([ibu])(\d+)/);
+          if (styleMatch) {
+            const flag = styleMatch[1];
+            const num = Number(styleMatch[2]);
+            if (flag === 'i') state.italic = num > 0;
+            else if (flag === 'b') state.bold = num === 1 || num >= 600;
+            else if (flag === 'u') state.underline = num > 0;
+          }
+        }
+      }
+      const nextSlash = rest.indexOf('\\', 1);
+      pos = nextSlash < 0 ? tagBlock.length : slash + 1 + nextSlash;
+    }
+    idx = braceEnd + 1;
+  }
+  for (let k = openStack.length - 1; k >= 0; k--) out += `</${openStack[k]}>`;
+  return out.trim();
+}
+
 export function assToVtt(text: string): string {
   const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   if (clean.trimStart().startsWith('WEBVTT')) return clean;
@@ -129,12 +215,12 @@ export function assToVtt(text: string): string {
     if (parts.length <= Math.max(startIdx, endIdx, textIdx)) continue;
     const start = assTimestampToVtt(parts[startIdx]), end = assTimestampToVtt(parts[endIdx]);
     if (!start || !end) continue;
+    const inlineState: AssInlineState = { italic: false, bold: false, underline: false, drawing: false };
     const caption = parts[textIdx]
-      .replace(/\{[^}]*\}/g, '')
       .replace(/\\[Nn]/g, '\n')
       .replace(/\\h/g, ' ')
       .split('\n')
-      .map(row => row.trim())
+      .map(row => formatAssCueLineToVtt(row, inlineState))
       .filter(Boolean)
       .join('\n');
     if (caption) cues.push(`${start} --> ${end}\n${caption}`);

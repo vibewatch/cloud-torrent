@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"log"
 	"math/bits"
 	"net/http"
 	"path"
@@ -51,6 +52,7 @@ func wrapAudioSelectedContent(rs io.ReadSeeker, size int64, fileName string, tar
 	}
 	_, _ = rs.Seek(0, io.SeekStart)
 	if !ok || len(patchBytes) == 0 {
+		log.Printf("[playback] native-audio-patch unavailable file=%q stream=%d", fileName, targetStreamIndex)
 		return rs, false
 	}
 	return &overlayReadSeeker{

@@ -7753,11 +7753,13 @@ test('video player studio renders cinema tech badges, adaptive quality, aspect/p
     return route.fulfill({ json: { id: 'job1', status: 'starting', url: '/media/job1/index.m3u8' } });
   });
 
-  // Cinema Tech Badges render 4K, HDR10, HEVC, audio format
+  // Consumer-clean cinema badges render 4K, HDR10, 7.1 without raw codec jargon
   await expect(page.locator('#player-badges')).toBeVisible();
   await expect(page.locator('#player-badges')).toContainText('4K');
   await expect(page.locator('#player-badges')).toContainText('HDR10');
-  await expect(page.locator('#player-badges')).toContainText('HEVC');
+  await expect(page.locator('#player-badges')).toContainText('7.1');
+  await expect(page.locator('#player-badges')).not.toContainText('HEVC');
+  await expect(page.locator('#player-badges')).not.toContainText('TRUEHD');
 
   // Skip intro prompt appears during Opening Credits chapter (0..25s)
   await expect(page.locator('#player-skip-chapter')).toBeVisible();
@@ -7852,9 +7854,10 @@ test('tabbed settings configure API keys, Jackett-free custom HTML magnet indexe
   await page.getByRole('button', { name: 'Add custom indexer', exact: true }).click();
   await expect(page.locator('[data-custom-indexer]')).toContainText('BT4G Magnet Mirror');
 
-  // Tab 4: Playback & automation
+  // Tab 4: Playback & automation (plain-language status without raw encoder names)
   await page.locator('#settings-tabs [data-settings-tab="playback"]').click();
-  await expect(page.locator('[data-settings-playback="true"]')).toContainText('NVENC');
+  await expect(page.locator('[data-settings-playback="true"]')).toContainText('Hardware accelerated');
+  await expect(page.locator('[data-settings-playback="true"]')).not.toContainText('NVENC');
   await page.locator('input[name="preferHardwareAccel"]').click();
   await expect(page.locator('[data-settings-playback="true"]')).toContainText('Hardware acceleration preference saved.');
   expect(f.errors).toEqual([]);
@@ -8030,10 +8033,10 @@ test('client-first player handles native audioTracks, Web Audio DSP, dual subtit
   await studio.locator('[data-audio-delay="0.25"]').click();
   await expect(page.locator('#player-audio-delay-value')).toHaveText('+0.25s');
 
-  // 4. Client GPU video engine toggles (CAS sharpen, Deband, HDR tone-map, Super-resolution), geometry, sliders, Sleep timer, and End mode
+  // 4. Client GPU video engine toggles (Clarity boost, Smooth gradients, HDR balance, Detail upscale), geometry, sliders, Sleep timer, and End mode
   await page.locator('#player-studio-tab-stream').click();
   await expect(page.locator('#player-sharpen-filter')).toHaveCount(0);
-  await expect(page.locator('#player-telemetry')).toContainText('Direct hardware overlay');
+  await expect(page.locator('#player-telemetry')).toHaveCount(0);
   await studio.locator('[data-aspect="21:9"]').click();
   await expect(page.locator('#video')).toHaveAttribute('data-aspect', '21:9');
   await page.locator('#player-rotate').click();
@@ -8158,15 +8161,16 @@ test('browser HEVC capability negotiation reports 8-bit/10-bit MSE support, surf
     allowAv1: true,
   });
 
-  // Check Settings -> Playback & automation surfaces Browser GPU shader + Browser HEVC/AV1 decode capabilities
+  // Check Settings -> Playback & automation surfaces plain-language capability summary without raw codec jargon
   await page.locator('#player-close').click();
   await page.locator('#settings-button').click();
   await page.locator('#settings-tabs [data-settings-tab="playback"]').click();
   const playbackCard = page.locator('[data-settings-playback="true"]');
-  await expect(playbackCard).toContainText('Browser GPU shader');
-  await expect(playbackCard).toContainText('Browser HEVC (H.265) decode');
-  await expect(playbackCard).toContainText('Browser AV1 decode');
-  await expect(playbackCard).toContainText('Client GPU shader + SDR fallback');
+  await expect(playbackCard).toContainText('Original playback');
+  await expect(playbackCard).toContainText('4K & HDR ready');
+  await expect(playbackCard).toContainText('Compatible fallback');
+  await expect(playbackCard).toContainText('Enhancements');
+  await expect(playbackCard).not.toContainText('Browser HEVC (H.265) decode');
   expect(f.errors).toEqual([]);
 });
 
@@ -8336,13 +8340,149 @@ test('windowed subtitles display immediately and upgrade from background cache w
   await expect.poll(() => prepares.length).toBe(1);
   expect(prepares[0]).toMatchObject({ path: 'feature.mp4', mode: 'auto' });
   await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.locator('#player-badges')).toContainText('Direct stream · fMP4');
+  await expect(page.locator('#player-badges')).toContainText('1080p');
+  await expect(page.locator('#player-badges')).not.toContainText('Direct stream');
 
   await page.locator('#player-compatible').click();
   await expect.poll(() => prepares.length).toBe(2);
   expect(prepares[1]).toMatchObject({ path: 'feature.mp4', mode: 'transcode' });
   await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#player-badges')).toContainText('Compatible HLS');
+  await expect(page.locator('#player-badges')).not.toContainText('Compatible HLS');
+  await expect.poll(() => f.diagnostics.some(d => d.event === 'playback-ready')).toBe(true);
+  expect(f.errors).toEqual([]);
+});
+
+test('WebAssembly Blu-ray PGS bitmap subtitles, 360° VR pan, Ambilight, Spatial Sound + 5-band EQ, crisp icon buttons, and decluttered library work end-to-end', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const seg = (ptsSec, segType, body) => {
+    const pts = Math.round(ptsSec * 90000) >>> 0;
+    const out = Buffer.alloc(13 + body.length);
+    out[0] = 0x50; out[1] = 0x47;
+    out.writeUInt32BE(pts, 2);
+    out.writeUInt32BE(0, 6);
+    out[10] = segType;
+    out.writeUInt16BE(body.length, 11);
+    Buffer.from(body).copy(out, 13);
+    return out;
+  };
+  const pcsShow = [0x07, 0x80, 0x04, 0x38, 0x10, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x58, 0x03, 0x20];
+  const pds = [0x00, 0x00, 0x00, 16, 128, 128, 0, 0x01, 235, 128, 128, 255];
+  // 60x12 solid opaque white rectangle in PGS RLE (12 rows of 60 px color 1 + EOL)
+  const rowRle = [0x00, 0x80 | 60, 0x01, 0x00, 0x00];
+  const rle = Array.from({ length: 12 }, () => rowRle).flat();
+  const dataLen = 4 + rle.length;
+  const ods = [0x00, 0x00, 0x00, 0xc0, (dataLen >> 16) & 0xff, (dataLen >> 8) & 0xff, dataLen & 0xff, 0x00, 60, 0x00, 12, ...rle];
+  const pcsClear = [0x07, 0x80, 0x04, 0x38, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+  const pgsSupBuffer = Buffer.concat([
+    seg(1.0, 0x16, pcsShow),
+    seg(1.0, 0x14, pds),
+    seg(1.0, 0x15, ods),
+    seg(1.0, 0x80, []),
+    seg(4.0, 0x16, pcsClear),
+    seg(4.0, 0x80, []),
+  ]);
+
+  const f = await keyboardPlayer(page, {
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        duration: 60,
+        streams: [
+          { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, frameRate: 24 },
+          { index: 1, type: 'audio', codec: 'aac', language: 'eng', channels: 2 },
+          { index: 2, type: 'subtitle', codec: 'hdmv_pgs_subtitle', language: 'zho', title: 'Blu-ray PGS 简中', browserCaptions: true, subtitleFormat: 'pgs' },
+        ],
+      },
+    }),
+    subtitles: route => route.fulfill({
+      status: 200,
+      headers: { 'Content-Type': 'application/x-pgs-sup', 'X-Subtitle-Complete': '1' },
+      body: pgsSupBuffer,
+    }),
+    mediaLibrary: (route, url) => route.fulfill({
+      json: url.pathname === '/api/media-library' ? {
+        items: [{
+          id: 'bluray-1', fileName: 'Dune.Part.Two.2024.mp4', size: 8_589_934_592,
+          contentState: 'ready', previewState: 'ready', decision: 'undecided', deleteState: 'active', storageState: 'stored',
+          catalog: { id: 'tt15239678', kind: 'movie', name: 'Dune: Part Two', year: 2024, rating: 8.5, runtime: 166, summary: 'Paul Atreides unites with the Fremen.', stars: ['Timothée Chalamet'], director: ['Denis Villeneuve'] },
+        }],
+      } : { status: 'ready', images: [] },
+    }),
+  });
+
+  // 1. Desktop 1-click icon buttons render crisp non-filled stroke SVGs
+  await expect(page.locator('#player-quick-screenshot')).toBeVisible();
+  await expect(page.locator('#player-quick-pip')).toBeVisible();
+  const iconFill = await page.locator('#player-quick-screenshot svg.action-icon').evaluate(el => getComputedStyle(el).fill);
+  expect(iconFill).toBe('none');
+
+  // 2. Select Blu-ray PGS subtitle track -> WASM decodes .sup and paints RGBA bitmap onto #player-bitmap-captions at t=2.0s, then clears at t=5.0s
+  await page.getByLabel('Subtitles', { exact: true }).selectOption('2');
+  await mediaTech(page).evaluate(v => { v.currentTime = 2.0; v.dispatchEvent(new Event('timeupdate')); });
+  await expect(page.locator('#player-bitmap-captions')).toBeVisible();
+  await expect.poll(async () => page.locator('#player-bitmap-captions').evaluate(canvas => {
+    const ctx = canvas.getContext('2d');
+    if (!ctx || canvas.width === 0 || canvas.height === 0) return 0;
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let opaque = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 200) opaque++;
+    return opaque;
+  })).toBeGreaterThan(20);
+
+  await mediaTech(page).evaluate(v => { v.currentTime = 5.0; v.dispatchEvent(new Event('timeupdate')); });
+  await expect(page.locator('#player-bitmap-captions')).toBeHidden();
+
+  // 3. Studio: Ambilight, 360° VR drag-pan + reset, and Spatial Sound + 5-band Equalizer
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-ambilight-toggle').click();
+  await expect(page.locator('#player-ambilight-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+  await page.locator('#player-projection-group [data-projection="vr360"]').click();
+  await expect(page.locator('#video')).toHaveAttribute('data-vr', 'true');
+  await expect(page.locator('#player-vr-reset')).toBeVisible();
+  await page.locator('#player-studio-close').click();
+  const box = await page.locator('#video').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.4);
+  await page.mouse.up();
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-vr-reset').click();
+  await expect(page.locator('#player-hud')).toContainText('View centered');
+  await page.locator('#player-projection-group [data-projection="flat"]').click();
+  await expect(page.locator('#player-vr-reset')).toBeHidden();
+
+  await page.locator('#player-studio-tab-audio').click();
+  await page.locator('#player-spatial-audio').click();
+  await expect(page.locator('#player-spatial-audio')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#player-eq-0').fill('6');
+  await page.locator('#player-eq-0').dispatchEvent('input');
+  await expect(page.locator('#player-eq-value-0')).toHaveText('+6 dB');
+  await page.locator('#player-eq-reset').click();
+  await expect(page.locator('#player-eq-value-0')).toHaveText('0 dB');
+  await page.locator('#player-studio-close').click();
+
+  // 4. Silent diagnostic logging records technical pipeline/codec on backend without showing geek strings in UI
+  await expect.poll(() => f.diagnostics.some(d => d.event === 'playback-ready' && d.videoCodec === 'h264')).toBe(true);
+
+  // 5. Decluttered Media Library cards omit byte sizes while elevating Story & Cast above File & storage details
+  await page.locator('#player-close').click();
+  await page.locator('.main-nav [data-view="media"]').click();
+  const cardCopy = await page.locator('.media-list-card .media-list-copy small').first().textContent();
+  expect(cardCopy).toContain('2024');
+  expect(cardCopy).toContain('8.5');
+  expect(cardCopy).not.toMatch(/GB|MB/i);
+  await page.locator('.media-list-card').first().click();
+  const detailFacts = await page.locator('.media-detail-facts').textContent();
+  expect(detailFacts).not.toMatch(/GB|MB/i);
+  const orderOk = await page.evaluate(() => {
+    const desc = document.querySelector('.media-description');
+    const storage = document.querySelector('.media-storage-details');
+    return !!(desc && storage && (desc.compareDocumentPosition(storage) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  expect(orderOk).toBe(true);
+  await page.locator('.media-file-details summary').click();
+  await expect(page.locator('.media-file-details')).toContainText('8.0 GB');
   expect(f.errors).toEqual([]);
 });
 

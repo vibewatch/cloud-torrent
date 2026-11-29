@@ -10,7 +10,8 @@ import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
 import { checkAudioCodecSupport, getBrowserMediaCapabilities, probeBrowserMediaCapabilities, subscribeBrowserMediaCapabilities } from './codec-capabilities.js';
-import { inspectHardwareVideoFrame, type DecodedFrameMetadata, VideoGpuRenderer } from './gpu-renderer.js';
+import { AmbilightRenderer, inspectHardwareVideoFrame, type DecodedFrameMetadata, type VideoProjectionMode, VideoGpuRenderer } from './gpu-renderer.js';
+import { PgsOverlayRenderer, parsePgsSup, type PgsCue } from './pgs-renderer.js';
 import type { AppState, MediaChapter, MediaInfo, MediaJob, MediaStream, OnlineSubtitleResult, SidecarSubtitle } from './types.js';
 
 type StudioTab = 'stream' | 'audio' | 'subtitles' | 'chapters';
@@ -45,8 +46,13 @@ interface WebAudioGraph {
   low: BiquadFilterNode;
   mid: BiquadFilterNode;
   high: BiquadFilterNode;
+  eq: [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode, BiquadFilterNode, BiquadFilterNode];
+  spatialDry: GainNode;
+  spatialWet: GainNode;
   comp: DynamicsCompressorNode;
   boost: GainNode;
+  analyser: AnalyserNode;
+  meterBuf: Uint8Array<ArrayBuffer>;
 }
 
 interface PlayerElements {
@@ -55,6 +61,8 @@ interface PlayerElements {
   close: HTMLButtonElement;
   prev: HTMLButtonElement;
   next: HTMLButtonElement;
+  'quick-screenshot': HTMLButtonElement;
+  'quick-pip': HTMLButtonElement;
   compatible: HTMLButtonElement;
   audio: HTMLSelectElement;
   subtitle: HTMLSelectElement;
@@ -67,6 +75,8 @@ interface PlayerElements {
   title: HTMLElement;
   badges: HTMLElement;
   download: HTMLAnchorElement;
+  ambilight: HTMLCanvasElement;
+  'bitmap-captions': HTMLCanvasElement;
   'secondary-captions': HTMLElement;
   hud: HTMLElement;
   'skip-chapter': HTMLButtonElement;
@@ -85,12 +95,14 @@ interface PlayerElements {
   'studio-panel-audio': HTMLElement;
   'studio-panel-subtitles': HTMLElement;
   'studio-panel-chapters': HTMLElement;
-  telemetry: HTMLElement;
   'quality-group': HTMLElement;
   'aspect-group': HTMLElement;
+  'projection-group': HTMLElement;
+  'vr-reset': HTMLButtonElement;
   rotate: HTMLButtonElement;
   mirror: HTMLButtonElement;
   'picture-group': HTMLElement;
+  'ambilight-toggle': HTMLButtonElement;
   sharpen: HTMLButtonElement;
   deband: HTMLButtonElement;
   'hdr-tonemap': HTMLButtonElement;
@@ -109,8 +121,12 @@ interface PlayerElements {
   screenshot: HTMLButtonElement;
   'ab-loop': HTMLButtonElement;
   'external-links': HTMLElement;
+  'audio-meter-fill': HTMLElement;
   'audio-boost-group': HTMLElement;
   'audio-preset-group': HTMLElement;
+  'spatial-audio': HTMLButtonElement;
+  'eq-reset': HTMLButtonElement;
+  'eq-sliders': HTMLElement;
   'audio-channel-group': HTMLElement;
   'audio-delay-value': HTMLElement;
   'audio-delay-reset': HTMLButtonElement;
@@ -146,7 +162,7 @@ interface PlayerElements {
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 const convertingStatus = t('Converting… You can seek within the ready portion.');
-const remuxingStatus = t('Remuxing audio tracks (original video untouched)… Ready segments are seekable.');
+const remuxingStatus = t('Preparing audio… Ready segments are seekable.');
 const SUBTITLE_STYLE_KEY = 'cloud-torrent:subtitle-style';
 const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
@@ -239,10 +255,14 @@ export class Player {
   readonly menuObserver: MutationObserver;
   readonly menuResizeObserver: ResizeObserver;
   readonly gpu: VideoGpuRenderer;
+  readonly ambilight: AmbilightRenderer;
+  readonly pgs: PgsOverlayRenderer;
   generation = 0;
   captionURLs: string[] = [];
   captionTracks: Caption[] = [];
   captionTexts = new Map<string, string>();
+  pgsCueCache = new Map<string, PgsCue[]>();
+  localPgsLabels = new Map<string, string>();
   partialSubtitles = new Map<string, { start: number; end: number }>();
   subtitleUpgradeTimer: ReturnType<typeof setTimeout> | undefined;
   subtitleWindowControllers = new Map<string, AbortController>();
@@ -262,6 +282,7 @@ export class Player {
   subtitleOffset = 0;
   primaryCues: ParsedCue[] = [];
   secondaryCues: ParsedCue[] = [];
+  lastHighlightedCueIdx = -1;
   cueBaseTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
   subtitleStyle: SubtitleStyle = { size: 'normal', lift: 0, bg: 'dim' };
   videoStream: MediaStream | undefined;
@@ -272,6 +293,11 @@ export class Player {
   studioTab: StudioTab = 'stream';
   maxHeight = 0;
   aspectMode: AspectMode = 'contain';
+  projectionMode: VideoProjectionMode = 'flat';
+  vrYaw = 0;
+  vrPitch = 0;
+  vrFov = 90;
+  ambilightEnabled = false;
   picturePreset: PicturePreset = 'standard';
   sharpenEnabled = false;
   debandEnabled = false;
@@ -279,6 +305,7 @@ export class Player {
   hdrTonemapManual = false;
   superResEnabled = false;
   decodedFrame: DecodedFrameMetadata | null = null;
+  diagnosticReported = false;
   containerAutoRemuxed = false;
   healthCheckAnchorTime: number | null = null;
   brightness = 100;
@@ -295,8 +322,11 @@ export class Player {
   mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   audioBoost = 100;
   audioPreset: AudioPreset = 'standard';
+  spatialEnabled = false;
+  eqGains: [number, number, number, number, number] = [0, 0, 0, 0, 0];
   audioChannel: AudioChannelMode = 'stereo';
   audioDelay = 0;
+  audioMeterTimer: ReturnType<typeof setInterval> | undefined;
   transcodeEscalated = false;
   holdTimer: ReturnType<typeof setTimeout> | undefined;
   holdSpeedActive = false;
@@ -376,20 +406,23 @@ export class Player {
     this.heading = heading;
     this.gpu = new VideoGpuRenderer(root, () => this.techVideo, () => {
       this.renderBadges();
-      this.updateTelemetry();
     });
+    this.ambilight = new AmbilightRenderer($('ambilight'), () => this.techVideo);
+    this.pgs = new PgsOverlayRenderer($('bitmap-captions'));
     subscribeBrowserMediaCapabilities(() => {
       this.gpu.refreshDisplayColorSpace();
       if (this.path && !this.panel.hidden) {
         this.syncAutoHdrToneMap();
         this.renderBadges();
-        this.updateTelemetry();
       }
     });
     void probeBrowserMediaCapabilities();
-    root.append($('secondary-captions'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
+    root.prepend($('ambilight'));
+    root.append($('bitmap-captions'), $('secondary-captions'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
     this.loadSubtitleStyle();
     this.applySubtitleStyle();
+    $('quick-screenshot').addEventListener('click', () => this.captureScreenshot());
+    $('quick-pip').addEventListener('click', () => { void this.togglePiP(); });
     $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts($('shortcuts').hidden));
     $('shortcuts-close').addEventListener('click', () => this.showShortcuts(false));
     $('studio-toggle').addEventListener('click', () => this.showStudio($('studio').hidden));
@@ -406,12 +439,18 @@ export class Player {
       const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-aspect]');
       if (btn?.dataset.aspect) this.setAspect(btn.dataset.aspect as AspectMode, true);
     });
+    $('projection-group').addEventListener('click', event => {
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-projection]');
+      if (btn?.dataset.projection) this.setProjection(btn.dataset.projection as VideoProjectionMode, true);
+    });
+    $('vr-reset').addEventListener('click', () => this.resetVrView(true));
     $('rotate').addEventListener('click', () => this.cycleRotation(true));
     $('mirror').addEventListener('click', () => this.toggleMirror(true));
     $('picture-group').addEventListener('click', event => {
       const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-picture]');
       if (btn?.dataset.picture) this.setPicturePreset(btn.dataset.picture as PicturePreset, true);
     });
+    $('ambilight-toggle').addEventListener('click', () => this.toggleAmbilight(true));
     $('sharpen').addEventListener('click', () => this.toggleSharpen(true));
     $('deband').addEventListener('click', () => this.toggleDeband(true));
     $('hdr-tonemap').addEventListener('click', () => this.toggleHdrTonemap(true));
@@ -442,6 +481,14 @@ export class Player {
     $('audio-preset-group').addEventListener('click', event => {
       const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-audio-preset]');
       if (btn?.dataset.audioPreset) this.setAudioPreset(btn.dataset.audioPreset as AudioPreset, true);
+    });
+    $('spatial-audio').addEventListener('click', () => this.toggleSpatialAudio(true));
+    $('eq-reset').addEventListener('click', () => this.resetEqualizer(true));
+    $('eq-sliders').addEventListener('input', event => {
+      const input = (event.target as HTMLElement).closest<HTMLInputElement>('[data-eq-band]');
+      if (!input) return;
+      const band = Number(input.dataset.eqBand);
+      if (band >= 0 && band < 5) this.setEqBand(band as 0 | 1 | 2 | 3 | 4, Number(input.value) || 0);
     });
     $('audio-channel-group').addEventListener('click', event => {
       const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-audio-channel]');
@@ -570,9 +617,11 @@ export class Player {
         void this.audioGraph.ctx.resume().catch(() => {});
       }
       this.gpu.notifyVideoEvent();
+      this.ambilight.notifyVideoEvent();
     });
     this.media.on('playing', () => {
       this.gpu.notifyVideoEvent();
+      this.ambilight.notifyVideoEvent();
     });
     this.media.on('waiting', () => {
       this.healthCheckAnchorTime = null;
@@ -590,6 +639,7 @@ export class Player {
       this.panel.classList.remove('controls-idle');
       this.syncServerWatchHistory(true);
       this.gpu.notifyVideoEvent();
+      this.ambilight.notifyVideoEvent();
     });
     this.media.on('ratechange', () => {
       if (this.suppressRateHUDCount > 0) {
@@ -633,8 +683,13 @@ export class Player {
         this.decodedFrame = inspectHardwareVideoFrame(this.techVideo);
         this.syncAutoHdrToneMap();
         this.gpu.notifyVideoEvent();
+        this.ambilight.notifyVideoEvent();
+        this.updateBitmapCaptions();
         this.renderBadges();
-        this.updateTelemetry();
+        if (!this.diagnosticReported) {
+          this.diagnosticReported = true;
+          this.reportPlaybackDiagnostic('playback-ready');
+        }
       }
     });
     this.media.on('durationchange', () => {
@@ -645,13 +700,16 @@ export class Player {
     this.media.on('progress', () => this.applyResume());
     this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
     this.media.on('seeked', () => {
+      this.updateBitmapCaptions();
       this.updateSecondaryCaptions();
       this.refreshSubtitleWindowsForPosition();
       this.gpu.notifyVideoEvent();
+      this.ambilight.notifyVideoEvent();
     });
     this.media.on('timeupdate', () => {
       this.savePosition();
       this.updatePlaybackOverlays();
+      this.updateBitmapCaptions();
       this.updateSecondaryCaptions();
       this.refreshSubtitleWindowsForPosition();
       this.checkContainerDecodeHealth();
@@ -678,13 +736,15 @@ export class Player {
     });
     this.media.on('error', () => {
       if (!this.path || this.preparing) return;
+      const errDetail = this.media.error()?.message || '';
+      this.reportPlaybackDiagnostic('playback-error', errDetail);
       if (this.compatible) {
         if (this.job?.directVideo && !this.transcodeEscalated) {
           this.transcodeEscalated = true;
           void this.prepare('transcode');
           return;
         }
-        const detail = this.media.error()?.message || t('unknown playback error');
+        const detail = errDetail || t('unknown playback error');
         this.status(t`Compatible playback could not continue (${detail}). Retry conversion or download the original.`, 'warning');
         return;
       }
@@ -716,7 +776,9 @@ export class Player {
     this.media.on('playerresize', () => {
       positionMenus();
       if (this.rotation === 90 || this.rotation === 270) this.applyVideoVisuals();
+      this.updateBitmapCaptions();
       this.gpu.notifyVideoEvent();
+      this.ambilight.notifyVideoEvent();
     });
     document.addEventListener('enterpictureinpicture', event => {
       if (event.target === this.techVideo) this.gpu.setPictureInPicture(true);
@@ -977,6 +1039,8 @@ export class Player {
   showStudio(open: boolean, tab: StudioTab = this.studioTab, restoreFocus = true): void {
     clearInterval(this.telemetryTimer);
     this.telemetryTimer = undefined;
+    clearInterval(this.audioMeterTimer);
+    this.audioMeterTimer = undefined;
     if (open) {
       this.closeControlMenus();
       $('shortcuts').hidden = true;
@@ -984,11 +1048,9 @@ export class Player {
       $('online-subtitles').hidden = true;
       $('online-subtitles-toggle').setAttribute('aria-expanded', 'false');
       this.selectStudioTab(tab);
-      this.updateTelemetry();
       this.renderExternalLinks();
       this.renderBookmarks();
       this.renderCueBrowser();
-      this.telemetryTimer = setInterval(() => this.updateTelemetry(), 1000);
     }
     $('studio').hidden = !open;
     $('studio-toggle').setAttribute('aria-expanded', String(open));
@@ -1010,6 +1072,12 @@ export class Player {
       btn.setAttribute('aria-selected', String(active));
       panel.hidden = !active;
     }
+    clearInterval(this.audioMeterTimer);
+    this.audioMeterTimer = undefined;
+    if (tab === 'audio') {
+      this.updateAudioMeter();
+      this.audioMeterTimer = setInterval(() => this.updateAudioMeter(), 110);
+    }
   }
 
   flashHUD(message: string): void {
@@ -1019,16 +1087,6 @@ export class Player {
     hud.hidden = false;
     clearTimeout(this.hudTimer);
     this.hudTimer = setTimeout(() => { hud.hidden = true; }, 950);
-  }
-
-  private pipelineLabel(): string {
-    if (this.preparing) return t('Preparing stream…');
-    if (this.compatible) {
-      if (this.job?.directVideo) return t('Direct stream · fMP4');
-      if (this.job?.hwAccel) return `HW · ${this.job.hwAccel.replace(/^h264_/, '').toUpperCase()}`;
-      return this.maxHeight > 0 ? t('Transcode · {0}p', this.maxHeight) : t('Compatible HLS');
-    }
-    return this.streamMode ? t('Live piece stream') : t('Direct play');
   }
 
   renderBadges(): void {
@@ -1042,39 +1100,25 @@ export class Player {
     const el = this.techVideo;
     const width = this.videoStream?.width || el.videoWidth || 0;
     const height = this.videoStream?.height || el.videoHeight || 0;
-    if (width >= 3600 || height >= 2000) items.push({ text: '4K UHD' });
+    if (width >= 3600 || height >= 2000) items.push({ text: '4K' });
     else if (height >= 1400) items.push({ text: '1440p' });
-    else if (height >= 1000) items.push({ text: '1080p HD' });
+    else if (height >= 1000) items.push({ text: '1080p' });
     else if (height >= 700) items.push({ text: '720p' });
     if (this.videoStream?.hdr) items.push({ text: this.videoStream.hdr, tone: 'hdr' });
     else if (this.decodedFrame?.isHdr) items.push({ text: 'HDR', tone: 'hdr' });
-    const vCodec = (this.job?.videoCodec || this.videoStream?.codec || '').toLowerCase();
-    const caps = getBrowserMediaCapabilities();
-    if (vCodec.includes('hevc') || vCodec.includes('h265') || vCodec.includes('hvc1')) {
-      items.push({ text: (!this.compatible || this.job?.directVideo) && caps.hevc8.hardwareAccelerated ? 'HEVC HW' : 'HEVC' });
-    } else if (vCodec.includes('av1')) {
-      items.push({ text: (!this.compatible || this.job?.directVideo) && caps.av1.hardwareAccelerated ? 'AV1 HW' : 'AV1' });
-    } else if (vCodec.includes('264') || vCodec.includes('avc')) items.push({ text: 'H.264' });
-    else if (vCodec.includes('vp9')) items.push({ text: 'VP9' });
     const selectedAudioIdx = $('audio').value !== '' ? Number($('audio').value) : undefined;
     const aStream = (selectedAudioIdx != null ? this.audioStreams.find(s => s.index === selectedAudioIdx) : undefined) || this.audioStreams[0];
     if (aStream) {
       const ch = aStream.channels || 0;
       const chText = ch >= 8 ? '7.1' : ch >= 6 ? '5.1' : '';
-      const ac = (aStream.codec || '').toUpperCase().replace(/^PCM_.*/, 'PCM');
-      const audioBadge = [ac, chText].filter(Boolean).join(' ');
-      if (audioBadge) items.push({ text: audioBadge });
+      if (chText) items.push({ text: chText });
     }
-    if (this.streamMode && this.compatible) {
+    if (this.streamMode) {
       items.push({ text: t('Live piece stream'), tone: 'direct' });
     }
-    if (this.gpu.isShaderActive) {
-      items.push({ text: this.gpu.backend === 'webgpu' ? 'WebGPU' : 'WebGL2', tone: 'direct' });
+    if (this.preparing) {
+      items.push({ text: t('Optimizing…') });
     }
-    items.push({
-      text: this.pipelineLabel(),
-      tone: !this.compatible || this.job?.directVideo || !!this.job?.hwAccel ? 'direct' : undefined,
-    });
     host.replaceChildren(...items.map(item => {
       const pill = element('span', { class: 'player-tech-badge' }, item.text);
       if (item.tone) pill.dataset.tone = item.tone;
@@ -1087,70 +1131,44 @@ export class Player {
     return componentElement(this.media).querySelector<HTMLVideoElement>('video.vjs-tech') || this.video;
   }
 
-  updateTelemetry(): void {
-    if ($('studio').hidden) return;
+  private reportPlaybackDiagnostic(event: string, detail = ''): void {
+    if (!this.path) return;
     const el = this.techVideo;
-    const width = this.videoStream?.width || el.videoWidth || 0;
-    const height = this.videoStream?.height || el.videoHeight || 0;
-    const fps = this.videoStream?.frameRate ? `${this.videoStream.frameRate.toFixed(2).replace(/\.00$/, '')} fps` : '';
-    const vCodec = (this.job?.videoCodec || this.videoStream?.codec || '').toUpperCase();
-    const caps = getBrowserMediaCapabilities();
-    const isDirectVideo = !this.compatible || Boolean(this.job?.directVideo);
-    const hwTag = isDirectVideo && (
-      (vCodec.includes('HEVC') && caps.hevc8.hardwareAccelerated) ||
-      (vCodec.includes('AV1') && caps.av1.hardwareAccelerated)
-    ) ? t('HW decode') : '';
-    const hdrLabel = this.videoStream?.hdr || (this.decodedFrame?.isHdr ? 'HDR' : '');
-    const pixFmt = this.decodedFrame?.pixelFormat || '';
-    const videoDesc = [vCodec, width && height ? `${width}×${height}` : '', fps, hdrLabel, pixFmt, hwTag].filter(Boolean).join(' · ') || t('Native browser stream');
+    const width = el.videoWidth || this.videoStream?.width || 0;
+    const height = el.videoHeight || this.videoStream?.height || 0;
     const selectedAudioIdx = $('audio').value !== '' ? Number($('audio').value) : undefined;
     const aStream = (selectedAudioIdx != null ? this.audioStreams.find(s => s.index === selectedAudioIdx) : undefined) || this.audioStreams[0];
-    const audioDesc = aStream ? mediaStreamLabel(aStream) : t('Original audio');
-    const current = this.media.currentTime() ?? 0;
-    const buffered = this.media.buffered();
-    let ahead = 0;
-    for (let i = 0; i < buffered.length; i++) {
-      if (buffered.start(i) <= current + 0.5 && buffered.end(i) > current) {
-        ahead = Math.max(ahead, buffered.end(i) - current);
-      }
-    }
     const quality = typeof el.getVideoPlaybackQuality === 'function' ? el.getVideoPlaybackQuality() : undefined;
-    const framesDesc = quality && quality.totalVideoFrames > 0
-      ? t`${ahead.toFixed(1)}s buffered · ${quality.droppedVideoFrames} dropped / ${quality.totalVideoFrames} frames`
-      : t`${ahead.toFixed(1)}s buffered`;
-    const dspSummary = this.audioBoost !== 100 || this.audioPreset !== 'standard' || this.audioChannel !== 'stereo' || this.audioDelay !== 0
-      ? ` · DSP ${this.audioBoost}%`
-      : '';
+    const pipeline = this.compatible ? (this.job?.directVideo ? 'remux-fmp4' : 'transcode-hls') : 'native';
     const gpuInfo = this.gpu.describeRenderer();
-    const gpuColor = this.gpu.isShaderActive && gpuInfo.colorSpace && gpuInfo.colorSpace !== 'sRGB' ? ` · ${gpuInfo.colorSpace}` : '';
-    const gpuCost = this.gpu.isShaderActive && gpuInfo.frameCostMs > 0 ? ` · ${gpuInfo.frameCostMs.toFixed(2)} ms` : '';
-    const rendererDesc = gpuInfo.kind === 'webgpu'
-      ? `${t('WebGPU zero-copy shader')}${gpuColor}${gpuCost}`
-      : gpuInfo.kind === 'webgl2'
-        ? `${t('WebGL2 low-latency shader')}${gpuColor}${gpuCost}`
-        : gpuInfo.kind === 'css'
-          ? t('CSS compositor')
-          : t('Direct hardware overlay');
-    const rows: [string, string][] = [
-      [t('Pipeline'), this.pipelineLabel()],
-      [t('Renderer'), rendererDesc],
-      [t('Video'), videoDesc],
-      [t('Audio'), `${audioDesc}${dspSummary}`],
-      [t('Buffer'), framesDesc],
-    ];
-    if (this.streamMode && this.path) {
-      const torrents = Object.values(this.getState().Torrents || {});
-      const matching = torrents.find(tor => (tor.Files || []).some(f => f.Path === this.path));
-      if (matching) {
-        const pct = typeof matching.Percent === 'number' ? `${matching.Percent.toFixed(1)}%` : '';
-        const rate = matching.DownloadRate ? `${(matching.DownloadRate / (1024 * 1024)).toFixed(1)} MB/s` : '';
-        const swarmDesc = [pct, rate].filter(Boolean).join(' · ');
-        if (swarmDesc) rows.push([t('Torrent'), swarmDesc]);
-      }
-    }
-    $('telemetry').replaceChildren(...rows.map(([label, val]) =>
-      element('div', {}, element('dt', {}, label), element('dd', {}, val)),
-    ));
+    const videoCodec = this.job?.videoCodec || this.videoStream?.codec || '';
+    const audioCodec = aStream?.codec || '';
+    const resolution = width && height ? `${width}x${height}` : '';
+    const activeCaption = this.captionTracks.find(c => c.value === $('subtitle').value);
+    const payload = {
+      event,
+      itemId: this.itemId || undefined,
+      path: this.itemId ? undefined : this.path,
+      mode: pipeline,
+      gpu: gpuInfo.kind,
+      video: videoCodec && resolution ? `${videoCodec}(${resolution})` : (videoCodec || resolution),
+      audio: audioCodec,
+      subtitle: activeCaption ? `${activeCaption.value}:${activeCaption.label}` : '',
+      pipeline,
+      gpuBackend: gpuInfo.kind,
+      videoCodec,
+      audioCodec,
+      resolution,
+      droppedFrames: quality?.droppedVideoFrames ?? 0,
+      totalFrames: quality?.totalVideoFrames ?? 0,
+      detail: detail || undefined,
+    };
+    void fetch('/api/media/diagnostic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }).catch(() => {});
   }
 
   async setQuality(height: number): Promise<void> {
@@ -1173,7 +1191,7 @@ export class Player {
       this.attachCaptions();
       this.media.load();
       this.renderBadges();
-      this.flashHUD(t('Original / Direct'));
+      this.flashHUD(t('Original'));
       return;
     }
     if (!this.getState().Media?.Available) {
@@ -1182,7 +1200,7 @@ export class Player {
       this.status(missingTools, 'warning');
       return;
     }
-    this.flashHUD(height > 0 ? `${height}p` : t('Original / Direct'));
+    this.flashHUD(height > 0 ? `${height}p` : t('Original'));
     await this.prepare(height > 0 ? 'transcode' : 'auto');
   }
 
@@ -1222,12 +1240,53 @@ export class Player {
     }
   }
 
+  toggleAmbilight(notify = false): void {
+    this.ambilightEnabled = !this.ambilightEnabled;
+    $('ambilight-toggle').classList.toggle('active', this.ambilightEnabled);
+    $('ambilight-toggle').setAttribute('aria-pressed', String(this.ambilightEnabled));
+    if (this.ambilightEnabled) this.panel.dataset.ambilight = 'true';
+    else delete this.panel.dataset.ambilight;
+    this.ambilight.setEnabled(this.ambilightEnabled && !this.panel.classList.contains('audio-only'));
+    if (notify) this.flashHUD(this.ambilightEnabled ? t('Ambient glow on') : t('Ambient glow off'));
+  }
+
+  setProjection(mode: VideoProjectionMode, notify = false): void {
+    this.projectionMode = mode;
+    if (mode === 'flat') {
+      this.vrYaw = 0;
+      this.vrPitch = 0;
+      this.vrFov = 90;
+    }
+    this.syncPillGroup($('projection-group'), 'projection', mode);
+    $('vr-reset').hidden = mode === 'flat';
+    const root = componentElement(this.media);
+    if (mode === 'flat') delete root.dataset.vr;
+    else root.dataset.vr = 'true';
+    this.applyVideoVisuals();
+    if (notify) {
+      const labels: Record<VideoProjectionMode, string> = {
+        flat: t('Standard'),
+        vr180: t('180° Panorama'),
+        vr360: t('360° VR'),
+      };
+      this.flashHUD(labels[mode]);
+    }
+  }
+
+  resetVrView(notify = false): void {
+    this.vrYaw = 0;
+    this.vrPitch = 0;
+    this.vrFov = 90;
+    this.applyVideoVisuals();
+    if (notify) this.flashHUD(t('View centered'));
+  }
+
   toggleSharpen(notify = false): void {
     this.sharpenEnabled = !this.sharpenEnabled;
     $('sharpen').classList.toggle('active', this.sharpenEnabled);
     $('sharpen').setAttribute('aria-pressed', String(this.sharpenEnabled));
     this.applyVideoVisuals();
-    if (notify) this.flashHUD(this.sharpenEnabled ? t('CAS sharpen on') : t('CAS sharpen off'));
+    if (notify) this.flashHUD(this.sharpenEnabled ? t('Clarity boost on') : t('Clarity boost off'));
   }
 
   toggleDeband(notify = false): void {
@@ -1235,7 +1294,7 @@ export class Player {
     $('deband').classList.toggle('active', this.debandEnabled);
     $('deband').setAttribute('aria-pressed', String(this.debandEnabled));
     this.applyVideoVisuals();
-    if (notify) this.flashHUD(this.debandEnabled ? t('Deband on') : t('Deband off'));
+    if (notify) this.flashHUD(this.debandEnabled ? t('Smooth gradients on') : t('Smooth gradients off'));
   }
 
   toggleHdrTonemap(notify = false): void {
@@ -1244,7 +1303,7 @@ export class Player {
     $('hdr-tonemap').classList.toggle('active', this.hdrTonemapEnabled);
     $('hdr-tonemap').setAttribute('aria-pressed', String(this.hdrTonemapEnabled));
     this.applyVideoVisuals();
-    if (notify) this.flashHUD(this.hdrTonemapEnabled ? t('HDR tone-map on') : t('HDR tone-map off'));
+    if (notify) this.flashHUD(this.hdrTonemapEnabled ? t('HDR balance on') : t('HDR balance off'));
   }
 
   private syncAutoHdrToneMap(): void {
@@ -1269,6 +1328,7 @@ export class Player {
     if (this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported) {
       this.containerAutoRemuxed = true;
       this.healthCheckAnchorTime = null;
+      this.reportPlaybackDiagnostic('auto-remux', 'dovi-profile-5');
       void this.prepare('auto');
       return;
     }
@@ -1292,6 +1352,7 @@ export class Player {
     if (missingVideo || silentAudio) {
       this.containerAutoRemuxed = true;
       this.healthCheckAnchorTime = null;
+      this.reportPlaybackDiagnostic('auto-remux', missingVideo ? 'missing-video' : 'silent-audio');
       void this.prepare('auto');
     }
   }
@@ -1301,7 +1362,7 @@ export class Player {
     $('super-res').classList.toggle('active', this.superResEnabled);
     $('super-res').setAttribute('aria-pressed', String(this.superResEnabled));
     this.applyVideoVisuals();
-    if (notify) this.flashHUD(this.superResEnabled ? t('Super-resolution on') : t('Super-resolution off'));
+    if (notify) this.flashHUD(this.superResEnabled ? t('Detail upscale on') : t('Detail upscale off'));
   }
 
   resetFinePicture(notify = false): void {
@@ -1377,6 +1438,10 @@ export class Player {
         contrast: p.c * this.contrast,
         saturation: p.s * this.saturation,
         warmth: p.w,
+        projection: this.projectionMode,
+        yaw: this.vrYaw,
+        pitch: this.vrPitch,
+        fov: this.vrFov,
       });
     } else {
       this.gpu.stop();
@@ -1535,6 +1600,49 @@ export class Player {
         high.frequency.value = 6500;
         high.gain.value = 0;
 
+        const eqFreqs: [number, number, number, number, number] = [60, 230, 910, 3600, 14000];
+        const eqTypes: [BiquadFilterType, BiquadFilterType, BiquadFilterType, BiquadFilterType, BiquadFilterType] = [
+          'lowshelf', 'peaking', 'peaking', 'peaking', 'highshelf',
+        ];
+        const eq = eqFreqs.map((freq, idx) => {
+          const band = ctx.createBiquadFilter();
+          band.type = eqTypes[idx];
+          band.frequency.value = freq;
+          band.Q.value = 1.05;
+          band.gain.value = 0;
+          return band;
+        }) as [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode, BiquadFilterNode, BiquadFilterNode];
+
+        // Mid-Side + asymmetric Haas acoustic widener: keeps center dialogue (L == R) 100% untouched
+        // while widening stereo music and surround ambience into an enveloping cinema soundstage.
+        const spatialDry = ctx.createGain();
+        spatialDry.gain.value = 1;
+        const spatialWet = ctx.createGain();
+        spatialWet.gain.value = 0;
+        const spatialSplitter = ctx.createChannelSplitter(2);
+        const spatialMerger = ctx.createChannelMerger(2);
+        const sideLL = ctx.createGain(); sideLL.gain.value = 1;
+        const sideRL = ctx.createGain(); sideRL.gain.value = -1;
+        const sideRR = ctx.createGain(); sideRR.gain.value = 1;
+        const sideLR = ctx.createGain(); sideLR.gain.value = -1;
+        const haasL = ctx.createDelay(0.05); haasL.delayTime.value = 0.009;
+        const haasR = ctx.createDelay(0.05); haasR.delayTime.value = 0.013;
+        const lpL = ctx.createBiquadFilter(); lpL.type = 'lowpass'; lpL.frequency.value = 5600;
+        const lpR = ctx.createBiquadFilter(); lpR.type = 'lowpass'; lpR.frequency.value = 5600;
+        spatialSplitter.connect(sideLL, 0);
+        spatialSplitter.connect(sideRL, 1);
+        sideLL.connect(haasL);
+        sideRL.connect(haasL);
+        haasL.connect(lpL);
+        lpL.connect(spatialMerger, 0, 0);
+        spatialSplitter.connect(sideRR, 1);
+        spatialSplitter.connect(sideLR, 0);
+        sideRR.connect(haasR);
+        sideLR.connect(haasR);
+        haasR.connect(lpR);
+        lpR.connect(spatialMerger, 0, 1);
+        spatialMerger.connect(spatialWet);
+
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = 0;
         comp.ratio.value = 1;
@@ -1552,19 +1660,34 @@ export class Player {
         limiter.attack.value = 0.002;
         limiter.release.value = 0.08;
 
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.78;
+        const meterBuf = new Uint8Array(analyser.fftSize);
+
         merger.connect(delay);
         delay.connect(hp);
         hp.connect(low);
         low.connect(mid);
         mid.connect(high);
-        high.connect(comp);
+        high.connect(eq[0]);
+        eq[0].connect(eq[1]);
+        eq[1].connect(eq[2]);
+        eq[2].connect(eq[3]);
+        eq[3].connect(eq[4]);
+        eq[4].connect(spatialDry);
+        eq[4].connect(spatialSplitter);
+        spatialDry.connect(comp);
+        spatialWet.connect(comp);
         comp.connect(boost);
         boost.connect(limiter);
-        limiter.connect(ctx.destination);
+        limiter.connect(analyser);
+        analyser.connect(ctx.destination);
 
         this.audioGraph = {
           ctx, downmix, splitter, connectedEl: null, connectedSource: null,
-          gainLL, gainLR, gainRL, gainRR, delay, hp, low, mid, high, comp, boost,
+          gainLL, gainLR, gainRL, gainRR, delay, hp, low, mid, high,
+          eq, spatialDry, spatialWet, comp, boost, analyser, meterBuf,
         };
       } catch {
         return null;
@@ -1593,7 +1716,8 @@ export class Player {
   }
 
   private applyAudioDSP(): void {
-    const isDefault = this.audioBoost === 100 && this.audioPreset === 'standard' && this.audioChannel === 'stereo' && this.audioDelay === 0;
+    const hasCustomEq = this.eqGains.some(v => v !== 0);
+    const isDefault = this.audioBoost === 100 && this.audioPreset === 'standard' && !this.spatialEnabled && !hasCustomEq && this.audioChannel === 'stereo' && this.audioDelay === 0;
     if (isDefault && !this.audioGraph) return;
     const graph = this.ensureAudioGraph();
     if (!graph) return;
@@ -1639,7 +1763,64 @@ export class Player {
       graph.comp.threshold.value = 0;
       graph.comp.ratio.value = 1;
     }
+    for (let i = 0; i < 5; i++) {
+      graph.eq[i].gain.value = Math.max(-12, Math.min(12, this.eqGains[i]));
+    }
+    graph.spatialDry.gain.value = this.spatialEnabled ? 0.84 : 1;
+    graph.spatialWet.gain.value = this.spatialEnabled ? 0.44 : 0;
     graph.boost.gain.value = Math.max(0.5, Math.min(3, this.audioBoost / 100));
+  }
+
+  toggleSpatialAudio(notify = false): void {
+    this.spatialEnabled = !this.spatialEnabled;
+    $('spatial-audio').classList.toggle('active', this.spatialEnabled);
+    $('spatial-audio').setAttribute('aria-pressed', String(this.spatialEnabled));
+    this.applyAudioDSP();
+    if (notify) this.flashHUD(this.spatialEnabled ? t('Spatial sound on') : t('Spatial sound off'));
+  }
+
+  setEqBand(band: 0 | 1 | 2 | 3 | 4, gainDb: number): void {
+    const clamped = Math.max(-12, Math.min(12, Math.round(gainDb)));
+    this.eqGains[band] = clamped;
+    const input = document.getElementById(`player-eq-${band}`) as HTMLInputElement | null;
+    if (input) input.value = String(clamped);
+    const valEl = document.getElementById(`player-eq-value-${band}`);
+    if (valEl) valEl.textContent = `${clamped > 0 ? '+' : ''}${clamped} dB`;
+    this.applyAudioDSP();
+  }
+
+  resetEqualizer(notify = false): void {
+    this.eqGains = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 5; i++) {
+      const input = document.getElementById(`player-eq-${i}`) as HTMLInputElement | null;
+      if (input) input.value = '0';
+      const valEl = document.getElementById(`player-eq-value-${i}`);
+      if (valEl) valEl.textContent = '0 dB';
+    }
+    this.applyAudioDSP();
+    if (notify) this.flashHUD(t('Equalizer reset'));
+  }
+
+  private updateAudioMeter(): void {
+    const fill = $('audio-meter-fill');
+    if (this.panel.hidden || this.media.paused() || this.media.muted()) {
+      fill.style.width = '0%';
+      return;
+    }
+    const graph = this.ensureAudioGraph();
+    if (!graph) {
+      fill.style.width = '0%';
+      return;
+    }
+    graph.analyser.getByteTimeDomainData(graph.meterBuf);
+    let sumSq = 0;
+    for (let i = 0; i < graph.meterBuf.length; i++) {
+      const norm = (graph.meterBuf[i] - 128) / 128;
+      sumSq += norm * norm;
+    }
+    const rms = Math.sqrt(sumSq / graph.meterBuf.length);
+    const pct = Math.max(0, Math.min(100, Math.round(Math.pow(rms * 3.4, 0.65) * 100)));
+    fill.style.width = `${pct}%`;
   }
 
   setAudioBoost(pct: number, notify = false): void {
@@ -1749,7 +1930,6 @@ export class Player {
       }
       if (notify) {
         this.renderBadges();
-        this.updateTelemetry();
         const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
         this.flashHUD(label);
       }
@@ -1772,7 +1952,6 @@ export class Player {
     }
     if (notify) {
       this.renderBadges();
-      this.updateTelemetry();
       const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
       this.flashHUD(label);
     }
@@ -1829,7 +2008,6 @@ export class Player {
 
     if (nextParam === this.activeNativeAudioParam) {
       this.renderBadges();
-      this.updateTelemetry();
       if (notify) {
         const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
         this.flashHUD(label);
@@ -1858,7 +2036,6 @@ export class Player {
     this.media.volume(volume);
     this.media.muted(muted);
     this.renderBadges();
-    this.updateTelemetry();
     if (notify) {
       const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
       this.flashHUD(label);
@@ -1869,6 +2046,10 @@ export class Player {
   private bindGestureAndDropHandlers(root: HTMLElement): void {
     let startX = 0;
     let startY = 0;
+    let vrDragActive = false;
+    let vrMoved = false;
+    let vrBaseYaw = 0;
+    let vrBasePitch = 0;
     const isInteractiveTarget = (target: EventTarget | null): boolean =>
       target instanceof HTMLElement && Boolean(target.closest(
         '.vjs-control-bar, .player-heading, #player-studio, #player-shortcuts, #player-online-subtitles, #player-skip-chapter, #player-up-next, button, a, input, select, label',
@@ -1880,6 +2061,14 @@ export class Player {
       if (isInteractiveTarget(event.target)) return;
       startX = event.clientX;
       startY = event.clientY;
+      if (this.projectionMode !== 'flat') {
+        vrDragActive = true;
+        vrMoved = false;
+        vrBaseYaw = this.vrYaw;
+        vrBasePitch = this.vrPitch;
+        root.dataset.vrDragging = 'true';
+        return;
+      }
       clearTimeout(this.holdTimer);
       if (!this.media.paused()) {
         this.holdTimer = setTimeout(() => {
@@ -1896,6 +2085,24 @@ export class Player {
     });
 
     root.addEventListener('pointermove', event => {
+      if (vrDragActive && this.projectionMode !== 'flat') {
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+        if (Math.hypot(dx, dy) > 4) vrMoved = true;
+        const rect = root.getBoundingClientRect();
+        const scale = this.vrFov / Math.max(240, rect.width || 640);
+        let nextYaw = vrBaseYaw - dx * scale;
+        if (this.projectionMode === 'vr360') {
+          nextYaw = ((nextYaw + 180) % 360 + 360) % 360 - 180;
+        } else {
+          nextYaw = Math.max(-90, Math.min(90, nextYaw));
+        }
+        const nextPitch = Math.max(-85, Math.min(85, vrBasePitch + dy * scale));
+        this.vrYaw = Math.round(nextYaw * 100) / 100;
+        this.vrPitch = Math.round(nextPitch * 100) / 100;
+        this.applyVideoVisuals();
+        return;
+      }
       if (!this.holdTimer) return;
       if (Math.hypot(event.clientX - startX, event.clientY - startY) > 18) {
         clearTimeout(this.holdTimer);
@@ -1903,7 +2110,25 @@ export class Player {
       }
     }, { passive: true });
 
+    root.addEventListener('wheel', event => {
+      if (this.projectionMode === 'flat' || this.panel.hidden || isInteractiveTarget(event.target)) return;
+      event.preventDefault();
+      const delta = event.deltaY > 0 ? 5 : -5;
+      this.vrFov = Math.max(40, Math.min(120, this.vrFov + delta));
+      this.applyVideoVisuals();
+    }, { passive: false });
+
     const releasePointer = (event?: PointerEvent): void => {
+      if (vrDragActive) {
+        vrDragActive = false;
+        delete root.dataset.vrDragging;
+        if (vrMoved) {
+          vrMoved = false;
+          this.suppressNextVideoClick = true;
+          setTimeout(() => { this.suppressNextVideoClick = false; }, 260);
+          return;
+        }
+      }
       clearTimeout(this.holdTimer);
       this.holdTimer = undefined;
       if (this.holdSpeedActive) {
@@ -1937,6 +2162,10 @@ export class Player {
     root.addEventListener('pointerup', event => releasePointer(event));
     root.addEventListener('pointercancel', () => releasePointer());
     root.addEventListener('pointerleave', () => {
+      if (vrDragActive) {
+        vrDragActive = false;
+        delete root.dataset.vrDragging;
+      }
       if (this.holdTimer && !this.holdSpeedActive) {
         clearTimeout(this.holdTimer);
         this.holdTimer = undefined;
@@ -1965,7 +2194,7 @@ export class Player {
     this.panel.addEventListener('drop', event => {
       this.panel.classList.remove('subtitle-drop-target');
       if (!this.path || this.panel.classList.contains('audio-only')) return;
-      const file = Array.from(event.dataTransfer?.files || []).find(f => /\.(srt|vtt|ass|ssa)$/i.test(f.name));
+      const file = Array.from(event.dataTransfer?.files || []).find(f => /\.(srt|vtt|ass|ssa|sup)$/i.test(f.name));
       if (!file) return;
       event.preventDefault();
       event.stopPropagation();
@@ -2132,6 +2361,7 @@ export class Player {
     const formatted = `${this.subtitleOffset > 0 ? '+' : ''}${this.subtitleOffset.toFixed(1)}s`;
     $('sub-offset-value').textContent = formatted;
     this.applyCueOffsets();
+    this.updateBitmapCaptions();
     this.updateSecondaryCaptions();
     if (notify) this.flashHUD(t`Subtitle sync ${formatted}`);
   }
@@ -2184,6 +2414,8 @@ export class Player {
       this.subtitleStyle.bg === 'solid' ? 'var(--subtitle-bg-solid)' : 'var(--subtitle-bg-dim)');
     root.style.setProperty('--subtitle-shadow',
       this.subtitleStyle.bg === 'outline' ? 'var(--shadow-subtitle-outline)' : 'var(--shadow-text)');
+    this.pgs.setScale(this.subtitleStyle.size);
+    this.updateBitmapCaptions();
     this.syncPillGroup($('sub-size-group'), 'subSize', this.subtitleStyle.size);
     this.syncPillGroup($('sub-lift-group'), 'subLift', String(this.subtitleStyle.lift));
     this.syncPillGroup($('sub-bg-group'), 'subBg', this.subtitleStyle.bg);
@@ -2399,8 +2631,15 @@ export class Player {
     }
     if (!$('studio').hidden && this.studioTab === 'subtitles' && this.primaryCues.length) {
       const activeCueIdx = this.primaryCues.findIndex(c => now >= c.start + this.subtitleOffset && now <= c.end + this.subtitleOffset);
+      let activeRow: HTMLElement | null = null;
       for (const row of $('cue-list').querySelectorAll<HTMLElement>('[data-cue-index]')) {
-        row.classList.toggle('active', Number(row.dataset.cueIndex) === activeCueIdx);
+        const isMatch = Number(row.dataset.cueIndex) === activeCueIdx;
+        row.classList.toggle('active', isMatch);
+        if (isMatch) activeRow = row;
+      }
+      if (activeCueIdx >= 0 && activeCueIdx !== this.lastHighlightedCueIdx && activeRow && document.activeElement !== $('cue-search')) {
+        this.lastHighlightedCueIdx = activeCueIdx;
+        activeRow.scrollIntoView({ block: 'nearest' });
       }
     }
     // 3. Up Next episode card in final 15s of playlist items
@@ -2666,6 +2905,26 @@ export class Player {
     return operation;
   }
 
+  private isPgsTrackValue(value: string): boolean {
+    if (!value) return false;
+    if (this.pgsCueCache.has(value) || this.localPgsLabels.has(value)) return true;
+    if (value.startsWith('sidecar:')) {
+      const sidecar = this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value);
+      return sidecar?.format?.toLowerCase() === 'sup';
+    }
+    const stream = this.subtitleStreams.find(s => String(s.index) === value);
+    const codec = (stream?.codec || '').toLowerCase();
+    return codec === 'hdmv_pgs_subtitle' || codec === 'pgssub' || codec.includes('pgs');
+  }
+
+  updateBitmapCaptions(): void {
+    if (!this.path || !this.selectedSubtitle || !this.pgsCueCache.has(this.selectedSubtitle) || this.panel.classList.contains('audio-only')) {
+      this.pgs.clearScreen();
+      return;
+    }
+    this.pgs.renderAt(this.media.currentTime() ?? 0, this.techVideo, this.subtitleOffset);
+  }
+
   clearCaptions(revoke = true): void {
     for (const caption of this.captionTracks) {
       if (caption.element) this.media.removeRemoteTextTrack(caption.element);
@@ -2687,9 +2946,11 @@ export class Player {
     this.captionError = '';
     ++this.captionGeneration;
     for (const url of this.captionURLs) URL.revokeObjectURL(url);
-    this.captionURLs = []; this.captionTracks = []; this.captionTexts.clear(); $('caption-upload').value = '';
+    this.captionURLs = []; this.captionTracks = []; this.captionTexts.clear();
+    this.pgsCueCache.clear(); this.localPgsLabels.clear(); this.pgs.clear();
+    $('caption-upload').value = '';
     this.selectedSubtitle = ''; this.secondarySubtitle = '';
-    this.primaryCues = []; this.secondaryCues = [];
+    this.primaryCues = []; this.secondaryCues = []; this.lastHighlightedCueIdx = -1;
     $('secondary-captions').hidden = true;
     $('secondary-captions').replaceChildren();
     $('cue-search').value = '';
@@ -2731,6 +2992,14 @@ export class Player {
         setTimeout(() => this.applyCueOffsets(), 60);
       }
     }
+    const pgsCues = this.selectedSubtitle ? this.pgsCueCache.get(this.selectedSubtitle) : undefined;
+    if (pgsCues) {
+      this.lastNonEmptySubtitle = this.selectedSubtitle;
+      this.pgs.setCues(pgsCues);
+      this.updateBitmapCaptions();
+    } else {
+      this.pgs.setCues([]);
+    }
     this.applyCueOffsets();
   }
 
@@ -2745,23 +3014,28 @@ export class Player {
     const sortedSidecars = this.sidecarSubtitles
       .slice()
       .sort((a, b) => subtitleLanguagePriority(`${a.language || ''} ${a.label}`) - subtitleLanguagePriority(`${b.language || ''} ${b.label}`));
-    const buildSupportedOptions = (loadingValue: string): HTMLOptionElement[] => [
-      ...sortedSidecars.map(sidecar => {
-        const value = `sidecar:${sidecar.id}`;
-        const base = this.sidecarLabel(sidecar);
-        const label = value === loadingValue ? t('{0} (loading…)', base) : base;
-        return new Option(label, value);
-      }),
-      ...supportedStreams.map(stream => {
-        const label = String(stream.index) === loadingValue ? t('{0} (loading…)', mediaStreamLabel(stream)) : mediaStreamLabel(stream);
-        return new Option(label, String(stream.index));
-      }),
+    const buildSupportedOptions = (loadingValue: string, textOnly = false): HTMLOptionElement[] => [
+      ...sortedSidecars
+        .filter(sidecar => !textOnly || sidecar.format?.toLowerCase() !== 'sup')
+        .map(sidecar => {
+          const value = `sidecar:${sidecar.id}`;
+          const base = this.sidecarLabel(sidecar);
+          const label = value === loadingValue ? t('{0} (loading…)', base) : base;
+          return new Option(label, value);
+        }),
+      ...supportedStreams
+        .filter(stream => !textOnly || !this.isPgsTrackValue(String(stream.index)))
+        .map(stream => {
+          const label = String(stream.index) === loadingValue ? t('{0} (loading…)', mediaStreamLabel(stream)) : mediaStreamLabel(stream);
+          return new Option(label, String(stream.index));
+        }),
       ...this.captionTracks
         .filter(caption => caption.value.startsWith('local:') || caption.value.startsWith('online:'))
         .map(caption => new Option(caption.label, caption.value)),
+      ...(textOnly ? [] : [...this.localPgsLabels.entries()].map(([val, name]) => new Option(name, val))),
     ];
     select.replaceChildren(new Option(t('Off'), ''),
-      ...buildSupportedOptions(this.captionLoading),
+      ...buildSupportedOptions(this.captionLoading, false),
       ...unsupportedStreams.map(stream => {
         const option = new Option(t('{0} (not supported in browser)', mediaStreamLabel(stream)), String(stream.index));
         option.disabled = true;
@@ -2774,7 +3048,7 @@ export class Player {
 
     secondary.replaceChildren(
       new Option(t('Off'), ''),
-      ...buildSupportedOptions(this.secondaryCaptionLoading).filter(opt => opt.value !== this.selectedSubtitle),
+      ...buildSupportedOptions(this.secondaryCaptionLoading, true).filter(opt => opt.value !== this.selectedSubtitle),
     );
     if (this.secondarySubtitle && this.secondarySubtitle === this.selectedSubtitle) {
       this.secondarySubtitle = '';
@@ -2803,11 +3077,15 @@ export class Player {
     return Number.isFinite(pos) && pos > 0 ? pos : 0;
   }
 
-  private async fetchSubtitleText(
+  private async fetchSubtitleData(
     value: string,
     signal: AbortSignal,
     options?: { at?: number; cachedOnly?: boolean },
-  ): Promise<{ text: string; label: string; complete: boolean; window: { start: number; end: number } | null } | null> {
+  ): Promise<
+    | { kind: 'vtt'; text: string; label: string; complete: boolean; window: { start: number; end: number } | null }
+    | { kind: 'pgs'; buffer: ArrayBuffer; label: string; complete: boolean; window: { start: number; end: number } | null }
+    | null
+  > {
     const stream = this.subtitleStreams.find(s => String(s.index) === value);
     const sidecar = value.startsWith('sidecar:') ? this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value) : undefined;
     if (!this.path || (!stream && !sidecar)) throw new Error(t('This subtitle track cannot be displayed in the browser. Add an SRT/VTT file instead.'));
@@ -2828,18 +3106,41 @@ export class Player {
       signal: AbortSignal.any([signal, AbortSignal.timeout(100000)]),
     });
     if (response.status === 204) return null;
-    const text = await response.text();
-    if (!text.trimStart().startsWith('WEBVTT') || new Blob([text]).size > 5 * 1024 * 1024) {
-      throw new Error(t('The server returned invalid or oversized subtitles.'));
-    }
     const label = sidecar ? this.sidecarLabel(sidecar) : mediaStreamLabel(stream!);
     const complete = sidecar ? true : response.headers.get('X-Subtitle-Complete') !== '0';
     const anchor = options?.at ?? 0;
+    const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
+    const buffer = await response.arrayBuffer();
+    const isPgs = contentType.includes('application/x-pgs-sup')
+      || (buffer.byteLength >= 2 && new Uint8Array(buffer, 0, 2)[0] === 0x50 && new Uint8Array(buffer, 0, 2)[1] === 0x47);
+    const defaultSpan = isPgs ? 180 : 900;
     const window = complete ? null : (this.parseSubtitleWindowHeader(response.headers.get('X-Subtitle-Window')) ?? {
-      start: Math.max(0, Math.floor(anchor - 30)),
-      end: Math.max(0, Math.floor(anchor + 900)),
+      start: Math.max(0, Math.floor(anchor - 15)),
+      end: Math.max(0, Math.floor(anchor + defaultSpan)),
     });
-    return { text, label, complete, window };
+    if (isPgs) {
+      if (buffer.byteLength > 32 * 1024 * 1024) {
+        throw new Error(t('The server returned invalid or oversized subtitles.'));
+      }
+      return { kind: 'pgs', buffer, label, complete, window };
+    }
+    const text = new TextDecoder('utf-8').decode(buffer);
+    if (!text.trimStart().startsWith('WEBVTT') || buffer.byteLength > 5 * 1024 * 1024) {
+      throw new Error(t('The server returned invalid or oversized subtitles.'));
+    }
+    return { kind: 'vtt', text, label, complete, window };
+  }
+
+  private replacePgsContent(value: string, buffer: ArrayBuffer, win: { start: number; end: number } | null): void {
+    let cues: PgsCue[];
+    if (this.selectedSubtitle === value) {
+      cues = win ? this.pgs.mergeWindowBuffer(buffer, win.start, win.end) : this.pgs.replaceBuffer(buffer);
+      this.pgsCueCache.set(value, [...cues]);
+      this.updateBitmapCaptions();
+    } else {
+      cues = parsePgsSup(buffer);
+      this.pgsCueCache.set(value, cues);
+    }
   }
 
   private replaceCaptionContent(value: string, text: string): void {
@@ -2878,10 +3179,11 @@ export class Player {
           if (!this.path || this.path !== openPath || !this.partialSubtitles.has(value)) break;
           const controller = new AbortController();
           try {
-            const upgraded = await this.fetchSubtitleText(value, controller.signal, { cachedOnly: true });
+            const upgraded = await this.fetchSubtitleData(value, controller.signal, { cachedOnly: true });
             if (!upgraded || this.path !== openPath) continue;
             this.partialSubtitles.delete(value);
-            this.replaceCaptionContent(value, upgraded.text);
+            if (upgraded.kind === 'pgs') this.replacePgsContent(value, upgraded.buffer, null);
+            else this.replaceCaptionContent(value, upgraded.text);
           } catch {
             // Keep displaying the active window while background extraction completes.
           }
@@ -2901,14 +3203,15 @@ export class Player {
       if (!value) continue;
       const win = this.partialSubtitles.get(value);
       if (!win || this.subtitleWindowLoading.has(value)) continue;
-      if (pos >= win.start && pos <= Math.max(win.start, win.end - 45)) continue;
+      const margin = this.isPgsTrackValue(value) ? 20 : 45;
+      if (pos >= win.start && pos <= Math.max(win.start, win.end - margin)) continue;
       this.subtitleWindowLoading.add(value);
       this.subtitleWindowControllers.get(value)?.abort();
       const controller = new AbortController();
       this.subtitleWindowControllers.set(value, controller);
       void (async () => {
         try {
-          const result = await this.fetchSubtitleText(value, controller.signal, { at: pos });
+          const result = await this.fetchSubtitleData(value, controller.signal, { at: pos });
           if (!result || controller.signal.aborted || this.path !== openPath) return;
           if (result.complete || !result.window) {
             this.partialSubtitles.delete(value);
@@ -2916,7 +3219,8 @@ export class Player {
             this.partialSubtitles.set(value, result.window);
             this.scheduleSubtitleUpgrade();
           }
-          this.replaceCaptionContent(value, result.text);
+          if (result.kind === 'pgs') this.replacePgsContent(value, result.buffer, result.window);
+          else this.replaceCaptionContent(value, result.text);
         } catch {
           // Ignore transient window refresh errors during rapid scrubbing.
         } finally {
@@ -3009,7 +3313,7 @@ export class Player {
 
   async selectSecondarySubtitle(value: string, persist = true): Promise<void> {
     if (!this.path) return;
-    if (!value || value === this.selectedSubtitle) {
+    if (!value || value === this.selectedSubtitle || this.isPgsTrackValue(value)) {
       this.secondaryCaptionController?.abort();
       this.secondaryCaptionController = undefined;
       this.secondaryCaptionLoading = '';
@@ -3036,8 +3340,8 @@ export class Player {
     this.secondaryCaptionLoading = value;
     this.syncSubtitles();
     try {
-      const loaded = await this.fetchSubtitleText(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
-      if (!loaded || controller.signal.aborted || this.secondarySubtitle !== value) return;
+      const loaded = await this.fetchSubtitleData(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
+      if (!loaded || loaded.kind !== 'vtt' || controller.signal.aborted || this.secondarySubtitle !== value) return;
       const { text, label, complete, window } = loaded;
       this.captionTexts.set(value, text);
       if (!this.captionTracks.some(track => track.value === value)) {
@@ -3092,7 +3396,8 @@ export class Player {
     if (!this.path) return;
     const stream = this.subtitleStreams.find(stream => String(stream.index) === value);
     const sidecar = value.startsWith('sidecar:') ? this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value) : undefined;
-    if (value && !stream && !sidecar && !this.captionTracks.some(caption => caption.value === value) || stream?.browserCaptions === false) {
+    const isKnownTrack = this.captionTracks.some(caption => caption.value === value) || this.pgsCueCache.has(value);
+    if (value && !stream && !sidecar && !isKnownTrack || stream?.browserCaptions === false) {
       this.status(t('This subtitle track cannot be displayed in the browser. Add an SRT/VTT file instead.'), 'warning');
       this.syncSubtitles();
       return;
@@ -3103,7 +3408,7 @@ export class Player {
     const generation = ++this.captionGeneration;
     this.captionController?.abort();
     this.captionController = undefined;
-    const needsFetch = Boolean((stream || sidecar) && !this.captionTracks.some(caption => caption.value === value));
+    const needsFetch = Boolean((stream || sidecar) && !isKnownTrack);
     this.captionLoading = needsFetch ? value : '';
     this.selectedSubtitle = value;
     this.syncSubtitles();
@@ -3117,25 +3422,27 @@ export class Player {
     const controller = new AbortController();
     this.captionController = controller;
     try {
-      const loaded = await this.fetchSubtitleText(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
+      const loaded = await this.fetchSubtitleData(value, controller.signal, { at: this.currentSubtitleAnchorTime() });
       if (!loaded || controller.signal.aborted || generation !== this.captionGeneration) return;
-      const { text, label, complete, window } = loaded;
-      const url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
-      this.captionURLs.push(url);
-      this.captionTexts.set(value, text);
-      this.captionTracks.push({ value, label, url, element: null });
-      if (!complete && window) {
-        this.partialSubtitles.set(value, window);
+      if (!completeOrWindow(loaded, value, this.partialSubtitles)) {
         this.scheduleSubtitleUpgrade();
+      }
+      if (loaded.kind === 'pgs') {
+        const cues = this.pgs.replaceBuffer(loaded.buffer);
+        this.pgsCueCache.set(value, [...cues]);
       } else {
-        this.partialSubtitles.delete(value);
+        const url = URL.createObjectURL(new Blob([loaded.text], { type: 'text/vtt' }));
+        this.captionURLs.push(url);
+        this.captionTexts.set(value, loaded.text);
+        this.captionTracks.push({ value, label: loaded.label, url, element: null });
       }
       this.attachCaptions();
       this.syncPrimaryCuesFromSelected();
       if (persist) this.saveTrackPref();
     } catch (error) {
       if (controller.signal.aborted || generation !== this.captionGeneration) return;
-      this.selectedSubtitle = this.captionTracks.some(caption => caption.value === previous) ? previous : '';
+      const canRestore = this.captionTracks.some(caption => caption.value === previous) || this.pgsCueCache.has(previous);
+      this.selectedSubtitle = canRestore ? previous : '';
       this.syncSubtitles();
       this.attachCaptions();
       this.syncPrimaryCuesFromSelected();
@@ -3167,11 +3474,15 @@ export class Player {
     this.hideMenus();
     clearInterval(this.telemetryTimer);
     this.telemetryTimer = undefined;
+    clearInterval(this.audioMeterTimer);
+    this.audioMeterTimer = undefined;
+    $('audio-meter-fill').style.width = '0%';
     clearTimeout(this.hudTimer);
     this.setSleepTimer('0');
     $('hud').hidden = true;
     $('secondary-captions').hidden = true;
     $('secondary-captions').replaceChildren();
+    this.pgs.clear();
     $('skip-chapter').hidden = true;
     $('up-next').hidden = true;
     $('badges').hidden = true;
@@ -3203,17 +3514,22 @@ export class Player {
     this.playlistTitles = {};
     this.videoStream = undefined; this.audioStreams = []; this.chapters = [];
     this.maxHeight = 0; this.syncPillGroup($('quality-group'), 'quality', '0');
+    this.ambilightEnabled = false;
+    delete this.panel.dataset.ambilight;
+    this.ambilight.setEnabled(false);
     this.sharpenEnabled = false;
     this.debandEnabled = false;
     this.hdrTonemapEnabled = false;
     this.hdrTonemapManual = false;
     this.superResEnabled = false;
     this.decodedFrame = null;
+    this.diagnosticReported = false;
     this.containerAutoRemuxed = false;
-    for (const id of ['sharpen', 'deband', 'hdr-tonemap', 'super-res'] as const) {
+    for (const id of ['ambilight-toggle', 'sharpen', 'deband', 'hdr-tonemap', 'super-res'] as const) {
       $(id).classList.remove('active');
       $(id).setAttribute('aria-pressed', 'false');
     }
+    this.setProjection('flat');
     this.gpu.stop();
     this.rotation = 0;
     $('rotate').classList.remove('active');
@@ -3224,6 +3540,10 @@ export class Player {
     this.resetFinePicture();
     this.setAspect('contain'); this.setPicturePreset('standard');
     this.setEndMode('next');
+    this.spatialEnabled = false;
+    $('spatial-audio').classList.remove('active');
+    $('spatial-audio').setAttribute('aria-pressed', 'false');
+    this.resetEqualizer();
     this.setAudioBoost(100);
     this.setAudioPreset('standard');
     this.setAudioChannel('stereo');
@@ -3260,6 +3580,8 @@ export class Player {
     $('caption-upload-option').hidden = kind !== 'video'; $('compatible').hidden = !conversionAvailable;
     $('online-subtitles-toggle').hidden = kind !== 'video';
     $('studio-toggle').hidden = kind !== 'video';
+    $('quick-screenshot').hidden = kind !== 'video';
+    $('quick-pip').hidden = kind !== 'video';
     $('online-subtitles-query').value = displayName.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ').trim();
     $('tracks').hidden = kind === 'audio' && !conversionAvailable;
     const savedLocal = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
@@ -3469,22 +3791,45 @@ export class Player {
     if (!file || !this.path) return;
     let generation = this.captionGeneration;
     try {
-      if (!/\.(srt|vtt|ass|ssa)$/i.test(file.name)) throw new Error(t('Choose a .vtt, .srt, or .ass subtitle file'));
-      if (file.size > 5 * 1024 * 1024) throw new Error(t('Subtitle files must be smaller than 5 MB'));
+      if (!/\.(srt|vtt|ass|ssa|sup)$/i.test(file.name)) throw new Error(t('Choose a .vtt, .srt, .ass, or .sup subtitle file'));
+      const isSup = /\.sup$/i.test(file.name);
+      const maxSize = isSup ? 32 * 1024 * 1024 : 5 * 1024 * 1024;
+      if (file.size > maxSize) throw new Error(t('Subtitle files must be smaller than 5 MB'));
       const buffer = await file.arrayBuffer();
       if (generation !== this.captionGeneration) return;
-      const content = decodeSubtitleBuffer(buffer);
-      const vtt = /\.(ass|ssa)$/i.test(file.name) ? assToVtt(content) : srtToVtt(content);
-      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
-      this.captionURLs.push(url);
-      const caption: Caption = { value: `local:${this.nextLocalCaption++}`, label: file.name, url, element: null };
-      this.captionTexts.set(caption.value, vtt);
-      this.captionTracks.push(caption);
-      const selection = this.selectSubtitle(caption.value);
+      const value = `local:${this.nextLocalCaption++}`;
+      if (isSup) {
+        const cues = parsePgsSup(buffer);
+        if (!cues.length) throw new Error(t('The subtitle file could not be read. Check that it contains valid WebVTT or SRT captions.'));
+        this.pgsCueCache.set(value, cues);
+        this.localPgsLabels.set(value, file.name);
+      } else {
+        const content = decodeSubtitleBuffer(buffer);
+        const vtt = /\.(ass|ssa)$/i.test(file.name) ? assToVtt(content) : srtToVtt(content);
+        const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+        this.captionURLs.push(url);
+        const caption: Caption = { value, label: file.name, url, element: null };
+        this.captionTexts.set(caption.value, vtt);
+        this.captionTracks.push(caption);
+      }
+      const selection = this.selectSubtitle(value);
       generation = this.captionGeneration;
       await selection;
-      if (generation === this.captionGeneration && !this.preparing && this.selectedSubtitle === caption.value) this.status(t`Local captions loaded: ${file.name}`);
+      if (generation === this.captionGeneration && !this.preparing && this.selectedSubtitle === value) this.status(t`Local captions loaded: ${file.name}`);
     } catch (error) { if (generation === this.captionGeneration) this.status(errorMessage(error), 'warning'); }
     $('caption-upload').value = '';
   }
+}
+
+function completeOrWindow(
+  loaded: { complete: boolean; window: { start: number; end: number } | null },
+  value: string,
+  partialMap: Map<string, { start: number; end: number }>,
+): boolean {
+  if (!loaded.complete && loaded.window) {
+    partialMap.set(value, loaded.window);
+    return false;
+  }
+  partialMap.delete(value);
+  return true;
 }

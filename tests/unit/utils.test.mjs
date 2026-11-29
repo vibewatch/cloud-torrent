@@ -61,9 +61,9 @@ test('SRT conversion preserves caption text and normalizes timestamp punctuation
   assert.equal(srtToVtt('WEBVTT\n\n'), 'WEBVTT\n\n');
   assert.equal(timeLabel(3723), '1:02:03');
 });
-test('ASS/SSA conversion strips style overrides, preserves bilingual line breaks and formats cues', () => {
+test('ASS/SSA conversion strips style overrides, preserves inline WebVTT tags, bilingual line breaks and formats cues', () => {
   const ass = `[Script Info]\r\nTitle: Demo\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\an8\\b1}第一行字幕\\N{\\i1}Second line, with comma{\\i0}\r\n`;
-  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n第一行字幕\nSecond line, with comma\n');
+  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n<b>第一行字幕</b>\n<i><b>Second line, with comma</b></i>\n');
   assert.equal(subtitleLanguagePriority('chs'), 0);
   assert.equal(subtitleLanguagePriority('简繁双语'), 0);
   assert.equal(subtitleLanguagePriority('eng'), 1);
@@ -164,6 +164,15 @@ test('needsShaderPass preserves zero-power OS hardware overlay when neutral and 
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, superRes: true }), true);
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, warmth: 0.35 }), true);
   assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, brightness: 115 }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, projection: 'vr360' }), true);
+  assert.equal(needsShaderPass({ ...DEFAULT_SHADER_PARAMS, projection: 'vr180' }), true);
+  assert.equal(fileKind('Planet.Earth.III.chs.sup'), 'subtitle');
+  const vtt = assToVtt([
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    'Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\an8\\i1}Hello <world> & {\\b1}friends{\\i0} forever',
+  ].join('\n'));
+  assert.match(vtt, /<i>Hello &lt;world&gt; &amp; <b>friends<\/b><\/i><b> forever<\/b>/);
 });
 
 test('inspectHardwareVideoFrame extracts 10-bit HDR WebCodecs metadata and closes VideoFrame immediately', () => {

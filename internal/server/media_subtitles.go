@@ -21,6 +21,7 @@ import (
 
 const (
 	maxSubtitleBytes          = 5 << 20
+	maxBitmapSubtitleBytes    = 32 << 20
 	windowedSubtitleThreshold = 64 << 20
 	subtitleWindowLookbehind  = 15.0
 	subtitleWindowDuration    = 210.0
@@ -33,13 +34,25 @@ type bgSubtitleJob struct {
 	done   chan struct{}
 }
 
-func browserSubtitleCodec(codec string) bool {
+func textSubtitleCodec(codec string) bool {
 	switch codec {
 	case "subrip", "ass", "ssa", "webvtt", "mov_text", "text":
 		return true
 	default:
 		return false
 	}
+}
+
+func bitmapSubtitleCodec(codec string) bool {
+	return codec == "hdmv_pgs_subtitle"
+}
+
+func browserSubtitleCodec(codec string) bool {
+	return textSubtitleCodec(codec) || bitmapSubtitleCodec(codec)
+}
+
+func validPGSPayload(data []byte) bool {
+	return len(data) >= 13 && data[0] == 'P' && data[1] == 'G'
 }
 
 func selectedSubtitleStream(info mediaInfo, index int) (*mediaStream, error) {
@@ -60,21 +73,47 @@ func selectedSubtitleStream(info mediaInfo, index int) (*mediaStream, error) {
 }
 
 func subtitleArgs(source string, info mediaInfo, index int) ([]string, error) {
-	if _, err := selectedSubtitleStream(info, index); err != nil {
+	selected, err := selectedSubtitleStream(info, index)
+	if err != nil {
 		return nil, err
+	}
+	if !textSubtitleCodec(selected.Codec) {
+		return nil, errors.New("this subtitle format is not a text subtitle track")
 	}
 	return []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
 		"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats, "-i", source,
 		"-map", "0:" + strconv.Itoa(index), "-vn", "-an", "-dn", "-c:s", "webvtt", "-f", "webvtt", "pipe:1"}, nil
 }
 
+func pgsSubtitleArgs(source string, info mediaInfo, index int) ([]string, error) {
+	selected, err := selectedSubtitleStream(info, index)
+	if err != nil {
+		return nil, err
+	}
+	if !bitmapSubtitleCodec(selected.Codec) {
+		return nil, errors.New("this subtitle format is not a Blu-ray PGS bitmap track")
+	}
+	return []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
+		"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats, "-i", source,
+		"-map", "0:" + strconv.Itoa(index), "-vn", "-an", "-dn", "-c:s", "copy", "-f", "sup", "pipe:1"}, nil
+}
+
 type subtitleBuffer struct {
-	data []byte
+	data  []byte
+	limit int
+}
+
+func (b *subtitleBuffer) maxLimit() int {
+	if b.limit > 0 {
+		return b.limit
+	}
+	return maxSubtitleBytes
 }
 
 func (b *subtitleBuffer) Write(data []byte) (int, error) {
-	if len(data) > maxSubtitleBytes-len(b.data) {
-		return 0, errors.New("subtitles exceed the 5 MB limit")
+	lim := b.maxLimit()
+	if len(data) > lim-len(b.data) {
+		return 0, fmt.Errorf("subtitles exceed the %d MB limit", lim>>20)
 	}
 	b.data = append(b.data, data...)
 	return len(data), nil
@@ -88,32 +127,70 @@ func subtitleFileCacheKey(refName string, stat os.FileInfo) string {
 }
 
 func (m *mediaManager) subtitleCachePath(fileCacheKey string, index int) string {
+	return m.subtitleCachePathForFormat(fileCacheKey, index, false)
+}
+
+func (m *mediaManager) subtitleCachePathForFormat(fileCacheKey string, index int, isPGS bool) string {
 	if m == nil || m.subDir == "" || fileCacheKey == "" || index < 0 {
 		return ""
+	}
+	if isPGS {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("v1|pgs|%s|%d", fileCacheKey, index)))
+		return filepath.Join(m.subDir, hex.EncodeToString(sum[:])+".sup")
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("v1|%s|%d", fileCacheKey, index)))
 	return filepath.Join(m.subDir, hex.EncodeToString(sum[:])+".vtt")
 }
 
 func (m *mediaManager) readCachedSubtitle(fileCacheKey string, index int) ([]byte, bool) {
-	target := m.subtitleCachePath(fileCacheKey, index)
+	return m.readCachedSubtitleFormat(fileCacheKey, index, false)
+}
+
+func (m *mediaManager) readCachedSubtitleFormat(fileCacheKey string, index int, isPGS bool) ([]byte, bool) {
+	target := m.subtitleCachePathForFormat(fileCacheKey, index, isPGS)
 	if target == "" {
 		return nil, false
 	}
+	lim := int64(maxSubtitleBytes)
+	if isPGS {
+		lim = maxBitmapSubtitleBytes
+	}
 	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxSubtitleBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > lim {
 		return nil, false
 	}
 	data, err := os.ReadFile(target)
-	if err != nil || len(data) == 0 || len(data) > maxSubtitleBytes || !bytes.HasPrefix(data, []byte("WEBVTT")) {
+	if err != nil || len(data) == 0 || int64(len(data)) > lim {
+		return nil, false
+	}
+	if isPGS {
+		if !validPGSPayload(data) {
+			return nil, false
+		}
+	} else if !bytes.HasPrefix(data, []byte("WEBVTT")) {
 		return nil, false
 	}
 	return data, true
 }
 
 func (m *mediaManager) writeCachedSubtitle(fileCacheKey string, index int, data []byte) {
-	target := m.subtitleCachePath(fileCacheKey, index)
-	if target == "" || len(data) == 0 || len(data) > maxSubtitleBytes || !bytes.HasPrefix(data, []byte("WEBVTT")) {
+	m.writeCachedSubtitleFormat(fileCacheKey, index, false, data)
+}
+
+func (m *mediaManager) writeCachedSubtitleFormat(fileCacheKey string, index int, isPGS bool, data []byte) {
+	target := m.subtitleCachePathForFormat(fileCacheKey, index, isPGS)
+	lim := maxSubtitleBytes
+	if isPGS {
+		lim = maxBitmapSubtitleBytes
+	}
+	if target == "" || len(data) == 0 || len(data) > lim {
+		return
+	}
+	if isPGS {
+		if !validPGSPayload(data) {
+			return
+		}
+	} else if !bytes.HasPrefix(data, []byte("WEBVTT")) {
 		return
 	}
 	if err := os.MkdirAll(m.subDir, 0700); err != nil {
@@ -187,6 +264,72 @@ func (m *mediaManager) subtitles(ctx context.Context, source string, args []stri
 	return output.data, nil
 }
 
+func (m *mediaManager) pgsSubtitles(ctx context.Context, source string, args []string) ([]byte, error) {
+	release, err := m.acquireSubtitleSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if !m.hasSource(source) {
+		return nil, errors.New("media was deleted or became unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
+	cmd.WaitDelay = 3 * time.Second
+	output := &subtitleBuffer{limit: maxBitmapSubtitleBytes}
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = output, stderr
+	if err := cmd.Run(); err != nil {
+		log.Printf("Extract PGS media subtitles: %v: %s", err, stderr.data)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("subtitle extraction interrupted: %w", ctx.Err())
+		}
+		return nil, errors.New("unable to extract Blu-ray PGS subtitles; the track may be damaged or exceed 32 MB")
+	}
+	if !validPGSPayload(output.data) {
+		return nil, errors.New("subtitle extraction returned invalid Blu-ray PGS bitstream")
+	}
+	return output.data, nil
+}
+
+func (m *mediaManager) pgsSubtitlesWindow(ctx context.Context, source string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+	release, err := m.acquireSubtitleSlot(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer release()
+	if !m.hasSource(source) {
+		return nil, 0, 0, errors.New("media was deleted or became unavailable")
+	}
+	winStart := max(0.0, math.Floor(atSec-subtitleWindowLookbehind))
+	winDur := subtitleWindowDuration + subtitleWindowLookbehind
+	winEnd := winStart + winDur
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.ffmpeg,
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
+		"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats,
+		"-ss", fmt.Sprintf("%.3f", winStart),
+		"-to", fmt.Sprintf("%.3f", winEnd),
+		"-i", m.baseURL+"/"+source,
+		"-copyts",
+		"-map", "0:"+strconv.Itoa(streamIndex),
+		"-vn", "-an", "-dn", "-c:s", "copy", "-f", "sup", "pipe:1",
+	)
+	cmd.WaitDelay = 3 * time.Second
+	output := &subtitleBuffer{limit: maxBitmapSubtitleBytes}
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = output, stderr
+	if err := cmd.Run(); err != nil {
+		return nil, 0, 0, fmt.Errorf("windowed PGS subtitle extraction failed: %w (%s)", err, bytes.TrimSpace(stderr.data))
+	}
+	if len(output.data) > 0 && !validPGSPayload(output.data) {
+		return nil, 0, 0, errors.New("windowed PGS extraction returned invalid SUP payload")
+	}
+	return output.data, winStart, winEnd, nil
+}
+
 func parseFFprobeDataDump(dump string) []byte {
 	var out []byte
 	for _, line := range strings.Split(dump, "\n") {
@@ -227,28 +370,6 @@ func stripSubtitleOverrideTags(text string, allBraces bool) string {
 	return b.String()
 }
 
-func hasASSDrawingCommand(text string) bool {
-	for i := 0; i < len(text); i++ {
-		if text[i] != '{' {
-			continue
-		}
-		end := strings.IndexByte(text[i+1:], '}')
-		if end < 0 {
-			break
-		}
-		block := text[i+1 : i+1+end]
-		for p := 0; p+2 <= len(block); p++ {
-			if block[p] == '\\' && block[p+1] == 'p' {
-				if p+2 < len(block) && block[p+2] >= '1' && block[p+2] <= '9' {
-					return true
-				}
-			}
-		}
-		i += end + 1
-	}
-	return false
-}
-
 func decodeSubtitlePacketText(codec string, raw []byte) string {
 	if len(raw) == 0 {
 		return ""
@@ -279,14 +400,12 @@ func decodeSubtitlePacketText(codec string, raw []byte) string {
 		} else if parts := strings.SplitN(text, ",", 9); len(parts) == 9 {
 			text = parts[8]
 		}
-		if hasASSDrawingCommand(text) {
-			return ""
-		}
+		return cleanASSText(text)
 	}
 	text = strings.ReplaceAll(text, `\N`, "\n")
 	text = strings.ReplaceAll(text, `\n`, "\n")
 	text = strings.ReplaceAll(text, `\h`, " ")
-	text = stripSubtitleOverrideTags(text, isASS)
+	text = stripSubtitleOverrideTags(text, false)
 	lines := strings.Split(text, "\n")
 	var cleaned []string
 	for _, line := range lines {
@@ -402,20 +521,26 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 	if m == nil || !m.available || m.subDir == "" || fileCacheKey == "" || expectedStat == nil {
 		return
 	}
-	var targets []int
+	type warmTarget struct {
+		idx   int
+		isPGS bool
+	}
+	var targets []warmTarget
 	seen := make(map[int]bool)
 	addCandidate := func(idx int) {
 		if seen[idx] || len(targets) >= maxWarmSubtitleStreams {
 			return
 		}
-		if _, err := selectedSubtitleStream(info, idx); err != nil {
+		sel, err := selectedSubtitleStream(info, idx)
+		if err != nil {
 			return
 		}
-		if _, ok := m.readCachedSubtitle(fileCacheKey, idx); ok {
+		isPGS := bitmapSubtitleCodec(sel.Codec)
+		if _, ok := m.readCachedSubtitleFormat(fileCacheKey, idx, isPGS); ok {
 			return
 		}
 		seen[idx] = true
-		targets = append(targets, idx)
+		targets = append(targets, warmTarget{idx: idx, isPGS: isPGS})
 	}
 	addCandidate(priorityStream)
 	for _, stream := range info.Streams {
@@ -491,19 +616,20 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 		if err := os.MkdirAll(m.subDir, 0700); err != nil {
 			return
 		}
-		extractTracks := func(indices []int) bool {
-			var pending []int
-			for _, idx := range indices {
-				if _, ok := m.readCachedSubtitle(fileCacheKey, idx); !ok {
-					pending = append(pending, idx)
+		extractTracks := func(items []warmTarget) bool {
+			var pending []warmTarget
+			for _, item := range items {
+				if _, ok := m.readCachedSubtitleFormat(fileCacheKey, item.idx, item.isPGS); !ok {
+					pending = append(pending, item)
 				}
 			}
 			if len(pending) == 0 {
 				return true
 			}
 			type tmpOut struct {
-				idx  int
-				path string
+				idx   int
+				isPGS bool
+				path  string
 			}
 			var outs []tmpOut
 			cleanupTmp := func() {
@@ -517,16 +643,24 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 				"-i", m.baseURL + "/" + sourceID,
 				"-vn", "-an", "-dn",
 			}
-			for _, idx := range pending {
-				tmp, err := os.CreateTemp(m.subDir, "warm-*.vtt")
+			for _, item := range pending {
+				pattern := "warm-*.vtt"
+				if item.isPGS {
+					pattern = "warm-*.sup"
+				}
+				tmp, err := os.CreateTemp(m.subDir, pattern)
 				if err != nil {
 					cleanupTmp()
 					return false
 				}
 				tmpPath := tmp.Name()
 				tmp.Close()
-				outs = append(outs, tmpOut{idx: idx, path: tmpPath})
-				args = append(args, "-map", "0:"+strconv.Itoa(idx), "-c:s", "webvtt", "-f", "webvtt", "-y", tmpPath)
+				outs = append(outs, tmpOut{idx: item.idx, isPGS: item.isPGS, path: tmpPath})
+				if item.isPGS {
+					args = append(args, "-map", "0:"+strconv.Itoa(item.idx), "-c:s", "copy", "-f", "sup", "-y", tmpPath)
+				} else {
+					args = append(args, "-map", "0:"+strconv.Itoa(item.idx), "-c:s", "webvtt", "-f", "webvtt", "-y", tmpPath)
+				}
 			}
 			runCtx, runCancel := context.WithTimeout(ctx, 6*time.Minute)
 			cmd := exec.CommandContext(runCtx, m.ffmpeg, args...)
@@ -540,12 +674,16 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 				return false
 			}
 			for _, o := range outs {
+				lim := int64(maxSubtitleBytes)
+				if o.isPGS {
+					lim = maxBitmapSubtitleBytes
+				}
 				st, err := os.Stat(o.path)
-				if err != nil || st.Size() == 0 || st.Size() > maxSubtitleBytes {
+				if err != nil || st.Size() == 0 || st.Size() > lim {
 					_ = os.Remove(o.path)
 					continue
 				}
-				head := make([]byte, 6)
+				head := make([]byte, 13)
 				f, err := os.Open(o.path)
 				if err != nil {
 					_ = os.Remove(o.path)
@@ -553,11 +691,16 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 				}
 				n, _ := f.Read(head)
 				f.Close()
-				if n < 6 || string(head) != "WEBVTT" {
+				if o.isPGS {
+					if !validPGSPayload(head[:n]) {
+						_ = os.Remove(o.path)
+						continue
+					}
+				} else if n < 6 || string(head[:6]) != "WEBVTT" {
 					_ = os.Remove(o.path)
 					continue
 				}
-				finalPath := m.subtitleCachePath(fileCacheKey, o.idx)
+				finalPath := m.subtitleCachePathForFormat(fileCacheKey, o.idx, o.isPGS)
 				if finalPath == "" || os.Rename(o.path, finalPath) != nil {
 					_ = os.Remove(o.path)
 				}
@@ -566,7 +709,7 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 		}
 
 		if !extractTracks(targets) && len(targets) > 1 && ctx.Err() == nil {
-			extractTracks([]int{targets[0]})
+			extractTracks([]warmTarget{targets[0]})
 		}
 	}()
 }

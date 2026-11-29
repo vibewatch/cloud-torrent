@@ -43,6 +43,8 @@ func supportedSidecarExt(name string) string {
 		return "ass"
 	case ".ssa":
 		return "ssa"
+	case ".sup":
+		return "sup"
 	default:
 		return ""
 	}
@@ -224,21 +226,129 @@ func parseASSTimestamp(raw string) (string, bool) {
 	return fmt.Sprintf("%02d:%02d:%02d.%03d", hours, mins, secs, ms), true
 }
 
+func parseASSInlineBlock(block string, wantI, wantB, wantU *bool) {
+	for p := 0; p < len(block); p++ {
+		if block[p] != '\\' || p+1 >= len(block) {
+			continue
+		}
+		tag := block[p+1]
+		switch tag {
+		case 'r':
+			if p+2 >= len(block) || block[p+2] == '\\' || block[p+2] == ' ' {
+				*wantI, *wantB, *wantU = false, false, false
+			}
+		case 'i', 'u', 'b':
+			j := p + 2
+			for j < len(block) && block[j] >= '0' && block[j] <= '9' {
+				j++
+			}
+			if j > p+2 {
+				val, err := strconv.Atoi(block[p+2 : j])
+				if err == nil {
+					switch tag {
+					case 'i':
+						*wantI = val == 1
+					case 'u':
+						*wantU = val == 1
+					case 'b':
+						*wantB = val == 1 || val >= 600
+					}
+				}
+				p = j - 1
+			}
+		}
+	}
+}
+
+func formatASSLineWithInlineTags(line string, wantI, wantB, wantU *bool) string {
+	var out strings.Builder
+	var stack []byte
+	closeAll := func() {
+		for idx := len(stack) - 1; idx >= 0; idx-- {
+			out.WriteString("</")
+			out.WriteByte(stack[idx])
+			out.WriteByte('>')
+		}
+		stack = stack[:0]
+	}
+	hasTag := func(t byte) bool {
+		for _, s := range stack {
+			if s == t {
+				return true
+			}
+		}
+		return false
+	}
+	syncTags := func() {
+		desired := map[byte]bool{'i': *wantI, 'b': *wantB, 'u': *wantU}
+		for i := 0; i < len(stack); i++ {
+			if !desired[stack[i]] {
+				for idx := len(stack) - 1; idx >= i; idx-- {
+					out.WriteString("</")
+					out.WriteByte(stack[idx])
+					out.WriteByte('>')
+				}
+				stack = stack[:i]
+				break
+			}
+		}
+		for _, t := range []byte{'i', 'b', 'u'} {
+			if desired[t] && !hasTag(t) {
+				out.WriteByte('<')
+				out.WriteByte(t)
+				out.WriteByte('>')
+				stack = append(stack, t)
+			}
+		}
+	}
+
+	var plain strings.Builder
+	flushPlain := func(raw string) {
+		if raw == "" {
+			return
+		}
+		syncTags()
+		escaped := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(raw)
+		escaped = strings.ReplaceAll(escaped, "-->", "-- >")
+		out.WriteString(escaped)
+		plain.WriteString(raw)
+	}
+
+	segStart := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == '{' {
+			if end := strings.IndexByte(line[i+1:], '}'); end >= 0 {
+				flushPlain(line[segStart:i])
+				parseASSInlineBlock(line[i+1:i+1+end], wantI, wantB, wantU)
+				i += end + 1
+				segStart = i + 1
+			}
+		}
+	}
+	if segStart < len(line) {
+		flushPlain(line[segStart:])
+	}
+	closeAll()
+	if strings.TrimSpace(plain.String()) == "" {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
+}
+
 func cleanASSText(raw string) string {
 	if assDrawingPattern.MatchString(raw) {
 		return ""
 	}
-	cleaned := assOverridePattern.ReplaceAllString(raw, "")
-	cleaned = strings.ReplaceAll(cleaned, `\N`, "\n")
-	cleaned = strings.ReplaceAll(cleaned, `\n`, "\n")
-	cleaned = strings.ReplaceAll(cleaned, `\h`, "\u00A0")
-	lines := strings.Split(cleaned, "\n")
-	kept := lines[:0]
+	normalized := strings.ReplaceAll(raw, `\N`, "\n")
+	normalized = strings.ReplaceAll(normalized, `\n`, "\n")
+	normalized = strings.ReplaceAll(normalized, `\h`, "\u00A0")
+	lines := strings.Split(normalized, "\n")
+	var kept []string
+	var wantI, wantB, wantU bool
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			line = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(line)
-			kept = append(kept, line)
+		formatted := formatASSLineWithInlineTags(strings.TrimSpace(line), &wantI, &wantB, &wantU)
+		if formatted != "" {
+			kept = append(kept, formatted)
 		}
 	}
 	return strings.Join(kept, "\n")
@@ -426,8 +536,12 @@ func discoverSidecarSubtitles(directory, mediaRelPath string) []sidecarSubtitle 
 			if _, dup := seen[relPath]; dup {
 				continue
 			}
+			maxSidecar := int64(maxSubtitleBytes)
+			if format == "sup" {
+				maxSidecar = maxBitmapSubtitleBytes
+			}
 			info, statErr := root.Stat(relPath)
-			if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSubtitleBytes {
+			if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSidecar {
 				continue
 			}
 			seen[relPath] = struct{}{}
@@ -507,7 +621,7 @@ func readRootDirEntries(root *os.Root, relDir string) ([]os.DirEntry, error) {
 	return f.ReadDir(256)
 }
 
-func readSidecarSubtitleWebVTT(directory, mediaRelPath, sidecarRelPath string) ([]byte, error) {
+func readSidecarSubtitle(directory, mediaRelPath, sidecarRelPath string) ([]byte, string, string, error) {
 	allowed := discoverSidecarSubtitles(directory, mediaRelPath)
 	var matched *sidecarSubtitle
 	for i := range allowed {
@@ -517,26 +631,54 @@ func readSidecarSubtitleWebVTT(directory, mediaRelPath, sidecarRelPath string) (
 		}
 	}
 	if matched == nil {
-		return nil, os.ErrNotExist
+		return nil, "", "", os.ErrNotExist
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	defer root.Close()
 	f, err := root.Open(sidecarRelPath)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	defer f.Close()
+	if matched.Format == "sup" {
+		raw, err := io.ReadAll(io.LimitReader(f, maxBitmapSubtitleBytes+1))
+		if err != nil {
+			return nil, "", "", err
+		}
+		if len(raw) > maxBitmapSubtitleBytes {
+			return nil, "", "", errors.New("subtitles exceed the 32 MB limit")
+		}
+		if !validPGSPayload(raw) {
+			return nil, "", "", errors.New("sidecar SUP file is not a valid Blu-ray PGS bitstream")
+		}
+		return raw, "application/x-pgs-sup", "pgs", nil
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxSubtitleBytes+1))
+	if err != nil {
+		return nil, "", "", err
+	}
+	if len(raw) > maxSubtitleBytes {
+		return nil, "", "", errors.New("subtitles exceed the 5 MB limit")
+	}
+	vtt, err := convertSubtitleToWebVTT(raw, matched.Format)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return vtt, "text/vtt; charset=utf-8", "vtt", nil
+}
+
+func readSidecarSubtitleWebVTT(directory, mediaRelPath, sidecarRelPath string) ([]byte, error) {
+	data, _, format, err := readSidecarSubtitle(directory, mediaRelPath, sidecarRelPath)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxSubtitleBytes {
-		return nil, errors.New("subtitles exceed the 5 MB limit")
+	if format != "vtt" {
+		return nil, errors.New("bitmap SUP sidecar cannot be converted to WebVTT")
 	}
-	return convertSubtitleToWebVTT(raw, matched.Format)
+	return data, nil
 }
 
 func computeOpenSubtitlesHash(file *os.File, size int64) (string, bool) {

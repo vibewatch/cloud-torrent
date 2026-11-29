@@ -141,6 +141,27 @@ function playbackTitle(item: LibraryItem, multiMember: boolean): string {
   return base;
 }
 
+function cardFacts(item: LibraryItem): string {
+  const values: string[] = [], catalog = item.catalog;
+  const year = item.organization?.year || catalog?.year;
+  const episode = item.organization?.episode || catalog?.episode;
+  const season = item.organization?.season ?? catalog?.season ?? 0;
+  if (mediaIsAudio(item)) {
+    if (item.organization?.artist) values.push(item.organization.artist);
+    if (item.organization?.album) values.push(item.organization.album);
+    else if (item.groupFolder && item.groupName && item.groupName !== title(item)) values.push(item.groupName);
+    if (year) values.push(String(year));
+    return values.join(' · ');
+  }
+  if (year) values.push(String(year));
+  if ((item.libraryCategory === 'series' || catalog?.kind === 'series') && episode && episode > 0) {
+    values.push(`S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`);
+  }
+  if (catalog?.rating && catalog.rating > 0) values.push(`★ ${catalog.rating.toFixed(1)}`);
+  else if (!values.length && catalog?.runtime && catalog.runtime > 0) values.push(t`${catalog.runtime} min`);
+  return values.join(' · ');
+}
+
 function facts(item: LibraryItem): string {
   const values: string[] = [], catalog = item.catalog;
   const year = item.organization?.year || catalog?.year;
@@ -157,7 +178,6 @@ function facts(item: LibraryItem): string {
   }
   if (catalog?.rating && catalog.rating > 0) values.push(`★ ${catalog.rating.toFixed(1)}`);
   if (catalog?.runtime && catalog.runtime > 0) values.push(t`${catalog.runtime} min`);
-  if (item.size && item.size > 0) values.push(bytes(item.size));
   return values.join(' · ');
 }
 
@@ -807,7 +827,7 @@ export class MediaLibraryView {
         key: group.id, active: group.members.some(member => member.id === this.selected),
         id: item.id, title: single ? title(original) : (group.folder ? group.name : title(original)),
         kind: isAudio ? t('Music') : isSeries ? t('TV Series') : t('Movies'),
-        description: single ? facts(item) : [isAudio ? item.organization?.artist || '' : '', year ? String(year) : '', countLabel].filter(Boolean).join(' · '),
+        description: single ? cardFacts(item) : [isAudio ? item.organization?.artist || '' : '', year ? String(year) : '', countLabel].filter(Boolean).join(' · '),
         poster: item.catalog?.poster,
         preview: isAudio ? undefined : item.previewThumbnail,
         badge,
@@ -894,8 +914,10 @@ export class MediaLibraryView {
     const fileDeleteBlocked = cannotMutate || importing || groupPending;
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
     const detailBadge = mediaItemStatus({ ...item, storageState: 'stored' }, mediaWatchState([item], this.watchHistory));
-    const locationLabel = item.location && !(item.locationId === 'downloads' && item.storageState === 'staged') ?
+    const showDetailBadge = !(item.storageState === 'stored' && detailBadge.tone === 'ready');
+    const rawLocationLabel = item.location && !(item.locationId === 'downloads' && item.storageState === 'staged') ?
       (item.locationId === 'downloads' ? t('Download folder') : item.location) : '';
+    const locationLabel = (this.inspection || this.locations.length > 1) ? rawLocationLabel : '';
     const chineseNotice = metadataNotice(item.catalog, () => {
       loadChineseMetadata([item.catalog], this.metadataUpdated, true, true);
       loadChineseEpisode(item.catalog, this.metadataUpdated, true);
@@ -905,6 +927,39 @@ export class MediaLibraryView {
     const metadataMatcherOpen = !audio && item.contentState === 'ready' && this.metadataMatchGroup === metadataGroupKey;
     const showDetailPoster = this.detailOpen && !this.inspection && !playing && !!item.catalog?.poster;
     const secondaryPlay = playing || (this.inspection && item.storageState === 'staged');
+    const storageDetailsBlock = <div className="media-storage-details">
+      <div className="media-storage-overview">
+        {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
+        {showDetailBadge && <span className="media-status-badge" data-tone={detailBadge.tone}>{detailBadge.label}</span>}
+        {locationLabel && <span className="muted">{locationLabel}</span>}
+      </div>
+      {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
+        {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
+      </p>}
+      {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
+      {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
+      {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
+      <details className="media-file-details" key={`storage:${item.id}`}>
+        <summary>{t('File & storage details')}</summary>
+        <dl>
+          <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
+          {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
+          <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
+          {!!(item.size && item.size > 0) && <><dt>{t('Size')}</dt><dd>{bytes(item.size)}</dd></>}
+          {item.contentState === 'ready' && item.storageState === 'stored' && <>
+            <dt>{t('Playlist (.m3u)')}</dt>
+            <dd><a href={`/api/media-library/${encodeURIComponent(item.id)}/playlist.m3u?scope=${multiMember ? 'series' : 'item'}`}>{multiMember ? t('Playlist (.m3u)') : t('External player (.m3u)')}</a></dd>
+          </>}
+        </dl>
+        <p id="media-storage-description" className="muted">
+        {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
+          item.storageState === 'stored' ? t('Stored media is managed here. New imports start in Files & downloads.') :
+          importing ? t('Import requested. Files remain available while they are moved to the library.') :
+          t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
+        </p>
+        {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
+      </details>
+    </div>;
     renderInto(this.content, <Fragment key={group?.id || item.id}>
       <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
       <MediaDetailHero showPoster={showDetailPoster} poster={item.catalog?.poster}>
@@ -950,38 +1005,7 @@ export class MediaLibraryView {
               <button type="button" data-media-action={groupDeleteArmed ? 'cancel-group-delete' : 'cancel-delete'} disabled={this.working}>{t('Cancel')}</button>
             </div>
           </section>}
-          <div className="media-storage-details">
-            <div className="media-storage-overview">
-              {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
-              <span className="media-status-badge" data-tone={detailBadge.tone}>{detailBadge.label}</span>
-              {locationLabel && <span className="muted">{locationLabel}</span>}
-            </div>
-            {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
-              {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
-            </p>}
-            {folder && groupUnready && <p className="inline-alert warning">{t('Some files are unavailable. Remove unavailable entries or wait for their files before importing this folder.')}</p>}
-            {item.contentState === 'missing' && !(folder && groupUnready) && <p className="inline-alert warning">{t('File unavailable')}</p>}
-            {item.storageError && <p className="torrent-error" role="alert">{item.storageError}</p>}
-            <details className="media-file-details" key={`storage:${item.id}`}>
-              <summary>{t('File & storage details')}</summary>
-              <dl>
-                <dt>{t('File')}</dt><dd>{item.groupMemberName || item.fileName}</dd>
-                {folder && <><dt>{t('Folder')}</dt><dd>{group?.name}</dd></>}
-                <dt>{t('Type')}</dt><dd>{audio ? t('Audio') : t('Video')}</dd>
-                {item.contentState === 'ready' && item.storageState === 'stored' && <>
-                  <dt>{t('Playlist (.m3u)')}</dt>
-                  <dd><a href={`/api/media-library/${encodeURIComponent(item.id)}/playlist.m3u?scope=${multiMember ? 'series' : 'item'}`}>{multiMember ? t('Playlist (.m3u)') : t('External player (.m3u)')}</a></dd>
-                </>}
-              </dl>
-              <p id="media-storage-description" className="muted">
-              {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
-                item.storageState === 'stored' ? t('Stored media is managed here. New imports start in Files & downloads.') :
-                importing ? t('Import requested. Files remain available while they are moved to the library.') :
-                t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
-              </p>
-              {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
-            </details>
-          </div>
+          {this.inspection && storageDetailsBlock}
           {this.inspection && item.storageState === 'staged' && item.contentState === 'ready' && !item.importBlocked && !importing &&
             <MediaImportEditor key={`import:${item.id}`} item={item} audio={audio} folderScope={this.inspectionFolder} disabled={cannotMutate}
               onImport={plan => this.importFiles(item, plan)} />}
@@ -1020,6 +1044,7 @@ export class MediaLibraryView {
                 </button>
               </p>}
             </MediaDescription>}
+          {!this.inspection && storageDetailsBlock}
         </div>
       </MediaDetailHero>
     </Fragment>);

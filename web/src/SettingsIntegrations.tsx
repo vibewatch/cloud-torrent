@@ -453,37 +453,23 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
     </>;
   }
 
-  const hwLabel = !mediaAvailable ? t('Unavailable (install ffmpeg & ffprobe)') :
-    data.hardwareEncoder ? `${t('Hardware accelerated')} (${data.hardwareEncoder})` : t('Software H.264 / fMP4 Direct');
-  const clientGpuLabel = browserCaps.webgpu
-    ? `${t('WebGPU zero-copy shader')}${browserCaps.hdrDisplay ? ' · HDR' : browserCaps.p3Gamut ? ' · P3' : ''}`
-    : browserCaps.webgl2 ? t('WebGL2 low-latency shader') : t('CSS compositor');
-  const clientHevcLabel = browserCaps.hevc10.hardwareAccelerated
-    ? t('Hardware 8-bit & 10-bit HDR')
-    : browserCaps.hevc8.hardwareAccelerated
-      ? t('Hardware 8-bit')
-      : browserCaps.hevc8.mseSupported || browserCaps.hevc8.supported
-        ? t('Supported in browser')
-        : t('Server transcode fallback');
-  const clientAv1Label = browserCaps.av1.hardwareAccelerated
-    ? t('Hardware accelerated')
-    : browserCaps.av1.mseSupported || browserCaps.av1.supported
-      ? t('Supported in browser')
-      : t('Server transcode fallback');
-  const hdrLabel = browserCaps.webgpu || browserCaps.webgl2
-    ? t('Client GPU shader + SDR fallback')
-    : mediaAvailable ? t('Automatic on SDR transcodes') : t('Requires ffmpeg');
+  const directReady = browserCaps.hevc10.supported || browserCaps.hevc8.supported
+    ? t('4K & HDR ready')
+    : t('HD ready');
+  const fallbackReady = !mediaAvailable
+    ? t('Unavailable')
+    : data.hardwareEncoder ? t('Hardware accelerated') : t('Automatic');
+  const enhanceReady = browserCaps.webgpu || browserCaps.webgl2
+    ? t('Cinema picture & spatial sound')
+    : t('Standard');
 
   return <div className="settings-card" data-settings-playback="true">
-    <h3>{t('Video engine & library automation')}</h3>
-    <p className="muted">{t('Configure zero-copy 4K HEVC streaming, GPU transcoding, and hands-free library import.')}</p>
+    <h3>{t('Playback & library automation')}</h3>
+    <p className="muted">{t('Videos play in original quality automatically and convert in the background only when needed.')}</p>
     <dl className="settings-capabilities">
-      <div><dt>{t('Browser GPU shader')}</dt><dd>{clientGpuLabel}</dd></div>
-      <div><dt>{t('Browser HEVC (H.265) decode')}</dt><dd>{clientHevcLabel}</dd></div>
-      <div><dt>{t('Browser AV1 decode')}</dt><dd>{clientAv1Label}</dd></div>
-      <div><dt>{t('Transcode pipeline')}</dt><dd>{hwLabel}</dd></div>
-      <div><dt>{t('4K HEVC fMP4 direct stream')}</dt><dd>{mediaAvailable ? t('Ready') : t('Requires ffmpeg')}</dd></div>
-      <div><dt>{t('HDR10 / HLG tone mapping')}</dt><dd>{hdrLabel}</dd></div>
+      <div><dt>{t('Original playback')}</dt><dd>{directReady}</dd></div>
+      <div><dt>{t('Compatible fallback')}</dt><dd>{fallbackReady}</dd></div>
+      <div><dt>{t('Enhancements')}</dt><dd>{enhanceReady}</dd></div>
     </dl>
     <div className="settings-checks">
       <SwitchField
@@ -491,14 +477,14 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         checked={data.preferDirectStream}
         disabled={busyKey === 'playback'}
         onChange={event => { void savePatch('playback', { preferDirectStream: event.currentTarget.checked }, t('Playback preference saved.')); }}>
-        {t('Prefer lossless fMP4 direct video copy (H.264 & supported 4K HEVC)')}
+        {t('Play original video quality without re-encoding whenever supported')}
       </SwitchField>
       <SwitchField
         name="preferHardwareAccel"
         checked={data.preferHardwareAccel}
         disabled={busyKey === 'playback'}
         onChange={event => { void savePatch('playback', { preferHardwareAccel: event.currentTarget.checked }, t('Hardware acceleration preference saved.')); }}>
-        {t('Use GPU hardware encoding (NVENC / QSV / VAAPI) when transcoding resolution or HDR')}
+        {t('Use server hardware acceleration when converting video')}
       </SwitchField>
       <SwitchField
         name="autoImportCatalog"
@@ -512,7 +498,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         checked={data.autoFetchChineseSubs}
         disabled={busyKey === 'playback'}
         onChange={event => { void savePatch('playback', { autoFetchChineseSubs: event.currentTarget.checked }, t('Subtitle automation saved.')); }}>
-        {t('Automatically download Chinese subtitles (.zh.srt) when organizing media')}
+        {t('Automatically download Chinese subtitles when organizing media')}
       </SwitchField>
     </div>
     {feedback.playback?.text && <p className={feedback.playback.error ? 'torrent-error' : 'muted'}

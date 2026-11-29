@@ -132,40 +132,50 @@ panel above the control bar; player track menus open upward and close competing
 player menus or help overlays. Clicking the active Media library category tab
 while viewing details returns to the gallery and restores scroll position.
 Subtitle selection is browser-rendered and must never call compatible preparation
-or send a burn-in subtitle index. Extract supported embedded text, rooted sidecar
-files, local `.srt`/`.vtt`/`.ass`/`.ssa` uploads (decoded client-side across
-UTF-8, UTF-16, GB18030, and Big5), and online OpenSubtitles matches
-independently as WebVTT; serve embedded text tracks sub-second via windowed
-`ffprobe -read_intervals` packet-to-WebVTT slices (`X-Subtitle-Complete: 0`)
-while warming a persistent `<cacheRoot>/subtitles` full-file WebVTT cache in the
-background (`?cached=1` upgrade) without blocking file deletion or import; sort
-Chinese tracks ahead of non-Chinese text tracks while keeping unsupported bitmap
-tracks disabled at the end; cache per current playback and preserve across
-audio/HLS resets.
+or send a burn-in subtitle index. Extract supported embedded text, Blu-ray PGS
+bitmap streams (`hdmv_pgs_subtitle` as `application/x-pgs-sup`, decoded in the
+browser via `web/src/pgs-renderer.ts` WebAssembly RLE + BT.709 YCbCrA palette
+rendering onto `#player-bitmap-captions`), rooted sidecar files (including `.sup`),
+local `.srt`/`.vtt`/`.ass`/`.ssa`/`.sup` uploads (text decoded client-side across
+UTF-8, UTF-16, GB18030, and Big5; ASS preserving inline `<i>`/`<b>`/`<u>` styling),
+and online OpenSubtitles matches independently; serve embedded text and PGS `.sup`
+tracks sub-second via windowed slices (`X-Subtitle-Complete: 0`) while warming a
+persistent `<cacheRoot>/subtitles` full-file cache in the background (`?cached=1`
+upgrade) without blocking file deletion or import; sort Chinese tracks ahead of
+non-Chinese tracks while keeping unsupported DVD VOBSUB bitmap tracks disabled at
+the end; cache per current playback and preserve across audio/HLS resets.
 Cancel stale subtitle loads and keep failures visible without disturbing video.
-Playback processing is strictly client-first: audio DSP (boost up to 300%,
-dialogue/night/bass EQ + dynamics, channel matrix, lip-sync delay via Web Audio
-API with an upstream 2-channel `'speakers'` downmix node before `ChannelSplitterNode`
-so 5.1/7.1 surround Center dialogue is never dropped), client-side audio track
-switching across native `HTMLMediaElement.audioTracks`, zero-copy virtual container
-header track selection (`?audio=<streamIndex>`, reordering Matroska/WebM `TrackEntry`
-elements with recomputed EBML CRC-32 and MP4/MOV `moov` `trak`/`tkhd` flags over
-HTTP Range without server remuxing when video and selected audio decode natively),
-and multi-audio fMP4 HLS `#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`,
-with nominal `-b:v:0` stream-copy bitrate metadata for zero-bitrate Matroska streams
-and exact RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),
+Playback processing is strictly client-first while keeping all user-facing UI
+surfaces (Player, Media library, and Settings) beginner-friendly and free of
+codec/pipeline jargon—record detailed pipeline/codec/fallback diagnostics in
+server logs (`[playback]` and `POST /api/media/diagnostic` `[playback-client]`)
+instead: audio DSP (boost up to 300%, dialogue/night/bass presets, 5-band graphic
+equalizer, spatial soundstage widener, live output level meter, channel matrix,
+and lip-sync delay via Web Audio API with an upstream 2-channel `'speakers'`
+downmix node before `ChannelSplitterNode` so 5.1/7.1 surround Center dialogue is
+never dropped), client-side audio track switching across native `HTMLMediaElement.audioTracks`,
+zero-copy virtual container header track selection (`?audio=<streamIndex>`,
+reordering Matroska/WebM `TrackEntry` elements with recomputed EBML CRC-32 and
+MP4/MOV `moov` `trak`/`tkhd` flags over HTTP Range without server remuxing when
+video and selected audio decode natively), and multi-audio fMP4 HLS
+`#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`, with nominal
+`-b:v:0` stream-copy bitrate metadata for zero-bitrate Matroska streams and exact
+RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),
 secondary bilingual subtitle rendering, live cue search, custom GPU video shaders
 (`web/src/gpu-renderer.ts` — Tier 0 OS hardware overlay when neutral, Tier 1
 zero-copy WebGPU `importExternalTexture` WGSL, Tier 2 low-latency `desynchronized`
 WebGL2 GLSL ES 3.00, paced by `requestVideoFrameCallback` for CAS sharpening,
-16-bit IGN debanding, ACES HDR tone-mapping, and Catmull-Rom super-resolution
-without CPU/SVG `<feConvolveMatrix>` filters, with live `display-p3` / `rgba16float`
-extended HDR reconfiguration and tone-mapped SDR PNG screenshot capture), browser
-codec/ASIC probing (`web/src/codec-capabilities.ts` for 8-bit/10-bit HEVC `hvc1`,
-Dolby Vision `dvh1` vs Profile 5 `IPT-PQ-C2` guard, AV1, Safari `ManagedMediaSource`
-/ native HLS, and automatic client HDR-to-SDR tone-mapping on SDR displays),
-aspect-aware 90°/270° rotation/mirror/zoom, bookmarks, sleep timer, and hold-2x
-gestures must run in the browser without starting server transcode jobs.
+16-bit IGN debanding, ACES HDR tone-mapping, anti-ringing Catmull-Rom
+super-resolution, single-pass 180°/360° VR equirectangular projection with
+drag-pan/zoom, and cinema Ambilight glow without CPU/SVG `<feConvolveMatrix>`
+filters, with live `display-p3` / `rgba16float` extended HDR reconfiguration and
+tone-mapped SDR PNG screenshot capture), browser codec/ASIC probing
+(`web/src/codec-capabilities.ts` for 8-bit/10-bit HEVC `hvc1`, Dolby Vision `dvh1`
+vs Profile 5 `IPT-PQ-C2` guard, AV1, Safari `ManagedMediaSource` / native HLS,
+and automatic client HDR-to-SDR tone-mapping on SDR displays), aspect-aware
+90°/270° rotation/mirror/zoom, 1-click header screenshot/PiP icon actions,
+bookmarks, sleep timer, and hold-2x gestures must run in the browser without
+starting server transcode jobs.
 Keep `.vjs-tech` at non-zero opacity (`0.001`) behind the active GPU canvas and
 reset `requestVideoFrameCallback` across source loads so browsers never suspend
 hardware video decoding. Store ephemeral HLS segment caches under `XDG_CACHE_HOME`

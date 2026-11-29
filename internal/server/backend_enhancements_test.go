@@ -291,7 +291,7 @@ func TestSidecarSubtitlesGB18030ASSConversionAndOnlineSubtitles(t *testing.T) {
 		if sc.Format == "srt" && !strings.Contains(body, "你好，世界！") {
 			t.Fatalf("GB18030 SRT was not decoded to UTF-8 Chinese: %q", body)
 		}
-		if sc.Format == "ass" && (!strings.Contains(body, "雙語字幕\nSecond Line") || strings.Contains(body, `\pos`)) {
+		if sc.Format == "ass" && (!strings.Contains(body, "<b>雙語字幕</b>\n<b>Second Line</b>") || strings.Contains(body, `\pos`)) {
 			t.Fatalf("ASS tags/linebreaks were not converted cleanly: %q", body)
 		}
 	}

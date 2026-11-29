@@ -24,7 +24,7 @@ export const initialSearchOptions = () => ({
 });
 
 export async function fixture(page, options = {}) {
-  const state = initialState(), calls = [], errors = [];
+  const state = initialState(), calls = [], diagnostics = [], errors = [];
   if (options.language) await page.addInitScript(language => {
     if (!localStorage.getItem('cloud-torrent.language')) localStorage.setItem('cloud-torrent.language', language);
   }, options.language);
@@ -34,6 +34,10 @@ export async function fixture(page, options = {}) {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url());
+    if (url.pathname === '/api/media/diagnostic') {
+      try { diagnostics.push(JSON.parse(req.postData() || '{}')); } catch { diagnostics.push({}); }
+      return route.fulfill({ status: 204, body: '' });
+    }
     calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
     if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
     if (url.pathname === '/api/acquisitions' && req.method() === 'GET') {
@@ -144,5 +148,5 @@ export async function fixture(page, options = {}) {
   await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
   await page.goto(options.url || '/?view=overview');
   await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
-  return { state, calls, errors, polls: () => polls };
+  return { state, calls, diagnostics, errors, polls: () => polls };
 }

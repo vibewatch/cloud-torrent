@@ -1,4 +1,5 @@
 export type GpuBackendKind = 'overlay' | 'webgpu' | 'webgl2' | 'css';
+export type VideoProjectionMode = 'flat' | 'vr360' | 'vr180';
 
 export interface DecodedFrameMetadata {
   pixelFormat: string;
@@ -43,6 +44,10 @@ export interface VideoShaderParams {
   deband: boolean;
   hdrToneMap: boolean;
   superRes: boolean;
+  projection?: VideoProjectionMode;
+  yaw?: number;
+  pitch?: number;
+  fov?: number;
 }
 
 export const DEFAULT_SHADER_PARAMS: VideoShaderParams = {
@@ -54,10 +59,15 @@ export const DEFAULT_SHADER_PARAMS: VideoShaderParams = {
   deband: false,
   hdrToneMap: false,
   superRes: false,
+  projection: 'flat',
+  yaw: 0,
+  pitch: 0,
+  fov: 90,
 };
 
 export function needsShaderPass(p: VideoShaderParams): boolean {
   return (
+    (p.projection != null && p.projection !== 'flat') ||
     p.casStrength > 0.001 ||
     p.deband ||
     p.hdrToneMap ||
@@ -155,8 +165,12 @@ struct Params {
   superRes: f32,
   frameSeed: f32,
   hdrHeadroom: f32,
-  pad1: f32,
-  pad2: f32,
+  projMode: f32,
+  yaw: f32,
+  pitch: f32,
+  tanHalfFov: f32,
+  aspect: f32,
+  pad0: f32,
 };
 
 struct VertexOut {
@@ -196,13 +210,21 @@ fn sampleCatmullRom5(uv: vec2<f32>, upper: vec3<f32>) -> vec3<f32> {
   let tc0 = (tc - 1.0) * u.invSrcSize;
   let tc3 = (tc + 2.0) * u.invSrcSize;
   let tc12 = (tc + w2 / max(w12, vec2<f32>(1e-4))) * u.invSrcSize;
-  let s0 = sampleVideo(vec2<f32>(tc12.x, tc0.y)) * (w12.x * w0.y);
-  let s1 = sampleVideo(vec2<f32>(tc0.x, tc12.y)) * (w0.x * w12.y);
-  let s2 = sampleVideo(vec2<f32>(tc12.x, tc12.y)) * (w12.x * w12.y);
-  let s3 = sampleVideo(vec2<f32>(tc3.x, tc12.y)) * (w3.x * w12.y);
-  let s4 = sampleVideo(vec2<f32>(tc12.x, tc3.y)) * (w12.x * w3.y);
+  let c0 = sampleVideo(vec2<f32>(tc12.x, tc0.y));
+  let c1 = sampleVideo(vec2<f32>(tc0.x, tc12.y));
+  let c2 = sampleVideo(vec2<f32>(tc12.x, tc12.y));
+  let c3 = sampleVideo(vec2<f32>(tc3.x, tc12.y));
+  let c4 = sampleVideo(vec2<f32>(tc12.x, tc3.y));
+  let s0 = c0 * (w12.x * w0.y);
+  let s1 = c1 * (w0.x * w12.y);
+  let s2 = c2 * (w12.x * w12.y);
+  let s3 = c3 * (w3.x * w12.y);
+  let s4 = c4 * (w12.x * w3.y);
   let totalWeight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), vec3<f32>(0.0), upper);
+  let bicubic = clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), vec3<f32>(0.0), upper);
+  let nbMin = min(min(min(c0, c1), min(c2, c3)), c4);
+  let nbMax = max(max(max(c0, c1), max(c2, c3)), c4);
+  return mix(bicubic, clamp(bicubic, nbMin, nbMax), 0.75);
 }
 
 fn acesFilm(x: vec3<f32>) -> vec3<f32> {
@@ -221,14 +243,38 @@ fn acesToneMapNormalized(lin: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
+  var uv = in.uv;
+  if (u.projMode > 0.5) {
+    let ndc = vec2<f32>((in.uv.x * 2.0 - 1.0) * u.aspect * u.tanHalfFov, (1.0 - in.uv.y * 2.0) * u.tanHalfFov);
+    let ray = normalize(vec3<f32>(ndc.x, ndc.y, 1.0));
+    let cosP = cos(u.pitch);
+    let sinP = sin(u.pitch);
+    let y1 = ray.y * cosP - ray.z * sinP;
+    let z1 = ray.y * sinP + ray.z * cosP;
+    let cosY = cos(u.yaw);
+    let sinY = sin(u.yaw);
+    let x2 = ray.x * cosY + z1 * sinY;
+    let z2 = -ray.x * sinY + z1 * cosY;
+    if (u.projMode > 1.5 && z2 <= 0.0) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let lon = atan2(x2, z2);
+    let lat = asin(clamp(y1, -1.0, 1.0));
+    let span = select(6.2831853, 3.14159265, u.projMode > 1.5);
+    uv = vec2<f32>(lon / span + 0.5, 0.5 - lat / 3.14159265);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+  }
+
   let upper = vec3<f32>(max(1.0, u.hdrHeadroom));
-  var col = select(sampleVideo(in.uv), sampleCatmullRom5(in.uv, upper), u.superRes > 0.5);
+  var col = select(sampleVideo(uv), sampleCatmullRom5(uv, upper), u.superRes > 0.5);
 
   if (u.casStrength > 0.001) {
-    let n = sampleVideo(in.uv + vec2<f32>(0.0, -u.invSrcSize.y));
-    let s = sampleVideo(in.uv + vec2<f32>(0.0,  u.invSrcSize.y));
-    let w = sampleVideo(in.uv + vec2<f32>(-u.invSrcSize.x, 0.0));
-    let e = sampleVideo(in.uv + vec2<f32>( u.invSrcSize.x, 0.0));
+    let n = sampleVideo(uv + vec2<f32>(0.0, -u.invSrcSize.y));
+    let s = sampleVideo(uv + vec2<f32>(0.0,  u.invSrcSize.y));
+    let w = sampleVideo(uv + vec2<f32>(-u.invSrcSize.x, 0.0));
+    let e = sampleVideo(uv + vec2<f32>( u.invSrcSize.x, 0.0));
     let mn = min(min(min(n, s), min(w, e)), col);
     let mx = max(max(max(n, s), max(w, e)), col);
     let amp = sqrt(clamp(min(mn, max(upper - mx, vec3<f32>(0.0))) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
@@ -242,10 +288,10 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
     let ang = ign * 6.2831853;
     let dir = vec2<f32>(cos(ang), sin(ang)) * u.invSrcSize * 10.0;
     let avg = 0.25 * (
-      sampleVideo(in.uv + dir) +
-      sampleVideo(in.uv - dir) +
-      sampleVideo(in.uv + vec2<f32>(-dir.y, dir.x)) +
-      sampleVideo(in.uv + vec2<f32>(dir.y, -dir.x))
+      sampleVideo(uv + dir) +
+      sampleVideo(uv - dir) +
+      sampleVideo(uv + vec2<f32>(-dir.y, dir.x)) +
+      sampleVideo(uv + vec2<f32>(dir.y, -dir.x))
     );
     let diff = abs(col - avg);
     let maxDiff = max(diff.r, max(diff.g, diff.b));
@@ -288,8 +334,10 @@ out vec4 fragColor;
 uniform sampler2D uTex;
 uniform vec2 uSrcSize;
 uniform vec2 uInvSrcSize;
-uniform vec4 uColor;   // x=brightness, y=contrast, z=saturation, w=warmth
-uniform vec4 uEffects; // x=casStrength, y=deband, z=hdrToneMap, w=superRes
+uniform vec4 uColor;      // x=brightness, y=contrast, z=saturation, w=warmth
+uniform vec4 uEffects;    // x=casStrength, y=deband, z=hdrToneMap, w=superRes
+uniform vec4 uProjection; // x=projMode, y=yaw, z=pitch, w=tanHalfFov
+uniform float uAspect;
 uniform float uFrameSeed;
 
 vec3 sampleVideo(vec2 uv) {
@@ -310,13 +358,21 @@ vec3 sampleCatmullRom5(vec2 uv) {
   vec2 tc0 = (tc - 1.0) * uInvSrcSize;
   vec2 tc3 = (tc + 2.0) * uInvSrcSize;
   vec2 tc12 = (tc + w2 / max(w12, vec2(1e-4))) * uInvSrcSize;
-  vec3 s0 = sampleVideo(vec2(tc12.x, tc0.y)) * (w12.x * w0.y);
-  vec3 s1 = sampleVideo(vec2(tc0.x, tc12.y)) * (w0.x * w12.y);
-  vec3 s2 = sampleVideo(vec2(tc12.x, tc12.y)) * (w12.x * w12.y);
-  vec3 s3 = sampleVideo(vec2(tc3.x, tc12.y)) * (w3.x * w12.y);
-  vec3 s4 = sampleVideo(vec2(tc12.x, tc3.y)) * (w12.x * w3.y);
+  vec3 c0 = sampleVideo(vec2(tc12.x, tc0.y));
+  vec3 c1 = sampleVideo(vec2(tc0.x, tc12.y));
+  vec3 c2 = sampleVideo(vec2(tc12.x, tc12.y));
+  vec3 c3 = sampleVideo(vec2(tc3.x, tc12.y));
+  vec3 c4 = sampleVideo(vec2(tc12.x, tc3.y));
+  vec3 s0 = c0 * (w12.x * w0.y);
+  vec3 s1 = c1 * (w0.x * w12.y);
+  vec3 s2 = c2 * (w12.x * w12.y);
+  vec3 s3 = c3 * (w3.x * w12.y);
+  vec3 s4 = c4 * (w12.x * w3.y);
   float totalWeight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), 0.0, 1.0);
+  vec3 bicubic = clamp((s0 + s1 + s2 + s3 + s4) / max(totalWeight, 1e-4), 0.0, 1.0);
+  vec3 nbMin = min(min(min(c0, c1), min(c2, c3)), c4);
+  vec3 nbMax = max(max(max(c0, c1), max(c2, c3)), c4);
+  return mix(bicubic, clamp(bicubic, nbMin, nbMax), 0.75);
 }
 
 vec3 acesFilm(vec3 x) {
@@ -324,13 +380,39 @@ vec3 acesFilm(vec3 x) {
 }
 
 void main() {
-  vec3 col = (uEffects.w > 0.5) ? sampleCatmullRom5(vUv) : sampleVideo(vUv);
+  vec2 uv = vUv;
+  if (uProjection.x > 0.5) {
+    vec2 ndc = vec2((vUv.x * 2.0 - 1.0) * uAspect * uProjection.w, (1.0 - vUv.y * 2.0) * uProjection.w);
+    vec3 ray = normalize(vec3(ndc.x, ndc.y, 1.0));
+    float cosP = cos(uProjection.z);
+    float sinP = sin(uProjection.z);
+    float y1 = ray.y * cosP - ray.z * sinP;
+    float z1 = ray.y * sinP + ray.z * cosP;
+    float cosY = cos(uProjection.y);
+    float sinY = sin(uProjection.y);
+    float x2 = ray.x * cosY + z1 * sinY;
+    float z2 = -ray.x * sinY + z1 * cosY;
+    if (uProjection.x > 1.5 && z2 <= 0.0) {
+      fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    float lon = atan(x2, z2);
+    float lat = asin(clamp(y1, -1.0, 1.0));
+    float span = (uProjection.x > 1.5) ? 3.14159265 : 6.2831853;
+    uv = vec2(lon / span + 0.5, 0.5 - lat / 3.14159265);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+  }
+
+  vec3 col = (uEffects.w > 0.5) ? sampleCatmullRom5(uv) : sampleVideo(uv);
 
   if (uEffects.x > 0.001) {
-    vec3 n = sampleVideo(vUv + vec2(0.0, -uInvSrcSize.y));
-    vec3 s = sampleVideo(vUv + vec2(0.0,  uInvSrcSize.y));
-    vec3 w = sampleVideo(vUv + vec2(-uInvSrcSize.x, 0.0));
-    vec3 e = sampleVideo(vUv + vec2( uInvSrcSize.x, 0.0));
+    vec3 n = sampleVideo(uv + vec2(0.0, -uInvSrcSize.y));
+    vec3 s = sampleVideo(uv + vec2(0.0,  uInvSrcSize.y));
+    vec3 w = sampleVideo(uv + vec2(-uInvSrcSize.x, 0.0));
+    vec3 e = sampleVideo(uv + vec2( uInvSrcSize.x, 0.0));
     vec3 mn = min(min(min(n, s), min(w, e)), col);
     vec3 mx = max(max(max(n, s), max(w, e)), col);
     vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
@@ -344,10 +426,10 @@ void main() {
     float ang = ign * 6.2831853;
     vec2 dir = vec2(cos(ang), sin(ang)) * uInvSrcSize * 10.0;
     vec3 avg = 0.25 * (
-      sampleVideo(vUv + dir) +
-      sampleVideo(vUv - dir) +
-      sampleVideo(vUv + vec2(-dir.y, dir.x)) +
-      sampleVideo(vUv + vec2(dir.y, -dir.x))
+      sampleVideo(uv + dir) +
+      sampleVideo(uv - dir) +
+      sampleVideo(uv + vec2(-dir.y, dir.x)) +
+      sampleVideo(uv + vec2(dir.y, -dir.x))
     );
     vec3 diff = abs(col - avg);
     float maxDiff = max(diff.r, max(diff.g, diff.b));
@@ -397,6 +479,8 @@ interface WebGl2State {
   uInvSrcSize: WebGLUniformLocation | null;
   uColor: WebGLUniformLocation | null;
   uEffects: WebGLUniformLocation | null;
+  uProjection: WebGLUniformLocation | null;
+  uAspect: WebGLUniformLocation | null;
   uFrameSeed: WebGLUniformLocation | null;
 }
 
@@ -551,7 +635,10 @@ export class VideoGpuRenderer {
 
   private deactivateToOverlay(): void {
     this.cancelLoop();
-    if (this.canvas) this.canvas.hidden = true;
+    if (this.canvas) {
+      this.canvas.hidden = true;
+      delete this.canvas.dataset.gpuBackend;
+    }
     delete this.host.dataset.gpuActive;
     this.setBackend('overlay');
   }
@@ -650,7 +737,7 @@ export class VideoGpuRenderer {
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
-      const uniformData = new Float32Array(16);
+      const uniformData = new Float32Array(20);
       const uniformBuffer = device.createBuffer({
         size: uniformData.byteLength,
         usage: GPUBufferUsageUniformCopyDst,
@@ -751,6 +838,8 @@ export class VideoGpuRenderer {
         uInvSrcSize: gl.getUniformLocation(program, 'uInvSrcSize'),
         uColor: gl.getUniformLocation(program, 'uColor'),
         uEffects: gl.getUniformLocation(program, 'uEffects'),
+        uProjection: gl.getUniformLocation(program, 'uProjection'),
+        uAspect: gl.getUniformLocation(program, 'uAspect'),
         uFrameSeed: gl.getUniformLocation(program, 'uFrameSeed'),
       };
       const glMax = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0;
@@ -766,7 +855,14 @@ export class VideoGpuRenderer {
     let dstW = srcW;
     let dstH = srcH;
     let effectiveSuperRes = false;
-    if (this.params.superRes) {
+    const isVr = this.params.projection != null && this.params.projection !== 'flat';
+    if (isVr) {
+      const rect = this.host.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+      dstW = Math.max(320, Math.round((rect.width || 1280) * dpr));
+      dstH = Math.max(180, Math.round((rect.height || 720) * dpr));
+      effectiveSuperRes = Boolean(this.params.superRes);
+    } else if (this.params.superRes) {
       const rect = this.host.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       const displayW = Math.round(rect.width * dpr);
@@ -803,6 +899,12 @@ export class VideoGpuRenderer {
     const { dstW, dstH, effectiveSuperRes } = this.updateTargetDimensions(srcW, srcH);
     this.frameCounter = (this.frameCounter + 1) % 4096;
     const p = this.params;
+    const projMode = p.projection === 'vr360' ? 1 : p.projection === 'vr180' ? 2 : 0;
+    const yawRad = ((p.yaw ?? 0) * Math.PI) / 180;
+    const pitchRad = (Math.max(-88, Math.min(88, p.pitch ?? 0)) * Math.PI) / 180;
+    const fovDeg = Math.max(40, Math.min(120, p.fov ?? 90));
+    const tanHalfFov = Math.tan((fovDeg * Math.PI) / 360);
+    const aspect = dstH > 0 ? dstW / dstH : 16 / 9;
 
     if (this.webgpu) {
       try {
@@ -824,6 +926,12 @@ export class VideoGpuRenderer {
         d[11] = effectiveSuperRes ? 1 : 0;
         d[12] = this.frameCounter * 0.75487766;
         d[13] = this.colorSpaceLabel === 'HDR P3' && !toneMapPass ? 4.0 : 1.0;
+        d[14] = projMode;
+        d[15] = yawRad;
+        d[16] = pitchRad;
+        d[17] = tanHalfFov;
+        d[18] = aspect;
+        d[19] = 0;
         s.device.queue.writeBuffer(s.uniformBuffer, 0, d);
 
         const bindGroup = s.device.createBindGroup({
@@ -851,6 +959,8 @@ export class VideoGpuRenderer {
         this.canvas.hidden = false;
         this.host.dataset.gpuActive = 'true';
         this.renderedFrames++;
+        this.canvas.dataset.gpuBackend = 'webgpu';
+        this.canvas.dataset.gpuFrames = String(this.renderedFrames);
         this.lastFrameTimeMs = Math.round((performance.now() - t0) * 100) / 100;
         return true;
       } catch {
@@ -885,11 +995,15 @@ export class VideoGpuRenderer {
             effectiveSuperRes ? 1 : 0,
           );
         }
+        if (s.uProjection) gl.uniform4f(s.uProjection, projMode, yawRad, pitchRad, tanHalfFov);
+        if (s.uAspect) gl.uniform1f(s.uAspect, aspect);
         if (s.uFrameSeed) gl.uniform1f(s.uFrameSeed, this.frameCounter * 0.75487766);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         this.canvas.hidden = false;
         this.host.dataset.gpuActive = 'true';
         this.renderedFrames++;
+        this.canvas.dataset.gpuBackend = 'webgl2';
+        this.canvas.dataset.gpuFrames = String(this.renderedFrames);
         this.lastFrameTimeMs = Math.round((performance.now() - t0) * 100) / 100;
         return true;
       } catch {
@@ -963,3 +1077,96 @@ export class VideoGpuRenderer {
     }
   }
 }
+
+export class AmbilightRenderer {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D | null;
+  private readonly getVideo: () => HTMLVideoElement;
+  private enabled = false;
+  private timer = 0;
+
+  constructor(canvas: HTMLCanvasElement, getVideo: () => HTMLVideoElement) {
+    this.canvas = canvas;
+    this.canvas.width = 24;
+    this.canvas.height = 14;
+    this.ctx = canvas.getContext('2d', { alpha: false });
+    this.getVideo = getVideo;
+  }
+
+  get active(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(next: boolean): void {
+    if (this.enabled === next) return;
+    this.enabled = next;
+    if (!next) {
+      this.stopLoop();
+      this.canvas.hidden = true;
+      return;
+    }
+    this.sync();
+  }
+
+  notifyVideoEvent(): void {
+    this.sync();
+  }
+
+  sync(): void {
+    if (!this.enabled || !this.ctx) {
+      this.stopLoop();
+      this.canvas.hidden = true;
+      return;
+    }
+    const video = this.getVideo();
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      this.sampleOnce(video);
+    }
+    if (!video.paused && !video.ended) {
+      this.startLoop();
+    } else {
+      this.stopLoop();
+    }
+  }
+
+  stop(): void {
+    this.stopLoop();
+    this.canvas.hidden = true;
+  }
+
+  private sampleOnce(video: HTMLVideoElement): void {
+    if (!this.ctx) return;
+    try {
+      this.ctx.drawImage(video, 0, 0, this.canvas.width, this.canvas.height);
+      this.canvas.hidden = false;
+    } catch {
+      this.canvas.hidden = true;
+    }
+  }
+
+  private startLoop(): void {
+    if (this.timer) return;
+    this.timer = window.setInterval(() => {
+      if (!this.enabled) {
+        this.stopLoop();
+        return;
+      }
+      const video = this.getVideo();
+      if (video.paused || video.ended || document.hidden) {
+        this.stopLoop();
+        return;
+      }
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        this.sampleOnce(video);
+      }
+    }, 90);
+  }
+
+  private stopLoop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = 0;
+    }
+  }
+}
+

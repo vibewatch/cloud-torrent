@@ -182,3 +182,67 @@ func TestSubtitlePersistentCacheWindowExtractionAndBackgroundLifecycle(t *testin
 	}
 }
 
+func TestPGSSubtitleArgsSidecarsInlineASSTagsAndDiagnosticEndpoint(t *testing.T) {
+	info := mediaInfo{Streams: []mediaStream{
+		{Index: 0, Type: "video", Codec: "hevc"},
+		{Index: 1, Type: "audio", Codec: "eac3"},
+		{Index: 2, Type: "subtitle", Codec: "subrip"},
+		{Index: 3, Type: "subtitle", Codec: "hdmv_pgs_subtitle"},
+		{Index: 4, Type: "subtitle", Codec: "dvd_subtitle"},
+	}}
+	if !browserSubtitleCodec("hdmv_pgs_subtitle") || bitmapSubtitleCodec("subrip") || browserSubtitleCodec("dvd_subtitle") {
+		t.Fatal("unexpected browser/bitmap subtitle codec classification")
+	}
+	args, err := pgsSubtitleArgs("http://127.0.0.1/source", info, 3)
+	if err != nil {
+		t.Fatalf("pgsSubtitleArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, req := range []string{"-map 0:3", "-vn", "-an", "-dn", "-c:s copy", "-f sup pipe:1"} {
+		if !strings.Contains(joined, req) {
+			t.Fatalf("missing %q in PGS args: %s", req, joined)
+		}
+	}
+	for _, reject := range []int{0, 1, 2, 4, 99} {
+		if _, err := pgsSubtitleArgs("http://127.0.0.1/source", info, reject); err == nil {
+			t.Fatalf("pgsSubtitleArgs unexpectedly accepted stream %d", reject)
+		}
+	}
+
+	// ASS inline {\i1}/{\b1}/{\u1} converts to balanced WebVTT tags while escaping raw < > &
+	formatted := cleanASSText(`{\an8\i1}Hello <world> & {\b1}friends{\i0} forever`)
+	if formatted != "<i>Hello &lt;world&gt; &amp; <b>friends</b></i><b> forever</b>" {
+		t.Fatalf("unexpected ASS inline formatting: %q", formatted)
+	}
+
+	// Verify SUP sidecar discovery + serving + /api/media/diagnostic logging endpoint
+	s := testServer(t)
+	dir := s.engine.Config().DownloadDirectory
+	if err := os.WriteFile(dir+"/cinema.mp4", []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid PGS END segment: "PG" + PTS(4) + DTS(4) + segType(0x80) + segLen(0x0000)
+	supBytes := []byte{'P', 'G', 0, 0, 0x23, 0x28, 0, 0, 0, 0, 0x80, 0x00, 0x00}
+	if err := os.WriteFile(dir+"/cinema.chs.sup", supBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecars := discoverSidecarSubtitles(dir, "cinema.mp4")
+	if len(sidecars) != 1 || sidecars[0].Format != "sup" || sidecars[0].Language != "zh-CN" {
+		t.Fatalf("expected discovered zh-CN .sup sidecar, got %+v", sidecars)
+	}
+	wSidecar := request(s, "GET", "/api/media/sidecar?path=cinema.mp4&file=cinema.chs.sup", "")
+	if wSidecar.Code != 200 || wSidecar.Header().Get("X-Subtitle-Format") != "pgs" || wSidecar.Header().Get("Content-Type") != "application/x-pgs-sup" || wSidecar.Body.Len() != len(supBytes) {
+		t.Fatalf("unexpected .sup sidecar response: code=%d type=%q fmt=%q len=%d",
+			wSidecar.Code, wSidecar.Header().Get("Content-Type"), wSidecar.Header().Get("X-Subtitle-Format"), wSidecar.Body.Len())
+	}
+
+	wDiag := request(s, "POST", "/api/media/diagnostic", `{"event":"playback-start","path":"cinema.mp4","mode":"direct","gpu":"webgpu","video":"hevc","audio":"aac","subtitle":"pgs"}`)
+	if wDiag.Code != 204 {
+		t.Fatalf("expected 204 from /api/media/diagnostic, got %d: %s", wDiag.Code, wDiag.Body.String())
+	}
+	if wBad := request(s, "POST", "/api/media/diagnostic", `{}`); wBad.Code != 400 {
+		t.Fatalf("expected 400 on empty diagnostic event, got %d", wBad.Code)
+	}
+}
+
+
