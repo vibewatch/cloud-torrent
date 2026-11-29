@@ -9,7 +9,7 @@ import { assToVtt, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLang
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
-import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities, subscribeBrowserMediaCapabilities } from './codec-capabilities.js';
+import { checkAudioCodecSupport, getBrowserMediaCapabilities, probeBrowserMediaCapabilities, subscribeBrowserMediaCapabilities } from './codec-capabilities.js';
 import { inspectHardwareVideoFrame, type DecodedFrameMetadata, VideoGpuRenderer } from './gpu-renderer.js';
 import type { AppState, MediaChapter, MediaInfo, MediaJob, MediaStream, OnlineSubtitleResult, SidecarSubtitle } from './types.js';
 
@@ -322,6 +322,8 @@ export class Player {
   opener: HTMLElement | null = null;
   rawSourceURL = '';
   sourceType: string | undefined;
+  probedFormat = '';
+  activeNativeAudioParam = '';
   streamMode = false;
   upNextDismissed = false;
   preparing = false;
@@ -357,6 +359,12 @@ export class Player {
       playbackRates: this.playbackRates, disablePictureInPicture: true, experimentalSvgIcons: true,
       userActions: { hotkeys: false },
       controlBar: { pictureInPictureToggle: false, subsCapsButton: false, audioTrackButton: false, liveDisplay: false, seekToLive: false },
+    });
+    const vjsAudioTracks = (this.media as unknown as {
+      audioTracks?: () => { addEventListener?: (type: string, listener: () => void) => void };
+    }).audioTracks?.();
+    vjsAudioTracks?.addEventListener?.('addtrack', () => {
+      if (this.path) this.trySwitchClientAudioTrack(false);
     });
     const root = componentElement(this.media);
     root.tabIndex = 0;
@@ -602,7 +610,7 @@ export class Player {
     $('caption-upload-option').addEventListener('click', () => $('caption-upload').click());
     $('audio').addEventListener('change', () => {
       this.syncToolStates();
-      if (this.trySwitchClientAudioTrack()) return;
+      if (this.trySwitchClientAudioTrack() || this.trySwitchNativeContainerAudioTrack()) return;
       void this.prepare(this.compatible && !this.job?.directVideo ? 'transcode' : 'auto');
     });
     $('subtitle').addEventListener('change', () => { void this.selectSubtitle($('subtitle').value, true); });
@@ -1765,6 +1773,93 @@ export class Player {
     if (notify) {
       this.renderBadges();
       this.updateTelemetry();
+      const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
+      this.flashHUD(label);
+    }
+    return true;
+  }
+
+  private canPlayVideoStreamNatively(): boolean {
+    if (!this.videoStream) return true;
+    const codec = (this.videoStream.codec || '').toLowerCase();
+    const caps = getBrowserMediaCapabilities();
+    if (this.videoStream.doviProfile === 5 && !caps.dolbyVision.supported) return false;
+    if (codec === 'h264' || codec === 'avc1' || codec === 'vp8' || codec === 'vp9') return true;
+    if (codec === 'av1') return caps.av1.supported;
+    if (codec === 'hevc' || codec === 'h265' || codec === 'hvc1' || codec === 'hev1') {
+      return this.videoStream.hdr ? caps.hevc10.supported : caps.hevc8.supported;
+    }
+    return false;
+  }
+
+  private supportsNativeContainerAudioSelection(): boolean {
+    if (this.sourceType === 'video/x-matroska' || this.sourceType === 'video/webm'
+      || this.sourceType === 'video/mp4' || this.sourceType === 'video/quicktime') {
+      return true;
+    }
+    const ext = extension(this.path || '');
+    if (['mkv', 'webm', 'mka', 'mp4', 'm4v', 'mov'].includes(ext)) return true;
+    const fmt = this.probedFormat.toLowerCase();
+    return fmt.includes('matroska') || fmt.includes('webm') || fmt.includes('mp4') || fmt.includes('mov');
+  }
+
+  private trySwitchNativeContainerAudioTrack(notify = true): boolean {
+    if (this.compatible || this.preparing || !this.rawSourceURL || this.panel.classList.contains('audio-only')
+      || this.audioStreams.length < 2 || Boolean(this.media.error()) || this.maxHeight > 0) {
+      return false;
+    }
+    if (this.techVideo.videoWidth === 0 && !this.canPlayVideoStreamNatively()) return false;
+    if (!this.supportsNativeContainerAudioSelection()) return false;
+
+    const selectedVal = $('audio').value;
+    const targetStream = selectedVal === ''
+      ? this.audioStreams[0]
+      : this.audioStreams.find(stream => String(stream.index) === selectedVal);
+    if (!targetStream?.codec || !checkAudioCodecSupport(targetStream.codec)) return false;
+
+    let nextURL: URL;
+    try {
+      nextURL = new URL(this.rawSourceURL, location.origin);
+    } catch {
+      return false;
+    }
+    const nextParam = selectedVal === '' ? '' : String(targetStream.index);
+    if (nextParam) nextURL.searchParams.set('audio', nextParam);
+    else nextURL.searchParams.delete('audio');
+
+    if (nextParam === this.activeNativeAudioParam) {
+      this.renderBadges();
+      this.updateTelemetry();
+      if (notify) {
+        const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
+        this.flashHUD(label);
+      }
+      return true;
+    }
+
+    const rawPos = this.media.currentTime() || this.pendingResume || 0;
+    const dur = this.contentDuration();
+    const resumePos = rawPos >= 0.05 ? (dur > 1.2 ? Math.min(rawPos, dur - 1.05) : rawPos) : 0;
+    const wasPlaying = !this.media.paused() || this.autoplayRequested;
+    const rate = this.media.playbackRate() || 1;
+    const volume = this.media.volume();
+    const muted = this.media.muted();
+
+    this.activeNativeAudioParam = nextParam;
+    this.healthCheckAnchorTime = null;
+    this.gpu.resetForSourceChange();
+    this.pendingResume = resumePos;
+    this.autoplayRequested = wasPlaying;
+    this.clearCaptions(false);
+    this.media.src(this.sourceType ? { src: nextURL.href, type: this.sourceType } : nextURL.href);
+    this.attachCaptions();
+    this.media.load();
+    this.media.playbackRate(rate);
+    this.media.volume(volume);
+    this.media.muted(muted);
+    this.renderBadges();
+    this.updateTelemetry();
+    if (notify) {
       const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
       this.flashHUD(label);
     }
@@ -3103,7 +3198,8 @@ export class Player {
     void this.release(this.job?.id); this.job = null;
     this.path = null; this.preparing = false; this.compatible = false; this.transcodeEscalated = false;
     this.itemId = null; this.itemNavigator = null; this.autoplayRequested = false;
-    this.rawSourceURL = ''; this.sourceType = undefined; this.streamMode = false; this.upNextDismissed = false;
+    this.rawSourceURL = ''; this.sourceType = undefined; this.probedFormat = ''; this.activeNativeAudioParam = '';
+    this.streamMode = false; this.upNextDismissed = false;
     this.playlistTitles = {};
     this.videoStream = undefined; this.audioStreams = []; this.chapters = [];
     this.maxHeight = 0; this.syncPillGroup($('quality-group'), 'quality', '0');
@@ -3199,11 +3295,12 @@ export class Player {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })).json();
         if (controller.signal.aborted || path !== this.path) return;
+        this.probedFormat = info.format || '';
         this.sidecarSubtitles = Array.isArray(info.sidecars) ? info.sidecars : [];
         this.videoStream = (info.streams || []).find(stream => stream.type === 'video');
         this.audioStreams = (info.streams || []).filter(stream => stream.type === 'audio');
         this.chapters = Array.isArray(info.chapters) ? info.chapters : [];
-        if (conversionAvailable) {
+        if (conversionAvailable || this.audioStreams.length >= 2) {
           if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) this.sourceDuration = info.duration;
           this.updateSeeking();
           this.setOptions('audio', this.audioStreams, t('Original audio'));

@@ -582,7 +582,14 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": info.Name()}))
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	var content io.ReadSeeker = file
+	if audioIdx, ok := parseAudioTrackQuery(r); ok {
+		if wrapped, patched := wrapAudioSelectedContent(file, info.Size(), info.Name(), audioIdx); patched {
+			content = wrapped
+			w.Header().Set("ETag", fmt.Sprintf(`W/"%x-%x-a%d"`, info.ModTime().UnixNano(), info.Size(), audioIdx))
+		}
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), content)
 }
 
 func zipDirectory(r *http.Request, w io.Writer, root *os.Root, directory string) error {

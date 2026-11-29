@@ -480,13 +480,235 @@ func TestMultiAudioMultichannelAACAndYuvj420pZeroCopyArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := strings.Join(args, " ")
-	for _, want := range []string{"-c:v copy", "-c:a:0 copy", "-c:a:1 copy", "master.m3u8"} {
+	for _, want := range []string{"-c:v copy", "-b:v:0", "-c:a:0 copy", "-c:a:1 copy", "master.m3u8"} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("expected %q in zero-copy multichannel AAC remux args: %s", want, cmd)
 		}
 	}
 	if strings.Contains(cmd, "-b:a:") || strings.Contains(cmd, "libx264") {
 		t.Fatalf("unexpected audio/video re-encoding in zero-copy remux args: %s", cmd)
+	}
+}
+
+func TestZeroBitrateMKVStreamCopyProducesPlayableMasterPlaylist(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	mgr, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("newMediaManagerWithCacheRoot: %v", err)
+	}
+	t.Cleanup(mgr.close)
+
+	srcDir := t.TempDir()
+	mkvPath := filepath.Join(srcDir, "dual-hevc-like.mkv")
+	// Matroska muxing omits per-stream bit_rate tags (0), reproducing FFmpeg hlsenc's
+	// "Bandwidth info not available" failure when stream-copying into fMP4 master.m3u8.
+	genCmd := exec.Command(ffmpegPath,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+		"-t", "5",
+		"-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "6",
+		"-metadata:s:a:0", "language=chi", "-metadata:s:a:0", "title=Cantonese AAC 5.1",
+		"-metadata:s:a:1", "language=chi", "-metadata:s:a:1", "title=Mandarin AAC 5.1",
+		"-disposition:a:0", "default", "-disposition:a:1", "0",
+		mkvPath,
+	)
+	if out, err := genCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate dual-audio mkv: %v: %s", err, out)
+	}
+
+	f, err := os.Open(mkvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID, err := mgr.addSource(f, mkvPath)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	info, err := mgr.probe(t.Context(), srcID)
+	if err != nil {
+		t.Fatalf("probe generated mkv: %v", err)
+	}
+	for i := range info.Streams {
+		info.Streams[i].BitRate = 0
+	}
+
+	audioTwo := 2
+	job, err := mgr.start(t.Context(), srcID, info, mediaOptions{
+		Mode:       "auto",
+		Audio:      &audioTwo,
+		MultiAudio: true,
+	})
+	if err != nil {
+		t.Fatalf("mgr.start multi-audio: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		snap, ok := mgr.snapshot(job.ID)
+		if !ok {
+			t.Fatal("job disappeared")
+		}
+		if snap.Status == "error" {
+			t.Fatalf("expected playable multi-audio job, got error: %s", snap.Error)
+		}
+		if snap.Status == "complete" || snap.Status == "ready" {
+			if !playlistHasPlayableSegment(filepath.Join(mgr.dir, job.ID)) {
+				t.Fatalf("job status=%s but playlistHasPlayableSegment=false", snap.Status)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for job, last status=%s", snap.Status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestVirtualContainerAudioTrackSelectionServesSelectedTrackAndRanges(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobePath, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	s := testServer(t)
+	dlDir := s.engine.Config().DownloadDirectory
+
+	mkvPath := filepath.Join(dlDir, "dual_audio.mkv")
+	if out, err := exec.Command(ffmpegPath,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=160x90:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+		"-t", "2",
+		"-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+		"-metadata:s:a:0", "title=Cantonese", "-disposition:a:0", "default",
+		"-metadata:s:a:1", "title=Mandarin", "-disposition:a:1", "0",
+		mkvPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("create mkv: %v: %s", err, out)
+	}
+
+	mp4Path := filepath.Join(dlDir, "dual_audio.mp4")
+	if out, err := exec.Command(ffmpegPath,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=160x90:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+		"-t", "2",
+		"-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+		"-metadata:s:a:0", "handler_name=Cantonese", "-disposition:a:0", "default",
+		"-metadata:s:a:1", "handler_name=Mandarin", "-disposition:a:1", "0",
+		"-movflags", "+faststart",
+		mp4Path,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("create mp4: %v: %s", err, out)
+	}
+
+	probeFirstDefaultAudio := func(data []byte, ext string) (firstTitle string, defaultIdx int) {
+		tmp := filepath.Join(t.TempDir(), "sample"+ext)
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(ffprobePath,
+			"-v", "error", "-select_streams", "a",
+			"-show_entries", "stream_disposition=default:stream_tags=title,handler_name",
+			"-of", "json", tmp,
+		).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ffprobe %s: %v: %s", ext, err, out)
+		}
+		var parsed struct {
+			Streams []struct {
+				Disposition struct {
+					Default int `json:"default"`
+				} `json:"disposition"`
+				Tags map[string]string `json:"tags"`
+			} `json:"streams"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if len(parsed.Streams) < 2 {
+			t.Fatalf("expected 2 audio streams, got %d", len(parsed.Streams))
+		}
+		firstTitle = parsed.Streams[0].Tags["title"]
+		if firstTitle == "" {
+			firstTitle = parsed.Streams[0].Tags["handler_name"]
+		}
+		defaultIdx = -1
+		for i, st := range parsed.Streams {
+			if st.Disposition.Default == 1 {
+				defaultIdx = i
+				break
+			}
+		}
+		return firstTitle, defaultIdx
+	}
+
+	for _, tc := range []struct {
+		name string
+		orig string
+		ext  string
+	}{
+		{"dual_audio.mkv", mkvPath, ".mkv"},
+		{"dual_audio.mp4", mp4Path, ".mp4"},
+	} {
+		origBytes, err := os.ReadFile(tc.orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Full GET with ?audio=2 reorders Mandarin to primary default audio without changing byte length.
+		resp2 := request(s, http.MethodGet, "/download/"+tc.name+"?audio=2", "")
+		if resp2.Code != http.StatusOK {
+			t.Fatalf("%s ?audio=2 status=%d", tc.name, resp2.Code)
+		}
+		if resp2.Body.Len() != len(origBytes) {
+			t.Fatalf("%s ?audio=2 length=%d, want %d", tc.name, resp2.Body.Len(), len(origBytes))
+		}
+		title2, def2 := probeFirstDefaultAudio(resp2.Body.Bytes(), tc.ext)
+		if !strings.Contains(title2, "Mandarin") || def2 != 0 {
+			t.Fatalf("%s ?audio=2 first audio=%q defaultIdx=%d, want Mandarin at 0", tc.name, title2, def2)
+		}
+
+		// Chunked HTTP Range requests stitch identically to full ?audio=2 stream.
+		var stitched bytes.Buffer
+		for start := 0; start < len(origBytes); start += 517 {
+			end := min(start+516, len(origBytes)-1)
+			req := httptest.NewRequest(http.MethodGet, "/download/"+tc.name+"?audio=2", nil)
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+			rec := httptest.NewRecorder()
+			s.handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusPartialContent {
+				t.Fatalf("%s range %d-%d status=%d", tc.name, start, end, rec.Code)
+			}
+			stitched.Write(rec.Body.Bytes())
+		}
+		if !bytes.Equal(stitched.Bytes(), resp2.Body.Bytes()) {
+			t.Fatalf("%s stitched HTTP Range bytes differed from full ?audio=2 response", tc.name)
+		}
+
+		// Explicit ?save=1 attachment download always preserves exact original bytes.
+		saved := request(s, http.MethodGet, "/download/"+tc.name+"?audio=2&save=1", "")
+		if !bytes.Equal(saved.Body.Bytes(), origBytes) {
+			t.Fatalf("%s ?save=1 did not return unmodified original file", tc.name)
+		}
 	}
 }
 

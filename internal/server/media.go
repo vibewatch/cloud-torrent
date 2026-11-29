@@ -711,18 +711,19 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 			(video.PixelFormat == "" || video.PixelFormat == "yuv420p" || video.PixelFormat == "yuvj420p")
 		isHEVCDirect := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowHEVC && hevcBitDepthOK && hevcColorOK && video.Codec == "hevc"
 		isAV1Direct := options.Mode != "transcode" && !needsDownscale && subtitle == nil && options.AllowAV1 && video.Codec == "av1"
+		copyBitRate := strconv.FormatInt(nominalVideoCopyBitRate(info, video), 10)
 		if isH264Direct {
-			args = append(args, "-c:v", "copy")
+			args = append(args, "-c:v", "copy", "-b:v:0", copyBitRate)
 		} else if isHEVCDirect {
 			useFMP4 = true
 			if proprietaryDoVi && options.AllowDolbyVision {
-				args = append(args, "-c:v", "copy", "-tag:v", "dvh1", "-strict", "unofficial")
+				args = append(args, "-c:v", "copy", "-b:v:0", copyBitRate, "-tag:v", "dvh1", "-strict", "unofficial")
 			} else {
-				args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
+				args = append(args, "-c:v", "copy", "-b:v:0", copyBitRate, "-tag:v", "hvc1")
 			}
 		} else if isAV1Direct {
 			useFMP4 = true
-			args = append(args, "-c:v", "copy")
+			args = append(args, "-c:v", "copy", "-b:v:0", copyBitRate)
 		} else {
 			scaleExpr := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 			if maxHeight > 0 {
@@ -829,6 +830,42 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		args = append(args, "-hls_segment_filename", filepath.Join(directory, "%06d.ts"), filepath.Join(directory, "index.m3u8"))
 	}
 	return args, nil
+}
+
+func nominalVideoCopyBitRate(info mediaInfo, video *mediaStream) int64 {
+	if video != nil && video.BitRate > 0 {
+		return video.BitRate
+	}
+	if info.BitRate > 0 {
+		var audioSum int64
+		for i := range info.Streams {
+			if info.Streams[i].Type == "audio" && info.Streams[i].BitRate > 0 {
+				audioSum += info.Streams[i].BitRate
+			}
+		}
+		if rem := info.BitRate - audioSum; rem >= 256_000 {
+			return rem
+		}
+		if info.BitRate >= 256_000 {
+			return info.BitRate
+		}
+	}
+	height := 0
+	if video != nil {
+		height = video.Height
+	}
+	switch {
+	case height >= 2160:
+		return 12_000_000
+	case height >= 1440:
+		return 8_000_000
+	case height >= 1080:
+		return 4_500_000
+	case height >= 720:
+		return 2_500_000
+	default:
+		return 1_500_000
+	}
 }
 
 func selectMultiAudioStreams(info mediaInfo, primary *mediaStream, enabled bool) []*mediaStream {
@@ -1076,6 +1113,9 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 		return
 	}
 	if !playlistHasPlayableSegment(job.dir) {
+		if len(stderrData) > 0 {
+			log.Printf("Compatible playback produced no playable segment: %s", stderrData)
+		}
 		m.fail(job, "Conversion produced no playable media")
 		return
 	}

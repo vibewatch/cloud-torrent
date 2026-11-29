@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { readFile, stat, unlink } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const server = process.env.E2E_REAL_URL;
@@ -898,5 +900,63 @@ test.describe('real integrated media server', () => {
     expect(snapshot.items[survivor.id]).toBeTruthy();
     expect((await stat(join(fixture.folder, survivor.fileName))).size).toBe(survivor.size);
     expect(await readFile(join(fixture.folder, 'notes.txt'), 'utf8')).toBe('Synchronization must preserve this document.');
+  });
+
+  test('browser-playable multi-audio MKV switches audio tracks natively via ?audio= without server conversion', async ({ page, request }) => {
+    test.setTimeout(90000);
+    const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+    const scratch = await mkdtemp(join(tmpdir(), 'ct-dual-mkv-'));
+    const mkvName = 'native dual audio.mkv';
+    const mkvPath = join(state.Config.DownloadDirectory, mkvName);
+    const srtPath = join(scratch, 'captions.srt');
+    try {
+      await writeFile(srtPath, '1\n00:00:00,000 --> 00:00:08,000\nCloud Torrent native dual audio\n');
+      execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=24',
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+        '-f', 'lavfi', '-i', 'anoisesrc=d=8:c=pink:r=48000:a=0.5',
+        '-i', srtPath,
+        '-t', '6',
+        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:0',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-c:a:0', 'aac', '-b:a:0', '32k', '-metadata:s:a:0', 'language=yue', '-metadata:s:a:0', 'title=Cantonese', '-disposition:a:0', 'default',
+        '-c:a:1', 'aac', '-b:a:1', '320k', '-metadata:s:a:1', 'language=cmn', '-metadata:s:a:1', 'title=Mandarin', '-disposition:a:1', '0',
+        '-c:s', 'srt', '-metadata:s:s:0', 'language=chi',
+        mkvPath,
+      ]);
+
+      const prepared = [];
+      page.on('request', req => {
+        if (req.method() === 'POST' && req.url().endsWith('/api/media/prepare')) prepared.push(req.url());
+      });
+
+      await page.goto(server);
+      await expect(page.locator('#connection')).toHaveText('Connected');
+      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.locator('#library .row').filter({ hasText: mkvName }).getByRole('button', { name: `Play ${mkvName}`, exact: true }).click();
+      await expect(page.locator('#player-title')).toHaveText(mkvName);
+      await playAndAdvance(page);
+      expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
+      expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(false);
+      expect(prepared).toHaveLength(0);
+
+      await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
+      await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent native dual audio');
+      await page.evaluate(() => { videojs.getPlayer('video').currentTime(2.2); });
+      await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(2);
+
+      await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+      await expect.poll(() => mediaTech(page).evaluate(video => video.currentSrc)).toContain('audio=2');
+      await playAndAdvance(page);
+      await expect.poll(() => mediaTech(page).evaluate(video => video.webkitAudioDecodedByteCount ?? 0), { timeout: 15000 }).toBeGreaterThan(10000);
+      expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(2);
+      await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent native dual audio');
+      expect(prepared).toHaveLength(0);
+      await page.getByLabel('Close player').click();
+    } finally {
+      await unlink(mkvPath).catch(() => {});
+      await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    }
   });
 });

@@ -147,9 +147,13 @@ Playback processing is strictly client-first: audio DSP (boost up to 300%,
 dialogue/night/bass EQ + dynamics, channel matrix, lip-sync delay via Web Audio
 API with an upstream 2-channel `'speakers'` downmix node before `ChannelSplitterNode`
 so 5.1/7.1 surround Center dialogue is never dropped), client-side audio track
-switching across both native `HTMLMediaElement.audioTracks` and multi-audio fMP4
-HLS `#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`, with exact
-RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),
+switching across native `HTMLMediaElement.audioTracks`, zero-copy virtual container
+header track selection (`?audio=<streamIndex>`, reordering Matroska/WebM `TrackEntry`
+elements with recomputed EBML CRC-32 and MP4/MOV `moov` `trak`/`tkhd` flags over
+HTTP Range without server remuxing when video and selected audio decode natively),
+and multi-audio fMP4 HLS `#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`,
+with nominal `-b:v:0` stream-copy bitrate metadata for zero-bitrate Matroska streams
+and exact RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),
 secondary bilingual subtitle rendering, live cue search, custom GPU video shaders
 (`web/src/gpu-renderer.ts` — Tier 0 OS hardware overlay when neutral, Tier 1
 zero-copy WebGPU `importExternalTexture` WGSL, Tier 2 low-latency `desynchronized`

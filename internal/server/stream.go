@@ -2,6 +2,8 @@ package server
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -47,7 +49,14 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 					defer file.Close()
 					w.Header().Set("Content-Type", mimeType)
 					w.Header().Set("Cache-Control", "private, no-store")
-					http.ServeContent(w, r, stat.Name(), stat.ModTime(), file)
+					var content io.ReadSeeker = file
+					if audioIdx, ok := parseAudioTrackQuery(r); ok {
+						if wrapped, patched := wrapAudioSelectedContent(file, stat.Size(), stat.Name(), audioIdx); patched {
+							content = wrapped
+							w.Header().Set("ETag", fmt.Sprintf(`W/"%x-%x-a%d"`, stat.ModTime().UnixNano(), stat.Size(), audioIdx))
+						}
+					}
+					http.ServeContent(w, r, stat.Name(), stat.ModTime(), content)
 					return
 				}
 				file.Close()
@@ -61,7 +70,7 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 		s.opMu.Unlock()
 	}
 
-	reader, _, err := s.engine.OpenStreamReader(r.Context(), rel)
+	reader, meta, err := s.engine.OpenStreamReader(r.Context(), rel)
 	if err != nil {
 		if errors.Is(err, engine.ErrStreamUnavailable) || errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
@@ -77,5 +86,11 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, no-store")
-	http.ServeContent(w, r, path.Base(rel), time.Time{}, reader)
+	var streamContent io.ReadSeeker = reader
+	if audioIdx, ok := parseAudioTrackQuery(r); ok && meta.Size > 0 {
+		if wrapped, patched := wrapAudioSelectedContent(reader, meta.Size, path.Base(rel), audioIdx); patched {
+			streamContent = wrapped
+		}
+	}
+	http.ServeContent(w, r, path.Base(rel), time.Time{}, streamContent)
 }

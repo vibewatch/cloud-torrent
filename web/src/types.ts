@@ -199,6 +199,7 @@ export interface SidecarSubtitle {
 }
 export interface MediaInfo {
   duration?: number;
+  format?: string;
   streams?: MediaStream[];
   sidecars?: SidecarSubtitle[];
   chapters?: MediaChapter[];
