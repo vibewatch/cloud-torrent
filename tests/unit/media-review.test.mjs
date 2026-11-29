@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mediaIsAudio, mediaImportPending, mediaKeepDecision, mediaKeepLabel, mediaStorageStatus, validItem } from '../../web/src/media-library.tsx';
+import { mediaIsAudio, mediaImportPending, mediaItemStatus, mediaKeepDecision, mediaKeepLabel, mediaStorageStatus, mediaWatchState, validItem } from '../../web/src/media-library.tsx';
 import { downloadFinished } from '../../web/src/utils.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -31,18 +31,41 @@ test('audio detection honors explicit media type and supports legacy filenames a
 
 test('only requested imports lock Keep; legacy kept decisions alone never imply a queued move', () => {
   assert.equal(mediaImportPending(item), false);
-  assert.equal(mediaStorageStatus(item), 'In download folder');
+  assert.equal(mediaStorageStatus(item), 'Staged');
   for (const storageState of ['importing', 'error']) {
     assert.equal(mediaImportPending({ ...item, decision: 'kept', storageState }), true);
   }
   assert.equal(mediaImportPending({ ...item, storageState: 'importing' }), true);
   assert.equal(mediaImportPending({ ...item, storageState: 'error' }), false);
   assert.equal(mediaImportPending({ ...item, decision: 'kept', storageState: 'stored' }), false);
-  assert.equal(mediaStorageStatus({ ...item, storageState: 'stored' }), 'Stored in library');
-  assert.equal(mediaStorageStatus({ ...item, storageState: 'error' }), 'Library import failed');
-  assert.equal(mediaStorageStatus({ ...item, storageState: 'importing' }), 'Importing to library');
+  assert.equal(mediaStorageStatus({ ...item, storageState: 'stored' }), 'Stored');
+  assert.equal(mediaStorageStatus({ ...item, storageState: 'error' }), 'Import failed');
+  assert.equal(mediaStorageStatus({ ...item, storageState: 'importing' }), 'Importing');
   assert.equal(mediaImportPending({ ...item, decision: 'kept' }), false);
-  assert.equal(mediaStorageStatus({ ...item, decision: 'kept' }), 'In download folder');
+  assert.equal(mediaStorageStatus({ ...item, decision: 'kept' }), 'Staged');
+});
+
+test('media library status badges use concise labels and semantic color tones', () => {
+  const storedVideo = { ...item, id: 'v1', mediaType: 'video', storageState: 'stored', previewState: 'ready' };
+  assert.deepEqual(mediaItemStatus(storedVideo), { label: 'Ready', tone: 'ready' });
+  assert.deepEqual(mediaItemStatus(storedVideo, 'watching'), { label: 'In progress', tone: 'active' });
+  assert.deepEqual(mediaItemStatus(storedVideo, 'watched'), { label: 'Watched', tone: 'watched' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, previewState: 'pending' }), { label: 'Queued', tone: 'warning' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, previewState: 'running' }), { label: 'Generating', tone: 'active' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, previewState: 'error' }), { label: 'No preview', tone: 'danger' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, contentState: 'checking' }), { label: 'Checking', tone: 'warning' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, contentState: 'downloading' }), { label: 'Downloading', tone: 'active' });
+  assert.deepEqual(mediaItemStatus({ ...storedVideo, contentState: 'missing' }), { label: 'Missing', tone: 'danger' });
+
+  const ep1 = { ...storedVideo, id: 'ep1' };
+  const ep2 = { ...storedVideo, id: 'ep2' };
+  assert.equal(mediaWatchState([ep1, ep2], []), undefined);
+  assert.equal(mediaWatchState([ep1, ep2], [{ key: 'k1', itemId: 'ep1', title: 'Ep 1', position: 60, completed: false, updatedAt: 1 }]), 'watching');
+  assert.equal(mediaWatchState([ep1, ep2], [{ key: 'k1', itemId: 'ep1', title: 'Ep 1', position: 1200, completed: true, updatedAt: 1 }]), 'watching');
+  assert.equal(mediaWatchState([ep1, ep2], [
+    { key: 'k1', itemId: 'ep1', title: 'Ep 1', position: 1200, completed: true, updatedAt: 1 },
+    { key: 'k2', itemId: 'ep2', title: 'Ep 2', position: 1200, completed: true, updatedAt: 2 },
+  ]), 'watched');
 });
 
 test('awaiting a review decision is not an unfinished download; only an explicit queued import is', () => {

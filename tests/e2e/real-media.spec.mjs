@@ -52,7 +52,7 @@ test.describe('real integrated media server', () => {
     page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/acquisitions')) posts.push(req.postDataJSON()); });
     await page.locator('.main-nav [data-view="movies"]').click();
     const card = page.locator(`.movie-card[data-key="movie:${fixture.id}"]`);
-    await expect(card).toContainText('Already in library');
+    await expect(card).toContainText('In library');
     await card.locator('.movie-card-open').click();
     await expect(page.locator('#movie-dialog')).toBeVisible();
     await page.locator('[data-action="catalog-existing"]').click();

@@ -54,18 +54,22 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
   return [...groups.values()];
 }
 
-function MediaMembers({ group, selected, disabled }: {
-  group: ReturnType<typeof mediaGroups>[number]; selected: string; disabled: boolean;
+function MediaMembers({ group, selected, disabled, watchHistory }: {
+  group: ReturnType<typeof mediaGroups>[number]; selected: string; disabled: boolean; watchHistory: WatchHistoryItem[];
 }) {
   const [open, setOpen] = useState(group.members.length > 1 && group.members.length <= 3);
   return <details className="media-group media-folder-files" open={open}
     onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t('Files in this folder')} <span className="muted">{group.members.length}</span></summary>
     <div className="media-members">
-      {group.members.map(member => <div className="media-member" key={member.id}>
-        <button type="button" data-media-action="select-member" data-media-target={member.id}
-          aria-pressed={member.id === selected} disabled={disabled}>{member.groupMemberName || member.fileName}</button>
-      </div>)}
+      {group.members.map(member => {
+        const badge = mediaItemStatus(member, mediaWatchState([member], watchHistory));
+        return <div className="media-member" key={member.id}>
+          <button type="button" data-media-action="select-member" data-media-target={member.id}
+            aria-pressed={member.id === selected} disabled={disabled}>{member.groupMemberName || member.fileName}</button>
+          <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>
+        </div>;
+      })}
     </div>
   </details>;
 }
@@ -78,7 +82,9 @@ function MediaDescription({ defaultOpen, children }: { defaultOpen: boolean; chi
   </details>;
 }
 
-function LibraryArtwork({ poster, preview, label, kind }: { poster?: string; preview?: string; label: string; kind?: string }) {
+function LibraryArtwork({ poster, preview, label, kind, badge }: {
+  poster?: string; preview?: string; label: string; kind?: string; badge: { label: string; tone: MediaStatusTone };
+}) {
   const [failed, setFailed] = useState<string[]>([]);
   const source = [poster, preview].find(url => url && !failed.includes(url));
   return <span className={`media-list-poster${source && source !== poster ? ' media-list-preview' : ''}`}>
@@ -86,9 +92,12 @@ function LibraryArtwork({ poster, preview, label, kind }: { poster?: string; pre
       onError={() => setFailed(previous => [...previous, source])} /> :
       <span className="media-list-placeholder" aria-hidden="true"
         title={failed.length ? t('Preview unavailable') : undefined}>
-        {kind && <span className="media-placeholder-kind">{kind}</span>}
         <span className="media-placeholder-title">{label}</span>
       </span>}
+    <span className="media-card-badges">
+      <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>
+      {!source && kind && <span className="media-placeholder-kind" aria-hidden="true">{kind}</span>}
+    </span>
   </span>;
 }
 
@@ -196,12 +205,51 @@ export function mediaImportPending(item: LibraryItem): boolean {
     item.decision === 'kept' && item.storageState === 'error';
 }
 
+export type MediaStatusTone = 'new' | 'ready' | 'active' | 'watched' | 'warning' | 'danger' | 'neutral';
+export type MediaWatchState = 'watching' | 'watched';
+
+export function mediaWatchState(members: LibraryItem[], history: WatchHistoryItem[]): MediaWatchState | undefined {
+  const byId = new Map<string, WatchHistoryItem>();
+  for (const entry of history) if (entry.itemId && !byId.has(entry.itemId)) byId.set(entry.itemId, entry);
+  const ready = members.filter(member => member.contentState === 'ready' && member.deleteState === 'active');
+  const pool = ready.length ? ready : members;
+  let watchedCount = 0;
+  for (const member of pool) {
+    const entry = byId.get(member.id);
+    if (!entry) continue;
+    if (!entry.completed && entry.position >= 5) return 'watching';
+    if (entry.completed) watchedCount++;
+  }
+  if (watchedCount > 0) return watchedCount >= pool.length ? 'watched' : 'watching';
+  return undefined;
+}
+
+export function mediaItemStatus(item: LibraryItem, watchState?: MediaWatchState): { label: string; tone: MediaStatusTone } {
+  if (item.contentState === 'missing') return { label: t('Missing'), tone: 'danger' };
+  if (item.contentState !== 'ready') {
+    return item.contentState === 'checking'
+      ? { label: t('Checking'), tone: 'warning' }
+      : { label: t('Downloading'), tone: 'active' };
+  }
+  if (item.storageState === 'error') return { label: t('Import failed'), tone: 'danger' };
+  if (item.storageState === 'importing') return { label: t('Importing'), tone: 'active' };
+  if (item.storageState === 'staged') return { label: t('Staged'), tone: 'warning' };
+  if (!mediaIsAudio(item) && item.previewState !== 'ready') {
+    if (item.previewState === 'error') return { label: t('No preview'), tone: 'danger' };
+    if (item.previewState === 'running') return { label: t('Generating'), tone: 'active' };
+    return { label: t('Queued'), tone: 'warning' };
+  }
+  if (watchState === 'watching') return { label: t('In progress'), tone: 'active' };
+  if (watchState === 'watched') return { label: t('Watched'), tone: 'watched' };
+  return { label: t('Ready'), tone: 'ready' };
+}
+
 export function mediaStorageStatus(item: LibraryItem): string {
   switch (item.storageState) {
-    case 'staged': return t('In download folder');
-    case 'importing': return t('Importing to library');
-    case 'stored': return t('Stored in library');
-    case 'error': return t('Library import failed');
+    case 'staged': return t('Staged');
+    case 'importing': return t('Importing');
+    case 'stored': return t('Stored');
+    case 'error': return t('Import failed');
     default: return '';
   }
 }
@@ -569,8 +617,9 @@ export class MediaLibraryView {
       const parsed = JSON.parse(text) as { items?: WatchHistoryItem[] };
       if (!Array.isArray(parsed.items)) return;
       this.watchHistory = parsed.items.filter(entry =>
-        entry && typeof entry.key === 'string' && typeof entry.position === 'number' && entry.position >= 5 && !entry.completed);
-      this.renderContinueWatching();
+        entry && typeof entry.key === 'string' && typeof entry.position === 'number' && (entry.completed || entry.position >= 5));
+      if (!this.working) this.render();
+      else this.renderContinueWatching();
     } catch {
       // Optional cross-device watch history never blocks library browsing.
     }
@@ -579,6 +628,7 @@ export class MediaLibraryView {
   private renderContinueWatching(): void {
     const show = !this.inspection && !this.detailOpen && !this.query && this.filter === 'all' && this.filter === this.loadedFilter;
     const entries = show ? this.watchHistory.flatMap(entry => {
+      if (entry.completed || entry.position < 5) return [];
       const item = entry.itemId ? this.items.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
       return item ? [{ entry, item }] : [];
     }).slice(0, 6) : [];
@@ -752,12 +802,7 @@ export class MediaLibraryView {
       const countLabel = isSeries ? t('{0} episodes', group.members.length) :
         isAudio ? t('{0} tracks', group.members.length) : t('{0} media files', group.members.length);
       const year = item.organization?.year || item.catalog?.year;
-      const status = item.contentState === 'missing' ? t('File unavailable') :
-        item.contentState !== 'ready' ? item.contentState === 'checking' ? t('Checking file readiness') : t('Downloading or verifying') :
-        isAudio || item.previewState === 'ready' ? '' :
-        item.previewState === 'error' ? t('Preview failed') :
-        item.previewState === 'running' ? t`Generating previews · ${item.previewCount || 0}/12 previews` :
-        t`Previews queued · ${item.previewCount || 0}/12 previews`;
+      const badge = mediaItemStatus(item, mediaWatchState(group.members, this.watchHistory));
       return {
         key: group.id, active: group.members.some(member => member.id === this.selected),
         id: item.id, title: single ? title(original) : (group.folder ? group.name : title(original)),
@@ -765,10 +810,7 @@ export class MediaLibraryView {
         description: single ? facts(item) : [isAudio ? item.organization?.artist || '' : '', year ? String(year) : '', countLabel].filter(Boolean).join(' · '),
         poster: item.catalog?.poster,
         preview: isAudio ? undefined : item.previewThumbnail,
-        previewState: item.previewState,
-        storageState: item.storageState,
-        storageStatus: item.storageState && item.storageState !== 'stored' ? mediaStorageStatus(item) : '',
-        status,
+        badge,
       };
     });
     const signature = JSON.stringify([this.selected, this.working, rows]);
@@ -776,12 +818,10 @@ export class MediaLibraryView {
       renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.active ? ' active' : ''}`}
         data-media-id={row.id} data-key={row.key} key={row.key} disabled={this.working}
         aria-pressed={row.active} aria-controls="media-detail">
-        <LibraryArtwork poster={row.poster} preview={row.preview} label={row.title} kind={row.kind} />
+        <LibraryArtwork poster={row.poster} preview={row.preview} label={row.title} kind={row.kind} badge={row.badge} />
         <span className="media-list-copy">
           <strong>{row.title}</strong>
           {row.description && <small>{row.description}</small>}
-          {row.status && <span className={`media-state ${row.previewState}`}>{row.status}</span>}
-          {row.storageStatus && <span className="media-storage-state" data-state={row.storageState}>{row.storageStatus}</span>}
         </span>
       </button>));
       this.listSignature = signature;
@@ -853,6 +893,7 @@ export class MediaLibraryView {
     const groupDeleteArmed = this.armedGroupDelete === group?.id;
     const fileDeleteBlocked = cannotMutate || importing || groupPending;
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
+    const detailBadge = mediaItemStatus({ ...item, storageState: 'stored' }, mediaWatchState([item], this.watchHistory));
     const locationLabel = item.location && !(item.locationId === 'downloads' && item.storageState === 'staged') ?
       (item.locationId === 'downloads' ? t('Download folder') : item.location) : '';
     const chineseNotice = metadataNotice(item.catalog, () => {
@@ -910,10 +951,11 @@ export class MediaLibraryView {
             </div>
           </section>}
           <div className="media-storage-details">
-            {(storageStatus || locationLabel) && <div className="media-storage-overview">
+            <div className="media-storage-overview">
               {storageStatus && <p className="media-storage-state" data-state={item.storageState} role="status">{storageStatus}</p>}
+              <span className="media-status-badge" data-tone={detailBadge.tone}>{detailBadge.label}</span>
               {locationLabel && <span className="muted">{locationLabel}</span>}
-            </div>}
+            </div>
             {(folder ? groupBlocked && !groupPending : item.importBlocked) && <p className="inline-alert warning">
               {t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.')}
             </p>}
@@ -947,7 +989,7 @@ export class MediaLibraryView {
             {t('Import complete. This media is now in your library.')} {' '}
             <button type="button" className="text-button" data-media-action="open-stored">{t('Open media library')}</button>
           </p>}
-          {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} />}
+          {folder && group && <MediaMembers group={group} selected={item.id} disabled={this.working} watchHistory={this.watchHistory} />}
           {metadataMatcherOpen &&
             <MediaMetadataMatcher key={`matcher:${metadataGroupKey}`} item={item} multiMember={multiMember} disabled={cannotMutate || importing}
               onApply={candidate => this.applyMetadata(item, group, candidate)}
@@ -996,13 +1038,22 @@ export class MediaLibraryView {
   private previewStatus(item: LibraryItem, previews?: PreviewResponse): ReactNode {
     const error = this.previewErrors.get(item.id);
     if (error) return <span className="preview-error" role="alert">
-      {t`Previews unavailable: ${error}`} {' '}
+      <span className="media-status-badge" data-tone="danger">{t('No preview')}</span>{' '}
+      <span>{error}</span>{' '}
       <button type="button" className="text-button" data-media-action="reload-previews" disabled={this.working}>{t('Retry')}</button>
     </span>;
-    if (!previews) return item.contentState === 'ready' ? t('Loading…') : t('Available after completion');
+    if (!previews) {
+      return <span className="media-status-badge" data-tone={item.contentState === 'ready' ? 'active' : 'warning'}>
+        {item.contentState === 'ready' ? t('Loading…') : t('Queued')}
+      </span>;
+    }
+    const tone: MediaStatusTone = previews.status === 'ready' ? 'ready' :
+      previews.status === 'error' ? 'danger' :
+      previews.status === 'running' ? 'active' : 'warning';
+    const label = previews.status === 'ready' ? t('12 of 12 ready') :
+      previews.status === 'error' ? t('No preview') : t`${previews.images.length} of 12 ready`;
     return <>
-      {previews.status === 'ready' ? t('12 of 12 ready') :
-        previews.status === 'error' ? previews.error || t('Preview generation failed') : t`${previews.images.length} of 12 ready`}
+      <span className="media-status-badge" data-tone={tone}>{label}</span>
       {previews.status === 'error' && <>{' '}<button type="button" className="text-button" data-media-action="retry"
         disabled={item.deleteState !== 'active' || this.working || !!this.loadError || this.mutationNeedsRefresh}>{t('Retry')}</button></>}
     </>;

@@ -123,6 +123,16 @@ for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
     const f = await organizedFixture(page, { language });
     await page.locator('.main-nav [data-view="media"]').click();
     await expect(page.locator('.media-list-card')).toHaveCount(3);
+    await expect(page.locator('.media-list-card .media-status-badge')).toHaveText([
+      language === 'en' ? 'Ready' : '已就绪',
+      language === 'en' ? 'Ready' : '已就绪',
+      language === 'en' ? 'Ready' : '已就绪',
+    ]);
+    const cardBadgeStyles = await page.locator('.media-list-card .media-status-badge').evaluateAll(nodes => nodes.map(node => ({
+      color: getComputedStyle(node).color,
+      backgroundColor: getComputedStyle(node).backgroundColor,
+    })));
+    expect(cardBadgeStyles.every(style => style.color === 'rgb(255, 255, 255)' && style.backgroundColor !== 'rgba(0, 0, 0, 0)')).toBe(true);
     await expect(page.locator('#media-detail')).toBeHidden();
     await expect(page.locator('[data-media-id="staged"]')).toHaveCount(0);
     expect(f.calls.filter(call => call.path === '/api/media-library').every(call => call.query.includes('storage=stored'))).toBe(true);
@@ -132,6 +142,10 @@ for (const width of [320, 390, 1440]) for (const language of ['en', 'zh-CN']) {
       await page.locator(`[data-media-id="${id}"]`).click();
       await expect(page.locator('#media-list')).toBeHidden();
       await expect(page.locator('#media-detail')).toBeVisible();
+      await expect(page.locator('#media-detail .media-storage-state')).toHaveText(language === 'en' ? 'Stored' : '已入库');
+      const detailBadgeColors = await page.locator('#media-detail .media-storage-state, #media-detail .media-storage-overview .media-status-badge')
+        .evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color));
+      expect(detailBadgeColors.every(color => color === 'rgb(255, 255, 255)')).toBe(true);
       await expect(page.locator('.media-import-editor, [data-media-action="keep"], [data-media-action="keep-group"]')).toHaveCount(0);
       await page.locator('[data-media-action="back"]').click();
       await expect(page.locator(`[data-media-id="${id}"]`)).toBeFocused();
@@ -316,7 +330,7 @@ test('completed catalog title opens staged inspection, not a stored library item
     catalogId: 'tt1234567', kind: 'movie', state: 'library', storageState: 'staged', itemId: f.main.id,
   }] } }));
   await page.locator('.main-nav [data-view="movies"]').click();
-  await expect(page.locator('.movie-card')).toContainText('Downloaded · inspect files');
+  await expect(page.locator('.movie-card')).toContainText('Staged');
   await page.locator('.movie-card-open').click();
   const inspectButton = page.locator('#movie-dialog [data-action="catalog-existing"]');
   await expect(inspectButton).toHaveText('Inspect downloaded file');

@@ -993,8 +993,12 @@ test.describe('UI task clarity', () => {
       await expect(page.locator(`#library .library-entry[data-hash="${status}"] .row-icon`)).not.toHaveText('✓');
     }
     await expect(page.locator('#library .library-entry[data-hash="complete"]')).toHaveCount(0);
-    const colors = await page.locator('#library .status-pill').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color));
-    expect(new Set(colors).size).toBeGreaterThanOrEqual(4);
+    const pillStyles = await page.locator('#library .status-pill').evaluateAll(nodes => nodes.map(node => ({
+      color: getComputedStyle(node).color,
+      backgroundColor: getComputedStyle(node).backgroundColor,
+    })));
+    expect(pillStyles.every(style => style.color === 'rgb(255, 255, 255)')).toBe(true);
+    expect(new Set(pillStyles.map(style => style.backgroundColor)).size).toBeGreaterThanOrEqual(4);
     const polls = f.polls();
     Object.assign(f.state.Torrents.error, { Status: 'downloading', Error: 'Disk remains full' });
     await expect.poll(f.polls).toBeGreaterThan(polls);
@@ -2150,7 +2154,7 @@ for (const language of ['en', 'zh-CN']) test(`title protection opens kept conten
     mediaLibrary: (route, url) => route.fulfill({ json: url.pathname === '/api/media-library' ?
       { items: [item] } : { status: 'pending', images: [] } }),
   });
-  await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'Already in library' : '媒体库中已有');
+  await expect(page.locator('.movie-card')).toContainText(language === 'en' ? 'In library' : '已入库');
   await expect(page.locator('.movie-card .movie-search-action')).toHaveCount(0);
   await page.locator('.movie-card-open').click();
   await expect(page.locator('#movie-dialog [data-action="catalog-existing"]')).toBeVisible();
@@ -2205,7 +2209,7 @@ test('title protection never substitutes an unrelated video when the selected co
       decision: 'undecided', deleteState: 'active',
     }] } }),
   });
-  await expect(page.locator('.movie-card')).toContainText('Already in library');
+  await expect(page.locator('.movie-card')).toContainText('In library');
   await page.locator('.movie-card-open').click();
   await page.locator('#movie-dialog [data-action="catalog-existing"]').click();
   await expect(page.locator('#media-status')).toContainText('This title is no longer available');
@@ -7302,7 +7306,7 @@ for (const language of ['en', 'zh-CN']) test(`auto-completed downloads refresh c
   await expect(page.locator('#movie-wall .movie-card').first()).toContainText(language === 'zh-CN' ? '正在下载' : 'Downloading');
   titles = [{ catalogId: movie.id, kind: 'movie', state: 'library', storageState: 'staged', itemId: 'item-1' }];
   delete f.state.Torrents[hash];
-  await expect(page.locator('#movie-wall .movie-card').first()).toContainText(language === 'zh-CN' ? '已下载 · 查看文件' : 'Downloaded · inspect files');
+  await expect(page.locator('#movie-wall .movie-card').first()).toContainText(language === 'zh-CN' ? '待入库' : 'Staged');
 
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#library-workspace')).toBeVisible();

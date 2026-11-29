@@ -109,9 +109,17 @@ export function validTitleStatus(value: unknown): value is AcquisitionTitleStatu
     (value.storageState == null || value.storageState === 'staged' || value.storageState === 'stored');
 }
 
+type StatusTone = 'new' | 'ready' | 'active' | 'watched' | 'warning' | 'danger' | 'neutral';
+
+function titleStatusTone(status: AcquisitionTitleStatus): StatusTone {
+  if (status.state === 'library') return status.storageState === 'staged' ? 'warning' : 'ready';
+  if (status.state === 'downloading') return 'active';
+  return 'neutral';
+}
+
 function titleStatusLabel(status: AcquisitionTitleStatus): string {
-  return status.state === 'library' ? status.storageState === 'staged' ? t('Downloaded · inspect files') : t('Already in library') : status.state === 'deleting' ? t('Deleting…') :
-    status.state === 'other-directory' ? t('Original folder is not enabled') : t('Downloading');
+  return status.state === 'library' ? status.storageState === 'staged' ? t('Staged') : t('In library') : status.state === 'deleting' ? t('Deleting') :
+    status.state === 'other-directory' ? t('Unmounted') : t('Downloading');
 }
 
 function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
@@ -761,7 +769,7 @@ export class MovieView {
         {this.watchlistPanel(movie)}
         {titleStatus && <div className="movie-detail-owned">
           <div className="movie-detail-owned-copy">
-            <strong role="status">{titleStatusLabel(titleStatus)}</strong>
+            <strong className="media-status-badge" data-tone={titleStatusTone(titleStatus)} role="status">{titleStatusLabel(titleStatus)}</strong>
             {titleStatus.state === 'other-directory' && <p className="muted">{t('Enable the original download or library folder in Settings to open this title.')}</p>}
           </div>
           <div className="movie-detail-owned-buttons">
@@ -847,8 +855,8 @@ export class MovieView {
       const titleStatus = !season ? this.titles.get(releaseKey(movie)) : undefined;
       const poster = this.poster(movie, true, <>
         <div className="movie-card-badges">
-          {titleStatus ? <span className={`movie-new${titleStatus.state === 'library' ? ' movie-owned' : ''}`}>{titleStatusLabel(titleStatus)}</span> :
-            Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new">{t('New')}</span>}
+          {titleStatus ? <span className={`movie-new${titleStatus.state === 'library' && titleStatus.storageState !== 'staged' ? ' movie-owned' : ''}`} data-tone={titleStatusTone(titleStatus)}>{titleStatusLabel(titleStatus)}</span> :
+            Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new" data-tone="new">{t('New')}</span>}
           {!titleStatus && <span className="movie-published">{movieDate(movie.published)}</span>}
         </div>
         <div className="movie-overlay">
@@ -924,7 +932,7 @@ export class MovieView {
       };
       const poster = this.poster(cardRelease, true, <>
         <div className="movie-card-badges">
-          <span className={`movie-new${item.status === 'acquired' ? ' movie-owned' : ''}`}>{statusBadge}</span>
+          <span className={`movie-new${item.status === 'acquired' ? ' movie-owned' : ''}`} data-tone={item.status === 'acquired' ? 'ready' : 'active'}>{statusBadge}</span>
           {item.minQuality && <span className="movie-published">{item.minQuality}</span>}
         </div>
         <div className="movie-overlay">

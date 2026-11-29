@@ -461,7 +461,7 @@ test('leaving slow Chinese metadata frees HTTP connections and owned movie dialo
     await expect.poll(() => hangingMetadata.size).toBe(3);
     await page.locator('.movie-card-open').first().click();
     await expect(page.locator('#movie-dialog')).toBeVisible();
-    await expect(page.locator('#movie-dialog .movie-detail-owned')).toContainText('媒体库中已有');
+    await expect(page.locator('#movie-dialog .movie-detail-owned')).toContainText('已入库');
     await expect(page.locator('#movie-dialog h3', { hasText: '种子资源' })).toHaveCount(0);
     await page.locator('#movie-dialog [data-action="catalog-another"]').click();
     await expect(page.locator('#movie-dialog h3', { hasText: '种子资源' })).toBeVisible();

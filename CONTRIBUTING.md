@@ -29,7 +29,10 @@ module entry also allows browser tests to exercise viewport geometry directly.
 ### UI wording
 
 Keep English and Chinese action names, accessible labels, hints, and notices
-consistent. Use Movies & TV / 影视发现 for title discovery, Search torrents /
+consistent. Status badges across Media library, Movies & TV, and Files & downloads
+use solid semantic background tokens (`--status-*-bg`) with white foreground text
+(`var(--ink-inverse)`) and concise one-to-two-word labels (matching `New` / `新`).
+Use Movies & TV / 影视发现 for title discovery, Search torrents /
 种子搜索 for torrent-site search, Files & downloads / 文件与下载 for the unified
 server download folder and transfer workspace (`/?view=library`, with legacy
 `?view=overview` normalized to `library`), and Media library / 媒体库 for stored media.

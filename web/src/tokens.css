@@ -131,6 +131,13 @@
   --poster-end: #4a2026;
   --status-owned-bg: rgb(20 45 37 / 92%);
   --status-owned-line: rgb(85 207 161 / 45%);
+  --status-new-bg: var(--accent-soft);
+  --status-ready-bg: #157347;
+  --status-active-bg: #185abc;
+  --status-watched-bg: #5b3cc4;
+  --status-warning-bg: #9a5306;
+  --status-danger-bg: #b4232c;
+  --status-neutral-bg: #454752;
   --detail-glow: #292127;
   --icon-folder: #e29b21;
   --icon-video: #7b61e8;
