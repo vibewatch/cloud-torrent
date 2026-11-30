@@ -14,10 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/anacrolix/torrent"
-	"github.com/anacrolix/torrent/metainfo"
-	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 type watchlistItem struct {
@@ -522,33 +518,18 @@ func (s *Server) acquireWatchlistRelease(ctx context.Context, release movieRelea
 	}
 	source := strings.TrimSpace(chosen.Magnet)
 	if source == "" {
+		source = strings.TrimSpace(chosen.ED2K)
+	}
+	if source == "" {
 		source = strings.TrimSpace(chosen.Torrent)
 	}
 	if source == "" {
 		return errors.New("empty torrent source")
 	}
 
-	var infoHash string
-	var spec *torrent.TorrentSpec
-	if validMagnet(source) != "" {
-		infoHash = magnetHash(source)
-	} else {
-		data, err := s.fetchRemote(ctx, source, maxRequestBytes)
-		if err != nil {
-			return err
-		}
-		meta, err := metainfo.Load(strings.NewReader(string(data)))
-		if err != nil {
-			return err
-		}
-		spec, err = torrent.TorrentSpecFromMetaInfoErr(meta)
-		if err != nil {
-			return err
-		}
-		infoHash = meta.HashInfoBytes().HexString()
-	}
-	if infoHash == "" {
-		return errors.New("unavailable infohash")
+	infoHash, addFn, err := s.prepareAcquisitionSource(ctx, source, false)
+	if err != nil {
+		return err
 	}
 
 	acquisition := mediaAcquisition{
@@ -561,13 +542,6 @@ func (s *Server) acquireWatchlistRelease(ctx context.Context, release movieRelea
 		ContentState: "acquiring",
 	}
 	acquisition.Catalog.Torrents = nil
-
-	addFn := func() error {
-		if spec != nil {
-			return s.engine.NewTorrentWithOptions(spec, engine.AddOptions{})
-		}
-		return s.engine.NewMagnetWithOptions(source, engine.AddOptions{})
-	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if s.mediaLibrary != nil {

@@ -8,7 +8,12 @@ every device.
 
 - Compact, responsive interface with live transfer progress and server statistics.
 - React and strict TypeScript frontend, built with Vite and embedded in the Go binary.
-- Magnet links, remote `.torrent` URLs, multi-file upload, and drag and drop.
+- Magnet links, eMule / eDonkey (`ed2k://`) links, direct HTTP/HTTPS file downloads,
+  remote `.torrent` URLs, multi-file upload, and drag and drop.
+- Pure-Go eDonkey2000 / eMule wire-protocol engine (TCP server login, source exchange,
+  zlib packet decompression, 9.728 MB MD4 chunk verification, webseed `s=` fallback,
+  `server.met` import, and live `eD2K Network` search) plus resumable multi-range
+  HTTP/HTTPS downloads—all built into the single Go binary with no external daemon.
 - Optional file review before download, individual-file selection, persisted
   download state, and pause/resume controls.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
@@ -204,9 +209,14 @@ access to a local GitHub login.
 
 ## Transfer controls
 
-Paste a magnet link or torrent URL, choose files, or drop multiple `.torrent`
-files anywhere in the browser window; pasting a `magnet:?` link anywhere outside
-an editable field in **Files & downloads** also adds it directly. New torrents follow the automatic-start
+Paste a magnet link, `ed2k://` link (including multi-line eD2K batches), direct
+HTTP/HTTPS download URL, or `.torrent` URL, choose files, or drop multiple `.torrent`
+files anywhere in the browser window; pasting a `magnet:?` or `ed2k://` link anywhere outside
+an editable field in **Files & downloads** also adds it directly. `/api/url`
+inspects remote HTTP(S) targets (`.torrent` magic/bencode vs direct file response)
+and returns `X-Transfer-Protocol: bittorrent|http`, while `/api/ed2k` and `/api/http`
+accept explicit eD2K (file, `ed2k://|server|...`, and `ed2k://|serverlist|...`) and
+direct HTTP/HTTPS downloads. Direct HTTP transfers complete without seeding. New transfers follow the automatic-start
 setting; Quick Add shows **Add torrent** (or **Choose files** when **Choose files first** is enabled).
 Enable **Choose files first**, or use **Choose files** on a search result, to
 fetch metadata without downloading file data. The transfer expands automatically

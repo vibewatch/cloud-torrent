@@ -52,18 +52,25 @@ export function fileReadiness(torrents: Record<string, Torrent>) {
   return ready;
 }
 const torrentStatusLabels = { 'archive-pending': t('Waiting for library'), 'archive-error': t('Library import failed'), error: t('Error'), paused: t('Paused'), metadata: t('Fetching metadata'), 'review-metadata': t('Getting file list'), review: t('Choose files'), queued: t('Queued'), waiting: t('Waiting for peers'), downloading: t('Downloading'), checking: t('Verifying files'), seeding: t('Seeding'), complete: t('Complete'), 'selected-complete': t('Selected files complete') };
+export function protocolBadgeLabel(protocol?: string): string {
+  if (protocol === 'ed2k') return 'eD2K';
+  if (protocol === 'http') return 'HTTP';
+  return '';
+}
 export function awaitingArchive(torrent: Torrent | undefined): boolean {
   return torrent?.ArchiveState === 'pending' || torrent?.ArchiveState === 'error';
 }
 export function torrentStatusCode(torrent: Torrent, config: Configuration = {}): keyof typeof torrentStatusLabels {
   if (awaitingArchive(torrent)) return torrent.ArchiveState === 'error' ? 'archive-error' : 'archive-pending';
   if (torrent.Error) return 'error';
-  if (torrent.Status && Object.hasOwn(torrentStatusLabels, torrent.Status)) return torrent.Status === 'seeding' && config.EnableSeeding === false ? 'complete' : torrent.Status as keyof typeof torrentStatusLabels;
+  if (torrent.Status && Object.hasOwn(torrentStatusLabels, torrent.Status)) {
+    return torrent.Status === 'seeding' && (torrent.Protocol === 'http' || config.EnableSeeding === false) ? 'complete' : torrent.Status as keyof typeof torrentStatusLabels;
+  }
   if (!torrent.Loaded) return 'metadata';
   if (!torrent.Started) return 'paused';
   if (Number(torrent.Percent) >= 100) {
     if (torrent.Ready === false && torrent.SelectedReady !== true) return 'checking';
-    return config.EnableSeeding ? 'seeding' : 'complete';
+    return torrent.Protocol !== 'http' && config.EnableSeeding ? 'seeding' : 'complete';
   }
   return 'downloading';
 }

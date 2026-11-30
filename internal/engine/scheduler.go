@@ -122,7 +122,7 @@ func (e *Engine) scheduleLocked(force bool) {
 	})
 	active := 0
 	for _, t := range entries {
-		eligible := t.Started && !t.Review && t.Error == "" && t.Loaded && t.metadataReady && !t.SelectedReady
+		eligible := t.Started && !t.Review && t.Error == "" && ((t.isExternal() && !t.SelectedReady) || (t.Loaded && t.metadataReady && !t.SelectedReady))
 		if !eligible {
 			continue
 		}
@@ -194,7 +194,11 @@ func (e *Engine) maintainLocked(now time.Time) error {
 		}
 	}
 	for _, t := range due {
-		t.t.Drop()
+		if t.ext != nil {
+			_ = t.ext.stop()
+		} else {
+			t.t.Drop()
+		}
 	}
 	e.scheduleLocked(false)
 	return nil
@@ -238,8 +242,18 @@ func (e *Engine) CompleteTorrent(hash string) (bool, error) {
 		}
 		return false, err
 	}
-	t.t.Drop()
+	var done <-chan struct{}
+	if t.ext != nil {
+		done = t.ext.stop()
+	} else {
+		t.t.Drop()
+	}
 	e.scheduleLocked(false)
+	if done != nil {
+		e.mut.Unlock()
+		<-done
+		e.mut.Lock()
+	}
 	return true, nil
 }
 

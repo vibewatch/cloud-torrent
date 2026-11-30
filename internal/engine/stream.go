@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/anacrolix/torrent"
 )
@@ -46,6 +48,18 @@ func (e *Engine) StreamFileInfo(relPath string) (StreamFileMeta, bool) {
 		return StreamFileMeta{}, false
 	}
 	for _, t := range e.ts {
+		if t.ext != nil {
+			snap := t.ext.snapshot()
+			if snap.loaded && snap.path == relPath && snap.size > 0 {
+				return StreamFileMeta{
+					Path:      relPath,
+					Size:      snap.size,
+					Completed: snap.downloaded,
+					Ready:     snap.verified,
+				}, true
+			}
+			continue
+		}
 		if t.t == nil || !t.metadataReady || t.t.Info() == nil {
 			continue
 		}
@@ -73,6 +87,30 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 		return nil, StreamFileMeta{}, ErrStreamUnavailable
 	}
 	for _, t := range e.ts {
+		if t.ext != nil {
+			snap := t.ext.snapshot()
+			if !snap.loaded || snap.path != relPath || snap.size <= 0 {
+				continue
+			}
+			full := filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(relPath))
+			file, err := os.Open(full)
+			if err != nil {
+				return nil, StreamFileMeta{}, err
+			}
+			meta := StreamFileMeta{
+				Path:      relPath,
+				Size:      snap.size,
+				Completed: snap.downloaded,
+				Ready:     snap.verified,
+			}
+			return &externalStreamReader{
+				ctx:  ctx,
+				e:    e,
+				t:    t,
+				file: file,
+				size: snap.size,
+			}, meta, nil
+		}
 		if t.t == nil || !t.metadataReady || t.t.Info() == nil {
 			continue
 		}

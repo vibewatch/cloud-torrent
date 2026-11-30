@@ -11,6 +11,7 @@ const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 interface SearchResult {
   magnet?: string;
+  ed2k?: string;
   torrent?: string;
   url?: string;
   name?: string;
@@ -61,7 +62,7 @@ function errorMessage(error: unknown): string { return error instanceof Error ? 
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
 function isSearchResult(value: unknown): value is SearchResult {
   return record(value) &&
-    ['magnet', 'torrent', 'url', 'name', 'provider', 'indexer', 'published'].every(key => value[key] == null || typeof value[key] === 'string') &&
+    ['magnet', 'ed2k', 'torrent', 'url', 'name', 'provider', 'indexer', 'published'].every(key => value[key] == null || typeof value[key] === 'string') &&
     ['size', 'seeders', 'leechers'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.categories == null || Array.isArray(value.categories) && value.categories.every(Number.isSafeInteger));
 }
@@ -97,6 +98,11 @@ function searchResultKeys(result: SearchResult): string[] {
       else if (normalized.startsWith('urn:btmh:')) keys.push(`hash:${normalized}`);
     }
   }
+  if (typeof result.ed2k === 'string' && /^ed2k:\/\//i.test(result.ed2k)) {
+    const match = result.ed2k.match(/^ed2k:\/\/\|file\|[^|]+\|(\d+)\|([0-9a-f]{32})\|/i);
+    if (match) keys.push(`ed2k:${match[2].toLowerCase()}:${match[1]}`);
+    else keys.push(`ed2k:${result.ed2k.toLowerCase()}`);
+  }
   if (typeof result.torrent === 'string' && result.torrent) keys.push(`torrent:${result.torrent}`);
   if (!keys.length && typeof result.url === 'string' && /^https?:\/\//i.test(result.url)) keys.push(`url:${result.url}`);
   if (!keys.length) {
@@ -107,6 +113,15 @@ function searchResultKeys(result: SearchResult): string[] {
 }
 
 export function sourceTransferHashes(source: string, torrents: Record<string, Torrent>): string[] {
+  const ed2kMatch = source.match(/^ed2k:\/\/\|file\|([^|]+)\|(\d+)\|([0-9a-f]{32})\|/i);
+  if (ed2kMatch) {
+    let expectedName = ed2kMatch[1];
+    try { expectedName = decodeURIComponent(expectedName); } catch { /* keep raw */ }
+    const expectedSize = Number(ed2kMatch[2]);
+    return Object.entries(torrents).filter(([, torrent]) =>
+      torrent.Protocol === 'ed2k' && Number(torrent.Size) === expectedSize &&
+      (!torrent.Name || torrent.Name === expectedName)).map(([hash]) => hash);
+  }
   const keys = new Set(searchResultKeys({ magnet: source }));
   return Object.entries(torrents).filter(([key, torrent]) => {
     const hash = (torrent.InfoHash || key).toLowerCase();
@@ -658,8 +673,9 @@ export class SearchView {
     });
     const visibleRows = rows.slice(0, this.visibleResults);
     renderInto(this.list, visibleRows.map(({ result, index }) => {
-      const source = result.magnet || result.torrent;
+      const source = result.magnet || result.ed2k || result.torrent;
       const metadata = [result.provider || t('Search provider')];
+      if (result.ed2k && !result.magnet && !/ed2k/i.test(result.provider || '')) metadata.push('eD2K');
       if (result.indexer) metadata.push(result.indexer);
       metadata.push(...searchResultCategoryLabels(this.categoryMaps.categories, result.categories || []));
       if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
@@ -673,7 +689,7 @@ export class SearchView {
           <div className="row-meta">{metadata.map((value, index) => <span key={index}>{value}</span>)}</div>
         </div>
         <div className="row-actions">
-          {source && /^(magnet:\?|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>
+          {source && /^(magnet:\?|ed2k:\/\/|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>
             <button type="button" className="row-action-icon" disabled aria-label={t('Added')} title={t('Added')}>{actionIcon('check')}</button>
             {this.button(actionIcon('folder'), 'view-transfers', {}, 'row-action-icon primary', { 'aria-label': t('Open Files & downloads'), title: t('Open Files & downloads') })}
           </> : <>

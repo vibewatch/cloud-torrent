@@ -35,8 +35,10 @@ type catalogProviderRequest struct{}
 
 type searchResult struct {
 	infoHash   string
+	ed2kHash   string
 	Name       string `json:"name"`
 	Magnet     string `json:"magnet,omitempty"`
+	ED2K       string `json:"ed2k,omitempty"`
 	Torrent    string `json:"torrent,omitempty"`
 	URL        string `json:"url,omitempty"`
 	Provider   string `json:"provider"`
@@ -277,6 +279,11 @@ func deduplicateSearchResults(results []searchResult) []searchResult {
 		for _, hash := range magnetHashes(result.Magnet) {
 			keys = append(keys, "hash:"+hash)
 		}
+		if result.ed2kHash != "" {
+			keys = append(keys, "ed2k:"+result.ed2kHash)
+		} else if ed2kURI := validED2KLink(result.ED2K); ed2kURI != "" {
+			keys = append(keys, "ed2k:"+ed2kURI)
+		}
 		if result.Torrent != "" {
 			keys = append(keys, "torrent:"+result.Torrent)
 		}
@@ -320,6 +327,12 @@ func searchResultKey(result searchResult) string {
 	}
 	if hash := canonicalInfoHash(result.infoHash); hash != "" {
 		return "hash:" + hash
+	}
+	if result.ed2kHash != "" {
+		return "ed2k:" + result.ed2kHash
+	}
+	if ed2kURI := validED2KLink(result.ED2K); ed2kURI != "" {
+		return "ed2k:" + ed2kURI
 	}
 	if result.Torrent != "" {
 		return "torrent:" + result.Torrent

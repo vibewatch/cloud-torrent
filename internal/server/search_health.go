@@ -244,6 +244,12 @@ var providerProfiles = map[string]providerProfile{
 		domainBoost: map[string]float64{"anime": 1.32},
 		probeQuery:  "1080",
 	},
+	"ed2k": {
+		domains:     []string{"video", "archive", "software"},
+		baseWeight:  1.06,
+		domainBoost: map[string]float64{"video": 1.18, "archive": 1.25, "software": 1.12},
+		probeQuery:  "1080p",
+	},
 }
 
 type providerHealthRecord struct {
@@ -828,6 +834,12 @@ func mergeDuplicateSearchResult(dst *searchResult, src searchResult) {
 	if dst.Magnet != "" && src.Magnet != "" {
 		dst.Magnet = mergeMagnetTrackers(dst.Magnet, src.Magnet)
 	}
+	if dst.ED2K == "" && src.ED2K != "" {
+		dst.ED2K = src.ED2K
+		if dst.ed2kHash == "" {
+			dst.ed2kHash = src.ed2kHash
+		}
+	}
 	if dst.URL == "" && src.URL != "" {
 		dst.URL = src.URL
 	}
@@ -921,7 +933,7 @@ func (s *Server) rankMultiProviderSearchResults(
 		if item.Seeders != nil && *item.Seeders > 0 {
 			score += min(22.0, math.Log1p(float64(*item.Seeders))*3.8)
 		}
-		if item.Magnet != "" {
+		if item.Magnet != "" || item.ED2K != "" {
 			score += 2.0
 		}
 		if item.Published != "" {

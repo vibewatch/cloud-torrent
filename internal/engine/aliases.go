@@ -36,7 +36,7 @@ func (e *Engine) mergeAliasesLocked(keep *Torrent) error {
 }
 
 func entryMetadataSpec(keep *Torrent) (*torrent.TorrentSpec, error) {
-	if keep.t.Info() == nil {
+	if keep.ext != nil || keep.t == nil || keep.t.Info() == nil {
 		return nil, nil
 	}
 	mi := keep.t.Metainfo()
@@ -61,7 +61,7 @@ func (e *Engine) mergeKnownAliasesLocked(keep *Torrent, spec *torrent.TorrentSpe
 	hashes := specInfoHashes(spec)
 	var duplicates []*Torrent
 	for _, other := range e.ts {
-		if other == keep || !slices.Contains(hashes, other.InfoHash) {
+		if other == keep || other.ext != nil || other.t == nil || !slices.Contains(hashes, other.InfoHash) {
 			continue
 		}
 		if other.t.Info() != nil && !bytes.Equal(other.t.Metainfo().InfoBytes, spec.InfoBytes) {

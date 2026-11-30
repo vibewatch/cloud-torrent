@@ -10,6 +10,7 @@ import (
 
 type Torrent struct {
 	InfoHash           string
+	Protocol           string `json:",omitempty"`
 	Name               string
 	RootPath           string `json:",omitempty"`
 	Loaded             bool
@@ -39,6 +40,7 @@ type Torrent struct {
 	ArchiveError       string `json:",omitempty"`
 	Error              string
 	t                  *torrent.Torrent
+	ext                *externalTransfer
 	sampledAt          time.Time
 	sampledDownload    int64
 	sampledUpload      int64
@@ -68,6 +70,11 @@ type File struct {
 
 // Update must only be called while the owning engine is locked.
 func (t *Torrent) Update(source *torrent.Torrent) {
+	if t.ext != nil {
+		t.updateFromExternal()
+		return
+	}
+	t.Protocol = ProtocolBitTorrent
 	t.updateTransfer(source)
 	if !t.Loaded {
 		return
@@ -120,6 +127,13 @@ func topPathSegment(p string) string {
 }
 
 func (t *Torrent) rootPathLocked() string {
+	if t.ext != nil {
+		snap := t.ext.snapshot()
+		if !snap.loaded || snap.path == "" {
+			return ""
+		}
+		return topPathSegment(snap.path)
+	}
 	if t.t == nil || t.t.Info() == nil {
 		return ""
 	}
@@ -156,6 +170,11 @@ func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 // updateSummary refreshes transfer-level counters without walking every piece
 // and file. Partial selections still refresh the selected files needed for ETA.
 func (t *Torrent) updateSummary(source *torrent.Torrent) {
+	if t.ext != nil {
+		t.updateFromExternal()
+		return
+	}
+	t.Protocol = ProtocolBitTorrent
 	t.updateTransfer(source)
 	if !t.Loaded {
 		return
@@ -212,6 +231,9 @@ func addUploaded(base, session int64) int64 {
 }
 
 func (t *Torrent) uploadedTotal() int64 {
+	if t.ext != nil {
+		return addUploaded(t.uploadedBase, t.ext.sessionUploaded())
+	}
 	stats := t.t.Stats()
 	return addUploaded(t.uploadedBase, stats.BytesWrittenData.Int64())
 }
@@ -252,7 +274,7 @@ func (t *Torrent) updateDiagnostics(config Config) {
 	case t.verified:
 		t.Status = "complete"
 		t.ETASeconds = 0
-		if config.EnableUpload && config.EnableSeeding {
+		if config.EnableUpload && config.EnableSeeding && t.Protocol != ProtocolHTTP {
 			t.Status = "seeding"
 		}
 	case selectedFiles > 0 && selectedReady:

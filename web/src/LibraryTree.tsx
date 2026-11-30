@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { t, language } from './i18n';
 import { actionIcon, fileIcon } from './icons';
 import { TransferAction, TransferFileRow } from './Transfers';
-import { awaitingArchive, bytes, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, protocolBadgeLabel, torrentStatus, torrentStatusCode } from './utils';
 import type { Configuration, LibraryFile, Torrent, TorrentFile } from './types';
 import type { LibraryStore } from './library-store';
 
@@ -95,9 +95,11 @@ export function LibraryTree(props: Props) {
     const retryable = !!torrent.Error || torrent.Status === 'error';
     const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
     const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
-    const showToggle = !archiveOnly && (!finished || !!config.EnableSeeding || retryable);
+    const isHTTP = torrent.Protocol === 'http';
+    const protoBadge = protocolBadgeLabel(torrent.Protocol);
+    const showToggle = !archiveOnly && (!finished || (!isHTTP && !!config.EnableSeeding) || retryable);
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? tFiles.length;
-    const cancelLabel = finished ? t('Stop seeding') : t('Cancel download');
+    const cancelLabel = finished ? (isHTTP ? t('Remove download task') : t('Stop seeding')) : t('Cancel download');
     return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}`}>
       <div className="row library-row library-transfer-row">
         <div className="library-transfer-body">
@@ -106,6 +108,7 @@ export function LibraryTree(props: Props) {
             <span className="row-title-line">
               <span className="row-title" title={torrent.Name || hash}>{torrent.Name || hash}</span>
               <span className="status-pill" data-status={status}>{torrentStatus(torrent, config)}</span>
+              {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
             </span>
             <div className="row-meta library-transfer-meta">
               <span>{unknownSize ? t('Size unknown') : finished && Number(targetBytes) > 0 ?
@@ -115,7 +118,7 @@ export function LibraryTree(props: Props) {
               {((!finished && status === 'downloading') || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
               {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
               {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
-              {(torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
+              {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
               {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
             </div>
             {!finished && <progress className="library-row-progress" max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
@@ -158,7 +161,9 @@ export function LibraryTree(props: Props) {
     const targetBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedSize : fusedTorrent.Size) : undefined;
     const downloadedBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedDownloaded : fusedTorrent.Downloaded) : undefined;
     const fileState = fusedHash ? fileStates.get(fusedHash) : undefined;
-    const showTransferToggle = !!fusedTorrent && !archiveOnly && (!finished || !!config.EnableSeeding || retryable);
+    const fusedIsHTTP = fusedTorrent?.Protocol === 'http';
+    const fusedProtoBadge = protocolBadgeLabel(fusedTorrent?.Protocol);
+    const showTransferToggle = !!fusedTorrent && !archiveOnly && (!finished || (!fusedIsHTTP && !!config.EnableSeeding) || retryable);
     const folderBytes = fusedTorrent && !finished && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) :
       Number(file.Size) > 0 ? Number(file.Size) :
       fusedTorrent && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) : 0;
@@ -192,6 +197,7 @@ export function LibraryTree(props: Props) {
               <span className="row-title-line">
                 <span className="row-title" title={file.Name}>{file.Name}</span>
                 {fusedTorrent && <span className="status-pill" data-status={status}>{torrentStatus(fusedTorrent, config)}</span>}
+                {fusedProtoBadge && <span className="badge" data-protocol={fusedTorrent?.Protocol}>{fusedProtoBadge}</span>}
                 {!fusedTorrent && file.Incomplete && <span className="status-pill" data-status="incomplete">{t('Incomplete')}</span>}
                 {importReady && !quickFolderInspect && <span className="badge library-import-badge">{t('Ready to import')}</span>}
               </span>
@@ -202,13 +208,13 @@ export function LibraryTree(props: Props) {
                   <span>{unknownSize ? t('Size unknown') : `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''} · ${progress.toFixed(1)}%`}</span>
                   {((status === 'downloading') || Number(fusedTorrent.DownloadRate) > 0) && <span>↓ {bytes(fusedTorrent.DownloadRate)}/s</span>}
                   {Number(fusedTorrent.UploadRate) > 0 && <span>↑ {bytes(fusedTorrent.UploadRate)}/s</span>}
-                  {(fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
+                  {!fusedIsHTTP && (fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
                   {!archiveOnly && (['downloading', 'waiting', 'metadata', 'queued'].includes(fusedTorrent.Status || '') || (!fusedTorrent.Status && fusedTorrent.Started && progress < 100)) && <span>{etaLabel(fusedTorrent.ETASeconds)}</span>}
                 </> : <>
                   <span>{file.Directory ? (folderBytes > 0 ? `${kind} · ${bytes(folderBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`}</span>
                   {Number(fusedTorrent.UploadRate) > 0 && <span>↑ {bytes(fusedTorrent.UploadRate)}/s</span>}
                   {Number(fusedTorrent.Uploaded) > 0 && <span>{t`${bytes(fusedTorrent.Uploaded)} uploaded`}</span>}
-                  {(fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && !!fusedTorrent.Started && !!config.EnableSeeding && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
+                  {!fusedIsHTTP && (fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && !!fusedTorrent.Started && !!config.EnableSeeding && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
                 </>}
               </span> : <span className="row-meta library-compact-meta">{file.Directory ? (folderBytes > 0 ? `${kind} · ${bytes(folderBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`}{childTransfer && !isReady ? ` · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : ''}</span>}
               {!fusedTorrent && !isReady && <span className="not-ready library-readiness">{incompleteHint || (childTransfer ? `${t('Downloading or verifying')} · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : t('Downloading or verifying'))}</span>}
@@ -229,7 +235,7 @@ export function LibraryTree(props: Props) {
         {!selecting && fusedTorrent && fusedHash && <div className="row-actions library-transfer-actions">
           {!archiveOnly && (fusedTorrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={fusedHash} primary disabled={busy({ hash: fusedHash })} /> :
             showTransferToggle && <TransferAction label={retryable ? t('Retry') : fusedTorrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : fusedTorrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={fusedHash} primary={!finished} disabled={busy({ hash: fusedHash })} />)}
-          <TransferAction label={finished ? t('Stop seeding') : t('Cancel download')} icon="delete" action="torrent-delete" hash={fusedHash} disabled={busy({ hash: fusedHash })} />
+          <TransferAction label={finished ? (fusedIsHTTP ? t('Remove download task') : t('Stop seeding')) : t('Cancel download')} icon="delete" action="torrent-delete" hash={fusedHash} disabled={busy({ hash: fusedHash })} />
         </div>}
         {!selecting && <div className="file-actions" data-key="actions">
           <button type="button" className="file-actions-toggle" aria-label={t`Actions for ${file.Name}`} aria-haspopup="menu" popoverTarget={menuID}>⋯</button>
@@ -238,7 +244,7 @@ export function LibraryTree(props: Props) {
             {playable && isReady && action !== 'play' && <button type="button" className="small secondary" role="menuitem" data-action="play" data-path={itemPath} data-ready={String(isReady)} disabled={busy({ action: 'play', path: itemPath })}>{t('Play')}</button>}
             <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
             {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID} data-folder={String(file.Directory)}>{t('Inspect media')}</button>}
-            {fusedTorrent && fusedHash && finished && <button type="button" className="small secondary" role="menuitem" data-action="torrent-delete" data-hash={fusedHash} disabled={busy({ hash: fusedHash })}>{t('Stop seeding')}</button>}
+            {fusedTorrent && fusedHash && finished && <button type="button" className="small secondary" role="menuitem" data-action="torrent-delete" data-hash={fusedHash} disabled={busy({ hash: fusedHash })}>{fusedIsHTTP ? t('Remove download task') : t('Stop seeding')}</button>}
             {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
               <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
             <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>

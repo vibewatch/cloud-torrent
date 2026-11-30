@@ -76,6 +76,7 @@ func (s *Server) builtinSearchProviders() []searchProvider {
 		{id: "dmhy", name: "DMHY", filtering: "native", maxPage: 1, search: s.searchDMHY},
 		{id: "tokyotosho", name: "Tokyo Toshokan", filtering: "native", maxPage: 1, search: s.searchTokyoTosho},
 		{id: "52bt", name: "52BT", filtering: "native", maxPage: 20, search: s.search52BT},
+		{id: "ed2k", name: "eD2K Network", categories: []int{2000, 3000, 4000, 5000, 7000, 8000, 9000, 10000}, filtering: "metadata", maxPage: 5, search: s.searchED2K},
 	}
 }
 

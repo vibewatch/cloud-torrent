@@ -300,7 +300,8 @@ splitting packages solely to reduce file length.
 
 | Owner | Authority | Must not decide |
 | --- | --- | --- |
-| `internal/engine` | Torrent identities, selected files, verified bytes, transfer scheduling and persisted torrent state | Review decisions, catalog inclusion, UI navigation |
+| `internal/ed2k` | Pure-Go eDonkey2000 / eMule link parsing, MD4 9.728 MB hashset verification, server login/search/source queries, peer chunk transfers, and `server.met` parsing | Filesystem policy, HTTP routing, or UI state |
+| `internal/engine` | Torrent, eD2K, and resumable multi-range HTTP/HTTPS transfer identities, selected files, verified bytes, transfer scheduling and persisted transfer state | Review decisions, catalog inclusion, UI navigation |
 | `release_catalog.go`, `movies.go`, `series.go`, provider modules | Replaceable discovery snapshots, verified metadata and ranked download options | Whether files are downloaded or safe to delete |
 | `media_library.go`, `media_discovery.go`, `media_import.go`, `media_archive.go`, `media_restore.go` | Durable acquisition association, filesystem identity, explicit import reservations (including legacy Keep APIs), verified media moves, restoration, preview and deletion lifecycle | Readiness inferred from torrent percentage or filenames; imports inferred from completion alone |
 | `files.go`, `library.go` | Root-confined filesystem access, paginated listings and ownership-aware quarantine operations | Bypassing engine verification or kept-title protection |

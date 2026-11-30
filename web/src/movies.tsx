@@ -17,6 +17,7 @@ interface Season extends CatalogRelease { episodes: CatalogRelease[] }
 interface DownloadOption {
   name: string;
   magnet?: string;
+  ed2k?: string;
   torrent?: string;
   provider?: string;
   quality?: string;
@@ -135,10 +136,11 @@ function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
 
 function validDownload(option: unknown): option is DownloadOption {
   return isRecord(option) && typeof option.name === 'string' &&
-    ['magnet', 'torrent', 'provider', 'quality', 'type', 'codec', 'hdr', 'audio', 'subtitles'].every(key => option[key] == null || typeof option[key] === 'string') &&
+    ['magnet', 'ed2k', 'torrent', 'provider', 'quality', 'type', 'codec', 'hdr', 'audio', 'subtitles'].every(key => option[key] == null || typeof option[key] === 'string') &&
     ['size', 'seeders', 'leechers'].every(key => option[key] == null || typeof option[key] === 'number') &&
     (option.cam == null || typeof option.cam === 'boolean') &&
     (typeof option.magnet === 'string' && /^magnet:\?/i.test(option.magnet) ||
+      typeof option.ed2k === 'string' && /^ed2k:\/\//i.test(option.ed2k) ||
       typeof option.torrent === 'string' && /^https?:\/\//i.test(option.torrent));
 }
 
@@ -649,7 +651,7 @@ export class MovieView {
     const removed = forgetRemovedSources(this.addedSources, previous, current);
     if (!removed.length) return;
     for (const [key, state] of this.downloads) {
-      if (state.items.some(option => removed.includes(option.magnet || option.torrent || '')) && !this.messages.get(key)?.error) {
+      if (state.items.some(option => removed.includes(option.magnet || option.ed2k || option.torrent || '')) && !this.messages.get(key)?.error) {
         this.messages.delete(key);
       }
     }
@@ -704,8 +706,9 @@ export class MovieView {
         </> : !state.items.length ?
           <p className="muted">{t('No torrent options are available for this title. Search torrent sites instead.')}</p> :
           state.items.map(option => {
-            const source = option.magnet || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
+            const source = option.magnet || option.ed2k || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
             const metadata = [option.provider || t('Torrent source')];
+            if (option.ed2k && !option.magnet && !/ed2k/i.test(option.provider || '')) metadata.push('eD2K');
             if (option.quality) metadata.push(option.quality);
             if (option.size && option.size > 0) metadata.push(bytes(option.size));
             if (Number.isInteger(option.seeders)) metadata.push(t`${option.seeders} seeders`);

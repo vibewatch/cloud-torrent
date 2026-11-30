@@ -161,7 +161,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "configure", "url", "magnet", "torrentfile", "torrent", "torrents", "file", "selection":
+	case "configure", "url", "http", "ed2k", "magnet", "torrentfile", "torrent", "torrents", "file", "selection":
 	default:
 		http.NotFound(w, r)
 		return
@@ -183,7 +183,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	review := false
-	if action == "url" || action == "magnet" || action == "torrentfile" {
+	if action == "url" || action == "http" || action == "ed2k" || action == "magnet" || action == "torrentfile" {
 		values := r.URL.Query()["review"]
 		if len(values) > 1 {
 			http.Error(w, "review must appear once", http.StatusBadRequest)
@@ -202,13 +202,35 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if action == "url" {
-		data, err = s.fetchRemote(r.Context(), strings.TrimSpace(string(data)), maxRequestBytes)
+	switch action {
+	case "url":
+		protocol, err := s.addSmartURL(r.Context(), string(data), review)
 		if err != nil {
-			http.Error(w, "Download torrent: "+err.Error(), http.StatusBadRequest)
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		action = "torrentfile"
+		w.Header().Set("X-Transfer-Protocol", protocol)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "OK")
+		return
+	case "http":
+		if err := s.addExplicitHTTP(r.Context(), string(data), review); err != nil {
+			http.Error(w, "Download HTTP: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Transfer-Protocol", engine.ProtocolHTTP)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "OK")
+		return
+	case "ed2k":
+		if err := s.addED2KPayload(r.Context(), string(data), review); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Transfer-Protocol", engine.ProtocolED2K)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "OK")
+		return
 	}
 	if action == "torrents" {
 		values := r.URL.Query()["unfinished"]

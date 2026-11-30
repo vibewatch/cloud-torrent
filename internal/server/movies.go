@@ -47,6 +47,7 @@ type movieRelease struct {
 type movieTorrent struct {
 	Name      string `json:"name"`
 	Magnet    string `json:"magnet,omitempty"`
+	ED2K      string `json:"ed2k,omitempty"`
 	Torrent   string `json:"torrent,omitempty"`
 	Provider  string `json:"provider,omitempty"`
 	Quality   string `json:"quality,omitempty"`

@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { t } from './i18n';
 import { actionIcon, type ActionIcon } from './icons';
-import { awaitingArchive, bytes, clamp, downloadFinished, etaLabel, fileComplete, isMedia, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, clamp, downloadFinished, etaLabel, fileComplete, isMedia, protocolBadgeLabel, torrentStatus, torrentStatusCode } from './utils';
 import type { Configuration, Torrent, TorrentFile } from './types';
 
 interface Props {
@@ -62,7 +62,9 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
     const selectedSize = torrentFiles.reduce((size, file) => size + (selection.has(file.Path) ? Number(file.Size) || 0 : 0), 0);
     const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
     const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
-    const showToggle = !archiveOnly && (!finished || !!config.EnableSeeding || retryable);
+    const isHTTP = torrent.Protocol === 'http';
+    const protoBadge = protocolBadgeLabel(torrent.Protocol);
+    const showToggle = !archiveOnly && (!finished || (!isHTTP && !!config.EnableSeeding) || retryable);
     const smallButton = (label: string, action: string, style = 'small secondary', disabled = false) =>
       <button type="button" className={style} data-action={action} data-hash={hash} disabled={disabled || busy({ hash, action })}>{label}</button>;
     return <article key={hash} data-key={hash} className={finished ? 'transfer-finished' : undefined}>
@@ -72,6 +74,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           <span className="row-title">{torrent.Name || hash}</span>
           <div className="row-meta">
             <span className="status-pill" data-status={status}>{torrentStatus(torrent, config)}</span>
+            {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
             <span>{unknownSize ? t('Size unknown') : finished && Number(targetBytes) > 0 ?
               `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` :
               `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
@@ -79,7 +82,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
             {((!finished && status === 'downloading') || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
             {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
             {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
-            {(torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
+            {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && !!config.EnableSeeding)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
             {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
           </div>
           {!finished && <progress max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}

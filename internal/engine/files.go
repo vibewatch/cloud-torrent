@@ -40,6 +40,22 @@ func (e *Engine) FilesReady(names []string) map[string]bool {
 		return result
 	}
 	for _, t := range e.ts {
+		if t.ext != nil {
+			snap := t.ext.snapshot()
+			if !snap.loaded || snap.path == "" || snap.verified {
+				continue
+			}
+			for name := snap.path; name != "." && name != ""; name = path.Dir(name) {
+				if ready, requested := result[name]; requested && ready {
+					result[name] = false
+					remaining--
+					if remaining == 0 {
+						return result
+					}
+				}
+			}
+			continue
+		}
 		if t.t.Info() == nil || t.metadataReady && t.t.Complete().Bool() {
 			continue
 		}
@@ -89,6 +105,17 @@ func (e *Engine) FilesIncomplete(names []string) map[string]bool {
 	verified := make(map[string]bool)
 	if e.client != nil {
 		for _, t := range e.ts {
+			if t.ext != nil {
+				snap := t.ext.snapshot()
+				if !snap.loaded || snap.path == "" {
+					continue
+				}
+				managed[snap.path] = true
+				if snap.verified {
+					verified[snap.path] = true
+				}
+				continue
+			}
 			if t.t == nil || t.t.Info() == nil {
 				continue
 			}
@@ -150,6 +177,21 @@ func (e *Engine) PathClassifier() func(string) (ready, incomplete bool) {
 	verified := make(map[string]bool)
 	if e.client != nil {
 		for _, t := range e.ts {
+			if t.ext != nil {
+				snap := t.ext.snapshot()
+				if !snap.loaded || snap.path == "" {
+					continue
+				}
+				managed[snap.path] = true
+				if snap.verified {
+					verified[snap.path] = true
+					continue
+				}
+				for cur := snap.path; cur != "." && cur != ""; cur = path.Dir(cur) {
+					unready[cur] = true
+				}
+				continue
+			}
 			if t.t == nil || t.t.Info() == nil {
 				continue
 			}
@@ -202,7 +244,17 @@ func (e *Engine) PathClassifier() func(string) (ready, incomplete bool) {
 
 func (e *Engine) verifiedByOtherTorrentLocked(excludeHash, relPath string) bool {
 	for hash, other := range e.ts {
-		if hash == excludeHash || other.t == nil || other.t.Info() == nil || !other.metadataReady {
+		if hash == excludeHash {
+			continue
+		}
+		if other.ext != nil {
+			snap := other.ext.snapshot()
+			if snap.loaded && snap.verified && snap.path == relPath {
+				return true
+			}
+			continue
+		}
+		if other.t == nil || other.t.Info() == nil || !other.metadataReady {
 			continue
 		}
 		if other.t.Complete().Bool() {
@@ -227,7 +279,20 @@ func (e *Engine) pathUsedByOtherTorrentLocked(excludeHash, relRoot string) bool 
 		return false
 	}
 	for hash, other := range e.ts {
-		if hash == excludeHash || other.t == nil || other.t.Info() == nil {
+		if hash == excludeHash {
+			continue
+		}
+		if other.ext != nil {
+			snap := other.ext.snapshot()
+			if snap.loaded && snap.path != "" {
+				p := snap.path
+				if p == relRoot || strings.HasPrefix(p, relRoot+"/") || strings.HasPrefix(relRoot, p+"/") {
+					return true
+				}
+			}
+			continue
+		}
+		if other.t == nil || other.t.Info() == nil {
 			continue
 		}
 		for _, file := range other.t.Files() {
@@ -243,7 +308,44 @@ func (e *Engine) pathUsedByOtherTorrentLocked(excludeHash, relRoot string) bool 
 // reconcileRemovedTorrentFilesLocked updates e.incomplete before a torrent leaves e.ts,
 // returning a previous snapshot when e.incomplete changed so callers can roll back on save failure.
 func (e *Engine) reconcileRemovedTorrentFilesLocked(t *Torrent) (map[string]bool, bool) {
-	if t == nil || t.t == nil || t.t.Info() == nil || e.config.DownloadDirectory == "" {
+	if t == nil || e.config.DownloadDirectory == "" {
+		return nil, false
+	}
+	if t.ext != nil {
+		snap := t.ext.snapshot()
+		if !snap.loaded || !validStateRelativePath(snap.path) {
+			return nil, false
+		}
+		rel := snap.path
+		if snap.verified {
+			if e.incomplete[rel] {
+				prev := make(map[string]bool, len(e.incomplete))
+				for k, v := range e.incomplete {
+					prev[k] = v
+				}
+				delete(e.incomplete, rel)
+				return prev, true
+			}
+			return nil, false
+		}
+		if e.incomplete[rel] || e.verifiedByOtherTorrentLocked(t.InfoHash, rel) {
+			return nil, false
+		}
+		full := filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(rel))
+		if info, err := os.Lstat(full); err == nil && info.Mode().IsRegular() {
+			prev := make(map[string]bool, len(e.incomplete))
+			for k, v := range e.incomplete {
+				prev[k] = v
+			}
+			if e.incomplete == nil {
+				e.incomplete = make(map[string]bool)
+			}
+			e.incomplete[rel] = true
+			return prev, true
+		}
+		return nil, false
+	}
+	if t.t == nil || t.t.Info() == nil {
 		return nil, false
 	}
 	var snapshot map[string]bool

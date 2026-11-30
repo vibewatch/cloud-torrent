@@ -2,9 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +21,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"github.com/jpillora/cloud-torrent/internal/ed2k"
 	"golang.org/x/time/rate"
 )
 
@@ -40,6 +44,9 @@ type Engine struct {
 	nextQueueOrder  uint64
 	maintenanceErr  string
 	extraTrackers   []string
+	customDial      func(ctx context.Context, network, address string) (net.Conn, error)
+	extHTTP         *http.Client
+	ed2kServers     []ed2k.ServerEntry
 }
 
 func New() *Engine {
@@ -140,19 +147,22 @@ func (e *Engine) Configure(c Config) (err error) {
 		}()
 	}
 	var records, previousRecords []savedTorrent
+	var transfers, previousTransfers []savedTransfer
 	var loadedIncomplete map[string]bool
 	previousIncomplete := maps.Clone(e.incomplete)
 	if e.client == nil {
-		records, loadedIncomplete, err = loadFullState(cacheDir, c.DownloadDirectory)
+		records, transfers, loadedIncomplete, err = loadFullStateAll(cacheDir, c.DownloadDirectory)
 	} else {
 		if err := e.reconcileAliasesLocked(); err != nil {
 			return err
 		}
 		previousRecords, err = e.recordsLocked()
+		previousTransfers = e.transferRecordsLocked()
 		if err == nil {
 			err = e.saveLocked()
 		}
 		records = previousRecords
+		transfers = previousTransfers
 		if c.DownloadDirectory == e.config.DownloadDirectory {
 			loadedIncomplete = maps.Clone(e.incomplete)
 		}
@@ -161,35 +171,42 @@ func (e *Engine) Configure(c Config) (err error) {
 		return err
 	}
 	// Parse persisted metadata before closing a working client.
-	if err := validateRecords(records); err != nil {
+	seenShort, err := validateRecordsWithSet(records)
+	if err != nil {
+		return err
+	}
+	if err := validateSavedTransfers(transfers, seenShort); err != nil {
 		return err
 	}
 	oldConfig, oldCache, hadClient := e.config, e.cacheDir, e.client != nil
 	if err := e.closeClientLocked(); err != nil {
 		if hadClient {
 			e.incomplete = previousIncomplete
-			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords, previousTransfers))
 		}
 		return err
 	}
 	if hadClient {
 		if err := e.reconcileAliasesLocked(); err != nil {
 			e.incomplete = previousIncomplete
-			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords, previousTransfers))
 		}
 		// Include metadata and counters finalized while peer connections closed.
 		latestRecords, err := e.recordsLocked()
 		if err != nil {
 			e.incomplete = previousIncomplete
-			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords))
+			return errors.Join(err, e.openLocked(oldConfig, oldCache, previousRecords, previousTransfers))
 		}
+		latestTransfers := e.transferRecordsLocked()
 		previousRecords = latestRecords
+		previousTransfers = latestTransfers
 		if c.DownloadDirectory == oldConfig.DownloadDirectory {
 			records = previousRecords
+			transfers = previousTransfers
 		}
 		if err := e.saveLocked(); err != nil {
 			e.incomplete = previousIncomplete
-			rollback := e.openLocked(oldConfig, oldCache, previousRecords)
+			rollback := e.openLocked(oldConfig, oldCache, previousRecords, previousTransfers)
 			return errors.Join(err, rollback)
 		}
 	}
@@ -197,10 +214,10 @@ func (e *Engine) Configure(c Config) (err error) {
 		loadedIncomplete = make(map[string]bool)
 	}
 	e.incomplete = loadedIncomplete
-	if err := e.openLocked(c, cacheDir, records); err != nil {
+	if err := e.openLocked(c, cacheDir, records, transfers); err != nil {
 		if hadClient {
 			e.incomplete = previousIncomplete
-			if rollback := e.openLocked(oldConfig, oldCache, previousRecords); rollback != nil {
+			if rollback := e.openLocked(oldConfig, oldCache, previousRecords, previousTransfers); rollback != nil {
 				return errors.Join(err, fmt.Errorf("restoring previous client: %w", rollback))
 			}
 		}
@@ -214,7 +231,7 @@ func (e *Engine) Configure(c Config) (err error) {
 	return nil
 }
 
-func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) error {
+func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, transfers []savedTransfer) error {
 	pieceDirectory, err := preparePieceStateDirectory(cacheDir, c.DownloadDirectory)
 	if err != nil {
 		return fmt.Errorf("prepare piece verification state: %w", err)
@@ -256,6 +273,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 	}
 	e.client, e.storage, e.config, e.cacheDir = client, data, c, cacheDir
 	e.downloadLimiter, e.uploadLimiter = clientConfig.DownloadRateLimiter, clientConfig.UploadRateLimiter
+	e.loadED2KServersLocked(cacheDir)
 	e.ts = make(map[string]*Torrent)
 	e.nextQueueOrder = 0
 	e.maintenanceErr = ""
@@ -277,7 +295,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 		if selected == nil {
 			selected = make(map[string]bool)
 		}
-		entry := &Torrent{InfoHash: record.InfoHash, Started: record.Started, Review: record.Review,
+		entry := &Torrent{InfoHash: record.InfoHash, Protocol: ProtocolBitTorrent, Started: record.Started, Review: record.Review,
 			CompletedAt: record.CompletedAt, queueOrder: record.QueueOrder,
 			allFiles: record.AllFiles, selected: selected, magnet: record.Magnet, t: t,
 			uploadedBase: record.Uploaded, metadataReady: len(spec.InfoBytes) != 0}
@@ -293,6 +311,19 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 		e.watchWriteErrorsLocked(entry)
 		e.watchLocked(entry)
 	}
+	sort.Slice(transfers, func(i, j int) bool { return transfers[i].InfoHash < transfers[j].InfoHash })
+	for _, rec := range transfers {
+		entry, err := e.restoreTransferLocked(rec)
+		if err != nil {
+			return errors.Join(fmt.Errorf("restoring transfer %s: %w", rec.InfoHash, err), e.closeClientLocked())
+		}
+		if entry.Started && entry.queueOrder == 0 {
+			entry.queueOrder = e.allocateQueueOrderLocked()
+		} else if entry.queueOrder > e.nextQueueOrder {
+			e.nextQueueOrder = entry.queueOrder
+		}
+		e.ts[entry.InfoHash] = entry
+	}
 	e.scheduleLocked(true)
 	e.startMaintenanceLocked()
 	return nil
@@ -300,9 +331,17 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent) e
 
 func (e *Engine) closeClientLocked() error {
 	var err error
+	for _, t := range e.ts {
+		if t.ext != nil {
+			_ = t.ext.stop()
+		}
+	}
 	if e.cancel != nil {
 		close(e.cancel)
 		e.cancel = nil
+	}
+	if e.extHTTP != nil {
+		e.extHTTP.CloseIdleConnections()
 	}
 	if e.client != nil {
 		err = errors.Join(e.client.Close()...)
@@ -409,6 +448,9 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 		}
 	}
 	for _, hash := range specInfoHashes(spec) {
+		if _, exists := e.ts[hash]; exists && e.ts[hash].ext != nil {
+			return fmt.Errorf("torrent infohash %s conflicts with an existing transfer", hash)
+		}
 		if _, err := e.lookupIdentityLocked(hash); err != nil {
 			return err
 		}
@@ -436,7 +478,7 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 		}
 		return errors.New("torrent engine returned an unmanaged torrent")
 	}
-	t := &Torrent{InfoHash: specInfoHashes(spec)[0], Started: e.config.AutoStart && !options.Review,
+	t := &Torrent{InfoHash: specInfoHashes(spec)[0], Protocol: ProtocolBitTorrent, Started: e.config.AutoStart && !options.Review,
 		Review:   options.Review,
 		allFiles: true, selected: make(map[string]bool), magnet: specMagnet(spec), t: tt,
 		metadataReady: len(spec.InfoBytes) != 0}
@@ -505,6 +547,10 @@ func (e *Engine) watchLocked(t *Torrent) {
 }
 
 func (e *Engine) applyLocked(t *Torrent) {
+	if t.ext != nil {
+		e.applyExternalLocked(t)
+		return
+	}
 	t.Update(t.t)
 	if t.Active && t.Loaded && t.metadataReady && t.Error == "" {
 		t.t.AllowDataDownload()
@@ -538,7 +584,7 @@ func (e *Engine) applyLocked(t *Torrent) {
 
 func snapshotTorrent(t *Torrent, includeFiles bool) *Torrent {
 	snapshot := *t
-	snapshot.t, snapshot.selected = nil, nil
+	snapshot.t, snapshot.ext, snapshot.selected = nil, nil, nil
 	snapshot.Files = nil
 	if includeFiles {
 		snapshot.Files = make([]*File, len(t.Files))
@@ -627,7 +673,7 @@ func (e *Engine) changeSelection(hash string, change func(*Torrent) error) error
 	if t.metadataErr != nil {
 		return t.metadataErr
 	}
-	if t.Loaded {
+	if t.Loaded && t.t != nil {
 		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
 			return err
 		}
@@ -655,7 +701,7 @@ func (e *Engine) changeSelection(hash string, change func(*Torrent) error) error
 		t.queueOrder, t.CompletedAt = queueOrder, completedAt
 		return err
 	}
-	if hadError {
+	if hadError && t.t != nil {
 		e.watchWriteErrorsLocked(t)
 	}
 	t.Error = ""
@@ -759,7 +805,7 @@ func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 		if start && t.metadataErr != nil {
 			return t.metadataErr
 		}
-		if start && t.t.Info() != nil {
+		if start && t.t != nil && t.t.Info() != nil {
 			if _, err := entryMetadataSpec(t); err != nil {
 				return err
 			}
@@ -778,8 +824,9 @@ func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 		if p.allFiles != p.t.allFiles {
 			p.t.CompletedAt = 0
 		}
+		canClearErr := p.t.ext != nil || (p.t.t != nil && p.t.t.Info() != nil)
 		changed = changed || p.started != p.t.Started || p.allFiles != p.t.allFiles ||
-			(start && p.t.Error != "" && p.t.t.Info() != nil)
+			(start && p.t.Error != "" && canClearErr)
 	}
 	if !changed {
 		return nil
@@ -794,8 +841,8 @@ func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 	for _, p := range previous {
 		// A successful metadata checkpoint can recover a previous save error,
 		// but pausing must never erase an invalid-metadata error.
-		if start && p.t.t.Info() != nil {
-			if p.t.Error != "" {
+		if start && (p.t.ext != nil || (p.t.t != nil && p.t.t.Info() != nil)) {
+			if p.t.Error != "" && p.t.t != nil {
 				e.watchWriteErrorsLocked(p.t)
 			}
 			p.t.Error = ""
@@ -807,9 +854,9 @@ func (e *Engine) setAllStarted(start, unfinishedOnly bool) error {
 
 func (e *Engine) DeleteTorrent(hash string) error {
 	e.mut.Lock()
-	defer e.mut.Unlock()
 	t, err := e.getTorrentLocked(hash)
 	if err != nil {
+		e.mut.Unlock()
 		return err
 	}
 	prevIncomplete, changedIncomplete := e.reconcileRemovedTorrentFilesLocked(t)
@@ -819,10 +866,20 @@ func (e *Engine) DeleteTorrent(hash string) error {
 		if changedIncomplete {
 			e.incomplete = prevIncomplete
 		}
+		e.mut.Unlock()
 		return err
 	}
-	t.t.Drop()
+	var done <-chan struct{}
+	if t.ext != nil {
+		done = t.ext.stop()
+	} else {
+		t.t.Drop()
+	}
 	e.scheduleLocked(false)
+	e.mut.Unlock()
+	if done != nil {
+		<-done
+	}
 	return nil
 }
 
@@ -830,31 +887,37 @@ func (e *Engine) DeleteTorrent(hash string) error {
 // leftovers, returning its unshared relative file paths for surgical disk cleanup.
 func (e *Engine) PurgeTorrent(hash string) ([]string, error) {
 	e.mut.Lock()
-	defer e.mut.Unlock()
 	t, err := e.getTorrentLocked(hash)
 	if err != nil {
+		e.mut.Unlock()
 		return nil, err
 	}
 	var purgePaths []string
 	var prevIncomplete map[string]bool
 	changedIncomplete := false
-	if t.t != nil && t.t.Info() != nil {
-		for _, file := range t.t.Files() {
-			rel := file.Path()
-			if !validStateRelativePath(rel) || e.pathUsedByOtherTorrentLocked(t.InfoHash, rel) {
-				continue
-			}
-			purgePaths = append(purgePaths, rel)
-			if e.incomplete[rel] {
-				if !changedIncomplete {
-					prevIncomplete = make(map[string]bool, len(e.incomplete))
-					for k, v := range e.incomplete {
-						prevIncomplete[k] = v
-					}
-					changedIncomplete = true
+	addPurgeRel := func(rel string) {
+		if !validStateRelativePath(rel) || e.pathUsedByOtherTorrentLocked(t.InfoHash, rel) {
+			return
+		}
+		purgePaths = append(purgePaths, rel)
+		if e.incomplete[rel] {
+			if !changedIncomplete {
+				prevIncomplete = make(map[string]bool, len(e.incomplete))
+				for k, v := range e.incomplete {
+					prevIncomplete[k] = v
 				}
-				delete(e.incomplete, rel)
+				changedIncomplete = true
 			}
+			delete(e.incomplete, rel)
+		}
+	}
+	if t.ext != nil {
+		if snap := t.ext.snapshot(); snap.loaded && snap.path != "" {
+			addPurgeRel(snap.path)
+		}
+	} else if t.t != nil && t.t.Info() != nil {
+		for _, file := range t.t.Files() {
+			addPurgeRel(file.Path())
 		}
 	}
 	delete(e.ts, t.InfoHash)
@@ -863,10 +926,20 @@ func (e *Engine) PurgeTorrent(hash string) ([]string, error) {
 		if changedIncomplete {
 			e.incomplete = prevIncomplete
 		}
+		e.mut.Unlock()
 		return nil, err
 	}
-	t.t.Drop()
+	var done <-chan struct{}
+	if t.ext != nil {
+		done = t.ext.stop()
+	} else {
+		t.t.Drop()
+	}
 	e.scheduleLocked(false)
+	e.mut.Unlock()
+	if done != nil {
+		<-done
+	}
 	return purgePaths, nil
 }
 
@@ -882,8 +955,8 @@ func (e *Engine) ReleaseCompletedFiles(path string) (bool, error) {
 
 func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, error) {
 	e.mut.Lock()
-	defer e.mut.Unlock()
 	if e.client == nil {
+		e.mut.Unlock()
 		return false, nil
 	}
 	if !filepath.IsAbs(path) {
@@ -892,38 +965,46 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 	path = filepath.Clean(path)
 	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
 	if containsPath(path, e.config.DownloadDirectory) || containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
+		e.mut.Unlock()
 		return true, nil
+	}
+	overlaps := func(t *Torrent) bool {
+		if t.ext != nil {
+			snap := t.ext.snapshot()
+			return snap.loaded && snap.path != "" && containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(snap.path)))
+		}
+		if t.t == nil || t.t.Info() == nil {
+			return false
+		}
+		for _, file := range t.t.Files() {
+			if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
+				return true
+			}
+		}
+		return false
 	}
 	var removed []*Torrent
 	if completedOnly {
 		for _, t := range e.ts {
-			if t.t.Info() == nil {
-				continue
-			}
-			for _, file := range t.t.Files() {
-				if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
-					t.Update(t.t)
-					if t.Review || t.Error != "" || !(t.Ready || t.SelectedReady) {
-						return true, nil
-					}
+			if overlaps(t) {
+				t.Update(t.t)
+				t.updateDiagnostics(e.config)
+				if t.Review || t.Error != "" || !(t.Ready || t.SelectedReady) {
+					e.mut.Unlock()
+					return true, nil
 				}
 			}
 		}
 	}
 	for _, t := range e.ts {
-		if t.t.Info() == nil {
-			continue
-		}
-		for _, file := range t.t.Files() {
-			if containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(file.Path()))) {
-				removed = append(removed, t)
-				delete(e.ts, t.InfoHash)
-				break
-			}
+		if overlaps(t) {
+			removed = append(removed, t)
+			delete(e.ts, t.InfoHash)
 		}
 	}
 	prevIncomplete, changedIncomplete := e.clearIncompletePathLocked(path)
 	if len(removed) == 0 && !changedIncomplete {
+		e.mut.Unlock()
 		return false, nil
 	}
 	if err := e.saveLocked(); err != nil {
@@ -933,12 +1014,24 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 		if changedIncomplete {
 			e.incomplete = prevIncomplete
 		}
+		e.mut.Unlock()
 		return false, err
 	}
+	var dones []<-chan struct{}
 	for _, t := range removed {
-		t.t.Drop()
+		if t.ext != nil {
+			if done := t.ext.stop(); done != nil {
+				dones = append(dones, done)
+			}
+		} else {
+			t.t.Drop()
+		}
 	}
 	e.scheduleLocked(false)
+	e.mut.Unlock()
+	for _, done := range dones {
+		<-done
+	}
 	return false, nil
 }
 
@@ -1008,7 +1101,14 @@ func (e *Engine) FileBusy(path string) bool {
 		return true
 	}
 	for _, t := range e.ts {
-		if t.t.Info() == nil {
+		if t.ext != nil {
+			snap := t.ext.snapshot()
+			if snap.loaded && snap.path != "" && containsPath(path, filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(snap.path))) {
+				return true
+			}
+			continue
+		}
+		if t.t == nil || t.t.Info() == nil {
 			continue
 		}
 		for _, f := range t.t.Files() {

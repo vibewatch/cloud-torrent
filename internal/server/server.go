@@ -50,6 +50,7 @@ type Server struct {
 	media                    *mediaManager
 	mediaLibrary             *mediaLibraryManager
 	remote                   *http.Client
+	ed2kDialer               func(ctx context.Context, network, addr string) (net.Conn, error)
 	opMu                     sync.Mutex
 	cleanupMu                sync.Mutex
 	cleanupRetries           map[string]struct{}

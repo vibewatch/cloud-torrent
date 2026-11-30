@@ -1385,5 +1385,12 @@ export default {
   'Audio sync': '音画同步微调',
   'Optimizing…': '正在优化播放…',
   'Preparing audio… Ready segments are seekable.': '正在准备音轨… 已就绪部分可直接拖动播放。',
+  'Magnet, eD2K, or HTTP(S) download link': '磁力、电驴 eD2K 或 HTTP(S) 下载链接',
+  'Use a magnet link, eD2K link, or HTTP(S) URL without embedded credentials.': '请输入磁力链接、电驴 eD2K 链接或不含用户名、密码的 HTTP(S) 下载地址。',
+  'eD2K download added to transfers.': '电驴下载已添加到传输列表。',
+  'eD2K download added. Choose files when ready.': '电驴下载已添加。文件列表就绪后请选择要下载的文件。',
+  'HTTP download added to transfers.': 'HTTP 下载已添加到传输列表。',
+  'HTTP download added. Choose files when ready.': 'HTTP 下载已添加。文件列表就绪后请选择要下载的文件。',
+  'Remove “{0}” from the transfer list? Your downloaded files will stay in Files & downloads.': '要从传输列表移除“{0}”吗？已下载的文件仍会保留在“文件与下载”中。',
 };
 

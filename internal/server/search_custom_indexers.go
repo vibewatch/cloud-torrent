@@ -334,9 +334,23 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 		if magnet == "" {
 			magnet = magnetFromHash(item.infoHash, name)
 		}
+		ed2kURI := validED2KLink(item.link)
+		if ed2kURI == "" {
+			ed2kURI = validED2KLink(item.magnet)
+		}
 		torrentURL := validHTTPSource(item.link)
-		if magnet == "" && torrentURL == "" {
+		if magnet == "" && ed2kURI == "" && torrentURL == "" {
 			continue
+		}
+		var ed2kID string
+		var sizeBytes = parseCatalogSize(item.size)
+		if ed2kURI != "" {
+			if parsedED2K, err := parseED2KFileLink(ed2kURI); err == nil {
+				ed2kID = parsedED2K.TransferID()
+				if sizeBytes <= 0 {
+					sizeBytes = parsedED2K.Size
+				}
+			}
 		}
 		seeders := max(item.seeders, 0)
 		leechers := max(max(item.peers, 0)-seeders, 0)
@@ -351,13 +365,15 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 		}
 		results = append(results, searchResult{
 			infoHash:   canonicalInfoHash(item.infoHash),
+			ed2kHash:   ed2kID,
 			Name:       name,
 			Provider:   def.Name,
 			Indexer:    boundedSearchValue(item.indexer, 120),
 			Magnet:     magnet,
+			ED2K:       ed2kURI,
 			Torrent:    torrentURL,
 			URL:        validHTTPSource(item.details),
-			Size:       parseCatalogSize(item.size),
+			Size:       sizeBytes,
 			Seeders:    &seeders,
 			Leechers:   &leechers,
 			Published:  parseSearchDate(item.published),
@@ -421,6 +437,47 @@ func parseGenericHTMLMagnetPage(
 								Name:       boundedSearchValue(title, 500),
 								Provider:   providerName,
 								Magnet:     magnet,
+								URL:        detailURL,
+								Size:       sizeBytes,
+								Categories: slices.Clone(defaultCats),
+							}
+							if seeders >= 0 {
+								s := seeders
+								res.Seeders = &s
+							}
+							results = append(results, res)
+						}
+					}
+				}
+			} else if parsedED2K, pErr := parseED2KFileLink(href); pErr == nil {
+				key := "ed2k:" + parsedED2K.TransferID()
+				if _, exists := seen[key]; !exists {
+					seen[key] = struct{}{}
+					container := findMagnetRowContainer(n)
+					title, detailURL, sizeBytes, seeders := extractMagnetRowDetails(container, n, "", baseURL)
+					if title == "" {
+						title = parsedED2K.Name
+					}
+					if sizeBytes <= 0 {
+						sizeBytes = parsedED2K.Size
+					}
+					if title != "" {
+						keep := true
+						if filterByQuery && len(tokens) > 0 {
+							lower := strings.ToLower(title)
+							for _, tok := range tokens {
+								if !strings.Contains(lower, tok) {
+									keep = false
+									break
+								}
+							}
+						}
+						if keep {
+							res := searchResult{
+								ed2kHash:   parsedED2K.TransferID(),
+								Name:       boundedSearchValue(title, 500),
+								Provider:   providerName,
+								ED2K:       parsedED2K.String(),
 								URL:        detailURL,
 								Size:       sizeBytes,
 								Categories: slices.Clone(defaultCats),

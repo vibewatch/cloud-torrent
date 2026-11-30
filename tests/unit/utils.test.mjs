@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { bytes, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
 
@@ -126,6 +126,13 @@ test('status codes keep errors and unfinished verification distinct from complet
   for (const percent of [undefined, NaN, 'unknown']) {
     assert.equal(torrentStatusCode({ Loaded: true, Started: true, Percent: percent }), 'downloading');
   }
+  assert.equal(torrentStatusCode({ Protocol: 'http', Loaded: true, Started: true, Percent: 100, Ready: true }, { EnableSeeding: true }), 'complete');
+  assert.equal(torrentStatusCode({ Protocol: 'http', Status: 'seeding', Ready: true }, { EnableSeeding: true }), 'complete');
+  assert.equal(torrentStatusCode({ Protocol: 'ed2k', Loaded: true, Started: true, Percent: 100, Ready: true }, { EnableSeeding: true }), 'seeding');
+  assert.equal(protocolBadgeLabel('ed2k'), 'eD2K');
+  assert.equal(protocolBadgeLabel('http'), 'HTTP');
+  assert.equal(protocolBadgeLabel('bittorrent'), '');
+  assert.equal(protocolBadgeLabel(undefined), '');
 });
 test('client subtitle decoder handles GB18030, UTF-16LE BOM and UTF-8 BOM, and WebVTT cue parser extracts clean text', () => {
   // "中文字幕" in GBK / GB18030: D6 D0 CE C4 D7 D6 C4 BB

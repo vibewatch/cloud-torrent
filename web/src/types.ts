@@ -42,6 +42,7 @@ export interface TorrentFile {
 }
 export interface Torrent {
   InfoHash: string;
+  Protocol?: 'bittorrent' | 'ed2k' | 'http';
   Name?: string;
   Loaded?: boolean;
   Downloaded?: number;

@@ -1062,9 +1062,19 @@ async function addSource(source: string, review = false) {
   source = source.trim();
   const suffix = review ? '?review=1' : '';
   if (/^magnet:\?/i.test(source)) return mutate(`/api/magnet${suffix}`, source);
+  if (/^ed2k:\/\//i.test(source) || /(?:^|\s)ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(source)) {
+    return mutate(`/api/ed2k${suffix}`, source);
+  }
   const url = URL.canParse(source) ? new URL(source) : null;
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(t('Use a magnet link or an HTTP(S) torrent URL without embedded credentials.'));
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error(t('Use a magnet link, eD2K link, or HTTP(S) URL without embedded credentials.'));
+  }
   return mutate(`/api/url${suffix}`, url.href);
+}
+function transferAddedNotice(protocol: string | null | undefined, review: boolean): string {
+  if (protocol === 'ed2k') return review ? t('eD2K download added. Choose files when ready.') : t('eD2K download added to transfers.');
+  if (protocol === 'http') return review ? t('HTTP download added. Choose files when ready.') : t('HTTP download added to transfers.');
+  return review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.');
 }
 async function upload(files: File[]) {
   const errors = [];
@@ -1279,7 +1289,13 @@ document.addEventListener('click', async event => {
       const hasDiskData = !!torrent && !torrent.Review && torrent.Loaded !== false &&
         (Number(torrent.Downloaded) > 0 || (!!rootName && diskNames.has(rootName)));
       if (torrent && downloadFinished(torrent)) {
-        await confirmAction(t('Stop seeding?'), t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.`, t('Stop seeding'), target,
+        const isHTTP = torrent.Protocol === 'http';
+        await confirmAction(
+          isHTTP ? t('Remove download task?') : t('Stop seeding?'),
+          isHTTP ? t`Remove “${name}” from the transfer list? Your downloaded files will stay in Files & downloads.` :
+            t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.`,
+          isHTTP ? t('Remove download task') : t('Stop seeding'),
+          target,
           () => mutate('/api/torrent', `delete:${hash}`), { destructive: false });
       } else if (hasDiskData) {
         await confirmAction(t('Cancel download?'), t`“${name}” is not finished yet. Delete its incomplete files, or keep them in Files & downloads?`, t('Cancel & delete files'), target,
@@ -1315,29 +1331,37 @@ document.addEventListener('click', async event => {
       });
       await confirmEmptyParents(deleted, target);
     } else if (action === 'search-add' || action === 'catalog-add') {
+      let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: false,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
-      } else await addSource(source, false);
+      } else {
+        const resp = await addSource(source, false);
+        addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
+      }
       if (action === 'search-add') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
-      notice(t('Torrent added to transfers.'));
+      notice(transferAddedNotice(addedProtocol, false));
     } else if (action === 'search-review' || action === 'catalog-review') {
+      let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
       if (target.dataset.id && target.dataset.kind) {
         await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: true,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
-      } else await addSource(source, true);
+      } else {
+        const resp = await addSource(source, true);
+        addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
+      }
       if (action === 'search-review') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
       navigate('library', '');
-      notice(t('Torrent added. Choose files when the file list is ready.'));
+      notice(transferAddedNotice(addedProtocol, true));
     }
   } catch (error) {
     const conflict = error instanceof RequestError && error.status === 409 ? error.data : undefined;
@@ -1513,15 +1537,27 @@ $('library-delete-selected').addEventListener('click', async event => {
 });
 $('library-sort').addEventListener('change', searchLibrary);
 $('library-refresh').addEventListener('click', reloadLibrary);
+$('torrent-source').addEventListener('paste', event => {
+  const pasted = event.clipboardData?.getData('text/plain') || '';
+  if (/[\r\n]/.test(pasted) && /ed2k:\/\/\|/i.test(pasted)) {
+    event.preventDefault();
+    const input = $('torrent-source') as HTMLInputElement;
+    const flattened = pasted.trim().replace(/\s*\r?\n\s*/g, ' ');
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    input.value = `${input.value.slice(0, start)}${flattened}${input.value.slice(end)}`;
+  }
+});
 $('add-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = $('add-submit'); submit.disabled = true;
   const source = $('torrent-source').value;
   try {
     const review = $('add-review').checked;
-    await addSource(source, review);
+    const resp = await addSource(source, review);
     if ($('torrent-source').value === source) $('torrent-source').value = '';
     $('add-dialog').querySelector('.dialog-error')?.remove();
-    notice(review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.'));
+    const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(source.trim()) ? 'ed2k' : null);
+    notice(transferAddedNotice(proto, review));
   }
   catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }

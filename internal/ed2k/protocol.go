@@ -1,0 +1,430 @@
+package ed2k
+
+import (
+	"bytes"
+	"compress/zlib"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+)
+
+// Protocol framing identifiers.
+const (
+	ProtoEDonkey byte = 0xE3
+	ProtoPacked  byte = 0xD4
+	ProtoEMule   byte = 0xC5
+
+	MaxPacketBytes   = 2 << 20 // 2 MiB wire cap
+	MaxInflatedBytes = 4 << 20 // 4 MiB decompressed cap
+)
+
+// Server & Peer TCP/UDP opcodes (official eDonkey2000 + eMule specification).
+const (
+	// Client <-> Server TCP (ProtoEDonkey 0xE3)
+	OpLoginRequest    byte = 0x01 // Same byte as OpHello on peer connections
+	OpReject          byte = 0x05
+	OpGetServerList   byte = 0x14
+	OpSearchRequest   byte = 0x16
+	OpGetSources      byte = 0x19
+	OpServerList      byte = 0x32
+	OpSearchResults   byte = 0x33
+	OpServerStatus    byte = 0x34
+	OpServerMessage   byte = 0x38
+	OpIDChange        byte = 0x40
+	OpServerIdent     byte = 0x41
+	OpFoundSources    byte = 0x42
+	OpFoundSourcesObf byte = 0x44
+
+	// Client <-> Server UDP (ProtoEDonkey 0xE3)
+	OpGlobGetSources2  byte = 0x94
+	OpGlobServStatReq  byte = 0x96
+	OpGlobServStatRes  byte = 0x97
+	OpGlobGetSources   byte = 0x9A
+	OpGlobFoundSources byte = 0x9B
+
+	// Client <-> Client Peer TCP (ProtoEDonkey 0xE3)
+	OpHello            byte = 0x01
+	OpSendingPart      byte = 0x46
+	OpRequestParts     byte = 0x47
+	OpFileReqAnsNoFil  byte = 0x48
+	OpEndOfDownload    byte = 0x49
+	OpHelloAnswer      byte = 0x4C
+	OpChangeClientID   byte = 0x4D
+	OpMessage          byte = 0x4E
+	OpSetReqFileID     byte = 0x4F
+	OpFileStatus       byte = 0x50
+	OpHashSetRequest   byte = 0x51
+	OpHashSetAnswer    byte = 0x52
+	OpStartUploadReq   byte = 0x54
+	OpAcceptUploadReq  byte = 0x55
+	OpCancelTransfer   byte = 0x56
+	OpOutOfPartReqs    byte = 0x57
+	OpRequestFileName  byte = 0x58
+	OpReqFileNameAns   byte = 0x59
+	OpQueueRank        byte = 0x5C
+
+	// Client <-> Client Extended TCP (ProtoEMule 0xC5)
+	OpEMuleInfo        byte = 0x01
+	OpEMuleInfoAnswer  byte = 0x02
+	OpCompressedPart   byte = 0x40
+	OpQueueRanking     byte = 0x60
+	OpRequestSources   byte = 0x81
+	OpAnswerSources    byte = 0x82
+	OpRequestSources2  byte = 0x83
+	OpAnswerSources2   byte = 0x84
+	OpSendingPartI64   byte = 0xA1
+	OpRequestPartsI64  byte = 0xA2
+	OpCompressedPart64 byte = 0xA3
+)
+
+// Tag types and common tag IDs.
+const (
+	TagTypeHash    byte = 0x01
+	TagTypeString  byte = 0x02
+	TagTypeUint32  byte = 0x03
+	TagTypeFloat32 byte = 0x04
+	TagTypeBool    byte = 0x05
+	TagTypeBlob    byte = 0x07
+	TagTypeUint16  byte = 0x08
+	TagTypeUint8   byte = 0x09
+	TagTypeUint64  byte = 0x0B
+
+	// Short string tag base: 0x11..0x20 encode strings of length 1..16.
+	TagTypeShortStrMin byte = 0x11
+	TagTypeShortStrMax byte = 0x20
+
+	// Client hello / login tags
+	CTName             byte = 0x01
+	CTPort             byte = 0x0F
+	CTVersion          byte = 0x11
+	CTServerFlags      byte = 0x20
+	CTEMuleMiscOpts1   byte = 0xFA
+	CTEMuleVersion     byte = 0xFB
+	CTEMuleMiscOpts2   byte = 0xFE
+
+	// File search / server tags
+	FTFileName        byte = 0x01
+	FTFileSize        byte = 0x02
+	FTSources         byte = 0x15
+	FTCompleteSources byte = 0x30
+	FTFileSizeHi      byte = 0x3A
+
+	// Server capability flags
+	SrvCapZlib       uint32 = 0x0001
+	SrvCapNewTags    uint32 = 0x0008
+	SrvCapUnicode    uint32 = 0x0010
+	SrvCapLargeFiles uint32 = 0x0100
+)
+
+// ServerEntry describes an eD2K server endpoint.
+type ServerEntry struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Addr        string `json:"addr"`
+}
+
+// DefaultBootstrapServers lists well-known public eD2K servers used as initial
+// source-discovery and search bootstrap nodes.
+var DefaultBootstrapServers = []ServerEntry{
+	{Name: "eMule Security", Addr: "45.82.80.155:5687"},
+	{Name: "Sharing-Devils No.1", Addr: "5.45.85.226:6584"},
+	{Name: "Sharing-Devils No.2", Addr: "91.208.184.143:4232"},
+	{Name: "eDonkey Server No.1", Addr: "176.123.5.89:4725"},
+}
+
+// NewUserHash generates a random 16-byte eMule-compatible user hash
+// (bytes 5 = 14 and 14 = 111 identify modern eMule-compatible clients).
+func NewUserHash() [16]byte {
+	var h [16]byte
+	_, _ = rand.Read(h[:])
+	h[5] = 14
+	h[14] = 111
+	return h
+}
+
+// WritePacket writes a framed eD2K/eMule TCP packet.
+func WritePacket(w io.Writer, proto, opcode byte, payload []byte) error {
+	var header [6]byte
+	header[0] = proto
+	binary.LittleEndian.PutUint32(header[1:5], uint32(len(payload)+1))
+	header[5] = opcode
+	if _, err := w.Write(header[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReadPacket reads a framed eD2K/eMule TCP packet, automatically inflating
+// ProtoPacked (0xD4) zlib-compressed payloads into ProtoEMule (0xC5) semantics.
+func ReadPacket(r io.Reader) (proto, opcode byte, payload []byte, err error) {
+	var header [6]byte
+	if _, err = io.ReadFull(r, header[:]); err != nil {
+		return 0, 0, nil, err
+	}
+	proto = header[0]
+	switch proto {
+	case ProtoEDonkey, ProtoEMule, ProtoPacked:
+	default:
+		return 0, 0, nil, fmt.Errorf("unsupported ed2k protocol byte 0x%02x", proto)
+	}
+	length := binary.LittleEndian.Uint32(header[1:5])
+	if length < 1 || length-1 > MaxPacketBytes {
+		return 0, 0, nil, fmt.Errorf("invalid ed2k packet length %d", length)
+	}
+	opcode = header[5]
+	bodyLen := int(length - 1)
+	if bodyLen > 0 {
+		payload = make([]byte, bodyLen)
+		if _, err = io.ReadFull(r, payload); err != nil {
+			return 0, 0, nil, err
+		}
+	}
+	if proto == ProtoPacked {
+		zr, zErr := zlib.NewReader(bytes.NewReader(payload))
+		if zErr != nil {
+			return 0, 0, nil, fmt.Errorf("decompress ed2k packet: %w", zErr)
+		}
+		defer zr.Close()
+		inflated, zErr := io.ReadAll(io.LimitReader(zr, MaxInflatedBytes+1))
+		if zErr != nil || len(inflated) > MaxInflatedBytes {
+			return 0, 0, nil, errors.New("ed2k compressed packet exceeds limit or is corrupt")
+		}
+		payload = inflated
+		proto = ProtoEMule
+	}
+	return proto, opcode, payload, nil
+}
+
+// Tag represents an eD2K metadata tag.
+type Tag struct {
+	ID     byte
+	Name   string
+	Type   byte
+	Uint64 uint64
+	Str    string
+}
+
+// WriteTag appends a classic eD2K tag with a 1-byte tag ID.
+func WriteTagUint32(buf *bytes.Buffer, id byte, val uint32) {
+	buf.WriteByte(TagTypeUint32)
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
+	buf.WriteByte(id)
+	_ = binary.Write(buf, binary.LittleEndian, val)
+}
+
+// WriteTagString appends a classic eD2K UTF-8 string tag with a 1-byte tag ID.
+func WriteTagString(buf *bytes.Buffer, id byte, val string) {
+	buf.WriteByte(TagTypeString)
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
+	buf.WriteByte(id)
+	_ = binary.Write(buf, binary.LittleEndian, uint16(len(val)))
+	buf.WriteString(val)
+}
+
+// ReadTags parses count eD2K tags (supporting both classic and lugdunum compact 0x80 tags).
+func ReadTags(r *bytes.Reader, count uint32) ([]Tag, error) {
+	if count > 256 {
+		return nil, errors.New("excessive ed2k tag count")
+	}
+	tags := make([]Tag, 0, count)
+	for range count {
+		rawType, err := r.ReadByte()
+		if err != nil {
+			return tags, err
+		}
+		var tag Tag
+		if rawType&0x80 != 0 {
+			tag.Type = rawType & 0x7F
+			id, err := r.ReadByte()
+			if err != nil {
+				return tags, err
+			}
+			tag.ID = id
+		} else {
+			tag.Type = rawType
+			var nameLen uint16
+			if err := binary.Read(r, binary.LittleEndian, &nameLen); err != nil {
+				return tags, err
+			}
+			if nameLen == 1 {
+				id, err := r.ReadByte()
+				if err != nil {
+					return tags, err
+				}
+				tag.ID = id
+			} else if nameLen > 0 {
+				if int(nameLen) > r.Len() || nameLen > 512 {
+					return tags, errors.New("invalid ed2k tag name length")
+				}
+				nb := make([]byte, nameLen)
+				if _, err := io.ReadFull(r, nb); err != nil {
+					return tags, err
+				}
+				tag.Name = string(nb)
+			}
+		}
+
+		switch {
+		case tag.Type == TagTypeString:
+			var sLen uint16
+			if err := binary.Read(r, binary.LittleEndian, &sLen); err != nil {
+				return tags, err
+			}
+			if int(sLen) > r.Len() || sLen > 8192 {
+				return tags, errors.New("invalid ed2k string tag length")
+			}
+			sb := make([]byte, sLen)
+			if _, err := io.ReadFull(r, sb); err != nil {
+				return tags, err
+			}
+			tag.Str = string(sb)
+		case tag.Type >= TagTypeShortStrMin && tag.Type <= TagTypeShortStrMax:
+			sLen := int(tag.Type - TagTypeShortStrMin + 1)
+			if sLen > r.Len() {
+				return tags, errors.New("truncated ed2k short string tag")
+			}
+			sb := make([]byte, sLen)
+			if _, err := io.ReadFull(r, sb); err != nil {
+				return tags, err
+			}
+			tag.Type = TagTypeString
+			tag.Str = string(sb)
+		case tag.Type == TagTypeUint32:
+			var v uint32
+			if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+				return tags, err
+			}
+			tag.Uint64 = uint64(v)
+		case tag.Type == TagTypeUint16:
+			var v uint16
+			if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+				return tags, err
+			}
+			tag.Uint64 = uint64(v)
+		case tag.Type == TagTypeUint8:
+			v, err := r.ReadByte()
+			if err != nil {
+				return tags, err
+			}
+			tag.Uint64 = uint64(v)
+		case tag.Type == TagTypeUint64:
+			var v uint64
+			if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+				return tags, err
+			}
+			tag.Uint64 = v
+		case tag.Type == TagTypeFloat32:
+			if _, err := r.Seek(4, io.SeekCurrent); err != nil {
+				return tags, err
+			}
+		case tag.Type == TagTypeBool:
+			if _, err := r.ReadByte(); err != nil {
+				return tags, err
+			}
+		case tag.Type == TagTypeHash:
+			if r.Len() < 16 {
+				return tags, errors.New("truncated ed2k hash tag")
+			}
+			_, _ = r.Seek(16, io.SeekCurrent)
+		case tag.Type == TagTypeBlob:
+			var bLen uint32
+			if err := binary.Read(r, binary.LittleEndian, &bLen); err != nil || uint64(bLen) > uint64(r.Len()) {
+				return tags, errors.New("invalid ed2k blob tag")
+			}
+			_, _ = r.Seek(int64(bLen), io.SeekCurrent)
+		default:
+			return tags, fmt.Errorf("unsupported ed2k tag type 0x%02x", tag.Type)
+		}
+		tags = append(tags, tag)
+	}
+	return tags, nil
+}
+
+// ParseServerMet parses a binary eDonkey/eMule server.met file (header 0x0E or 0xE0).
+func ParseServerMet(data []byte) ([]ServerEntry, error) {
+	r := bytes.NewReader(data)
+	header, err := r.ReadByte()
+	if err != nil || (header != 0x0E && header != 0xE0) {
+		return nil, errors.New("invalid server.met header")
+	}
+	var count uint32
+	if err := binary.Read(r, binary.LittleEndian, &count); err != nil {
+		return nil, errors.New("truncated server.met count")
+	}
+	if count > 2048 {
+		count = 2048
+	}
+	var out []ServerEntry
+	seen := make(map[string]bool)
+	for range count {
+		if r.Len() < 10 {
+			break
+		}
+		var ipBytes [4]byte
+		if _, err := io.ReadFull(r, ipBytes[:]); err != nil {
+			break
+		}
+		var port uint16
+		var tagCount uint32
+		if err := binary.Read(r, binary.LittleEndian, &port); err != nil {
+			break
+		}
+		if err := binary.Read(r, binary.LittleEndian, &tagCount); err != nil {
+			break
+		}
+		tags, err := ReadTags(r, tagCount)
+		if err != nil {
+			break
+		}
+		if port == 0 {
+			continue
+		}
+		ip := net.IPv4(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3])
+		if ip.IsUnspecified() || ip.IsLoopback() {
+			continue
+		}
+		addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		entry := ServerEntry{Addr: addr}
+		for _, t := range tags {
+			switch t.ID {
+			case 0x01:
+				entry.Name = t.Str
+			case 0x0B:
+				entry.Description = t.Str
+			}
+		}
+		out = append(out, entry)
+	}
+	if len(out) == 0 && count > 0 {
+		return nil, errors.New("no valid server entries in server.met")
+	}
+	return out, nil
+}
+
+// HighIDToPeerAddr converts a 4-byte eD2K High-ID IPv4 + uint16 port to "a.b.c.d:port".
+// Returns "", false for Low-ID clients (< 16777216) or invalid ports.
+func HighIDToPeerAddr(ipRaw [4]byte, port uint16) (string, bool) {
+	// In eD2K, client IDs < 16777216 (i.e. ipRaw[0] == 0 in little-endian uint32, wait:
+	// eD2K HighID = ip[0] + (ip[1]<<8) + (ip[2]<<16) + (ip[3]<<24), so network-order
+	// bytes are ipRaw[0].ipRaw[1].ipRaw[2].ipRaw[3] and LowID has numeric uint32 LE < 0x01000000,
+	// meaning ipRaw[1]==0 && ipRaw[2]==0 && ipRaw[3]==0, OR ipRaw[0]==0 invalid IPv4).
+	idLE := binary.LittleEndian.Uint32(ipRaw[:])
+	if idLE < 0x01000000 || ipRaw[0] == 0 || port == 0 {
+		return "", false
+	}
+	ip := net.IPv4(ipRaw[0], ipRaw[1], ipRaw[2], ipRaw[3])
+	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port))), true
+}

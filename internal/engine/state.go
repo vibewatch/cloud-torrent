@@ -31,10 +31,11 @@ type savedTorrent struct {
 }
 
 type savedState struct {
-	Version           int            `json:"version"`
-	DownloadDirectory string         `json:"downloadDirectory,omitempty"`
-	Torrents          []savedTorrent `json:"torrents"`
-	IncompleteFiles   []string       `json:"incompleteFiles,omitempty"`
+	Version           int             `json:"version"`
+	DownloadDirectory string          `json:"downloadDirectory,omitempty"`
+	Torrents          []savedTorrent  `json:"torrents"`
+	Transfers         []savedTransfer `json:"transfers,omitempty"`
+	IncompleteFiles   []string        `json:"incompleteFiles,omitempty"`
 }
 
 func validStateRelativePath(p string) bool {
@@ -74,23 +75,28 @@ func loadState(dir, downloadDirectory string) ([]savedTorrent, error) {
 }
 
 func loadFullState(dir, downloadDirectory string) ([]savedTorrent, map[string]bool, error) {
+	records, _, incomplete, err := loadFullStateAll(dir, downloadDirectory)
+	return records, incomplete, err
+}
+
+func loadFullStateAll(dir, downloadDirectory string) ([]savedTorrent, []savedTransfer, map[string]bool, error) {
 	path := filepath.Join(dir, "state.json")
 	data, err := readStateFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var state savedState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, nil, fmt.Errorf("reading torrent state: %w", err)
+		return nil, nil, nil, fmt.Errorf("reading torrent state: %w", err)
 	}
 	if state.Version != 1 && state.Version != 2 {
-		return nil, nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
+		return nil, nil, nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
 	}
-	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && len(state.Torrents) != 0 {
-		return nil, nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
+	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && (len(state.Torrents) != 0 || len(state.Transfers) != 0) {
+		return nil, nil, nil, errors.New("saved torrents belong to a different download directory; restore the original path before starting")
 	}
 	var incomplete map[string]bool
 	if state.DownloadDirectory == "" || state.DownloadDirectory == downloadDirectory {
@@ -103,7 +109,7 @@ func loadFullState(dir, downloadDirectory string) ([]savedTorrent, map[string]bo
 			}
 		}
 	}
-	return state.Torrents, incomplete, nil
+	return state.Torrents, state.Transfers, incomplete, nil
 }
 
 func (s savedTorrent) spec() (*torrent.TorrentSpec, error) {
@@ -145,33 +151,38 @@ func (s savedTorrent) spec() (*torrent.TorrentSpec, error) {
 }
 
 func validateRecords(records []savedTorrent) error {
+	_, err := validateRecordsWithSet(records)
+	return err
+}
+
+func validateRecordsWithSet(records []savedTorrent) (map[string]bool, error) {
 	seen := make(map[string]bool)
 	for _, record := range records {
 		if record.Uploaded < 0 {
-			return errors.New("negative uploaded total in torrent state")
+			return nil, errors.New("negative uploaded total in torrent state")
 		}
 		if record.CompletedAt < 0 {
-			return errors.New("negative completion timestamp in torrent state")
+			return nil, errors.New("negative completion timestamp in torrent state")
 		}
 		if record.Review && record.Started {
-			return errors.New("review torrent cannot be started in torrent state")
+			return nil, errors.New("review torrent cannot be started in torrent state")
 		}
 		if _, err := normalizeInfoHash(record.InfoHash); err != nil {
-			return err
+			return nil, err
 		}
 		spec, err := record.spec()
 		if err != nil {
-			return fmt.Errorf("invalid saved torrent %s: %w", record.InfoHash, err)
+			return nil, fmt.Errorf("invalid saved torrent %s: %w", record.InfoHash, err)
 		}
 		for _, hash := range specInfoHashes(spec) {
 			short := hash[:40]
 			if seen[short] {
-				return errors.New("duplicate or colliding torrent identity in state")
+				return nil, errors.New("duplicate or colliding torrent identity in state")
 			}
 			seen[short] = true
 		}
 	}
-	return nil
+	return seen, nil
 }
 
 func specMagnet(spec *torrent.TorrentSpec) string {
@@ -190,6 +201,9 @@ func specMagnet(spec *torrent.TorrentSpec) string {
 func (e *Engine) recordsLocked() ([]savedTorrent, error) {
 	records := make([]savedTorrent, 0, len(e.ts))
 	for _, t := range e.ts {
+		if t.ext != nil {
+			continue
+		}
 		var metadata []byte
 		if t.metadataReady {
 			var err error
@@ -212,7 +226,12 @@ func (e *Engine) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := validateRecords(records); err != nil {
+	seenShort, err := validateRecordsWithSet(records)
+	if err != nil {
+		return err
+	}
+	transfers := e.transferRecordsLocked()
+	if err := validateSavedTransfers(transfers, seenShort); err != nil {
 		return err
 	}
 	var incomplete []string
@@ -226,6 +245,7 @@ func (e *Engine) saveLocked() error {
 		Version:           2,
 		DownloadDirectory: e.config.DownloadDirectory,
 		Torrents:          records,
+		Transfers:         transfers,
 		IncompleteFiles:   incomplete,
 	})
 	if err != nil {

@@ -234,6 +234,8 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 			return searchHTTPResponse(`<html><article class="resource-card">
 				<a href="/hash/1000000000000000000000000000000000000010">【Video】52BT example</a>
 				<div>Size: 27 MiB Added: 2025-09-16</div></article></html>`), nil
+		case "ed2k-index.local":
+			return searchHTTPResponse(`{"files":[{"ed2k":"ed2k://|file|eD2K.example.2025.1080p.mkv|29360128|31D6CFE0D16AE931B73C59D7E0C089C0|/","fileType":"Video","sources":15,"completeSources":12}]}`), nil
 		default:
 			t.Errorf("unexpected provider host: %s", r.URL.Host)
 			return searchHTTPResponse(""), nil
@@ -248,7 +250,7 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Results) != 32 || !result.More || len(result.Warnings) != 0 {
+	if len(result.Results) != 33 || !result.More || len(result.Warnings) != 0 {
 		t.Fatalf("unexpected aggregate response: len=%d more=%v warnings=%v", len(result.Results), result.More, result.Warnings)
 	}
 	byProvider := make(map[string]searchResult, len(result.Results))

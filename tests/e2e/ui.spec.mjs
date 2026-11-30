@@ -1961,7 +1961,7 @@ for (const language of ['en', 'zh-CN']) test(`quick add explains invalid input w
     await page.locator('#torrent-source').fill(source);
     await page.locator('#add-submit').click();
     await expect(page.locator('#add-dialog .dialog-error')).toContainText(language === 'en' ?
-      'Use a magnet link or an HTTP(S) torrent URL without embedded credentials.' : '请输入磁力链接或不含用户名、密码的 HTTP(S) 种子地址。');
+      'Use a magnet link, eD2K link, or HTTP(S) URL without embedded credentials.' : '请输入磁力链接、电驴 eD2K 链接或不含用户名、密码的 HTTP(S) 下载地址。');
     await expect(page.locator('#torrent-source')).toHaveValue(source);
     await expect(page.locator('#add-submit')).toBeEnabled();
   }
@@ -8596,6 +8596,117 @@ test('native HEVC multi-audio switching normalizes default track, switches via ?
   await page.locator('[data-key="probe-hiccup.mp4"] .library-file-target').click();
   await expect.poll(() => f.diagnostics.some(d => d.event === 'probe-warning')).toBe(true);
   await expect(page.locator('#player-status')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
+test('eD2K and direct HTTP downloads support multi-line paste, protocol badges, non-seeding completion, and search results', async ({ page }) => {
+  const ed2k1 = 'ed2k://|file|Classic.Film.2025.1080p.mkv|104857600|31D6CFE0D16AE931B73C59D7E0C089C0|/';
+  const ed2k2 = 'ed2k://|file|Classic.Film.2025.zh.srt|40960|D41D8CD98F00B204E9800998ECF8427E|/';
+  const httpUrl = 'https://cdn.example.test/releases/Ubuntu.Demo.mp4';
+  const state = initialState();
+  state.Config.EnableSeeding = true;
+  state.Torrents = {};
+  state.Downloads = { Name: 'downloads', Directory: true, Children: [] };
+
+  const f = await fixture(page, {
+    state,
+    search: {
+      results: [{
+        name: 'Classic Film 2025 eD2K Release',
+        ed2k: ed2k1,
+        provider: 'eD2K Network',
+        size: 104857600,
+        seeders: 18,
+      }],
+      more: false,
+    },
+    mutation: (route, url, s) => {
+      if (url.pathname === '/api/ed2k') {
+        s.Torrents.ed2khash1 = {
+          InfoHash: 'ed2khash1',
+          Protocol: 'ed2k',
+          Name: 'Classic.Film.2025.1080p.mkv',
+          RootPath: 'Classic.Film.2025.1080p.mkv',
+          Loaded: true,
+          Started: url.searchParams.get('review') !== '1',
+          Ready: false,
+          Downloaded: 10485760,
+          Size: 104857600,
+          Percent: 10,
+          DownloadRate: 524288,
+          Peers: 4,
+          Status: url.searchParams.get('review') === '1' ? 'review' : 'downloading',
+          Files: [{ Path: 'Classic.Film.2025.1080p.mkv', Size: 104857600, Downloaded: 10485760, Percent: 10, Started: true, Ready: false }],
+        };
+        return route.fulfill({ status: 200, headers: { 'X-Transfer-Protocol': 'ed2k' }, body: 'OK' });
+      }
+      if (url.pathname === '/api/url') {
+        s.Torrents.httphash1 = {
+          InfoHash: 'httphash1',
+          Protocol: 'http',
+          Name: 'Ubuntu.Demo.mp4',
+          RootPath: 'Ubuntu.Demo.mp4',
+          Loaded: true,
+          Started: true,
+          Ready: true,
+          SelectedReady: true,
+          Downloaded: 52428800,
+          Size: 52428800,
+          Percent: 100,
+          Status: 'complete',
+          Files: [{ Path: 'Ubuntu.Demo.mp4', Size: 52428800, Downloaded: 52428800, Percent: 100, Started: true, Ready: true }],
+        };
+        s.Downloads.Children = [{ Name: 'Ubuntu.Demo.mp4', Size: 52428800 }];
+        return route.fulfill({ status: 200, headers: { 'X-Transfer-Protocol': 'http' }, body: 'OK' });
+      }
+      if (url.pathname === '/api/torrent') {
+        const [action, hash] = (route.request().postData() || '').split(':');
+        if (action === 'delete') delete s.Torrents[hash];
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+
+  // 1. Multi-line ed2k:// paste in Quick Add flattens links and posts to /api/ed2k
+  await page.locator('#torrent-source').focus();
+  await page.evaluate(text => {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, `${ed2k1}\n${ed2k2}`);
+  await expect(page.locator('#torrent-source')).toHaveValue(`${ed2k1} ${ed2k2}`);
+  await page.locator('#add-submit').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/ed2k' && c.body.includes(ed2k1) && c.body.includes(ed2k2))).toBe(true);
+  await expect(page.locator('#notice')).toContainText('eD2K download added to transfers.');
+  const ed2kRow = page.locator('#library .library-entry[data-hash="ed2khash1"]');
+  await expect(ed2kRow).toBeVisible();
+  await expect(ed2kRow.locator('.badge', { hasText: 'eD2K' })).toBeVisible();
+
+  // 2. Direct HTTP URL posts to /api/url, surfaces HTTP badge + Complete (non-seeding) status, and uses "Remove download task"
+  await page.locator('#torrent-source').fill(httpUrl);
+  await page.locator('#add-submit').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/url' && c.body === httpUrl)).toBe(true);
+  await expect(page.locator('#notice')).toContainText('HTTP download added to transfers.');
+  const httpRow = page.locator('#library .library-entry[data-hash="httphash1"]');
+  await expect(httpRow).toBeVisible();
+  await expect(httpRow.locator('.badge', { hasText: 'HTTP' })).toBeVisible();
+  await expect(httpRow).toContainText('Complete');
+  await expect(httpRow).not.toContainText('Seeding');
+  await expect(httpRow).not.toContainText('peers');
+  await expect(httpRow.locator('[data-action="torrent-toggle"]')).toHaveCount(0);
+  await httpRow.getByRole('button', { name: 'Remove download task', exact: true }).click();
+  await expect(page.locator('#confirm-title')).toHaveText('Remove download task?');
+  await page.locator('#confirm-delete').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/torrent' && c.body === 'delete:httphash1')).toBe(true);
+
+  // 3. Search torrents renders eD2K results with Add torrent and Choose files actions
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-query').fill('Classic Film');
+  await page.locator('#search-query').press('Enter');
+  const searchRow = page.locator('#search-results .row').first();
+  await expect(searchRow).toContainText('Classic Film 2025 eD2K Release');
+  await searchRow.getByRole('button', { name: 'Choose files', exact: true }).click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/ed2k' && c.query === '?review=1' && c.body === ed2k1)).toBe(true);
   expect(f.errors).toEqual([]);
 });
 

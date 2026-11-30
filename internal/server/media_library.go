@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anacrolix/torrent"
-	"github.com/anacrolix/torrent/metainfo"
 	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
@@ -1441,30 +1439,9 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := strings.TrimSpace(request.Source)
-	var infoHash string
-	var spec *torrent.TorrentSpec
-	if validMagnet(source) != "" {
-		infoHash = magnetHash(source)
-	} else {
-		data, err := s.fetchRemote(r.Context(), source, maxRequestBytes)
-		if err != nil {
-			http.Error(w, "Download torrent: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		meta, err := metainfo.Load(strings.NewReader(string(data)))
-		if err != nil {
-			http.Error(w, "Invalid torrent file", http.StatusBadRequest)
-			return
-		}
-		spec, err = torrent.TorrentSpecFromMetaInfoErr(meta)
-		if err != nil {
-			http.Error(w, "Invalid torrent metadata", http.StatusBadRequest)
-			return
-		}
-		infoHash = meta.HashInfoBytes().HexString()
-	}
-	if infoHash == "" {
-		http.Error(w, "Torrent identity is unavailable", http.StatusBadRequest)
+	infoHash, prepareAdd, prepErr := s.prepareAcquisitionSource(r.Context(), source, request.Review)
+	if prepErr != nil {
+		http.Error(w, prepErr.Error(), http.StatusBadRequest)
 		return
 	}
 	acquisition := mediaAcquisition{
@@ -1477,11 +1454,7 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 	defer s.opMu.Unlock()
 	var addErr error
 	err := s.mediaLibrary.recordAcquisition(acquisition, anotherVersion, func() error {
-		if spec != nil {
-			addErr = s.engine.NewTorrentWithOptions(spec, engine.AddOptions{Review: request.Review})
-		} else {
-			addErr = s.engine.NewMagnetWithOptions(source, engine.AddOptions{Review: request.Review})
-		}
+		addErr = prepareAdd()
 		return addErr
 	})
 	if err != nil {

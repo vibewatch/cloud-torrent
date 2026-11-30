@@ -135,7 +135,7 @@ export function AppShell() {
     <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
       <form id="add-form" className="quick-add-form">
         <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
-        <input id="torrent-source" placeholder={t("Magnet link or torrent URL")} required />
+        <input id="torrent-source" placeholder={t("Magnet, eD2K, or HTTP(S) download link")} required />
         <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
         <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
         <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
