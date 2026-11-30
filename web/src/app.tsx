@@ -1,7 +1,7 @@
 import { t, language, initializeLanguage } from './i18n.js';
 import { awaitingArchive, bytes, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
 import { Player } from './player.js';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
 import { renderInto } from './render';
 import { $ } from './elements';
@@ -137,8 +137,8 @@ const player = new Player(() => state, open => {
 const text = (id: string, value: unknown) => { if ($(id).textContent !== String(value)) $(id).textContent = String(value); };
 type ButtonData = Record<string, string | number | boolean | undefined>;
 const dataAttributes = (data: ButtonData) => Object.fromEntries(Object.entries(data).filter(([, value]) => value != null).map(([key, value]) => [`data-${key}`, String(value)]));
-const button = (label: ReactNode, action: string, data: ButtonData = {}, style = 'small') =>
-  <button type="button" className={style} disabled={busy({ action, ...data })} data-action={action} {...dataAttributes(data)}>{label}</button>;
+const button = (label: ReactNode, action: string, data: ButtonData = {}, style = 'small', props: ButtonHTMLAttributes<HTMLButtonElement> = {}) =>
+  <button type="button" {...props} className={style} disabled={Boolean(props.disabled) || busy({ action, ...data })} data-action={action} {...dataAttributes(data)}>{label}</button>;
 const searchView = new SearchView(button);
 const movieView = new MovieView(button);
 let mediaLibraryView: MediaLibraryView;
@@ -572,10 +572,15 @@ function renderLibrary() {
   }
 
   $('library-selection').hidden = !selectingFiles;
-  $('library-select').hidden = atRoot && (libraryScope === 'downloading' || libraryScope === 'seeding') && visibleDiskPaths.size === 0 && !selectingFiles;
-  $('library-select').disabled = !selectingFiles && visibleDiskPaths.size === 0;
-  $('library-select').setAttribute('aria-pressed', String(selectingFiles));
-  text('library-select', selectingFiles ? t('Done') : t('Select'));
+  const selectLabel = selectingFiles ? t('Done') : t('Select');
+  const selectBtn = $('library-select');
+  selectBtn.hidden = atRoot && (libraryScope === 'downloading' || libraryScope === 'seeding') && visibleDiskPaths.size === 0 && !selectingFiles;
+  selectBtn.disabled = !selectingFiles && visibleDiskPaths.size === 0;
+  selectBtn.setAttribute('aria-pressed', String(selectingFiles));
+  selectBtn.setAttribute('aria-label', selectLabel);
+  selectBtn.title = selectLabel;
+  selectBtn.querySelector<HTMLElement>('[data-select-icon="select"]')?.toggleAttribute('hidden', selectingFiles);
+  selectBtn.querySelector<HTMLElement>('[data-select-icon="done"]')?.toggleAttribute('hidden', !selectingFiles);
   text('library-selected-count', t`${selectedFiles.size} selected`);
   $('library-delete-selected').disabled = !selectedFiles.size;
 }

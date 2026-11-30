@@ -309,8 +309,11 @@ test.describe('real integrated media server', () => {
     await mediaTech(page).evaluate(video => { video.play().catch(() => {}); });
     await page.waitForTimeout(1500);
     // Chromium can accept Matroska metadata/audio despite an unsupported video codec.
-    const convert = page.getByRole('button', { name: 'Compatible playback', exact: true });
-    if (prepared.length === 0 && await convert.isEnabled()) await convert.click();
+    if (prepared.length === 0) {
+      await page.locator('#player-studio-toggle').click();
+      const convert = page.getByRole('button', { name: 'Compatible playback', exact: true });
+      if (await convert.isEnabled()) await convert.click();
+    }
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(1);
     await playAndAdvance(page);
     expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
@@ -677,6 +680,7 @@ test.describe('real integrated media server', () => {
     await page.locator('[data-media-action="play"]').click();
     await playAndAdvance(page);
     const converting = page.waitForRequest(request => request.url().endsWith('/api/media/prepare'));
+    await page.locator('#player-studio-toggle').click();
     await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
     expect((await converting).postDataJSON().itemId).toBe(item.id);
     await playAndAdvance(page);

@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { t } from './i18n.js';
+import { actionIcon } from './icons.js';
 import { bytes, errorMessage, fileKind, request, timeLabel } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryItem } from './types.js';
@@ -679,7 +680,7 @@ export class MediaLibraryView {
               {pct > 0 && <progress max={100} value={pct} aria-label={`${displayTitle} ${pct}%`} />}
             </button>
             <button type="button" className="icon-button media-continue-dismiss" data-continue-dismiss={entry.key}
-              aria-label={`${t('Dismiss')}: ${displayTitle}`} title={t('Dismiss')}>×</button>
+              aria-label={`${t('Dismiss')}: ${displayTitle}`} title={t('Dismiss')}>{actionIcon('close')}</button>
           </div>;
         })}
       </div>
@@ -961,7 +962,9 @@ export class MediaLibraryView {
       </details>
     </div>;
     renderInto(this.content, <Fragment key={group?.id || item.id}>
-      <button type="button" className="text-button media-detail-back" data-media-action="back">{this.inspection ? t('Back to files') : t('Back to media library')}</button>
+      <button type="button" className="icon-button secondary media-detail-back" data-media-action="back"
+        aria-label={this.inspection ? t('Back to files') : t('Back to media library')}
+        title={this.inspection ? t('Back to files') : t('Back to media library')}>{actionIcon('back')}</button>
       <MediaDetailHero showPoster={showDetailPoster} poster={item.catalog?.poster}>
         <div className="media-detail-overview">
           <header className="media-detail-header">
@@ -973,8 +976,8 @@ export class MediaLibraryView {
             <div className="media-command-bar">
               <div className="media-detail-actions">
                 <button type="button" className={secondaryPlay ? 'secondary' : 'primary'} data-media-action="play"
-                  aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('▶ Play')} aria-expanded={playing} aria-controls="media-player-slot"
-                  disabled={unavailable || item.contentState !== 'ready'}>{playing ? audio ? t('Close player') : t('Previews') : t('▶ Play')}</button>
+                  aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('Play')} aria-expanded={playing} aria-controls="media-player-slot"
+                  disabled={unavailable || item.contentState !== 'ready'}>{actionIcon(playing ? (audio ? 'close' : 'browse') : 'play')}{playing ? audio ? t('Close player') : t('Previews') : t('Play')}</button>
               </div>
               <div className="file-actions">
                 <button id="media-actions-toggle" type="button" className="file-actions-toggle"
@@ -1022,8 +1025,9 @@ export class MediaLibraryView {
           {!audio && item.contentState === 'ready' && !hasCatalogDetails && !metadataMatcherOpen &&
             <div className="media-metadata-empty">
               <span className="muted">{t('No movie or TV details matched yet.')}</span>
-              <button type="button" className="secondary compact" data-media-action="open-metadata-match" disabled={cannotMutate || importing}>
-                {t('Match metadata')}
+              <button type="button" className="row-action-icon" data-media-action="open-metadata-match" disabled={cannotMutate || importing}
+                aria-label={t('Match metadata')} title={t('Match metadata')}>
+                {actionIcon('search')}
               </button>
             </div>}
           {hasCatalogDetails &&
@@ -1039,8 +1043,9 @@ export class MediaLibraryView {
               </p>}
               {chineseNotice}
               {!audio && item.contentState === 'ready' && !metadataMatcherOpen && <p className="media-metadata-actions">
-                <button type="button" className="text-button" data-media-action="open-metadata-match" disabled={cannotMutate || importing}>
-                  {t('Change or refresh metadata')}
+                <button type="button" className="row-action-icon" data-media-action="open-metadata-match" disabled={cannotMutate || importing}
+                  aria-label={t('Change or refresh metadata')} title={t('Change or refresh metadata')}>
+                  {actionIcon('retry')}
                 </button>
               </p>}
             </MediaDescription>}

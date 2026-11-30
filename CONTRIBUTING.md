@@ -126,9 +126,23 @@ navigation clearance. Opening or scrolling desktop playback must not scroll the
 page; closing preserves previews and focus. Entering fullscreen must host
 `.player-heading` inside `#video` so top-bar actions remain interactive in the
 browser top layer, and captions must clear the active control bar. Multi-member
-groups expose Previous/Next and seamless member switching during playback.
-Audio-only playback hides fullscreen controls and keeps the keyboard-shortcuts
-panel above the control bar; player track menus open upward and close competing
+groups expose Previous/Next in the bottom transport cluster (`#player-prev`,
+`-Skip`, `PlayToggle`, `+Skip`, `#player-next`) and seamless member switching
+during playback. Keep the Plex-inspired player OSD minimal: `.player-heading-actions`
+exposes at most Picture-in-Picture (`#player-quick-pip`, desktop video-only) and
+Close (`#player-close`), while `#player-tools` in `.vjs-control-bar` exposes only
+Audio track (`#player-audio-option`), Subtitles (`#player-subtitle-option`), and
+Playback settings (`#player-studio-toggle`). Secondary playback actions
+(`#player-compatible`, `#player-quick-screenshot`, `#player-download`,
+`#player-shortcuts-toggle`, and subtitle upload/online search) live inside the
+bottom-right `#player-studio` popover bounded between `.player-heading` and
+`.vjs-control-bar`. Across header, toolbars, and result/transfer rows, prefer
+compact 24×24 stroke icon buttons (`web/src/icons.tsx`) with translated
+`aria-label` and `title` (`data-tooltip`) labels so controls remain uncluttered
+and accessible across desktop and 320px mobile viewports.
+Audio-only playback hides fullscreen controls and video-only studio tabs,
+keeping the keyboard-shortcuts panel above the control bar and returning focus
+to `#video` when closed; player track menus open upward and close competing
 player menus or help overlays. Clicking the active Media library category tab
 while viewing details returns to the gallery and restores scroll position.
 Subtitle selection is browser-rendered and must never call compatible preparation
@@ -173,7 +187,7 @@ tone-mapped SDR PNG screenshot capture), browser codec/ASIC probing
 (`web/src/codec-capabilities.ts` for 8-bit/10-bit HEVC `hvc1`, Dolby Vision `dvh1`
 vs Profile 5 `IPT-PQ-C2` guard, AV1, Safari `ManagedMediaSource` / native HLS,
 and automatic client HDR-to-SDR tone-mapping on SDR displays), aspect-aware
-90°/270° rotation/mirror/zoom, 1-click header screenshot/PiP icon actions,
+90°/270° rotation/mirror/zoom, 1-click PiP and studio screenshot icon actions,
 bookmarks, sleep timer, and hold-2x gestures must run in the browser without
 starting server transcode jobs.
 Keep `.vjs-tech` at non-zero opacity (`0.001`) behind the active GPU canvas and

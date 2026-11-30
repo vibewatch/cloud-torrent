@@ -1,5 +1,6 @@
 import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { t, language } from './i18n.js';
+import { actionIcon } from './icons.js';
 import { bytes, errorMessage, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent, WatchlistItem } from './types.js';
@@ -709,10 +710,13 @@ export class MovieView {
                 <span>{metadata.join(' · ')}</span>
               </div>
               <div className="movie-download-actions">
-                {this.button(added ? t('Added') : pending ? t('Adding…') : t('Download'), 'catalog-add',
-                  { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) }, 'small primary', { disabled: added || pending })}
-                {this.button(t('Choose files'), 'catalog-review', { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) },
-                  'small secondary', { disabled: added || pending })}
+                {this.button(actionIcon(added ? 'check' : 'download'), 'catalog-add',
+                  { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) },
+                  added ? 'row-action-icon' : 'row-action-icon primary',
+                  { disabled: added || pending, 'aria-label': added ? t('Added') : pending ? t('Adding…') : t('Download'), title: added ? t('Added') : pending ? t('Adding…') : t('Download') })}
+                {this.button(actionIcon('checklist'), 'catalog-review',
+                  { source, id: movie.id, kind: movie.kind, 'another-version': this.anotherVersions.has(releaseKey(movie)) },
+                  'row-action-icon', { disabled: added || pending, 'aria-label': t('Choose files'), title: t('Choose files') })}
               </div>
             </div>;
           })}
@@ -758,7 +762,7 @@ export class MovieView {
           </div>
           <p className="movie-source">{t`Discovery sources · ${(movie.sources || []).join(' + ') || t('Movies & TV')}`}</p>
           <p className="movie-source">{t`Torrent published ${movieDate(movie.published)}${movie.variants ? t` · Seen in ${movie.variants} ${movie.variants === 1 ? 'release' : 'releases'}` : ''}`}</p>
-          {/^https?:\/\//i.test(movie.sourceUrl || '') && <a href={movie.sourceUrl} target="_blank" rel="noopener noreferrer" className="movie-source">{t('View source')}</a>}
+          {/^https?:\/\//i.test(movie.sourceUrl || '') && <a href={movie.sourceUrl} target="_blank" rel="noopener noreferrer" className="row-action-icon movie-source-icon" aria-label={t('View source')} title={t('View source')}>{actionIcon('external')}</a>}
           {metadataNotice(movie, () => {
             loadChineseMetadata([this.selected], this.metadataUpdated, true, true);
             loadChineseEpisode(this.selected, this.metadataUpdated, true);
@@ -782,9 +786,9 @@ export class MovieView {
           </div>
         </div>}
         {(!titleStatus || anotherVersion) && <div className="movie-detail-actions"><h3>{t('Torrent options')}</h3>
-          {this.button(t('Search all providers'), 'catalog-search', {
+          {this.button(actionIcon('search'), 'catalog-search', {
             query: movie.searchQuery, category: movie.kind === 'series' ? 5000 : 2000, id: movie.id, kind: movie.kind, 'another-version': anotherVersion,
-          }, 'secondary', { disabled: !this.titlesLoaded || !!this.titlesError })}
+          }, 'row-action-icon', { disabled: !this.titlesLoaded || !!this.titlesError, 'aria-label': t('Search all providers'), title: t('Search all providers') })}
         </div>}
         <p className="movie-detail-message" role={message?.error ? 'alert' : 'status'} hidden={!message}>{message?.text || ''}</p>
         {this.downloadPanel(movie)}
@@ -841,8 +845,14 @@ export class MovieView {
     requiredElement('movies-cover-credit').hidden = this.kind !== 'series' || !filtered.length;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
-    requiredElement('movies-filter-label').textContent = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
-    requiredElement('movies-more-filters').classList.toggle('has-filters', extraFilters > 0);
+    const filterLabel = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
+    requiredElement('movies-filter-label').textContent = filterLabel;
+    const moreFilters = requiredElement('movies-more-filters');
+    moreFilters.title = filterLabel;
+    moreFilters.classList.toggle('has-filters', extraFilters > 0);
+    const filterBadge = requiredElement('movies-filter-badge');
+    filterBadge.textContent = extraFilters ? String(extraFilters) : '';
+    filterBadge.hidden = extraFilters === 0;
     const reset = requiredElement<HTMLButtonElement>('movies-filter-reset');
     reset.disabled = !activeFilters;
     reset.hidden = !activeFilters;

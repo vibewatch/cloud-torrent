@@ -27,20 +27,20 @@ export function AppShell() {
         <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
       </nav>
       <div className="header-actions">
-        <button id="instance-status-toggle" type="button" className="status-trigger" popoverTarget="instance-status"
+        <button id="instance-status-toggle" type="button" className="icon-button status-trigger" popoverTarget="instance-status"
           aria-label={t("Server status")} title={t("Server status")} aria-expanded="false" aria-controls="instance-status">
           <span id="instance-status-dot" className="status-dot" aria-hidden="true" />
-          <span className="status-trigger-label">{t("Status")}</span>
+          {actionIcon('activity')}
         </button>
         <LanguageSwitch />
-        <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}<span className="settings-label">{t("Settings")}</span></button>
+        <button id="settings-button" className="icon-button" aria-label={t("Settings")} aria-controls="settings-dialog" title={t("Settings")}>{actionIcon('preferences')}</button>
       </div>
     </div>
   </header>
   <section id="instance-status" className="instance-status-panel" popover="auto" aria-labelledby="instance-status-title">
     <div className="instance-status-heading">
       <h2 id="instance-status-title">{t("Server status")}</h2>
-      <button id="instance-status-close" type="button" className="icon-button" aria-label={t("Close server status")}>×</button>
+      <button id="instance-status-close" type="button" className="icon-button" aria-label={t("Close server status")} title={t("Close")}>{actionIcon('close')}</button>
     </div>
     <div className="instance-connection">
       <span id="connection" className="connection" role="status">{t("Connecting…")}</span>
@@ -156,20 +156,8 @@ export function AppShell() {
             <div id="player-badges" className="player-badges player-video-only" hidden></div>
           </div>
           <div className="player-heading-actions">
-            <button id="player-quick-screenshot" className="player-overlay-button player-video-only player-quick-desktop" type="button" aria-label={t("Capture frame")} title={t("Capture frame")} hidden>{actionIcon('camera')}</button>
             <button id="player-quick-pip" className="player-overlay-button player-video-only player-quick-desktop" type="button" aria-label={t("Picture in Picture")} title={t("Picture in Picture")} hidden>{actionIcon('pip')}</button>
-            <button id="player-online-subtitles-toggle" className="player-overlay-button" type="button" aria-label={t("Online subtitles")} title={t("Online subtitles")} aria-expanded="false" aria-controls="player-online-subtitles" hidden>{actionIcon('captions')}</button>
-            <button id="player-studio-toggle" className="player-overlay-button player-video-only" type="button" aria-label={t("Playback settings")} title={t("Playback settings")} aria-expanded="false" aria-controls="player-studio" hidden>{actionIcon('settings')}</button>
-            <button id="player-shortcuts-toggle" className="player-overlay-button" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
-            <button id="player-prev" className="player-overlay-button" aria-label={t("Previous file")} title={t("Previous file")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3 7 9-7v14z"></path></svg>
-            </button>
-            <button id="player-next" className="player-overlay-button" aria-label={t("Next file")} title={t("Next file")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"></path></svg>
-            </button>
-            <button id="player-close" className="player-overlay-button" aria-label={t("Close player")} title={t("Close player")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.7 5.3 5.3 5.3 5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3z"></path></svg>
-            </button>
+            <button id="player-close" className="player-overlay-button" type="button" aria-label={t("Close player")} title={t("Close player")}>{actionIcon('close')}</button>
           </div>
         </div>
         <div id="video-host" />
@@ -184,11 +172,13 @@ export function AppShell() {
             <strong id="player-up-next-title"></strong>
           </div>
           <div className="player-up-next-actions">
-            <button id="player-up-next-play" type="button" className="small primary">{t("Play next")}</button>
-            <button id="player-up-next-dismiss" type="button" className="small secondary" aria-label={t("Dismiss")}>{t("Close")}</button>
+            <button id="player-up-next-play" type="button" className="small primary">{actionIcon('play')}{t("Play next")}</button>
+            <button id="player-up-next-dismiss" type="button" className="icon-button small secondary" aria-label={t("Dismiss")} title={t("Close")}>{actionIcon('close')}</button>
           </div>
         </div>
         <p id="player-status" role="status"></p>
+        <button id="player-prev" className="player-tool-button player-transport-button" type="button" aria-label={t("Previous file")} title={t("Previous file")} hidden>{actionIcon('previous')}</button>
+        <button id="player-next" className="player-tool-button player-transport-button" type="button" aria-label={t("Next file")} title={t("Next file")} hidden>{actionIcon('next')}</button>
         <div id="player-tools" className="player-tools" role="group" aria-label={t("Playback controls")}>
           <div id="player-tracks" className="player-track-controls">
             <div id="player-audio-option" className="player-track-option" title={t("Audio track")}>
@@ -199,23 +189,26 @@ export function AppShell() {
               <label className="sr-only" htmlFor="player-subtitle">{t("Subtitles")}</label>{actionIcon('captions')}
               <Select id="player-subtitle" aria-label={t("Subtitles")}><option value="">{t("Off")}</option></Select>
             </div>
-            <button id="player-caption-upload-option" type="button" aria-label={t("Add subtitles")} title={t("Add subtitle file (.srt, .vtt, .ass, .sup)")}>{actionIcon('addCaptions')}</button>
-            <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt,.ass,.ssa,.sup" aria-label={t("Add subtitle file (.srt, .vtt, .ass, .sup)")} />
-            <button id="player-compatible" type="button" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
           </div>
-          <a id="player-download" className="player-tool-button" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
+          <button id="player-studio-toggle" className="player-tool-button" type="button" aria-label={t("Playback settings")} title={t("Playback settings")} aria-expanded="false" aria-controls="player-studio">{actionIcon('preferences')}</button>
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. Comma and period step frames while paused. Bracket keys shift subtitle timing. F: fullscreen. Escape: close.")}</p>
         <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback settings")} tabIndex={-1} hidden>
           <div className="player-shortcuts-heading">
             <h3>{t("Playback settings")}</h3>
-            <button id="player-studio-close" type="button">{t("Close")}</button>
+            <div className="player-studio-header-actions">
+              <button id="player-compatible" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
+              <button id="player-quick-screenshot" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("Capture frame")} title={t("Capture frame")}>{actionIcon('camera')}</button>
+              <a id="player-download" className="button icon-button player-studio-icon-btn" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
+              <button id="player-shortcuts-toggle" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
+              <button id="player-studio-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button>
+            </div>
           </div>
           <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
-            <button id="player-studio-tab-stream" type="button" role="tab" className="small active" data-studio-tab="stream" aria-selected="true">{actionIcon('picture')}{t("Picture & view")}</button>
+            <button id="player-studio-tab-stream" type="button" role="tab" className="small active player-video-only" data-studio-tab="stream" aria-selected="true">{actionIcon('picture')}{t("Picture & view")}</button>
             <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{actionIcon('audio')}{t("Sound")}</button>
-            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small" data-studio-tab="subtitles" aria-selected="false">{actionIcon('captions')}{t("Subtitles")}</button>
-            <button id="player-studio-tab-chapters" type="button" role="tab" className="small" data-studio-tab="chapters" aria-selected="false">{actionIcon('bookmark')}{t("Chapters & marks")}</button>
+            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small player-video-only" data-studio-tab="subtitles" aria-selected="false">{actionIcon('captions')}{t("Subtitles")}</button>
+            <button id="player-studio-tab-chapters" type="button" role="tab" className="small player-video-only" data-studio-tab="chapters" aria-selected="false">{actionIcon('bookmark')}{t("Chapters & marks")}</button>
           </div>
           <div id="player-studio-panel-stream" className="player-studio-panel">
             <div className="player-studio-group">
@@ -377,6 +370,14 @@ export function AppShell() {
           </div>
           <div id="player-studio-panel-subtitles" className="player-studio-panel" hidden>
             <div className="player-studio-group">
+              <span className="player-studio-label">{t("Subtitle sources")}</span>
+              <div className="player-pill-group">
+                <button id="player-caption-upload-option" type="button" className="small secondary" aria-label={t("Add subtitles")} title={t("Add subtitle file (.srt, .vtt, .ass, .sup)")}>{actionIcon('addCaptions')}{t("Add subtitle file")}</button>
+                <input id="player-caption-upload" hidden type="file" accept=".vtt,.srt,.ass,.ssa,.sup" aria-label={t("Add subtitle file (.srt, .vtt, .ass, .sup)")} />
+                <button id="player-online-subtitles-toggle" type="button" className="small secondary" aria-label={t("Online subtitles")} title={t("Online subtitles")} aria-expanded="false" aria-controls="player-online-subtitles">{actionIcon('globe')}{t("Online subtitles")}</button>
+              </div>
+            </div>
+            <div className="player-studio-group">
               <label className="player-studio-label" htmlFor="player-secondary-subtitle">{t("Secondary subtitle (bilingual)")}</label>
               <Select id="player-secondary-subtitle" aria-label={t("Secondary subtitle (bilingual)")}><option value="">{t("Off")}</option></Select>
             </div>
@@ -417,13 +418,6 @@ export function AppShell() {
                 <button type="button" className="small" data-sub-bg="yellow" aria-pressed="false">{t("Classic yellow")}</button>
               </div>
             </div>
-            <div className="player-studio-group">
-              <span className="player-studio-label">{t("Subtitle sources")}</span>
-              <div className="player-pill-group">
-                <button id="player-studio-online-subtitles" type="button" className="small secondary">{actionIcon('globe')}{t("Online subtitles")}</button>
-                <button id="player-studio-upload-subtitles" type="button" className="small secondary">{actionIcon('addCaptions')}{t("Add subtitle file")}</button>
-              </div>
-            </div>
             <div id="player-cue-browser" className="player-studio-group" hidden>
               <label className="player-studio-label" htmlFor="player-cue-search">{t("Subtitle lines")}</label>
               <div className="player-cue-search-row">
@@ -436,8 +430,8 @@ export function AppShell() {
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Bookmarks")}</span>
               <div className="player-pill-group">
-                <button id="player-bookmark-add" type="button" className="small secondary">{t("Add bookmark")}</button>
-                <button id="player-bookmark-clear" type="button" className="small secondary" hidden>{t("Clear bookmarks")}</button>
+                <button id="player-bookmark-add" type="button" className="small secondary">{actionIcon('plus')}{t("Add bookmark")}</button>
+                <button id="player-bookmark-clear" type="button" className="small secondary" hidden>{actionIcon('delete')}{t("Clear bookmarks")}</button>
               </div>
               <div id="player-bookmarks-list" className="player-chapters-list" hidden></div>
             </div>
@@ -445,17 +439,17 @@ export function AppShell() {
           </div>
         </div>
         <div id="player-online-subtitles" className="player-shortcuts player-online-subtitles" role="region" aria-label={t("Online subtitles")} tabIndex={-1} hidden>
-          <div className="player-shortcuts-heading"><h3>{t("Online subtitles")}</h3><button id="player-online-subtitles-close" type="button">{t("Close")}</button></div>
+          <div className="player-shortcuts-heading"><h3>{t("Online subtitles")}</h3><button id="player-online-subtitles-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button></div>
           <p>{t("Search Chinese and English subtitles by file hash, IMDb ID, or title.")}</p>
           <form id="player-online-subtitles-form" className="player-online-subtitles-form">
             <input id="player-online-subtitles-query" type="search" aria-label={t("Subtitle search query")} placeholder={t("Movie or episode title")} />
-            <button id="player-online-subtitles-submit" type="submit">{t("Search")}</button>
+            <button id="player-online-subtitles-submit" type="submit" className="icon-button primary" aria-label={t("Search")} title={t("Search")}>{actionIcon('search')}</button>
           </form>
           <p id="player-online-subtitles-status" role="status" hidden></p>
           <div id="player-online-subtitles-results" className="player-online-subtitles-results"></div>
         </div>
         <div id="player-shortcuts" className="player-shortcuts" role="region" aria-label={t("Keyboard shortcuts")} tabIndex={-1} hidden>
-          <div className="player-shortcuts-heading"><h3>{t("Keyboard shortcuts")}</h3><button id="player-shortcuts-close" type="button">{t("Close")}</button></div>
+          <div className="player-shortcuts-heading"><h3>{t("Keyboard shortcuts")}</h3><button id="player-shortcuts-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button></div>
           <p>{t("Shortcuts work while the player is focused. Tab moves between controls.")}</p>
           <dl>
             <div><dt>{t("Space / K")}</dt><dd>{t("Play / pause")}</dd></div>
@@ -498,13 +492,13 @@ export function AppShell() {
           </div>
           <div className="toolbar library-toolbar">
             <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search files and downloads…")} aria-describedby="library-filter-help" /></label>
-            <button id="library-filter-clear" className="small secondary" hidden>{t("Clear filter")}</button>
+            <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
             <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
-            <button id="resume-all" className="small secondary" data-action="bulk-start" hidden disabled>{t("Resume all")}</button>
-            <button id="pause-all" className="small secondary" data-action="bulk-stop" hidden disabled>{t("Pause all")}</button>
-            <button id="library-up" className="small secondary" hidden>{t("Up")}</button>
-            <button id="library-select" className="small secondary" aria-pressed="false">{t("Select")}</button>
-            <button id="library-refresh" className="small" hidden>{t("Refresh")}</button>
+            <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
+            <button id="pause-all" type="button" className="icon-button small secondary" data-action="bulk-stop" aria-label={t("Pause all")} title={t("Pause all")} hidden disabled>{actionIcon('pause')}</button>
+            <button id="library-up" type="button" className="icon-button small secondary" aria-label={t("Up")} title={t("Up")} hidden>{actionIcon('up')}</button>
+            <button id="library-select" type="button" className="icon-button small secondary" aria-pressed="false" aria-label={t("Select")} title={t("Select")}><span data-select-icon="select">{actionIcon('checklist')}</span><span data-select-icon="done" hidden>{actionIcon('check')}</span></button>
+            <button id="library-refresh" type="button" className="icon-button small secondary" aria-label={t("Refresh")} title={t("Refresh")} hidden>{actionIcon('retry')}</button>
           </div>
           <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
         </div>
@@ -520,7 +514,7 @@ export function AppShell() {
     <section id="discover-view" className="panel" hidden>
       <div className="section-heading"><div><h2>{t("Search torrents")}</h2><p>{t("Search torrent sites for films, TV, music and other files.")}</p></div></div>
       <form id="search-form" className="discover-search">
-        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search torrents")} /><button id="search-submit" className="primary" type="submit" disabled>{t("Search")}</button></div>
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search torrents")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
         <fieldset id="search-filters" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>
@@ -535,12 +529,12 @@ export function AppShell() {
           <div className="search-filter-bar">
             <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
             <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort by")}</label><Select id="search-sort"><option value="provider">{t("Relevance")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
-            <button id="search-reset" type="button" className="small secondary">{t("Reset filters")}</button>
+            <button id="search-reset" type="button" className="icon-button small secondary" aria-label={t("Reset filters")} title={t("Reset filters")}>{actionIcon('retry')}</button>
           </div>
           <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
           <details id="search-providers" className="search-providers">
             <summary id="search-provider-summary">{t("Providers")}</summary>
-            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="small secondary" aria-label={t("Clear provider filter")} hidden>{t("Clear filter")}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button><button id="search-provider-healthy" type="button" className="small secondary">{t("Healthy only")}</button><button id="search-provider-probe" type="button" className="small secondary">{t("Test servers")}</button></div>
+            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="icon-button small secondary" aria-label={t("Clear provider filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button><button id="search-provider-healthy" type="button" className="small secondary">{t("Healthy only")}</button><button id="search-provider-probe" type="button" className="small secondary">{t("Test servers")}</button></div>
             <p id="search-health-summary" className="search-health-summary" role="status" hidden></p>
             <p id="search-provider-match-status" className="search-filter-help" role="status" hidden></p>
             <div id="search-provider-list" className="search-provider-list"></div>
@@ -560,15 +554,15 @@ export function AppShell() {
       <div className="media-review-heading">
         <h2>{t("Media library")}</h2>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
-          <button className="small active" type="button" data-media-filter="all">{t("All")}</button>
-          <button className="small" type="button" data-media-filter="movie">{t("Movies")}</button>
-          <button className="small" type="button" data-media-filter="series">{t("TV Series")}</button>
-          <button className="small" type="button" data-media-filter="music">{t("Music")}</button>
+          <button className="small active" type="button" data-media-filter="all">{actionIcon('browse')}{t("All")}</button>
+          <button className="small" type="button" data-media-filter="movie">{actionIcon('film')}{t("Movies")}</button>
+          <button className="small" type="button" data-media-filter="series">{actionIcon('tv')}{t("TV Series")}</button>
+          <button className="small" type="button" data-media-filter="music">{actionIcon('music')}{t("Music")}</button>
         </div>
         <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
         <div className="media-search">
           <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" maxLength={200} placeholder={t("Title or file name")} aria-describedby="media-filter-help" /></label>
-          <button id="media-filter-clear" type="button" className="small secondary" hidden>{t("Clear filter")}</button>
+          <button id="media-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
         </div>
         <p id="media-filter-help" className="sr-only">{t("Searches names in the current view and storage location.")}</p>
         <label id="media-location-field" className="media-location-field" hidden>
@@ -596,9 +590,9 @@ export function AppShell() {
         <h2 id="movies-title" className="sr-only">{t("Movies & TV")}</h2>
         <div className="movie-heading-actions">
           <div className="movie-kind-switch" role="group" aria-label={t("Release type")}>
-            <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{t("Movies")}</button>
-            <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{t("TV Series")}</button>
-            <button id="movies-kind-watchlist" className="small" type="button" aria-pressed="false">{t("Watchlist")}</button>
+            <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{actionIcon('film')}{t("Movies")}</button>
+            <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{actionIcon('tv')}{t("TV Series")}</button>
+            <button id="movies-kind-watchlist" className="small" type="button" aria-pressed="false">{actionIcon('star')}{t("Watchlist")}</button>
           </div>
           <span id="movie-count" className="badge" aria-hidden="true">0</span>
         </div>
@@ -607,7 +601,7 @@ export function AppShell() {
       <div className="movie-filters" aria-label={t("Filter releases")}>
         <div className="movie-filter-bar">
           <label className="movie-filter-query"><span className="sr-only">{t("Find a title or person")}</span><input id="movies-filter-query" type="search" placeholder={t("Title, actor or director")} maxLength={200} /></label>
-          <button id="movies-more-filters" type="button" className="secondary" aria-expanded="false" aria-controls="movies-filter-options">{actionIcon('settings')}<span id="movies-filter-label">{t("Filters")}</span></button>
+          <button id="movies-more-filters" type="button" className="movie-tool-button icon-button secondary" aria-expanded="false" aria-controls="movies-filter-options" title={t("Filters")}>{actionIcon('settings')}<span id="movies-filter-label" className="sr-only">{t("Filters")}</span><span id="movies-filter-badge" className="filter-count-badge" aria-hidden="true" hidden></span></button>
           <button id="movies-filter-reset" type="button" className="movie-tool-button secondary" aria-label={t("Reset filters")} title={t("Reset filters")} hidden disabled>{actionIcon('close')}</button>
         </div>
         <div id="movies-filter-options" className="movie-filter-extra" hidden>
@@ -636,7 +630,7 @@ export function AppShell() {
 
   </main>
   <dialog id="movie-dialog" className="movie-dialog" aria-labelledby="movie-detail-title">
-    <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" aria-label={t("Close movie details")}>{t("Close")}</button></div>
+    <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" className="icon-button secondary" aria-label={t("Close movie details")} title={t("Close")}>{actionIcon('close')}</button></div>
     <div id="movie-detail-body"></div>
   </dialog>
   <div id="drop-overlay" hidden>{t("Drop .torrent files to add them")}</div>

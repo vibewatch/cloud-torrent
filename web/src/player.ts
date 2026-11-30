@@ -136,8 +136,6 @@ interface PlayerElements {
   'sub-size-group': HTMLElement;
   'sub-lift-group': HTMLElement;
   'sub-bg-group': HTMLElement;
-  'studio-online-subtitles': HTMLButtonElement;
-  'studio-upload-subtitles': HTMLButtonElement;
   'cue-browser': HTMLElement;
   'cue-search': HTMLInputElement;
   'cue-list': HTMLElement;
@@ -532,11 +530,6 @@ export class Player {
       }
     });
     $('sub-offset-reset').addEventListener('click', () => this.resetSubtitleOffset(true));
-    $('studio-online-subtitles').addEventListener('click', () => {
-      this.showStudio(false, this.studioTab, false);
-      this.showOnlineSubtitles(true);
-    });
-    $('studio-upload-subtitles').addEventListener('click', () => $('caption-upload').click());
     $('studio').addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -581,15 +574,22 @@ export class Player {
     const progressHolder = componentElement(this.progress).querySelector<HTMLElement>('.vjs-progress-holder');
     progressHolder?.append(this.loopBarEl, this.chapterTicksEl);
     componentElement(this.progress).addEventListener('pointermove', event => this.updateTimelineHoverChapter(event), { passive: true });
-    this.skipButtons = ([-1, 1] as const).map((direction, index) => {
-      const button = new AdaptiveSkip(this.media, direction, () => {
-        void this.safely(() => this.seek((this.media.currentTime() ?? 0) + direction * this.seekSeconds() * 2));
-      });
-      controls.addChild(button, {}, index + 1);
-      return button;
+    const playToggle = controls.getChild('PlayToggle');
+    const skipBackward = new AdaptiveSkip(this.media, -1, () => {
+      void this.safely(() => this.seek((this.media.currentTime() ?? 0) - this.seekSeconds() * 2));
     });
+    const skipForward = new AdaptiveSkip(this.media, 1, () => {
+      void this.safely(() => this.seek((this.media.currentTime() ?? 0) + this.seekSeconds() * 2));
+    });
+    const playIndex = playToggle ? controls.children().indexOf(playToggle) : 0;
+    controls.addChild(skipBackward, {}, Math.max(0, playIndex));
+    controls.addChild(skipForward, {}, Math.max(0, playIndex) + 2);
+    this.skipButtons = [skipBackward, skipForward];
+    const barEl = componentElement(controls);
+    barEl.insertBefore($('prev'), componentElement(skipBackward));
+    barEl.insertBefore($('next'), componentElement(skipForward).nextSibling);
     const fullscreen = controls.getChild('FullscreenToggle');
-    componentElement(controls).insertBefore($('tools'), fullscreen ? componentElement(fullscreen) : null);
+    barEl.insertBefore($('tools'), fullscreen ? componentElement(fullscreen) : null);
     const manualSeek = (): void => { if (this.progress.enabled()) this.cancelResume(); };
     componentElement(this.progress).addEventListener('pointerdown', manualSeek);
     componentElement(this.progress).addEventListener('touchstart', manualSeek, { passive: true });
@@ -800,6 +800,7 @@ export class Player {
     $('audio-option').dataset.active = String($('audio').value !== '');
     $('subtitle-option').dataset.active = String(this.selectedSubtitle !== '');
     $('subtitle-option').dataset.loading = String(this.captionLoading !== '');
+    $('tracks').hidden = $('audio-option').hidden && $('subtitle-option').hidden;
   }
 
   private closeControlMenus(except?: Node): void {
@@ -827,14 +828,13 @@ export class Player {
     const audioOnly = this.panel.classList.contains('audio-only');
     const tracksVisible = !$('tracks').hidden;
     const visibleTools = [
-      !$('compatible').hidden,
       tracksVisible && !$('audio-option').hidden,
       tracksVisible && !$('subtitle-option').hidden,
-      tracksVisible && !$('caption-upload-option').hidden,
-      true,
+      !$('studio-toggle').hidden,
     ].filter(Boolean).length;
-    const minSingleRowWidth = audioOnly && visibleTools <= 1 ? 0 :
-      (audioOnly ? 240 : 356) + (visibleTools + (audioOnly ? 0 : 1)) * 44;
+    const transportButtons = $('prev').hidden ? 0 : 2;
+    const minSingleRowWidth = audioOnly && visibleTools <= 1 && transportButtons === 0 ? 0 :
+      (audioOnly ? 240 : 356) + (visibleTools + transportButtons + (audioOnly ? 0 : 1)) * 44;
     root.dataset.controlLayout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 720 ? 'compact' : 'wide';
     root.dataset.controlRows = root.clientWidth < minSingleRowWidth ? '2' : '1';
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
@@ -1031,7 +1031,7 @@ export class Player {
         void this.searchOnlineSubtitles($('online-subtitles-query').value.trim());
       }
     } else if (restoreFocus) {
-      if (!$('online-subtitles-toggle').hidden) $('online-subtitles-toggle').focus({ preventScroll: true });
+      if (!$('studio-toggle').hidden) $('studio-toggle').focus({ preventScroll: true });
       else componentElement(this.media).focus({ preventScroll: true });
     }
   }
@@ -1041,13 +1041,14 @@ export class Player {
     this.telemetryTimer = undefined;
     clearInterval(this.audioMeterTimer);
     this.audioMeterTimer = undefined;
+    const effectiveTab: StudioTab = this.panel.classList.contains('audio-only') ? 'audio' : tab;
     if (open) {
       this.closeControlMenus();
       $('shortcuts').hidden = true;
       $('shortcuts-toggle').setAttribute('aria-expanded', 'false');
       $('online-subtitles').hidden = true;
       $('online-subtitles-toggle').setAttribute('aria-expanded', 'false');
-      this.selectStudioTab(tab);
+      this.selectStudioTab(effectiveTab);
       this.renderExternalLinks();
       this.renderBookmarks();
       this.renderCueBrowser();
@@ -3576,14 +3577,15 @@ export class Player {
     const kind = item?.mediaType || fileKind(item?.fileName || (item ? `${displayName}.mp4` : path));
     const conversionAvailable = this.getState().Media?.Available === true;
     this.media.audioOnlyMode(kind === 'audio'); this.panel.classList.toggle('audio-only', kind === 'audio');
+    this.studioTab = kind === 'audio' ? 'audio' : 'stream';
     $('audio-option').hidden = true; $('subtitle-option').hidden = true;
     $('caption-upload-option').hidden = kind !== 'video'; $('compatible').hidden = !conversionAvailable;
     $('online-subtitles-toggle').hidden = kind !== 'video';
-    $('studio-toggle').hidden = kind !== 'video';
+    $('studio-toggle').hidden = false;
     $('quick-screenshot').hidden = kind !== 'video';
     $('quick-pip').hidden = kind !== 'video';
     $('online-subtitles-query').value = displayName.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ').trim();
-    $('tracks').hidden = kind === 'audio' && !conversionAvailable;
+    $('tracks').hidden = true;
     const savedLocal = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.pendingResume = item?.resumePosition && item.resumePosition > savedLocal ? item.resumePosition : savedLocal;
     this.autoplayRequested = autoplay;
@@ -3635,6 +3637,7 @@ export class Player {
         this.syncSubtitles();
         if (kind === 'video') this.restoreTrackPref();
         $('subtitle-option').hidden = kind !== 'video' || $('subtitle').disabled;
+        this.syncToolStates();
         this.positionMenus();
         if (conversionAvailable && !this.compatible && !this.preparing && !this.containerAutoRemuxed
           && this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported) {

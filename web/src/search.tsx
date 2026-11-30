@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { t, language } from './i18n.js';
+import { actionIcon } from './icons.js';
 import { bytes, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
@@ -27,7 +28,7 @@ type CategoryMaps = ReturnType<typeof searchCategoryMaps>;
 type SearchCategory = CategoryMaps['categories'] extends Map<number, infer C> ? C : never;
 type SearchProvider = CategoryMaps['providers'] extends Map<string, infer P> ? P : never;
 interface SearchOptions { categories: SearchCategory[]; providers: SearchProvider[]; healthyTrackers?: number }
-type SearchButton = (label: string, action: string, data?: ActionData, className?: string) => ReactNode;
+type SearchButton = (label: ReactNode, action: string, data?: ActionData, className?: string, props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
 interface SearchFilters { providers: string[]; category: string }
 type SearchDomainPreset = '' | 'all' | 'video' | 'archive' | 'games' | 'anime' | 'software';
 
@@ -673,14 +674,20 @@ export class SearchView {
         </div>
         <div className="row-actions">
           {source && /^(magnet:\?|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>
-            <button type="button" className="small" disabled>{t('Added')}</button>
-            {this.button(t('Open Files & downloads'), 'view-transfers', {}, 'small primary')}
+            <button type="button" className="row-action-icon" disabled aria-label={t('Added')} title={t('Added')}>{actionIcon('check')}</button>
+            {this.button(actionIcon('folder'), 'view-transfers', {}, 'row-action-icon primary', { 'aria-label': t('Open Files & downloads'), title: t('Open Files & downloads') })}
           </> : <>
-            {this.button(this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'), 'search-add', { source, ...(this.catalogContext || {}) }, 'small primary')}
-            {this.button(t('Choose files'), 'search-review', { source, ...(this.catalogContext || {}) }, 'small secondary')}
+            {this.button(actionIcon('download'), 'search-add', { source, ...(this.catalogContext || {}) }, 'row-action-icon primary', {
+              'aria-label': this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'),
+              title: this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'),
+            })}
+            {this.button(actionIcon('checklist'), 'search-review', { source, ...(this.catalogContext || {}) }, 'row-action-icon', {
+              'aria-label': t('Choose files'),
+              title: t('Choose files'),
+            })}
           </>)}
           {result.url && /^https?:\/\//i.test(result.url) &&
-            <a className="button small secondary" href={result.url} target="_blank" rel="noopener noreferrer">{t('View source')}</a>}
+            <a className="row-action-icon" href={result.url} target="_blank" rel="noopener noreferrer" aria-label={t('View source')} title={t('View source')}>{actionIcon('external')}</a>}
         </div>
       </div>;
     }));

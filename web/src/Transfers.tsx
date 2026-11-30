@@ -35,10 +35,11 @@ export const TransferFileRow = memo(function TransferFileRow({ hash, path, size,
       <span>{path}</span>
     </label> : <span>{path}</span>}
     <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
-      {!review && !archiveOnly && !ready && <button type="button" className="small" data-action="file-toggle" data-hash={hash} data-path={path} disabled={disabled}>{started ? t('Stop') : t('Start')}</button>}
+      {!review && !archiveOnly && !ready && <TransferAction label={started ? t('Stop') : t('Start')} icon={started ? 'pause' : 'resume'} action="file-toggle" hash={hash} path={path} disabled={disabled} />}
       {!review && !archiveOnly && !ready && isMedia(path) && started !== false &&
-        <button type="button" className="small secondary" data-action="stream" data-path={path} disabled={playDisabled}>{t('Stream now')}</button>}
-      {isMedia(path) && <TransferAction label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
+        <TransferAction label={t('Stream now')} icon="play" action="stream" path={path} primary disabled={playDisabled} />}
+      {isMedia(path) && (ready || review || archiveOnly || started === false) &&
+        <TransferAction label={ready ? t('Play') : t('Not ready')} icon="play" action="play" path={path} ready={ready} disabled={!ready || playDisabled} />}
     </div>
   </div>;
 });

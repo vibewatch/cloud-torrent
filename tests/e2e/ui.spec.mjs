@@ -5897,7 +5897,7 @@ test('native video keeps local captions available without exposing unavailable c
   expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
   await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('#video .vjs-playback-rate-value')).toHaveCSS('font-size', '14px');
-  await expect(page.locator('#video .vjs-control-bar #player-caption-upload-option')).toBeVisible();
+  await expect(page.locator('#video .vjs-control-bar #player-studio-toggle')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Compatible playback', exact: true })).toBeHidden();
   await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
   await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(true);
@@ -6167,6 +6167,7 @@ for (const width of [1440, 390]) for (const language of ['en', 'zh-CN']) test(`p
   await page.locator('#player-shortcuts-close').click();
   await page.keyboard.press('f');
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false);
+  await page.locator('#player-studio-toggle').click();
   await page.locator('#player-shortcuts-toggle').click();
   await expect(help).toBeVisible();
   await page.locator('#player-shortcuts-close').click();
@@ -6652,8 +6653,7 @@ for (const language of ['en', 'zh-CN']) test(`direct player controls fit desktop
   await page.locator('#video .vjs-fullscreen-control').click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
   await expect(page.locator('#video')).toHaveAttribute('data-control-rows', '1');
-  await expect(page.locator('#video .vjs-control-bar #player-compatible')).toBeVisible();
-  await expect(page.locator('#video .vjs-control-bar #player-caption-upload-option')).toBeVisible();
+  await expect(page.locator('#video .vjs-control-bar #player-studio-toggle')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath(`player-fullscreen-${language}.png`) });
   await page.locator('#video .vjs-fullscreen-control').click();
   expect(f.errors).toEqual([]);
@@ -6668,14 +6668,18 @@ test('player controls expose useful actions directly and adapt to narrow screens
   await expect(page.getByRole('combobox', { name: /^Audio track:/ })).toBeVisible();
   await expect(page.locator('#player-audio-option .custom-select-button')).toHaveCSS('display', 'inline-flex');
   await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();
+  await expect(page.locator('#player-studio-toggle')).toBeVisible();
+  await page.locator('#player-studio-toggle').click();
   await expect(page.locator('#player-compatible')).toBeVisible();
   await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'false');
+  await page.locator('#player-studio-tab-subtitles').click();
   await expect(page.locator('#player-caption-upload-option')).toBeVisible();
+  await page.locator('#player-studio-close').click();
   await page.setViewportSize({ width: 320, height: 700 });
   await expect(page.locator('#video')).toHaveClass(/vjs-layout-x-small/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('player-options-mobile.png'), fullPage: true });
-  for (const selector of ['#player-compatible', '#player-caption-upload-option', '#player-download', '#player-audio-option .custom-select-button', '#player-subtitle-option .custom-select-button']) {
+  for (const selector of ['#player-audio-option .custom-select-button', '#player-subtitle-option .custom-select-button', '#player-studio-toggle']) {
     const control = page.locator(selector), box = await control.boundingBox();
     expect(box.width).toBeGreaterThanOrEqual(44);
     expect(box.height).toBeGreaterThanOrEqual(44);
@@ -6686,11 +6690,27 @@ test('player controls expose useful actions directly and adapt to narrow screens
       return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     })).toBe(true);
   }
+  await page.locator('#player-studio-toggle').click();
+  for (const selector of ['#player-compatible', '#player-download', '#player-shortcuts-toggle', '#player-studio-close']) {
+    const control = page.locator(selector), box = await control.boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(await control.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+  }
+  await page.locator('#player-studio-close').click();
   await page.getByLabel('Close player').click();
   await page.route('**/api/media/info*', route => route.fulfill({ json: { streams: [{ index: 1, type: 'audio', codec: 'aac' }] } }));
   await page.locator('[data-key="keyboard.mp4"]').getByRole('button', { name: 'Play' }).click();
   await expect(page.locator('#player-audio-option')).toBeHidden();
   await expect(page.locator('#player-subtitle-option')).toBeHidden();
+  await expect(page.locator('#player-studio-toggle')).toBeVisible();
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-studio-tab-subtitles').click();
   await expect(page.locator('#player-caption-upload-option')).toBeVisible();
   expect(f.errors).toEqual([]);
 });
@@ -6776,7 +6796,9 @@ test('adaptive seeking uses original duration during conversion and resets for a
   await page.locator('[data-key="long.mp4"] .library-file-target').click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
   await page.evaluate(() => videojs.getPlayer('video').pause());
+  await page.locator('#player-studio-toggle').click();
   await page.locator('#player-compatible').click();
+  await page.locator('#player-studio-close').click();
   await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
   await page.evaluate(() => {
     const player = videojs.getPlayer('video');
@@ -6948,6 +6970,8 @@ test('player keyboard shortcuts leave track selection and caption input unchange
   await expect(page.locator('#player-more')).toHaveCount(0);
   await page.locator('#player-caption-upload').dispatchEvent('keydown', { key: 'k' });
   expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-studio-tab-subtitles').click();
   const chooserPromise = page.waitForEvent('filechooser');
   await page.locator('#player-caption-upload-option').focus();
   await page.keyboard.press('Space');
@@ -7002,6 +7026,7 @@ test('failed job release is visible and blocks additional conversion capacity un
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText(/release|released/);
+  await page.locator('#player-studio-toggle').click();
   await expect(page.getByRole('button', { name: 'Compatible playback', exact: true })).toBeEnabled();
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(1);
   releasesFail = false;
@@ -7264,6 +7289,9 @@ test('empty discovery filter reset, completed downloads CTA, active media tab ex
   await page.locator('[data-media-action="play"]').click();
   await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
   await expect(page.locator('#video .vjs-fullscreen-control')).toBeHidden();
+  await page.locator('#player-studio-toggle').click();
+  await expect(page.locator('#player-studio')).toBeVisible();
+  await expect(page.locator('#player-studio .player-video-only').first()).toBeHidden();
   await page.locator('#player-shortcuts-toggle').click();
   await expect(page.locator('#player-shortcuts')).toBeVisible();
   await expect(page.locator('#player-shortcuts .player-video-only')).toBeHidden();
@@ -7640,7 +7668,9 @@ test('player prioritizes Chinese subtitles, loads sidecars and ASS files, and fe
   });
   await expect(page.locator('#video .vjs-text-track-display')).toContainText('本地ASS特效清理字幕');
 
-  // Open online subtitle search overlay, verify hash match badge, 1-click load
+  // Open online subtitle search overlay via Settings -> Subtitles, verify hash match badge, 1-click load
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-studio-tab-subtitles').click();
   await page.locator('#player-online-subtitles-toggle').click();
   await expect(page.locator('#player-online-subtitles')).toBeVisible();
   await expect(page.locator('#player-online-subtitles')).toContainText('Exact file match');
@@ -8330,7 +8360,6 @@ test('windowed subtitles display immediately and upgrade from background cache w
   await expect(page.locator('#player-cue-list')).toContainText('开场对白');
   warmComplete = true;
   await expect(page.locator('#player-cue-list')).toContainText('后半段完整对白', { timeout: 10000 });
-  await page.locator('#player-studio-close').click();
 
   // First click on Compatible playback tries lossless auto remux (directVideo: true -> aria-pressed stays false);
   // second click escalates to full transcode (directVideo: false -> aria-pressed becomes true).
@@ -8348,6 +8377,7 @@ test('windowed subtitles display immediately and upgrade from background cache w
   expect(prepares[1]).toMatchObject({ path: 'feature.mp4', mode: 'transcode' });
   await expect(page.locator('#player-compatible')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#player-badges')).not.toContainText('Compatible HLS');
+  await page.locator('#player-studio-close').click();
   await expect.poll(() => f.diagnostics.some(d => d.event === 'playback-ready')).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -8410,11 +8440,15 @@ test('WebAssembly Blu-ray PGS bitmap subtitles, 360° VR pan, Ambilight, Spatial
     }),
   });
 
-  // 1. Desktop 1-click icon buttons render crisp non-filled stroke SVGs
-  await expect(page.locator('#player-quick-screenshot')).toBeVisible();
+  // 1. Minimal Plex OSD: top bar shows only PiP + Close; secondary icon buttons live inside Settings
+  await expect(page.locator('.player-heading-actions > button')).toHaveCount(2);
   await expect(page.locator('#player-quick-pip')).toBeVisible();
+  await expect(page.locator('#player-tools > :visible')).toHaveCount(2);
+  await page.locator('#player-studio-toggle').click();
+  await expect(page.locator('#player-quick-screenshot')).toBeVisible();
   const iconFill = await page.locator('#player-quick-screenshot svg.action-icon').evaluate(el => getComputedStyle(el).fill);
   expect(iconFill).toBe('none');
+  await page.locator('#player-studio-close').click();
 
   // 2. Select Blu-ray PGS subtitle track -> WASM decodes .sup and paints RGBA bitmap onto #player-bitmap-captions at t=2.0s, then clears at t=5.0s
   await page.getByLabel('Subtitles', { exact: true }).selectOption('2');

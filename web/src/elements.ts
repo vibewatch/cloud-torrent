@@ -73,7 +73,7 @@ interface Elements {
   'player-audio': HTMLElementTagNameMap['select'];
   'player-subtitle-option': HTMLElementTagNameMap['div'];
   'player-subtitle': HTMLElementTagNameMap['select'];
-  'player-caption-upload-option': HTMLElementTagNameMap['label'];
+  'player-caption-upload-option': HTMLElementTagNameMap['button'];
   'player-caption-upload': HTMLElementTagNameMap['input'];
   'player-compatible': HTMLElementTagNameMap['button'];
   'player-shortcuts': HTMLElementTagNameMap['div'];
