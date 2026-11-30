@@ -3501,8 +3501,12 @@ for (const [width, height, language] of [[1440, 520, 'en'], [390, 568, 'zh-CN']]
     f.state.Media.Available = true;
     const before = f.polls();
     await expect.poll(f.polls).toBeGreaterThan(before);
-    await page.route('**/api/media/info?*', route => route.fulfill({ status: 503, body: 'Track information temporarily unavailable. '.repeat(100) }));
+    await page.route('**/api/media/info?*', route => route.fulfill({
+      json: { format: 'mp4', duration: 60, streams: [{ index: 2, type: 'subtitle', codec: 'subrip', language: 'en', browserCaptions: true }] },
+    }));
+    await page.route('**/api/media/subtitles?*', route => route.fulfill({ status: 503, body: 'Track information temporarily unavailable. '.repeat(100) }));
     await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wavFixture(60), 'audio/wav'));
+    await page.evaluate(() => localStorage.setItem('cloud-torrent:track-pref:item:preview-film', JSON.stringify({ subtitle: '2' })));
     await page.locator('[data-media-action="play"]').click();
     await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
     await expect(page.locator('#player-status')).toContainText('Track information temporarily unavailable.');
@@ -8710,11 +8714,90 @@ test('eD2K and direct HTTP downloads support multi-line paste, protocol badges, 
   expect(f.errors).toEqual([]);
 });
 
+test('eD2K spaced filenames, serverlist notices, HTTP seeding exclusion, and indexer Test payloads work in English and zh-CN', async ({ page }) => {
+  const spacedEd2k = 'ed2k://|file|My Classic Film 2025.mkv|104857600|31D6CFE0D16AE931B73C59D7E0C089C0|/';
+  const serverList = 'ed2k://|serverlist|https://upd.emule-security.org/server.met|/';
+  const testPayloads = [];
+  const state = initialState();
+  state.Config.EnableUpload = true;
+  state.Config.EnableSeeding = true;
+  state.Torrents = {
+    httpdone: {
+      InfoHash: 'httpdone',
+      Protocol: 'http',
+      Name: 'Direct.Archive.mp4',
+      RootPath: 'Direct.Archive.mp4',
+      Loaded: true,
+      Started: true,
+      Ready: true,
+      SelectedReady: true,
+      Downloaded: 52428800,
+      Size: 52428800,
+      Percent: 100,
+      Status: 'complete',
+      Files: [{ Path: 'Direct.Archive.mp4', Size: 52428800, Downloaded: 52428800, Percent: 100, Started: true, Ready: true }],
+    },
+  };
+  const f = await fixture(page, {
+    url: '/?view=library',
+    state,
+    integrations: route => route.fulfill({
+      json: {
+        tmdb: { configured: false, source: 'none' },
+        omdb: { configured: false, source: 'none' },
+        openSubtitles: { configured: false, source: 'none' },
+        openSubtitlesUserAgent: 'CloudTorrent v2.0',
+        preferDirectStream: true,
+        preferHardwareAccel: true,
+        autoImportCatalog: true,
+        autoFetchChineseSubs: true,
+        hardwareEncoder: '',
+        builtinIndexers: [
+          { id: 'yts', name: 'YTS', enabled: true, weightBoost: 1, effectiveScore: 95, status: 'healthy', mirrorHost: '', defaultMirrors: ['yts.mx'] },
+          { id: 'ed2k', name: 'eD2K Network', enabled: true, weightBoost: 1, effectiveScore: 90, status: 'healthy', mirrorHost: '', defaultMirrors: [] },
+        ],
+        customIndexers: [
+          { id: 'cust-1', name: 'My eD2K Feed', kind: 'html', url: 'https://feed.example.org/?q={q}', enabled: true },
+        ],
+      },
+    }),
+    integrationsTest: (route, _url, req) => {
+      testPayloads.push(JSON.parse(req.postData() || '{}'));
+      return route.fulfill({ json: { ok: true, detail: 'Connected · 8 results returned.' } });
+    },
+    mutation: (route, url) => {
+      if (url.pathname === '/api/ed2k') {
+        return route.fulfill({ status: 200, headers: { 'X-Transfer-Protocol': 'ed2k' }, body: 'OK' });
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+  });
 
+  // 1. Finished HTTP task is excluded from Seeding count & Seeding scope even when EnableSeeding is true
+  const seedingScope = page.locator('[data-library-scope="seeding"]');
+  await expect(seedingScope).toBeVisible();
+  await expect(seedingScope).toContainText('0');
+  await seedingScope.click();
+  await expect(page.locator('#library .library-entry[data-hash="httpdone"]')).toHaveCount(0);
 
+  // 2. Spaced ed2k://|file| link stays intact instead of splitting on internal spaces, and serverlist shows dedicated notice
+  await page.locator('#torrent-source').fill(spacedEd2k);
+  await page.locator('#add-submit').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/ed2k' && c.body === spacedEd2k)).toBe(true);
+  await page.locator('#torrent-source').fill(serverList);
+  await page.locator('#add-submit').click();
+  await expect(page.locator('#notice')).toContainText('eD2K server list updated.');
 
+  // 3. Settings -> Indexers: built-in ed2k hides Mirror host, supports Test, and custom indexer Test sends provider: 'custom-indexer'
+  await page.locator('#settings-button').click();
+  await page.locator('#settings-tab-indexers').click();
+  const ed2kIndexer = page.locator('[data-builtin-indexer="ed2k"]');
+  await expect(ed2kIndexer).toContainText('eD2K Network');
+  await expect(ed2kIndexer.locator('input')).toHaveCount(0);
+  await ed2kIndexer.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect.poll(() => testPayloads.some(p => p.provider === 'builtin-indexer' && p.id === 'ed2k')).toBe(true);
 
-
-
-
-
+  await page.locator('[data-custom-indexer="cust-1"]').getByRole('button', { name: 'Test', exact: true }).click();
+  await expect.poll(() => testPayloads.some(p => p.provider === 'custom-indexer' && p.id === 'cust-1')).toBe(true);
+  expect(f.errors).toEqual([]);
+});

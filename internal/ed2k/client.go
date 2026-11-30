@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,17 +29,27 @@ type SearchFile struct {
 	Hash            [16]byte
 	Name            string
 	Size            int64
+	FileType        string
 	Sources         int
 	CompleteSources int
+	PeerSources     []string
 }
 
 // Link constructs a canonical ed2k://|file|...|/ link for a search result.
 func (sf SearchFile) Link() *Link {
+	var srcs []string
+	if len(sf.PeerSources) > 0 {
+		srcs = append([]string(nil), sf.PeerSources...)
+		if len(srcs) > 8 {
+			srcs = srcs[:8]
+		}
+	}
 	return &Link{
-		Kind: KindFile,
-		Name: decodeED2KName(sf.Name),
-		Size: sf.Size,
-		Hash: sf.Hash,
+		Kind:    KindFile,
+		Name:    decodeED2KName(sf.Name),
+		Size:    sf.Size,
+		Hash:    sf.Hash,
+		Sources: srcs,
 	}
 }
 
@@ -64,19 +75,33 @@ func buildHelloPayload(userHash [16]byte, listenPort uint16, includeHashSize boo
 	buf.Write(userHash[:])
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 	_ = binary.Write(&buf, binary.LittleEndian, listenPort)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(4)) // 4 tags
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(5)) // 5 tags
 	WriteTagString(&buf, CTName, "CloudTorrent")
 	WriteTagUint32(&buf, CTVersion, 0x3C)
-	// MiscOptions1: UnicodeSupport (bit 16), SourceExchange1 v4 (bits 12..15 = 4), ExtendedRequests v2 (bits 8..11 = 2), DataCompVer = 0
-	misc1 := uint32((4 << 12) | (2 << 8) | (1 << 16))
+	// MiscOptions1: DataCompVer v1 (bits 20..23 = 1), UnicodeSupport (bit 16), SourceExchange1 v4 (bits 12..15 = 4), ExtendedRequests v2 (bits 8..11 = 2)
+	misc1 := uint32((1 << 20) | (1 << 16) | (4 << 12) | (2 << 8))
 	// MiscOptions2: LargeFiles = 1 (bit 4)
 	misc2 := uint32(1 << 4)
+	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
 	WriteTagUint32(&buf, CTEMuleMiscOpts1, misc1)
 	WriteTagUint32(&buf, CTEMuleMiscOpts2, misc2)
+	WriteTagUint32(&buf, CTEMuleVersion, emuleVer)
 	// Trailing server IP (4B) + server Port (2B)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
 	return buf.Bytes()
+}
+
+func bindConnContext(ctx context.Context, conn net.Conn) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.SetDeadline(time.Now())
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
 }
 
 // QueryServerSourcesTCP logs into an eD2K server over TCP and requests peer sources for files.
@@ -89,10 +114,12 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		return nil, err
 	}
 	defer conn.Close()
+	stopCancel := bindConnContext(ctx, conn)
+	defer stopCancel()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
 	}
 
 	if err := WritePacket(conn, ProtoEDonkey, OpLoginRequest, buildLoginPacket(userHash, listenPort)); err != nil {
@@ -180,6 +207,8 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 		return nil, err
 	}
 	defer conn.Close()
+	stopCancel := bindConnContext(ctx, conn)
+	defer stopCancel()
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(time.Now().Add(2*time.Second)) {
 		_ = conn.SetDeadline(deadline)
@@ -245,24 +274,45 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 
 // SearchServerTCP connects to an eD2K server and runs a keyword OP_SEARCHREQUEST (0x16).
 func SearchServerTCP(ctx context.Context, dial DialFunc, serverAddr string, userHash [16]byte, query string) ([]SearchFile, error) {
+	return SearchServerTCPWithPort(ctx, dial, serverAddr, userHash, 4662, query)
+}
+
+// SearchServerTCPWithPort connects to an eD2K server advertising listenPort and runs OP_SEARCHREQUEST (0x16).
+func SearchServerTCPWithPort(ctx context.Context, dial DialFunc, serverAddr string, userHash [16]byte, listenPort uint16, query string) ([]SearchFile, error) {
+	cleaned := strings.NewReplacer(":", " ", ";", " ", "/", " ", "\\", " ").Replace(query)
+	trimmed := strings.Join(strings.Fields(cleaned), " ")
+	if trimmed == "" {
+		return nil, errors.New("ed2k search query must not be empty")
+	}
+	if len(trimmed) > 256 {
+		trimmed = truncateFilenameUTF8(trimmed, 256)
+	}
+	if listenPort == 0 {
+		listenPort = 4662
+	}
 	conn, err := dial(ctx, "tcp", serverAddr)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	stopCancel := bindConnContext(ctx, conn)
+	defer stopCancel()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
 	}
 
-	if err := WritePacket(conn, ProtoEDonkey, OpLoginRequest, buildLoginPacket(userHash, 4662)); err != nil {
+	if err := WritePacket(conn, ProtoEDonkey, OpLoginRequest, buildLoginPacket(userHash, listenPort)); err != nil {
 		return nil, err
 	}
 	loggedIn := false
-	for range 8 {
+	for range 10 {
 		_, opcode, _, err := ReadPacket(conn)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if opcode == OpReject {
@@ -280,15 +330,18 @@ func SearchServerTCP(ctx context.Context, dial DialFunc, serverAddr string, user
 	// Search expression: [0x01 = string keyword][uint16 len][utf8 query]
 	var sreq bytes.Buffer
 	sreq.WriteByte(0x01)
-	_ = binary.Write(&sreq, binary.LittleEndian, uint16(len(query)))
-	sreq.WriteString(query)
+	_ = binary.Write(&sreq, binary.LittleEndian, uint16(len(trimmed)))
+	sreq.WriteString(trimmed)
 	if err := WritePacket(conn, ProtoEDonkey, OpSearchRequest, sreq.Bytes()); err != nil {
 		return nil, err
 	}
 
-	for range 8 {
+	for range 12 {
 		_, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if opcode == OpSearchResults {
@@ -314,8 +367,10 @@ func parseSearchResultsPayload(payload []byte) ([]SearchFile, error) {
 		}
 		var hash [16]byte
 		_, _ = io.ReadFull(r, hash[:])
-		// Skip clientID (4B) + clientPort (2B)
-		_, _ = r.Seek(6, io.SeekCurrent)
+		var ipRaw [4]byte
+		var clientPort uint16
+		_, _ = io.ReadFull(r, ipRaw[:])
+		_ = binary.Read(r, binary.LittleEndian, &clientPort)
 		var tagCount uint32
 		if err := binary.Read(r, binary.LittleEndian, &tagCount); err != nil {
 			break
@@ -326,6 +381,9 @@ func parseSearchResultsPayload(payload []byte) ([]SearchFile, error) {
 		}
 		var sf SearchFile
 		sf.Hash = hash
+		if peerAddr, ok := HighIDToPeerAddr(ipRaw, clientPort); ok {
+			sf.PeerSources = []string{peerAddr}
+		}
 		var sizeLo, sizeHi uint64
 		for _, t := range tags {
 			switch t.ID {
@@ -335,6 +393,23 @@ func parseSearchResultsPayload(payload []byte) ([]SearchFile, error) {
 				sizeLo = t.Uint64
 			case FTFileSizeHi:
 				sizeHi = t.Uint64
+			case FTFileType:
+				if t.Str != "" {
+					sf.FileType = t.Str
+				} else {
+					switch t.Uint64 {
+					case 1:
+						sf.FileType = "Audio"
+					case 2:
+						sf.FileType = "Video"
+					case 3:
+						sf.FileType = "Image"
+					case 4:
+						sf.FileType = "Pro"
+					case 5:
+						sf.FileType = "Doc"
+					}
+				}
 			case FTSources:
 				sf.Sources = int(t.Uint64)
 			case FTCompleteSources:
@@ -459,15 +534,8 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 	}
 	defer conn.Close()
 
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.SetDeadline(time.Now())
-		case <-done:
-		}
-	}()
+	stopCancel := bindConnContext(ctx, conn)
+	defer stopCancel()
 
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, listenPort, true)); err != nil {
@@ -476,10 +544,18 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 
 	// Wait for OP_HELLOANSWER (or OP_HELLO)
 	greeted := false
-	for range 6 {
+	for range 8 {
 		proto, opcode, _, err := ReadPacket(conn)
 		if err != nil {
 			return err
+		}
+		if proto == ProtoEMule && opcode == OpEMuleInfo {
+			var reply bytes.Buffer
+			reply.WriteByte(0x50)
+			reply.WriteByte(0x01)
+			_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
+			_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+			continue
 		}
 		if proto == ProtoEDonkey && (opcode == OpHelloAnswer || opcode == OpHello) {
 			if opcode == OpHello {
@@ -506,14 +582,24 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 	var peerBitmap []bool // nil means all parts available (complete seed)
 
 	// Read status replies until we get OP_FILESTATUS or OP_REQFILENAMEANSWER.
+	// Note: ReadPacket inflates ProtoPacked (0xD4) into ProtoEMule (0xC5), so non-colliding
+	// standard opcodes (0x50, 0x52, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
 	gotFileAck := false
-	for range 10 {
+	for range 12 {
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
 			return err
 		}
 		if proto == ProtoEDonkey && opcode == OpFileReqAnsNoFil {
 			return errors.New("peer does not share requested ed2k file")
+		}
+		if proto == ProtoEMule && opcode == OpEMuleInfo {
+			var reply bytes.Buffer
+			reply.WriteByte(0x50)
+			reply.WriteByte(0x01)
+			_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
+			_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+			continue
 		}
 		if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
 			h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
@@ -522,10 +608,10 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			}
 			continue
 		}
-		if proto == ProtoEDonkey && opcode == OpReqFileNameAns {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns {
 			gotFileAck = true
 		}
-		if proto == ProtoEDonkey && opcode == OpFileStatus && len(payload) >= 18 {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus && len(payload) >= 18 {
 			var h [16]byte
 			copy(h[:], payload[:16])
 			if h == cb.FileHash {
@@ -555,12 +641,12 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 		if err := WritePacket(conn, ProtoEDonkey, OpHashSetRequest, cb.FileHash[:]); err != nil {
 			return err
 		}
-		for range 8 {
+		for range 10 {
 			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
 				return err
 			}
-			if proto == ProtoEDonkey && opcode == OpHashSetAnswer && len(payload) >= 18 {
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpHashSetAnswer && len(payload) >= 18 {
 				var h [16]byte
 				copy(h[:], payload[:16])
 				if h != cb.FileHash {
@@ -644,10 +730,30 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 }
 
 type compressedBlockState struct {
-	start          int64
-	expectedTarget int64
+	start           int64
+	expectedTarget  int64
 	compressedTotal int
-	buf            bytes.Buffer
+	buf             bytes.Buffer
+}
+
+type blockRecvState struct {
+	start      int64
+	cursor     int64
+	end        int64
+	compressed bool
+}
+
+func acceptRawSubBlock(states []*blockRecvState, start, end int64) bool {
+	if end <= start {
+		return false
+	}
+	for _, bs := range states {
+		if !bs.compressed && bs.cursor == start && end <= bs.end {
+			bs.cursor = end
+			return true
+		}
+	}
+	return false
 }
 
 func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, blocks []BlockRange, onBlockData func(offset int64, data []byte) error) error {
@@ -659,13 +765,17 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 		if err := sendRequestParts(conn, fileHash, batch); err != nil {
 			return err
 		}
-		remaining := make(map[int64]int64, len(batch))
-		expectedLen := make(map[int64]int64, len(batch))
+		states := make([]*blockRecvState, 0, len(batch))
+		byStart := make(map[int64]*blockRecvState, len(batch))
 		var totalRemaining int64
 		for _, b := range batch {
 			span := b.End - b.Start
-			remaining[b.Start] = span
-			expectedLen[b.Start] = span
+			if span <= 0 {
+				continue
+			}
+			bs := &blockRecvState{start: b.Start, cursor: b.Start, end: b.End}
+			states = append(states, bs)
+			byStart[b.Start] = bs
 			totalRemaining += span
 		}
 		compStreams := make(map[int64]*compressedBlockState)
@@ -689,6 +799,9 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 				if end <= start || int64(len(data)) != end-start {
 					return errors.New("malformed OP_SENDINGPART range")
 				}
+				if !acceptRawSubBlock(states, start, end) {
+					return errors.New("out-of-bounds or duplicate OP_SENDINGPART range")
+				}
 				if err := onBlockData(start, data); err != nil {
 					return err
 				}
@@ -703,8 +816,11 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 				start := int64(binary.LittleEndian.Uint64(payload[16:24]))
 				end := int64(binary.LittleEndian.Uint64(payload[24:32]))
 				data := payload[32:]
-				if end <= start || int64(len(data)) != end-start {
+				if end <= start || int64(len(data)) != end-start || start < 0 || end < 0 {
 					return errors.New("malformed OP_SENDINGPART_I64 range")
+				}
+				if !acceptRawSubBlock(states, start, end) {
+					return errors.New("out-of-bounds or duplicate OP_SENDINGPART_I64 range")
 				}
 				if err := onBlockData(start, data); err != nil {
 					return err
@@ -740,22 +856,32 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					compSize = binary.LittleEndian.Uint32(payload[24:28])
 					chunk = payload[28:]
 				}
+				bs := byStart[start]
+				if bs == nil || bs.cursor != bs.start {
+					return errors.New("unexpected or duplicate compressed block start offset")
+				}
 				st := compStreams[start]
 				if st == nil {
-					targetSpan := expectedLen[start]
+					targetSpan := bs.end - bs.start
 					if targetSpan <= 0 || compSize == 0 || compSize > MaxPacketBytes {
-						return errors.New("unexpected compressed block start offset")
+						return errors.New("invalid compressed block header")
 					}
+					bs.compressed = true
 					st = &compressedBlockState{
 						start:           start,
 						expectedTarget:  targetSpan,
 						compressedTotal: int(compSize),
 					}
 					compStreams[start] = st
+				} else if int(compSize) != st.compressedTotal {
+					return errors.New("inconsistent OP_COMPRESSEDPART total size")
+				}
+				if len(chunk) == 0 || st.buf.Len()+len(chunk) > st.compressedTotal {
+					return errors.New("overflowing OP_COMPRESSEDPART stream")
 				}
 				st.buf.Write(chunk)
-				if st.buf.Len() >= st.compressedTotal {
-					zr, zErr := zlib.NewReader(bytes.NewReader(st.buf.Bytes()[:st.compressedTotal]))
+				if st.buf.Len() == st.compressedTotal {
+					zr, zErr := zlib.NewReader(bytes.NewReader(st.buf.Bytes()))
 					if zErr != nil {
 						return fmt.Errorf("inflate OP_COMPRESSEDPART: %w", zErr)
 					}
@@ -767,6 +893,7 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					if err := onBlockData(start, raw); err != nil {
 						return err
 					}
+					bs.cursor = bs.end
 					totalRemaining -= int64(len(raw))
 					delete(compStreams, start)
 				}

@@ -330,11 +330,16 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 	}
 	m.mu.Lock()
 	var candidateIDs []string
+	pendingCleanup := false
 	for id, item := range m.items {
-		if item.DeleteState != "active" || item.ContentState != "ready" || item.ImportRequested {
+		if item.DeleteState != "active" || (item.AcquisitionID == "" && item.Origin != "catalog") {
 			continue
 		}
-		if item.DownloadDirectory != cfg.DownloadDirectory || item.Origin != "catalog" {
+		if item.ImportRequested && item.Archive != nil && !item.Archive.SourceRemoved {
+			pendingCleanup = true
+			continue
+		}
+		if item.ContentState != "ready" || item.ImportRequested || item.DownloadDirectory != cfg.DownloadDirectory {
 			continue
 		}
 		if !isVideoPath(item.Path) || nonFeatureVideo(item) || !identifiedVideo(item) {
@@ -347,6 +352,7 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 	}
 	m.mu.Unlock()
 
+	importedAny := false
 	for _, id := range candidateIDs {
 		if ctx.Err() != nil {
 			return
@@ -358,6 +364,20 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 		}
 		if err := m.requestImport(id); err != nil {
 			log.Printf("Auto-import catalog item %s skipped: %v", id, err)
+			continue
+		}
+		importedAny = true
+	}
+	passes := 0
+	if importedAny {
+		passes = 2
+	} else if pendingCleanup {
+		passes = 1
+	}
+	for i := 0; i < passes && ctx.Err() == nil; i++ {
+		if err := m.archiveCompleted(ctx); err != nil {
+			log.Printf("Auto-import catalog archive pass: %v", err)
+			break
 		}
 	}
 }

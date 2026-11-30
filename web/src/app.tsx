@@ -336,6 +336,7 @@ function renderLibrary() {
     .map(([key, torrent]) => [torrent.InfoHash || key, torrent] as [string, Torrent]);
   const unfinishedTorrents = allTorrents.filter(([, torrent]) => !downloadFinished(torrent));
   const finishedTorrents = allTorrents.filter(([, torrent]) => downloadFinished(torrent));
+  const seedingTorrents = finishedTorrents.filter(([, torrent]) => torrent.Protocol !== 'http');
 
   for (const [hash, torrent] of allTorrents) {
     if (torrent.Review && torrent.Loaded && !reviewAutoExpanded.has(hash)) {
@@ -385,7 +386,7 @@ function renderLibrary() {
   const completedCount = summary ? summary.completed : (atRoot ? rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
   const incompleteCount = summary ? summary.incomplete : (atRoot ? rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
   const downloadingCount = unfinishedTorrents.length;
-  const seedingCount = finishedTorrents.length;
+  const seedingCount = seedingTorrents.length;
   const allTotalCount = completedCount + incompleteCount + downloadingCount + (!paginated ? unfusedFinished.length : 0);
 
   if (atRoot) {
@@ -420,7 +421,7 @@ function renderLibrary() {
         rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
       }
     } else if (libraryScope === 'seeding') {
-      for (const [hash, torrent] of finishedTorrents) {
+      for (const [hash, torrent] of seedingTorrents) {
         const rootName = torrentRootName(hash, torrent, diskNames);
         const diskFile = rootName && fusedFinishedByDisk.get(rootName)?.[0] === hash ? diskByName.get(rootName) : undefined;
         if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
@@ -1058,21 +1059,51 @@ async function confirmEmptyParents(responses: Response[], anchor: HTMLElement) {
     });
   }
 }
+function splitTransferSources(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  return trimmed.split(/\s+(?=(?:magnet:\?|ed2k:\/\/\||https?:\/\/))/i).map(part => part.trim()).filter(Boolean);
+}
+function isValidHTTPTransferURL(raw: string): URL | null {
+  const url = URL.canParse(raw) ? new URL(raw) : null;
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /\s/.test(raw)) return null;
+  return url;
+}
+function isSupportedTransferSource(token: string): boolean {
+  return /^magnet:\?/i.test(token) || /^ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(token) || !!isValidHTTPTransferURL(token);
+}
+function isAutoPasteTransferPayload(raw: string): boolean {
+  const parts = splitTransferSources(raw);
+  return parts.length > 0 && parts.every(part =>
+    /^magnet:\?/i.test(part) ||
+    /^ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(part) ||
+    (/^https?:\/\/\S+\.torrent(?:[?#]\S*)?$/i.test(part) && !!isValidHTTPTransferURL(part)));
+}
 async function addSource(source: string, review = false) {
   source = source.trim();
   const suffix = review ? '?review=1' : '';
-  if (/^magnet:\?/i.test(source)) return mutate(`/api/magnet${suffix}`, source);
-  if (/^ed2k:\/\//i.test(source) || /(?:^|\s)ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(source)) {
+  const parts = splitTransferSources(source);
+  if (parts.length === 1 && /^magnet:\?/i.test(parts[0]) && !/\s/.test(parts[0])) {
+    return mutate(`/api/magnet${suffix}`, parts[0]);
+  }
+  if (parts.length > 0 && parts.every(part => /^ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(part))) {
     return mutate(`/api/ed2k${suffix}`, source);
   }
-  const url = URL.canParse(source) ? new URL(source) : null;
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new Error(t('Use a magnet link, eD2K link, or HTTP(S) URL without embedded credentials.'));
+  if (parts.length === 1) {
+    const url = isValidHTTPTransferURL(parts[0]);
+    if (url) return mutate(`/api/url${suffix}`, url.href);
+  } else if (parts.length > 1 && parts.every(isSupportedTransferSource)) {
+    return mutate(`/api/url${suffix}`, parts.join('\n'));
   }
-  return mutate(`/api/url${suffix}`, url.href);
+  throw new Error(t('Use a magnet link, eD2K link, or HTTP(S) URL without embedded credentials.'));
 }
-function transferAddedNotice(protocol: string | null | undefined, review: boolean): string {
-  if (protocol === 'ed2k') return review ? t('eD2K download added. Choose files when ready.') : t('eD2K download added to transfers.');
+function transferAddedNotice(protocol: string | null | undefined, review: boolean, rawSource = ''): string {
+  if (protocol === 'ed2k') {
+    if (/ed2k:\/\/\|(?:server|serverlist)\|/i.test(rawSource) && !/ed2k:\/\/\|file\|/i.test(rawSource)) {
+      return t('eD2K server list updated.');
+    }
+    return review ? t('eD2K download added. Choose files when ready.') : t('eD2K download added to transfers.');
+  }
   if (protocol === 'http') return review ? t('HTTP download added. Choose files when ready.') : t('HTTP download added to transfers.');
   return review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.');
 }
@@ -1252,7 +1283,9 @@ document.addEventListener('click', async event => {
         streamMode: true,
       });
     } else if (action.startsWith('bulk-')) await mutate('/api/torrents?unfinished=1', action === 'bulk-start' ? 'start' : 'stop');
-    else if (action === 'review-open') {
+    else if (action === 'files-retry') {
+      await loadTorrentFiles(hash, { refresh: true });
+    } else if (action === 'review-open') {
       expandedTransfers.add(hash);
       await loadTorrentFiles(hash);
     } else if (action === 'review-all' || action === 'review-none') {
@@ -1333,10 +1366,11 @@ document.addEventListener('click', async event => {
     } else if (action === 'search-add' || action === 'catalog-add') {
       let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
       if (target.dataset.id && target.dataset.kind) {
-        await mutate('/api/acquisitions', JSON.stringify({
+        const resp = await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: false,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
+        addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
       } else {
         const resp = await addSource(source, false);
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
@@ -1344,14 +1378,15 @@ document.addEventListener('click', async event => {
       if (action === 'search-add') searchView.markAdded(source, state.Torrents);
       else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
-      notice(transferAddedNotice(addedProtocol, false));
+      notice(transferAddedNotice(addedProtocol, false, source));
     } else if (action === 'search-review' || action === 'catalog-review') {
       let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
       if (target.dataset.id && target.dataset.kind) {
-        await mutate('/api/acquisitions', JSON.stringify({
+        const resp = await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: true,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
+        addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
       } else {
         const resp = await addSource(source, true);
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
@@ -1361,7 +1396,7 @@ document.addEventListener('click', async event => {
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
       navigate('library', '');
-      notice(transferAddedNotice(addedProtocol, true));
+      notice(transferAddedNotice(addedProtocol, true, source));
     }
   } catch (error) {
     const conflict = error instanceof RequestError && error.status === 409 ? error.data : undefined;
@@ -1505,13 +1540,14 @@ document.addEventListener('paste', async event => {
     (active instanceof HTMLElement && active.isContentEditable)) return;
   if ($('confirm-dialog').open || !$('settings-dialog').hidden) return;
   const pasted = event.clipboardData?.getData('text/plain')?.trim() || '';
-  if (!/^magnet:\?/i.test(pasted) && !/^https?:\/\/\S+\.torrent(?:[?#]\S*)?$/i.test(pasted)) return;
+  if (!isAutoPasteTransferPayload(pasted)) return;
   event.preventDefault();
   if (activeView !== 'library' || folder.length > 0) navigate('library', '');
   try {
     const review = $('add-review').checked;
-    await addSource(pasted, review);
-    notice(review ? t('Torrent added. Choose files when the file list is ready.') : t('Torrent added to transfers.'));
+    const resp = await addSource(pasted, review);
+    const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(pasted) ? 'ed2k' : null);
+    notice(transferAddedNotice(proto, review, pasted));
   } catch (error) { report(error, $('add-dialog')); }
 });
 $('library-delete-selected').addEventListener('click', async event => {
@@ -1539,7 +1575,7 @@ $('library-sort').addEventListener('change', searchLibrary);
 $('library-refresh').addEventListener('click', reloadLibrary);
 $('torrent-source').addEventListener('paste', event => {
   const pasted = event.clipboardData?.getData('text/plain') || '';
-  if (/[\r\n]/.test(pasted) && /ed2k:\/\/\|/i.test(pasted)) {
+  if (/[\r\n]/.test(pasted) && /(?:ed2k:\/\/\||magnet:\?|https?:\/\/)/i.test(pasted)) {
     event.preventDefault();
     const input = $('torrent-source') as HTMLInputElement;
     const flattened = pasted.trim().replace(/\s*\r?\n\s*/g, ' ');
@@ -1557,7 +1593,7 @@ $('add-form').addEventListener('submit', async event => {
     if ($('torrent-source').value === source) $('torrent-source').value = '';
     $('add-dialog').querySelector('.dialog-error')?.remove();
     const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(source.trim()) ? 'ed2k' : null);
-    notice(transferAddedNotice(proto, review));
+    notice(transferAddedNotice(proto, review, source));
   }
   catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jpillora/cloud-torrent/internal/ed2k"
 	"github.com/jpillora/cloud-torrent/internal/netpolicy"
@@ -71,6 +72,7 @@ type externalTransfer struct {
 	loaded        bool
 	etag          string
 	acceptRanges  bool
+	probedAt      time.Time
 	completedSegs map[int]bool
 	ed2kHash      [16]byte
 	partHashes    [][16]byte
@@ -158,16 +160,16 @@ func (ext *externalTransfer) stop() <-chan struct{} {
 // SetNetworkDialer overrides the outbound TCP/UDP dialer used by HTTP and eD2K
 // transfers (defaults to netpolicy.DialContext, which blocks private/reserved IPs).
 func (e *Engine) SetNetworkDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) {
-	e.mut.Lock()
-	defer e.mut.Unlock()
+	e.netMu.Lock()
+	defer e.netMu.Unlock()
 	e.customDial = dial
 	e.extHTTP = nil
 }
 
 func (e *Engine) dialContext() ed2k.DialFunc {
-	e.mut.Lock()
+	e.netMu.Lock()
 	custom := e.customDial
-	e.mut.Unlock()
+	e.netMu.Unlock()
 	if custom != nil {
 		return custom
 	}
@@ -175,8 +177,8 @@ func (e *Engine) dialContext() ed2k.DialFunc {
 }
 
 func (e *Engine) externalHTTPClient() *http.Client {
-	e.mut.Lock()
-	defer e.mut.Unlock()
+	e.netMu.Lock()
+	defer e.netMu.Unlock()
 	if e.extHTTP != nil {
 		return e.extHTTP
 	}
@@ -207,6 +209,30 @@ func (e *Engine) externalHTTPClient() *http.Client {
 		},
 	}
 	return e.extHTTP
+}
+
+// lockIfActive acquires e.mut from a background external worker unless engineCancel
+// has closed, preventing deadlocks when closeClientLocked waits for workers to exit.
+func (e *Engine) lockIfActive(engineCancel chan struct{}) bool {
+	for {
+		select {
+		case <-engineCancel:
+			return false
+		default:
+		}
+		if e.mut.TryLock() {
+			if e.closed || e.cancel != engineCancel {
+				e.mut.Unlock()
+				return false
+			}
+			return true
+		}
+		select {
+		case <-engineCancel:
+			return false
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 func (t *Torrent) isExternal() bool {
@@ -300,6 +326,10 @@ func (e *Engine) applyExternalLocked(t *Torrent) {
 	engineCancel := e.cancel
 	downloadDir := e.config.DownloadDirectory
 	limiter := e.downloadLimiter
+	incomingPort := uint16(e.config.IncomingPort)
+	if e.ed2kPort > 0 && e.ed2kPort <= 65535 {
+		incomingPort = uint16(e.ed2kPort)
+	}
 
 	e.workers.Add(1)
 	go func() {
@@ -327,9 +357,9 @@ func (e *Engine) applyExternalLocked(t *Torrent) {
 		var runErr error
 		switch t.ext.protocol {
 		case ProtocolHTTP:
-			runErr = e.runHTTPTransfer(runCtx, t, downloadDir, limiter, wantProbe)
+			runErr = e.runHTTPTransfer(runCtx, t, downloadDir, limiter, wantProbe, engineCancel)
 		case ProtocolED2K:
-			runErr = e.runED2KTransfer(runCtx, t, downloadDir, limiter)
+			runErr = e.runED2KTransfer(runCtx, t, downloadDir, limiter, incomingPort, engineCancel)
 		default:
 			runErr = fmt.Errorf("unsupported transfer protocol %q", t.ext.protocol)
 		}
@@ -366,9 +396,11 @@ func (e *Engine) applyExternalLocked(t *Torrent) {
 }
 
 func (e *Engine) saveCheckpointIfActive(t *Torrent, engineCancel chan struct{}) {
-	e.mut.Lock()
+	if !e.lockIfActive(engineCancel) {
+		return
+	}
 	defer e.mut.Unlock()
-	if e.closed || e.cancel != engineCancel || e.ts[t.InfoHash] != t {
+	if e.ts[t.InfoHash] != t {
 		return
 	}
 	_ = e.saveLocked()
@@ -388,10 +420,36 @@ func sanitizeTransferFilename(raw, fallback string) string {
 		b.WriteRune(r)
 	}
 	clean := strings.TrimSpace(strings.TrimLeft(b.String(), "."))
+	clean = truncateUTF8WithExt(clean, 230)
 	if clean == "" || strings.EqualFold(clean, ".cloud-torrent") || !validStateRelativePath(clean) {
 		return fallback
 	}
 	return clean
+}
+
+func truncateUTF8WithExt(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	ext := path.Ext(name)
+	if len(ext) > 16 {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(name, ext)
+	budget := maxBytes - len(ext)
+	if budget < 1 {
+		budget = maxBytes
+		ext = ""
+	}
+	cut := 0
+	for cut < len(stem) {
+		_, size := utf8.DecodeRuneInString(stem[cut:])
+		if cut+size > budget {
+			break
+		}
+		cut += size
+	}
+	return strings.TrimSpace(stem[:cut]) + ext
 }
 
 func (e *Engine) uniqueTransferPathLocked(preferredName, ownHash string) string {
@@ -626,7 +684,7 @@ func (e *Engine) mergeED2KServersLocked(entries []ed2k.ServerEntry) {
 	for i, s := range e.ed2kServers {
 		seen[s.Addr] = i
 	}
-	var fresh []ed2k.ServerEntry
+	var freshPlain, freshObfuscated []ed2k.ServerEntry
 	for _, entry := range entries {
 		if entry.Addr == "" {
 			continue
@@ -638,16 +696,53 @@ func (e *Engine) mergeED2KServersLocked(entries []ed2k.ServerEntry) {
 			if entry.Description != "" {
 				e.ed2kServers[idx].Description = entry.Description
 			}
+			if entry.TCPFlags != 0 {
+				e.ed2kServers[idx].TCPFlags = entry.TCPFlags
+			}
 			continue
 		}
 		seen[entry.Addr] = -1
-		fresh = append(fresh, entry)
+		// Servers advertising TCP flag 0x1000 require RC4 obfuscation on their TCP port;
+		// keep them after plain-TCP compatible servers.
+		if entry.TCPFlags&0x1000 != 0 {
+			freshObfuscated = append(freshObfuscated, entry)
+		} else {
+			freshPlain = append(freshPlain, entry)
+		}
 	}
-	if len(fresh) > 0 {
-		// Prepend user-supplied servers ahead of bootstrap defaults so responsive
-		// configured servers are queried first.
-		e.ed2kServers = append(fresh, e.ed2kServers...)
+	if len(freshPlain) > 0 {
+		if len(entries) == 1 {
+			e.ed2kServers = append(freshPlain, e.ed2kServers...)
+		} else {
+			e.ed2kServers = append(e.ed2kServers, freshPlain...)
+		}
 	}
+	if len(freshObfuscated) > 0 {
+		e.ed2kServers = append(e.ed2kServers, freshObfuscated...)
+	}
+	if len(e.ed2kServers) > 512 {
+		e.ed2kServers = e.ed2kServers[:512]
+	}
+}
+
+func openSafeTransferFile(fullPath string, flags int) (*os.File, error) {
+	if info, err := os.Lstat(fullPath); err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("refusing to write non-regular file or symlink")
+	}
+	f, err := os.OpenFile(fullPath, flags, 0640)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("refusing to write non-regular file or symlink")
+	}
+	return f, nil
 }
 
 func (e *Engine) saveED2KServersLocked() error {
@@ -664,26 +759,49 @@ func (e *Engine) saveED2KServersLocked() error {
 // externalStreamReader implements a responsive ReadSeekCloser over an active
 // HTTP or eD2K file on disk so users can preview progressive downloads.
 type externalStreamReader struct {
-	ctx  context.Context
-	e    *Engine
-	t    *Torrent
-	file *os.File
-	pos  int64
-	size int64
+	ctx      context.Context
+	e        *Engine
+	t        *Torrent
+	fullPath string
+	file     *os.File
+	pos      int64
+	size     int64
+}
+
+func (e *Engine) externalStreamErr(t *Torrent) error {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.closed || e.client == nil || e.ts[t.InfoHash] != t {
+		return ErrStreamUnavailable
+	}
+	if t.Error != "" {
+		return errors.New(t.Error)
+	}
+	if !t.Started || t.Review {
+		return ErrStreamUnavailable
+	}
+	return nil
+}
+
+func (r *externalStreamReader) ensureFile() error {
+	if r.file != nil {
+		return nil
+	}
+	f, err := os.Open(r.fullPath)
+	if err != nil {
+		return err
+	}
+	r.file = f
+	return nil
 }
 
 func (r *externalStreamReader) Read(p []byte) (int, error) {
 	for {
 		snap := r.t.ext.snapshot()
-		avail := snap.downloaded
-		if snap.verified && snap.size > 0 {
-			avail = snap.size
-		}
-		if info, err := r.file.Stat(); err == nil && info.Size() > avail && snap.protocol == ProtocolHTTP && !snap.verified {
-			// For sequential single-stream HTTP, Stat().Size() reflects written bytes;
-			// for sparse multi-segment HTTP, rely on contiguous downloaded progress or verified state.
-		}
 		if snap.verified {
+			if err := r.ensureFile(); err != nil {
+				return 0, err
+			}
 			n, err := r.file.ReadAt(p, r.pos)
 			r.pos += int64(n)
 			return n, err
@@ -691,24 +809,28 @@ func (r *externalStreamReader) Read(p []byte) (int, error) {
 		// Check how many contiguous bytes are ready at r.pos
 		contig := r.t.ext.contiguousEndFrom(r.pos)
 		if contig > r.pos {
-			toRead := int64(len(p))
-			if contig-r.pos < toRead {
-				toRead = contig - r.pos
+			if err := r.ensureFile(); err == nil {
+				toRead := min(int64(len(p)), contig-r.pos)
+				n, rErr := r.file.ReadAt(p[:toRead], r.pos)
+				r.pos += int64(n)
+				if rErr == io.EOF && r.pos < r.size {
+					rErr = nil
+				}
+				return n, rErr
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return 0, err
 			}
-			n, err := r.file.ReadAt(p[:toRead], r.pos)
-			r.pos += int64(n)
-			if err == io.EOF && r.pos < r.size {
-				err = nil
-			}
-			return n, err
 		}
 		if r.size > 0 && r.pos >= r.size {
 			return 0, io.EOF
 		}
+		if err := r.e.externalStreamErr(r.t); err != nil {
+			return 0, err
+		}
 		select {
 		case <-r.ctx.Done():
 			return 0, r.ctx.Err()
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(120 * time.Millisecond):
 		}
 	}
 }
@@ -733,5 +855,10 @@ func (r *externalStreamReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (r *externalStreamReader) Close() error {
-	return r.file.Close()
+	if r.file != nil {
+		err := r.file.Close()
+		r.file = nil
+		return err
+	}
+	return nil
 }

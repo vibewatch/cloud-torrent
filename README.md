@@ -11,7 +11,8 @@ every device.
 - Magnet links, eMule / eDonkey (`ed2k://`) links, direct HTTP/HTTPS file downloads,
   remote `.torrent` URLs, multi-file upload, and drag and drop.
 - Pure-Go eDonkey2000 / eMule wire-protocol engine (TCP server login, source exchange,
-  zlib packet decompression, 9.728 MB MD4 chunk verification, webseed `s=` fallback,
+  zlib packet decompression including `>4 GiB` 64-bit `OpCompressedPart64` / `ProtoPacked`,
+  9.728 MB MD4 chunk verification, inbound peer seeding, webseed `s=` fallback,
   `server.met` import, and live `eD2K Network` search) plus resumable multi-range
   HTTP/HTTPS downloads—all built into the single Go binary with no external daemon.
 - Optional file review before download, individual-file selection, persisted
@@ -19,7 +20,7 @@ every device.
 - Persistent bandwidth caps, pause/resume all, peer counts, upload statistics,
   selected-file progress, active-download queue limits, and estimated completion time.
 - Optional automatic cleanup of completed transfer records without deleting files.
-- Built-in search across thirty-two public sources plus custom Jackett-free HTML
+- Built-in search across thirty-three public sources plus custom Jackett-free HTML
   magnet scrapers, private-tracker Passkey RSS feeds, and Torznab endpoints,
   with domain channel presets, EWMA provider health/weight ranking, mirror failover,
   verified BEP-15 UDP/HTTPS tracker auto-injection, and category/result sorting;
@@ -1014,7 +1015,7 @@ broader fallback. Only download material you are legally allowed to access.
 
 ## Built-in search
 
-Discover searches thirty-two public sources directly from the Cloud Torrent server
+Discover searches thirty-three public sources directly from the Cloud Torrent server
 (plus an optional custom Jackett Torznab aggregate endpoint when `JACKETT_URL`
 and `JACKETT_API_KEY` are configured in the server environment):
 
@@ -1052,6 +1053,7 @@ and `JACKETT_API_KEY` are configured in the server environment):
 | DMHY | Chinese anime, comics, games, and music | RSS search with base32/hex magnet normalization and mirror failover |
 | Tokyo Toshokan | Japanese anime, music, manga, and drama | RSS search with mirror failover |
 | 52BT | Multilingual DHT magnet index | Paginated HTML + detail magnet resolution with mirror failover |
+| eD2K Network | Classic movies, TV, books, and archives on eDonkey2000 / eMule servers | Live TCP wire-protocol search returning direct `ed2k://` file links |
 
 No Jackett installation, .NET runtime, API key, provider setup, or companion
 container is required. The adapters are independently implemented in Go against

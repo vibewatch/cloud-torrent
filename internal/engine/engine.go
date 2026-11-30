@@ -44,9 +44,15 @@ type Engine struct {
 	nextQueueOrder  uint64
 	maintenanceErr  string
 	extraTrackers   []string
+	netMu           sync.Mutex
 	customDial      func(ctx context.Context, network, address string) (net.Conn, error)
 	extHTTP         *http.Client
 	ed2kServers     []ed2k.ServerEntry
+	ed2kLn          net.Listener
+	ed2kPort        int
+	ed2kConnMu      sync.Mutex
+	ed2kConns       map[net.Conn]struct{}
+	ed2kWG          sync.WaitGroup
 }
 
 func New() *Engine {
@@ -278,6 +284,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 	e.nextQueueOrder = 0
 	e.maintenanceErr = ""
 	e.cancel = make(chan struct{})
+	e.startED2KPeerListenerLocked()
 	sort.Slice(records, func(i, j int) bool { return records[i].InfoHash < records[j].InfoHash })
 	for _, record := range records {
 		spec, err := record.spec()
@@ -331,17 +338,28 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 
 func (e *Engine) closeClientLocked() error {
 	var err error
-	for _, t := range e.ts {
-		if t.ext != nil {
-			_ = t.ext.stop()
-		}
-	}
 	if e.cancel != nil {
 		close(e.cancel)
 		e.cancel = nil
 	}
-	if e.extHTTP != nil {
-		e.extHTTP.CloseIdleConnections()
+	e.stopED2KPeerListenerLocked()
+	var dones []<-chan struct{}
+	for _, t := range e.ts {
+		if t.ext != nil {
+			if done := t.ext.stop(); done != nil {
+				dones = append(dones, done)
+			}
+		}
+	}
+	for _, done := range dones {
+		<-done
+	}
+	e.ed2kWG.Wait()
+	e.netMu.Lock()
+	extHTTP := e.extHTTP
+	e.netMu.Unlock()
+	if extHTTP != nil {
+		extHTTP.CloseIdleConnections()
 	}
 	if e.client != nil {
 		err = errors.Join(e.client.Close()...)
@@ -486,6 +504,13 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 		t.queueOrder = e.allocateQueueOrderLocked()
 	}
 	e.ts[t.InfoHash] = t
+	if t.metadataReady {
+		if err := e.mergeAliasesLocked(t); err != nil {
+			delete(e.ts, t.InfoHash)
+			tt.Drop()
+			return err
+		}
+	}
 	if err := e.saveLocked(); err != nil {
 		delete(e.ts, t.InfoHash)
 		tt.Drop()
@@ -498,6 +523,9 @@ func (e *Engine) NewTorrentWithOptions(spec *torrent.TorrentSpec, options AddOpt
 }
 
 func (e *Engine) watchLocked(t *Torrent) {
+	if t.metadataReady {
+		return
+	}
 	cancel := e.cancel
 	underlying := t.t
 	storage := e.storage

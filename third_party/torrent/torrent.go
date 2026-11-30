@@ -744,7 +744,10 @@ func (t *Torrent) bestName() (_ g.Option[string]) {
 // The current working name for the torrent. Either the name in the info dict, or a display name
 // given such as by the dn value in a magnet link, or "".
 func (t *Torrent) name() string {
-	return t.bestName().UnwrapOr("infohash:" + t.canonicalShortInfohash().HexString())
+	if bn := t.bestName(); bn.Ok {
+		return bn.Value
+	}
+	return "infohash:" + t.canonicalShortInfohash().HexString()
 }
 
 func (t *Torrent) pieceState(index pieceIndex) (ret PieceState) {

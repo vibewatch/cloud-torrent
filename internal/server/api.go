@@ -242,8 +242,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			action = "unfinished-torrents"
 		}
 	}
-	if action == "torrent" && strings.HasPrefix(string(data), "purge:") {
-		if err := s.purgeTorrent(strings.TrimPrefix(string(data), "purge:")); err != nil {
+	if action == "torrent" && strings.HasPrefix(strings.TrimSpace(string(data)), "purge:") {
+		trimmedCmd := strings.TrimSpace(string(data))
+		if err := s.purgeTorrent(strings.TrimSpace(strings.TrimPrefix(trimmedCmd, "purge:"))); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -314,10 +315,11 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 			FileIndices: selection.FileIndices, ExcludeIndices: selection.ExcludeIndices,
 		})
 	case "torrent":
-		command, hash, ok := strings.Cut(string(data), ":")
+		command, hash, ok := strings.Cut(strings.TrimSpace(string(data)), ":")
 		if !ok {
 			return errors.New("expected command:infohash")
 		}
+		hash = strings.TrimSpace(hash)
 		switch command {
 		case "start":
 			return s.engine.StartTorrent(hash)
@@ -377,7 +379,7 @@ func remoteClient() *http.Client {
 	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			if len(via) >= 10 || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 				return errors.New("invalid redirect")
 			}
 			return nil

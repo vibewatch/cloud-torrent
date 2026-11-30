@@ -307,6 +307,7 @@ var mediaTypes = map[string]string{
 	".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
 	".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mts": "video/mp2t",
 	".ogv": "video/ogg", ".flv": "video/x-flv", ".3gp": "video/3gpp",
+	".rmvb": "video/vnd.rn-realvideo", ".rm": "video/vnd.rn-realvideo", ".divx": "video/x-msvideo",
 	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
 	".m4b": "audio/mp4", ".mka": "audio/x-matroska", ".weba": "audio/webm",
 	".flac": "audio/flac", ".wav": "audio/wav", ".ogg": "audio/ogg",
@@ -580,15 +581,18 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 	if r.URL.Query().Get("save") == "1" {
 		disposition = "attachment"
 	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": info.Name()}))
 	var content io.ReadSeeker = file
+	etag := fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size())
 	if audioIdx, ok := parseAudioTrackQuery(r); ok {
 		if wrapped, patched := wrapAudioSelectedContent(file, info.Size(), info.Name(), audioIdx); patched {
 			content = wrapped
-			w.Header().Set("ETag", fmt.Sprintf(`"%x-%x-a%d"`, info.ModTime().UnixNano(), info.Size(), audioIdx))
+			etag = fmt.Sprintf(`"%x-%x-a%d"`, info.ModTime().UnixNano(), info.Size(), audioIdx)
 		}
 	}
+	w.Header().Set("ETag", etag)
 	http.ServeContent(w, r, info.Name(), info.ModTime(), content)
 }
 

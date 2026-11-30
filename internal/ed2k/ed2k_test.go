@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseLinkVariantsAndGB18030(t *testing.T) {
@@ -286,4 +287,174 @@ func TestServerSearchSourcesAndMultiPartCompressedPeerDownload(t *testing.T) {
 			t.Fatalf("VerifyPartReader(%d) failed: ok=%v err=%v", i, ok, err)
 		}
 	}
+
+	// 4. Multi-token search against dotted release names
+	multiRes, err := SearchServerTCP(ctx, localDial, srvLn.Addr().String(), uh, "Back Future 1080p")
+	if err != nil || len(multiRes) != 1 || multiRes[0].Hash != fileHash {
+		t.Fatalf("multi-token SearchServerTCP failed: results=%+v err=%v", multiRes, err)
+	}
 }
+
+func TestExtractLinksUnicodeOffsetsWebSeedSlashAndLongUTF8Name(t *testing.T) {
+	// '\u0130' ('İ') expands from 2 bytes to 3 bytes under strings.ToLower; ExtractLinks must not skew or panic!
+	prefix := strings.Repeat("İstanbul ", 80)
+	longTitle := strings.Repeat("繁花似锦测试长文件名", 12) + ".mkv"
+	sum := MD4Sum([]byte("sample"))
+	linkStr := fmt.Sprintf(
+		"ED2K://|file|%s|6|%s|s=https://cdn.example.com/dl/?a=1&amp;b=2/|/",
+		longTitle,
+		hex.EncodeToString(sum[:]),
+	)
+	page := `<html><body>` + prefix + `<a href="` + linkStr + `">Download</a>` + prefix + `</body></html>`
+	links := ExtractLinks(strings.NewReader(page), 10)
+	if len(links) != 1 {
+		t.Fatalf("expected 1 extracted link, got %d", len(links))
+	}
+	got := links[0]
+	if len(got.Name) > 240 || !strings.HasSuffix(got.Name, ".mkv") {
+		t.Fatalf("expected UTF-8 truncated <=240B .mkv name, got len=%d %q", len(got.Name), got.Name)
+	}
+	if len(got.WebSeeds) != 1 || got.WebSeeds[0] != "https://cdn.example.com/dl/?a=1&b=2/" {
+		t.Fatalf("expected unescaped webseed preserving trailing slash, got %+v", got.WebSeeds)
+	}
+}
+
+func TestRejectOutOfBoundsAndDuplicatePartBlocksAnd64BitCompressed(t *testing.T) {
+	var fileHash [16]byte
+	_, _ = rand.Read(fileHash[:])
+
+	// 1. Out-of-bounds OP_SENDINGPART must be rejected BEFORE calling onBlockData!
+	c1, s1 := net.Pipe()
+	defer c1.Close()
+	defer s1.Close()
+	go func() {
+		defer s1.Close()
+		_, _, _, _ = ReadPacket(s1) // OP_REQUESTPARTS
+		var pkt bytes.Buffer
+		pkt.Write(fileHash[:])
+		_ = binary.Write(&pkt, binary.LittleEndian, uint32(0)) // Peer asked for [184320, 368640), malicious peer sends [0, 16)!
+		_ = binary.Write(&pkt, binary.LittleEndian, uint32(16))
+		pkt.Write(bytes.Repeat([]byte{0xAA}, 16))
+		_ = WritePacket(s1, ProtoEDonkey, OpSendingPart, pkt.Bytes())
+	}()
+	wroteAny := false
+	err := downloadPartBlocks(context.Background(), c1, fileHash, []BlockRange{{Start: BlockSize, End: 2 * BlockSize}}, func(off int64, data []byte) error {
+		wroteAny = true
+		return nil
+	})
+	if err == nil || wroteAny {
+		t.Fatalf("expected out-of-bounds OP_SENDINGPART rejection without writing, err=%v wrote=%v", err, wroteAny)
+	}
+
+	// 2. Duplicate sub-range [0, 16) sent twice must be rejected on the 2nd packet!
+	c2, s2 := net.Pipe()
+	defer c2.Close()
+	defer s2.Close()
+	go func() {
+		defer s2.Close()
+		_, _, _, _ = ReadPacket(s2)
+		var pkt bytes.Buffer
+		pkt.Write(fileHash[:])
+		_ = binary.Write(&pkt, binary.LittleEndian, uint32(0))
+		_ = binary.Write(&pkt, binary.LittleEndian, uint32(16))
+		pkt.Write(bytes.Repeat([]byte{0xBB}, 16))
+		_ = WritePacket(s2, ProtoEDonkey, OpSendingPart, pkt.Bytes())
+		_ = WritePacket(s2, ProtoEDonkey, OpSendingPart, pkt.Bytes())
+	}()
+	writes := 0
+	err = downloadPartBlocks(context.Background(), c2, fileHash, []BlockRange{{Start: 0, End: 32}}, func(off int64, data []byte) error {
+		writes++
+		return nil
+	})
+	if err == nil || writes != 1 {
+		t.Fatalf("expected duplicate OP_SENDINGPART rejection after 1 write, err=%v writes=%d", err, writes)
+	}
+
+	// 3. >4 GiB 64-bit OP_REQUESTPARTS_I64 + OP_COMPRESSEDPART_I64 (0xA3) round-trip!
+	const highOffset int64 = (5 << 30) + 12345 // > 5 GiB
+	expectedPayload := bytes.Repeat([]byte("64bit-ed2k-compressed-block-"), 1000)
+	virtualSize := highOffset + int64(len(expectedPayload))
+	sf := &SharedFile{
+		Name:     "Large.4K.Remux.mkv",
+		Size:     virtualSize,
+		Hash:     fileHash,
+		Compress: true,
+		Reader: readerAtFunc(func(p []byte, off int64) (int, error) {
+			if off != highOffset || len(p) != len(expectedPayload) {
+				return 0, fmt.Errorf("unexpected ReadAt off=%d len=%d", off, len(p))
+			}
+			copy(p, expectedPayload)
+			return len(expectedPayload), nil
+		}),
+	}
+	c3, s3 := net.Pipe()
+	defer c3.Close()
+	defer s3.Close()
+	go ServePeerConn(s3, NewUserHash(), 4662, func(h [16]byte) *SharedFile {
+		if h == fileHash {
+			return sf
+		}
+		return nil
+	}, nil)
+
+	var gotHigh []byte
+	var gotOff int64
+	if err := downloadPartBlocks(context.Background(), c3, fileHash, []BlockRange{{Start: highOffset, End: virtualSize}}, func(off int64, data []byte) error {
+		gotOff = off
+		gotHigh = append([]byte(nil), data...)
+		return nil
+	}); err != nil {
+		t.Fatalf("64-bit OP_COMPRESSEDPART_I64 download failed: %v", err)
+	}
+	if gotOff != highOffset || !bytes.Equal(gotHigh, expectedPayload) {
+		t.Fatalf("64-bit payload mismatch: off=%d len=%d", gotOff, len(gotHigh))
+	}
+
+	// 4. Context cancellation aborts stalled SearchServerTCP promptly!
+	stallLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer stallLn.Close()
+	go func() {
+		conn, aErr := stallLn.Accept()
+		if aErr == nil {
+			defer conn.Close()
+			time.Sleep(5 * time.Second)
+		}
+	}()
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err = SearchServerTCP(cancelCtx, func(ctx context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}, stallLn.Addr().String(), NewUserHash(), "ubuntu")
+	if err == nil || time.Since(t0) > 1500*time.Millisecond {
+		t.Fatalf("expected fast ctx cancellation, elapsed=%v err=%v", time.Since(t0), err)
+	}
+}
+
+type readerAtFunc func(p []byte, off int64) (int, error)
+
+func (f readerAtFunc) ReadAt(p []byte, off int64) (int, error) { return f(p, off) }
+
+func TestExtractAllLinksSpacesSourcesAndMixedKinds(t *testing.T) {
+	raw := "ed2k://|file|Back to the Past E01.mkv|1024|0123456789ABCDEF0123456789ABCDEF|/|sources,54.37.74.32:4662| ed2k://|file|Back to the Past E02.rmvb|2048|FEDCBA9876543210FEDCBA9876543210|/trailing ed2k://|server|54.37.74.32|4661|/"
+	files := ExtractLinks(strings.NewReader(raw), 10)
+	if len(files) != 2 {
+		t.Fatalf("expected 2 file links, got %d", len(files))
+	}
+	if files[0].Name != "Back to the Past E01.mkv" || len(files[0].Sources) != 1 || files[0].Sources[0] != "54.37.74.32:4662" {
+		t.Fatalf("unexpected first file link: %+v", files[0])
+	}
+	if files[1].Name != "Back to the Past E02.rmvb" || files[1].Size != 2048 {
+		t.Fatalf("unexpected second file link: %+v", files[1])
+	}
+	all := ExtractAllLinks(strings.NewReader(raw), 10, false)
+	if len(all) != 3 || all[2].Kind != KindServer || all[2].ServerAddr != "54.37.74.32:4661" {
+		t.Fatalf("expected 3 links including server, got %+v", all)
+	}
+}
+
+

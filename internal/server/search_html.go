@@ -22,7 +22,22 @@ const (
 	providerUserAgent        = "Cloud-Torrent/0.1 (+https://github.com/huangyingting/cloud-torrent)"
 	providerFailureThreshold = 3
 	providerCooldownDuration = 2 * time.Minute
+	providerCooldownMax      = 2 * time.Hour
 )
+
+type bypassProviderCooldownKey struct{}
+
+func withBypassProviderCooldown(ctx context.Context) context.Context {
+	return context.WithValue(ctx, bypassProviderCooldownKey{}, true)
+}
+
+func providerCooldownForFailures(consecutiveFailures int) time.Duration {
+	if consecutiveFailures <= providerFailureThreshold {
+		return providerCooldownDuration
+	}
+	shift := min(consecutiveFailures-providerFailureThreshold, 6)
+	return min(providerCooldownDuration<<shift, providerCooldownMax)
+}
 
 var (
 	errProviderTransport       = errors.New("provider request failed")
@@ -104,14 +119,16 @@ func (s *Server) recordProviderHostFailure(host string) {
 	state.samples++
 	state.consecutiveFailures++
 	entered := false
+	cooldown := providerCooldownDuration
 	if state.consecutiveFailures >= providerFailureThreshold && now.After(state.cooldownUntil) {
-		state.cooldownUntil = now.Add(providerCooldownDuration)
+		cooldown = providerCooldownForFailures(state.consecutiveFailures)
+		state.cooldownUntil = now.Add(cooldown)
 		entered = true
 	}
 	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
 	if entered {
-		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, providerCooldownDuration, state.consecutiveFailures)
+		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, cooldown, state.consecutiveFailures)
 	}
 }
 
@@ -160,7 +177,8 @@ func (s *Server) fetchProviderData(
 	if parsed != nil {
 		host = strings.ToLower(parsed.Hostname())
 	}
-	if s.providerHostCoolingDown(host) {
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown(host) {
 		return nil, nil, 0, errProviderTransport
 	}
 	release, err := s.acquireProviderRequest(ctx)

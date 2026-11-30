@@ -94,7 +94,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           {finished && !archiveOnly && <TransferAction label={t('Open in File manager')} icon="folder" action="torrent-open-files" hash={hash} primary disabled={busy({ hash })} />}
           {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
             showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}
-          <TransferAction label={torrent.Review ? t('Cancel download') : t('Remove download task')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
+          <TransferAction label={torrent.Review || !finished ? t('Cancel download') : isHTTP ? t('Remove download task') : t('Stop seeding')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>
       <details className="torrent-files" open={expanded.has(hash)}>

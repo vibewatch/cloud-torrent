@@ -67,6 +67,29 @@ func decodeSubtitleBytes(raw []byte) string {
 			return string(decoded)
 		}
 	}
+	if len(raw) >= 8 && len(raw)%2 == 0 {
+		sampleLen := min(len(raw), 512)
+		pairs := sampleLen / 2
+		evenNulls, oddNulls := 0, 0
+		for i := 0; i+1 < sampleLen; i += 2 {
+			if raw[i] == 0 {
+				evenNulls++
+			}
+			if raw[i+1] == 0 {
+				oddNulls++
+			}
+		}
+		if oddNulls >= max(2, pairs/3) && evenNulls == 0 {
+			if decoded, err := unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewDecoder().Bytes(raw); err == nil {
+				return string(decoded)
+			}
+		}
+		if evenNulls >= max(2, pairs/3) && oddNulls == 0 {
+			if decoded, err := unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewDecoder().Bytes(raw); err == nil {
+				return string(decoded)
+			}
+		}
+	}
 	if utf8.Valid(raw) {
 		return string(raw)
 	}
@@ -83,7 +106,8 @@ func convertSubtitleToWebVTT(raw []byte, formatHint string) ([]byte, error) {
 	if len(raw) > maxSubtitleBytes {
 		return nil, errors.New("subtitles exceed the 5 MB limit")
 	}
-	text := strings.ReplaceAll(decodeSubtitleBytes(raw), "\r\n", "\n")
+	text := strings.TrimPrefix(decodeSubtitleBytes(raw), "\uFEFF")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -166,6 +190,7 @@ func convertSRTToWebVTT(text string) ([]byte, error) {
 				break
 			}
 			cleaned := strings.TrimSpace(assOverridePattern.ReplaceAllString(cueLine, ""))
+			cleaned = strings.ReplaceAll(cleaned, "-->", "-- >")
 			if cleaned != "" {
 				payload = append(payload, cleaned)
 			}

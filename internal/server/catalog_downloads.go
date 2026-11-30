@@ -99,7 +99,8 @@ func (s *Server) finalizeCatalogDownloads(items []movieTorrent) []movieTorrent {
 	if hasSeeded {
 		filtered := make([]movieTorrent, 0, len(ranked))
 		for _, item := range ranked {
-			if item.Seeders > 0 {
+			isDirectHTTP := item.Magnet == "" && item.ED2K == "" && strings.TrimSpace(item.Torrent) != ""
+			if item.Seeders > 0 || isDirectHTTP {
 				filtered = append(filtered, item)
 			}
 		}

@@ -34,7 +34,7 @@ const (
 	minMediaFreeBytes   = 512 << 20
 	maxHLSAudioTracks   = 6
 	mediaIdleLimit      = 30 * time.Minute
-	inputFormats        = "mov,matroska,webm,avi,asf,ogg,mp3,flac,wav,aac,mpegts,mpeg,m4v,h264,hevc,flv,aiff,ac3,dts,amr,ape"
+	inputFormats        = "mov,matroska,webm,avi,asf,ogg,mp3,flac,wav,aac,mpegts,mpeg,m4v,h264,hevc,flv,aiff,ac3,dts,amr,ape,rm"
 )
 
 type mediaStream struct {

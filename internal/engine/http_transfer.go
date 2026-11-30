@@ -19,12 +19,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jpillora/cloud-torrent/internal/ed2k"
 	"golang.org/x/time/rate"
 )
 
 const (
-	httpSegmentSize     int64 = 4 << 20 // 4 MiB segments for parallel Range downloads
+	httpSegmentSize     int64 = 4 << 20   // 4 MiB segments for parallel Range downloads
 	httpMaxRangeWorkers       = 4
+	MaxHTTPFileSize     int64 = 512 << 30 // 512 GiB upper bound (<= 131,072 segments) to prevent sparse/OOM bombs
+)
+
+var (
+	errHTTPRangeReset   = errors.New("remote file changed or server rejected byte ranges")
+	errHTTPExpiredFinal = errors.New("redirected download URL expired")
 )
 
 // HTTPAddOptions extends AddOptions with optional pre-probed HTTP response metadata
@@ -63,6 +70,9 @@ func (e *Engine) NewHTTP(rawURL string) (string, error) {
 
 // NewHTTPWithOptions adds a direct HTTP/HTTPS file download with optional review or pre-probed metadata.
 func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string, error) {
+	if opts.Size > MaxHTTPFileSize {
+		return "", fmt.Errorf("HTTP download size %d exceeds maximum supported limit (%d GiB)", opts.Size, MaxHTTPFileSize>>30)
+	}
 	id, canonical, u, err := NormalizeHTTPURL(rawURL)
 	if err != nil {
 		return "", err
@@ -100,8 +110,9 @@ func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string,
 		name:          guessedName,
 		size:          max(opts.Size, 0),
 		loaded:        loaded,
-		etag:          opts.ETag,
+		etag:          strongETag(opts.ETag),
 		acceptRanges:  opts.AcceptRanges,
+		probedAt:      timeNowIf(loaded),
 		completedSegs: make(map[int]bool),
 		totalPeers:    1,
 	}
@@ -237,13 +248,12 @@ func (ext *externalTransfer) contiguousEndFrom(pos int64) int64 {
 		return end
 	}
 	if ext.protocol == ProtocolED2K {
-		partSize := int64(9500 * 1024)
-		part := int(pos / partSize)
-		totalParts := int((ext.size + partSize - 1) / partSize)
+		part := int(pos / ed2k.PartSize)
+		totalParts := int((ext.size + ed2k.PartSize - 1) / ed2k.PartSize)
 		for part < totalParts && ext.completedSegs[part] {
 			part++
 		}
-		end := int64(part) * partSize
+		end := int64(part) * ed2k.PartSize
 		if end > ext.size {
 			end = ext.size
 		}
@@ -252,61 +262,93 @@ func (ext *externalTransfer) contiguousEndFrom(pos int64) int64 {
 	return ext.downloaded
 }
 
-func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir string, limiter *rate.Limiter, probeOnly bool) error {
+func timeNowIf(cond bool) time.Time {
+	if cond {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir string, limiter *rate.Limiter, probeOnly bool, engineCancel chan struct{}) error {
 	client := e.externalHTTPClient()
-	engineCancel := e.cancel
 
-	t.ext.mu.Lock()
-	targetURL := t.ext.uri
-	loaded := t.ext.loaded
-	t.ext.mu.Unlock()
+	for attempt := range 2 {
+		t.ext.mu.Lock()
+		origURI := t.ext.uri
+		loaded := t.ext.loaded
+		staleRedirect := loaded && t.ext.finalURL != "" && t.ext.finalURL != origURI &&
+			(t.ext.probedAt.IsZero() || time.Since(t.ext.probedAt) >= 30*time.Second)
+		t.ext.mu.Unlock()
 
-	if !loaded || probeOnly {
-		if err := e.probeHTTPMetadata(ctx, client, t); err != nil {
-			log.Printf("[transfer-http] probe error id=%s: %v", t.InfoHash[:12], err)
-			return fmt.Errorf("probe HTTP download: %w", err)
+		if !loaded || probeOnly || staleRedirect {
+			if err := e.probeHTTPMetadata(ctx, client, t, engineCancel); err != nil {
+				log.Printf("[transfer-http] probe error id=%s: %v", t.InfoHash[:12], err)
+				return fmt.Errorf("probe HTTP download: %w", err)
+			}
+			e.saveCheckpointIfActive(t, engineCancel)
+			if probeOnly {
+				return nil
+			}
 		}
-		e.saveCheckpointIfActive(t, engineCancel)
-		if probeOnly {
-			return nil
+
+		t.ext.mu.Lock()
+		relPath := t.ext.path
+		size := t.ext.size
+		acceptRanges := t.ext.acceptRanges
+		etag := t.ext.etag
+		targetURL := origURI
+		if t.ext.finalURL != "" {
+			targetURL = t.ext.finalURL
 		}
-	}
+		t.ext.mu.Unlock()
 
-	t.ext.mu.Lock()
-	relPath := t.ext.path
-	size := t.ext.size
-	acceptRanges := t.ext.acceptRanges
-	etag := t.ext.etag
-	if t.ext.finalURL != "" {
-		targetURL = t.ext.finalURL
-	}
-	t.ext.mu.Unlock()
+		if relPath == "" || !validStateRelativePath(relPath) {
+			return errors.New("invalid HTTP download target path")
+		}
+		fullPath := filepath.Join(downloadDir, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil {
+			return fmt.Errorf("prepare download directory: %w", err)
+		}
 
-	if relPath == "" || !validStateRelativePath(relPath) {
-		return errors.New("invalid HTTP download target path")
-	}
-	fullPath := filepath.Join(downloadDir, filepath.FromSlash(relPath))
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil {
-		return fmt.Errorf("prepare download directory: %w", err)
-	}
+		var err error
+		if acceptRanges && size > httpSegmentSize {
+			err = e.downloadHTTPMultiSegment(ctx, client, t, origURI, targetURL, fullPath, size, etag, limiter, engineCancel)
+			if err == nil {
+				log.Printf("[transfer-http] completed multi-range id=%s path=%q size=%d", t.InfoHash[:12], relPath, size)
+				return nil
+			}
+		} else {
+			err = e.downloadHTTPSingleStream(ctx, client, t, origURI, targetURL, fullPath, size, etag, acceptRanges, limiter, engineCancel)
+			if err == nil {
+				log.Printf("[transfer-http] completed stream id=%s path=%q", t.InfoHash[:12], relPath)
+				return nil
+			}
+		}
 
-	if acceptRanges && size > httpSegmentSize {
-		err := e.downloadHTTPMultiSegment(ctx, client, t, targetURL, fullPath, size, etag, limiter, engineCancel)
-		if err == nil {
-			log.Printf("[transfer-http] completed multi-range id=%s path=%q size=%d", t.InfoHash[:12], relPath, size)
+		if attempt == 0 && (errors.Is(err, errHTTPRangeReset) || errors.Is(err, errHTTPExpiredFinal)) {
+			t.ext.mu.Lock()
+			if errors.Is(err, errHTTPRangeReset) {
+				clear(t.ext.completedSegs)
+				t.ext.downloaded = 0
+				t.ext.etag = ""
+			}
+			t.ext.finalURL = ""
+			t.ext.probedAt = time.Time{}
+			t.ext.loaded = false
+			t.ext.mu.Unlock()
+			log.Printf("[transfer-http] refreshing metadata and retrying id=%s after %v", t.InfoHash[:12], err)
+			continue
 		}
 		return err
 	}
-	err := e.downloadHTTPSingleStream(ctx, client, t, targetURL, fullPath, size, etag, acceptRanges, limiter, engineCancel)
-	if err == nil {
-		log.Printf("[transfer-http] completed stream id=%s path=%q", t.InfoHash[:12], relPath)
-	}
-	return err
+	return errors.New("HTTP transfer retry limit exceeded")
 }
 
-func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *Torrent) error {
+func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *Torrent, engineCancel chan struct{}) error {
 	t.ext.mu.Lock()
 	rawURL := t.ext.uri
+	prevETag := t.ext.etag
+	prevSize := t.ext.size
 	t.ext.mu.Unlock()
 
 	origParsed, _ := url.Parse(rawURL)
@@ -320,6 +362,21 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable ||
+		resp.StatusCode == http.StatusBadRequest ||
+		resp.StatusCode == http.StatusMethodNotAllowed ||
+		resp.StatusCode == http.StatusNotImplemented {
+		_ = resp.Body.Close()
+		plainReq, pErr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if pErr != nil {
+			return pErr
+		}
+		plainReq.Header.Set("User-Agent", "CloudTorrent/1.0")
+		resp, err = client.Do(plainReq)
+		if err != nil {
+			return err
+		}
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
@@ -332,11 +389,14 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 			totalSize = sz
 			acceptRanges = true
 		}
-	} else if resp.ContentLength > 0 {
+	} else if resp.ContentLength >= 0 {
 		totalSize = resp.ContentLength
-		if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes") {
+		if totalSize > 0 && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes") {
 			acceptRanges = true
 		}
+	}
+	if totalSize > MaxHTTPFileSize {
+		return fmt.Errorf("HTTP download size %d exceeds maximum supported limit (%d GiB)", totalSize, MaxHTTPFileSize>>30)
 	}
 	cdName := parseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
 	ct := resp.Header.Get("Content-Type")
@@ -352,7 +412,9 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 
 	derived := deriveHTTPFilename(cdName, ct, finalURL, origParsed, t.InfoHash)
 
-	e.mut.Lock()
+	if !e.lockIfActive(engineCancel) {
+		return context.Canceled
+	}
 	relPath := t.ext.path
 	if relPath == "" {
 		relPath = e.uniqueTransferPathLocked(derived, t.InfoHash)
@@ -360,11 +422,19 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	e.mut.Unlock()
 
 	t.ext.mu.Lock()
+	hasProgress := len(t.ext.completedSegs) > 0 || t.ext.downloaded > 0
+	// If remote size or strong ETag changed since an earlier checkpoint, invalidate partial progress.
+	if hasProgress && ((prevETag != "" && etag != prevETag) || (prevSize > 0 && totalSize != prevSize)) {
+		clear(t.ext.completedSegs)
+		t.ext.downloaded = 0
+		t.ext.verified = false
+	}
 	t.ext.path = relPath
 	t.ext.name = relPath
 	t.ext.size = max(totalSize, 0)
 	t.ext.acceptRanges = acceptRanges
 	t.ext.etag = etag
+	t.ext.probedAt = time.Now()
 	if finalURL != "" {
 		t.ext.finalURL = finalURL
 	}
@@ -385,7 +455,7 @@ func parseContentRangeTotal(cr string) (int64, bool) {
 		return 0, false
 	}
 	sz, err := strconv.ParseInt(totalStr, 10, 64)
-	if err != nil || sz <= 0 {
+	if err != nil || sz <= 0 || sz > MaxHTTPFileSize {
 		return 0, false
 	}
 	return sz, true
@@ -399,8 +469,11 @@ func strongETag(raw string) string {
 	return raw
 }
 
-func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Client, t *Torrent, targetURL, fullPath string, totalSize int64, etag string, limiter *rate.Limiter, engineCancel chan struct{}) error {
-	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_RDWR, 0640)
+func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Client, t *Torrent, origURI, targetURL, fullPath string, totalSize int64, etag string, limiter *rate.Limiter, engineCancel chan struct{}) error {
+	if totalSize <= 0 || totalSize > MaxHTTPFileSize {
+		return fmt.Errorf("invalid HTTP multi-segment size %d", totalSize)
+	}
+	f, err := openSafeTransferFile(fullPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return fmt.Errorf("open destination file: %w", err)
 	}
@@ -470,7 +543,7 @@ func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Clie
 				}
 				segStart := int64(seg) * httpSegmentSize
 				segEnd := min(segStart+httpSegmentSize, totalSize)
-				if err := fetchHTTPSegment(subCtx, client, targetURL, etag, f, segStart, segEnd, buf, limiter, func(delta int64) {
+				if err := fetchHTTPSegment(subCtx, client, origURI, targetURL, etag, f, segStart, segEnd, buf, limiter, func(delta int64) {
 					t.ext.mu.Lock()
 					segProgress[seg] += delta
 					var sum int64
@@ -530,7 +603,7 @@ func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Clie
 	return nil
 }
 
-func fetchHTTPSegment(ctx context.Context, client *http.Client, targetURL, etag string, f *os.File, start, end int64, buf []byte, limiter *rate.Limiter, onBytes func(int64)) error {
+func fetchHTTPSegment(ctx context.Context, client *http.Client, origURI, targetURL, etag string, f *os.File, start, end int64, buf []byte, limiter *rate.Limiter, onBytes func(int64)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
@@ -545,6 +618,12 @@ func fetchHTTPSegment(ctx context.Context, client *http.Client, targetURL, etag 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return errHTTPRangeReset
+	}
+	if targetURL != origURI && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone) {
+		return errHTTPExpiredFinal
+	}
 	if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("expected HTTP 206 Partial Content for range %d-%d, got %d", start, end-1, resp.StatusCode)
 	}
@@ -578,18 +657,21 @@ func fetchHTTPSegment(ctx context.Context, client *http.Client, targetURL, etag 
 	return nil
 }
 
-func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Client, t *Torrent, targetURL, fullPath string, knownSize int64, etag string, acceptRanges bool, limiter *rate.Limiter, engineCancel chan struct{}) error {
+func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Client, t *Torrent, origURI, targetURL, fullPath string, knownSize int64, etag string, acceptRanges bool, limiter *rate.Limiter, engineCancel chan struct{}) error {
+	t.ext.mu.Lock()
+	alreadyVerified := t.ext.verified
+	persistedDown := t.ext.downloaded
+	t.ext.mu.Unlock()
+
 	var resumeOffset int64
-	if acceptRanges {
-		if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			if knownSize == 0 || info.Size() < knownSize {
-				resumeOffset = info.Size()
-			} else if knownSize > 0 && info.Size() == knownSize {
-				t.ext.mu.Lock()
-				t.ext.downloaded = knownSize
-				t.ext.verified = true
-				t.ext.mu.Unlock()
-				return nil
+	if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() {
+		if alreadyVerified && knownSize > 0 && info.Size() == knownSize {
+			return nil
+		}
+		if acceptRanges && persistedDown > 0 && info.Size() > 0 {
+			candidate := min(persistedDown, info.Size())
+			if knownSize == 0 || candidate < knownSize {
+				resumeOffset = candidate
 			}
 		}
 	}
@@ -611,21 +693,30 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 	}
 	defer resp.Body.Close()
 
+	if targetURL != origURI && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone) {
+		return errHTTPExpiredFinal
+	}
+	if resumeOffset > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return errHTTPRangeReset
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if resp.StatusCode != http.StatusPartialContent {
 		resumeOffset = 0
-		if resp.ContentLength > 0 {
+		if resp.ContentLength >= 0 {
 			knownSize = resp.ContentLength
 		}
+	}
+	if knownSize > MaxHTTPFileSize {
+		return fmt.Errorf("HTTP download size %d exceeds maximum supported limit (%d GiB)", knownSize, MaxHTTPFileSize>>30)
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
 	if resumeOffset == 0 {
 		flags |= os.O_TRUNC
 	}
-	f, err := os.OpenFile(fullPath, flags, 0640)
+	f, err := openSafeTransferFile(fullPath, flags)
 	if err != nil {
 		return fmt.Errorf("open destination file: %w", err)
 	}
@@ -653,6 +744,9 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 		if n > 0 {
 			if err := waitRateLimiter(ctx, limiter, n); err != nil {
 				return err
+			}
+			if written+int64(n) > MaxHTTPFileSize {
+				return fmt.Errorf("HTTP download stream exceeds maximum supported limit (%d GiB)", MaxHTTPFileSize>>30)
 			}
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				return fmt.Errorf("write downloaded data: %w", wErr)

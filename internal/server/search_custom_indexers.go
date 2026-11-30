@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jpillora/cloud-torrent/internal/ed2k"
 	"golang.org/x/net/html"
 )
 
@@ -276,12 +277,12 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 		req.Header.Set("Cookie", cookie)
 	}
 
-	client := &http.Client{Timeout: searchProviderTimeout}
-	if s.remote != nil && s.remote.Transport != nil && parsed.Scheme == "https" {
-		if _, isStd := s.remote.Transport.(*http.Transport); !isStd {
-			client.Transport = s.remote.Transport
-		}
+	baseClient := s.remote
+	if baseClient == nil {
+		baseClient = remoteClient()
 	}
+	client := *baseClient
+	client.Timeout = searchProviderTimeout
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, false, err
@@ -497,6 +498,39 @@ func parseGenericHTMLMagnetPage(
 		}
 	}
 	walk(doc)
+	if len(results) == 0 {
+		for _, lnk := range ed2k.ExtractLinks(bytes.NewReader(body), 60) {
+			if lnk.Kind != ed2k.KindFile {
+				continue
+			}
+			key := "ed2k:" + lnk.TransferID()
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			if filterByQuery && len(tokens) > 0 {
+				lower := strings.ToLower(lnk.Name)
+				matched := true
+				for _, tok := range tokens {
+					if !strings.Contains(lower, tok) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+			seen[key] = struct{}{}
+			results = append(results, searchResult{
+				ed2kHash:   lnk.TransferID(),
+				Name:       boundedSearchValue(lnk.Name, 500),
+				Provider:   providerName,
+				ED2K:       lnk.String(),
+				Size:       lnk.Size,
+				Categories: slices.Clone(defaultCats),
+			})
+		}
+	}
 	return results, nil
 }
 
@@ -509,7 +543,7 @@ func findMagnetRowContainer(anchor *html.Node) *html.Node {
 			case "div":
 				rawClass, _ := htmlAttr(p, "class")
 				cls := strings.ToLower(rawClass)
-				if strings.Contains(cls, "row") || strings.Contains(cls, "item") || strings.Contains(cls, "result") || strings.Contains(cls, "torrent") {
+				if strings.Contains(cls, "row") || strings.Contains(cls, "item") || strings.Contains(cls, "result") || strings.Contains(cls, "torrent") || strings.Contains(cls, "card") || strings.Contains(cls, "entry") {
 					return p
 				}
 			}
@@ -523,13 +557,14 @@ func findMagnetRowContainer(anchor *html.Node) *html.Node {
 
 func extractMagnetRowDetails(container, magnetAnchor *html.Node, magnet string, baseURL *url.URL) (title, detailURL string, size int64, seeders int) {
 	seeders = -1
-	// 1. Try longest descriptive non-magnet link text inside the row container.
+	// 1. Try longest descriptive non-magnet/non-ed2k link text inside the row container.
 	var inspect func(*html.Node)
 	inspect = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "a" && n != magnetAnchor {
 			rawHref, _ := htmlAttr(n, "href")
 			href := strings.TrimSpace(rawHref)
-			if !strings.HasPrefix(strings.ToLower(href), "magnet:") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
+			lowerHref := strings.ToLower(href)
+			if !strings.HasPrefix(lowerHref, "magnet:") && !strings.HasPrefix(lowerHref, "ed2k://") && !strings.HasPrefix(lowerHref, "javascript:") {
 				txt := strings.TrimSpace(htmlText(n))
 				if len([]rune(txt)) > len([]rune(title)) && len([]rune(txt)) >= 4 {
 					title = txt

@@ -3001,6 +3001,11 @@ export class Player {
         // Video.js exposes .track at runtime, but its generated declaration omits it.
         const remote = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
         caption.element = remote;
+        remote.addEventListener('load', () => {
+          if (caption.element !== remote || this.selectedSubtitle !== caption.value) return;
+          this.applyCueOffsets();
+          this.media.trigger('timeupdate');
+        });
         remote.addEventListener('error', () => {
           if (caption.element !== remote || !this.captionTracks.includes(caption)) return;
           this.media.removeRemoteTextTrack(remote);
@@ -3582,6 +3587,9 @@ export class Player {
     this.setAudioPreset('standard');
     this.setAudioChannel('stereo');
     this.setAudioDelay(0);
+    if (this.audioGraph && this.audioGraph.ctx.state === 'running') {
+      void this.audioGraph.ctx.suspend().catch(() => {});
+    }
     this.clearABLoop(); this.resetSubtitleOffset();
     this.renderChapters();
     this.sourceDuration = undefined;
@@ -3732,6 +3740,7 @@ export class Player {
     let finishPreparation!: () => void;
     this.preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
     const path = this.path, generation = ++this.generation;
+    const wasCompatible = this.compatible;
     const position = this.media.currentTime() || this.pendingResume || 0;
     this.autoplayRequested ||= !this.media.paused();
     this.preparing = true; this.compatible = true; this.jobPollFailures = 0; this.clearMedia(true); this.pendingResume = position;
@@ -3768,7 +3777,10 @@ export class Player {
       this.syncAutoHdrToneMap(); this.renderBadges(); void this.checkJob(generation);
     } catch (error) {
       if (generation === this.generation) {
-        this.preparing = false; $('compatible').disabled = false;
+        this.preparing = false;
+        this.compatible = wasCompatible && !!this.job;
+        $('compatible').disabled = false;
+        $('compatible').setAttribute('aria-pressed', String(!!this.job && !this.job.directVideo));
         this.renderBadges();
         this.status(t`Compatible playback failed: ${errorMessage(error)}. Download the original to open in VLC.`, 'warning');
       }

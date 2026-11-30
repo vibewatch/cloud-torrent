@@ -92,9 +92,12 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 			if !snap.loaded || snap.path != relPath || snap.size <= 0 {
 				continue
 			}
+			if !snap.verified && (!t.Started || t.Review || t.Error != "") {
+				continue
+			}
 			full := filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(relPath))
 			file, err := os.Open(full)
-			if err != nil {
+			if err != nil && (snap.verified || !errors.Is(err, os.ErrNotExist)) {
 				return nil, StreamFileMeta{}, err
 			}
 			meta := StreamFileMeta{
@@ -104,11 +107,12 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 				Ready:     snap.verified,
 			}
 			return &externalStreamReader{
-				ctx:  ctx,
-				e:    e,
-				t:    t,
-				file: file,
-				size: snap.size,
+				ctx:      ctx,
+				e:        e,
+				t:        t,
+				fullPath: full,
+				file:     file,
+				size:     snap.size,
 			}, meta, nil
 		}
 		if t.t == nil || !t.metadataReady || t.t.Info() == nil {

@@ -3,8 +3,11 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -207,3 +210,407 @@ func TestED2KMultiPartEngineTransferAndHybridWebSeed(t *testing.T) {
 		t.Fatal("downloaded eD2K file bytes do not match expected content")
 	}
 }
+
+func TestHTTPRangeIntolerantIfRangeResetExpiredRedirectAndFilenameCollision(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+
+	// 1. Server that rejects Range: bytes=0-0 with HTTP 416 must fall back to plain GET!
+	bodyA := bytes.Repeat([]byte("range-intolerant-payload-"), 2000)
+	longCJKName := strings.Repeat("超长文件名测试电影蓝光原盘", 10) + ".mkv"
+	srvNoRange := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			http.Error(w, "range forbidden", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/x-matroska")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(bodyA)))
+		_, _ = w.Write(bodyA)
+	}))
+	defer srvNoRange.Close()
+
+	id1, err := e.NewHTTP(srvNoRange.URL + "/files/" + longCJKName + "?dl=1")
+	requireOK(t, err)
+	id2, err := e.NewHTTP(srvNoRange.URL + "/files/" + longCJKName + "?dl=2")
+	requireOK(t, err)
+	waitFor(t, "range-intolerant HTTP downloads", func() bool {
+		t1 := e.GetTorrents()[id1]
+		t2 := e.GetTorrents()[id2]
+		return t1 != nil && t1.Ready && t2 != nil && t2.Ready
+	})
+	t1 := e.GetTorrents()[id1]
+	t2 := e.GetTorrents()[id2]
+	if t1.Name == t2.Name || len(t1.Name) > 240 || len(t2.Name) > 240 {
+		t.Fatalf("expected distinct <=240B names, got %q and %q", t1.Name, t2.Name)
+	}
+
+	// 2. Presigned redirect expiry (403 on stale finalURL) + If-Range remote ETag update (200 on stale segment)!
+	v1Payload := bytes.Repeat([]byte("V1-OLD-"), 750000) // > 4 MiB
+	v2Payload := bytes.Repeat([]byte("V2-NEW!"), 760000) // > 4 MiB, updated content & ETag!
+	var serveV2 atomic.Bool
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") == "expired" {
+			http.Error(w, "presigned URL expired", http.StatusForbidden)
+			return
+		}
+		if serveV2.Load() {
+			w.Header().Set("ETag", `"v2-etag"`)
+			http.ServeContent(w, r, "Release.mp4", time.Unix(1700000100, 0), bytes.NewReader(v2Payload))
+			return
+		}
+		w.Header().Set("ETag", `"v1-etag"`)
+		http.ServeContent(w, r, "Release.mp4", time.Unix(1700000000, 0), bytes.NewReader(v1Payload))
+	}))
+	defer cdnSrv.Close()
+
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, cdnSrv.URL+"/Release.mp4?token=fresh", http.StatusFound)
+	}))
+	defer originSrv.Close()
+
+	// Pre-populate stale finalURL (expired token) + stale segment 0 from v1 while server now serves v2!
+	serveV2.Store(true)
+	id3, err := e.NewHTTPWithOptions(originSrv.URL+"/latest", HTTPAddOptions{
+		AddOptions:    AddOptions{Review: true},
+		FinalURL:      cdnSrv.URL + "/Release.mp4?token=expired",
+		Filename:      "Release.mp4",
+		Size:          int64(len(v1Payload)),
+		ETag:          `"v1-etag"`,
+		AcceptRanges:  true,
+		MetadataKnown: true,
+	})
+	requireOK(t, err)
+	// Inject a stale v1 segment on disk + completedSegs[0]=true to prove If-Range/ETag mismatch wipes stale bytes!
+	stalePath := filepath.Join(cfg.DownloadDirectory, "Release.mp4")
+	requireOK(t, os.WriteFile(stalePath, v1Payload[:4<<20], 0640))
+	e.mut.Lock()
+	e.ts[id3].ext.mu.Lock()
+	e.ts[id3].ext.completedSegs[0] = true
+	e.ts[id3].ext.downloaded = 4 << 20
+	e.ts[id3].ext.mu.Unlock()
+	e.mut.Unlock()
+
+	requireOK(t, e.ConfirmSelection(id3, Selection{All: true}))
+	waitFor(t, "expired redirect + If-Range ETag change recovery", func() bool {
+		cur := e.GetTorrents()[id3]
+		return cur != nil && cur.Ready && cur.Status == "complete"
+	})
+	gotRelease, err := os.ReadFile(stalePath)
+	requireOK(t, err)
+	if !bytes.Equal(gotRelease, v2Payload) {
+		t.Fatalf("expected clean v2 payload (%d bytes), got %d bytes", len(v2Payload), len(gotRelease))
+	}
+}
+
+func TestED2KCorruptWebSeedLateHashSetAndLiveRateLimitReconfigure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+
+	fileSize := ed2k.PartSize + 256*1024
+	cleanContent := make([]byte, fileSize)
+	for i := range cleanContent {
+		cleanContent[i] = byte((i * 29) % 251)
+	}
+	fileHash, partHashes, _, err := ed2k.ComputeHashes(bytes.NewReader(cleanContent), fileSize)
+	requireOK(t, err)
+
+	// WebSeed serves CORRUPT bytes on the first request so Part 0 finishes BEFORE peer's delayed OP_HASHSETANSWER!
+	corruptContent := append([]byte(nil), cleanContent...)
+	corruptContent[100] ^= 0xFF
+	var webSeedHits atomic.Int32
+	badSeed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if webSeedHits.Add(1) == 1 {
+			http.ServeContent(w, r, "Film.mkv", time.Unix(1700000000, 0), bytes.NewReader(corruptContent))
+			return
+		}
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer badSeed.Close()
+
+	// Clean eD2K peer delays 250ms before accepting so WebSeed finishes corrupt Part 0 first!
+	peerLn, err := net.Listen("tcp", "127.0.0.1:0")
+	requireOK(t, err)
+	defer peerLn.Close()
+	shared := &ed2k.SharedFile{
+		Name:       "LateHashSet.2026.1080p.mkv",
+		Size:       fileSize,
+		Hash:       fileHash,
+		PartHashes: partHashes,
+		Reader:     bytes.NewReader(cleanContent),
+	}
+	go func() {
+		for {
+			c, aErr := peerLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				time.Sleep(250 * time.Millisecond)
+				ed2k.ServePeerConn(conn, ed2k.NewUserHash(), 4662, func(h [16]byte) *ed2k.SharedFile {
+					if h == fileHash {
+						return shared
+					}
+					return nil
+				}, nil)
+			}(c)
+		}
+	}()
+
+	uri := fmt.Sprintf(
+		"ed2k://|file|%s|%d|%s|s=%s/Film.mkv|/|sources,%s|/",
+		shared.Name,
+		fileSize,
+		strings.ToUpper(hex.EncodeToString(fileHash[:])),
+		badSeed.URL,
+		peerLn.Addr().String(),
+	)
+	id, err := e.NewED2K(uri)
+	requireOK(t, err)
+
+	// Reconfigure DownloadRateLimit live while eD2K transfer is active to verify race-free config updates!
+	updatedCfg := cfg
+	updatedCfg.DownloadRateLimit = 50 << 20
+	requireOK(t, e.Configure(updatedCfg))
+
+	waitFor(t, "eD2K recovery from corrupt WebSeed part after late OP_HASHSETANSWER", func() bool {
+		cur := e.GetTorrents()[id]
+		return cur != nil && cur.Ready
+	})
+
+	diskData, err := os.ReadFile(filepath.Join(cfg.DownloadDirectory, shared.Name))
+	requireOK(t, err)
+	if !bytes.Equal(diskData, cleanContent) {
+		t.Fatal("expected corrupt WebSeed part to be invalidated by late hashset and repaired by peer")
+	}
+}
+
+func TestEngineToEngineED2KSeedingHTTPCompleteAndStreamUnblockOnStop(t *testing.T) {
+	seederCfg := testConfig(t)
+	seederCfg.AutoStart = true
+	seederCfg.EnableUpload = true
+	seederCfg.EnableSeeding = true
+	seederCfg.CompletedRetentionHours = 0
+	seeder := testEngine(t, seederCfg)
+	allowLocalTestDialer(seeder)
+
+	seedPort := seeder.ED2KListenPort()
+	if seedPort <= 0 {
+		t.Fatalf("expected active eD2K listen port when EnableUpload=true, got %d", seedPort)
+	}
+
+	// Prepare a 2-part eD2K file served initially via WebSeed to seeder, then seeded purely over eD2K TCP to leecher!
+	fileSize := ed2k.PartSize + 128*1024
+	payload := make([]byte, fileSize)
+	for i := range payload {
+		payload[i] = byte((i * 19) % 253)
+	}
+	fileHash, _, _, err := ed2k.ComputeHashes(bytes.NewReader(payload), fileSize)
+	requireOK(t, err)
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "Seeded.Film.2026.mkv", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer origin.Close()
+
+	seedURI := fmt.Sprintf("ed2k://|file|Seeded.Film.2026.mkv|%d|%s|s=%s/Seeded.Film.2026.mkv|/",
+		fileSize, strings.ToUpper(hex.EncodeToString(fileHash[:])), origin.URL)
+	ed2kID, err := seeder.NewED2K(seedURI)
+	requireOK(t, err)
+
+	waitFor(t, "seeder eD2K download complete and seeding", func() bool {
+		cur := seeder.GetTorrents()[ed2kID]
+		return cur != nil && cur.Ready && cur.Status == "seeding"
+	})
+
+	// CompleteTorrent must keep seeding eD2K transfers while EnableSeeding=true!
+	completedED2K, err := seeder.CompleteTorrent(ed2kID)
+	requireOK(t, err)
+	if completedED2K {
+		t.Fatal("expected seeding eD2K transfer not to be removed by CompleteTorrent when EnableSeeding=true")
+	}
+
+	// HTTP transfer on the same seeding engine MUST auto-complete via CompleteTorrent since HTTP does not seed!
+	httpID, err := seeder.NewHTTP(origin.URL + "/Seeded.Film.2026.mkv")
+	requireOK(t, err)
+	waitFor(t, "HTTP download complete on seeder", func() bool {
+		cur := seeder.GetTorrents()[httpID]
+		return cur != nil && cur.Ready && cur.Status == "complete" && cur.CompletedAt > 0
+	})
+	completedHTTP, err := seeder.CompleteTorrent(httpID)
+	requireOK(t, err)
+	if !completedHTTP {
+		t.Fatal("expected finished HTTP transfer to complete when CompletedRetentionHours=0 even with EnableSeeding=true")
+	}
+	if _, stillPresent := seeder.GetTorrents()[httpID]; stillPresent {
+		t.Fatal("expected completed HTTP transfer to leave active map while keeping file on disk")
+	}
+
+	// Leecher downloads purely from seeder's inbound eD2K listener (no WebSeed)!
+	leecherCfg := testConfig(t)
+	leecherCfg.AutoStart = true
+	leecher := testEngine(t, leecherCfg)
+	allowLocalTestDialer(leecher)
+
+	leechURI := fmt.Sprintf("ed2k://|file|Seeded.Film.2026.mkv|%d|%s|/|sources,127.0.0.1:%d|/",
+		fileSize, strings.ToUpper(hex.EncodeToString(fileHash[:])), seedPort)
+	leechID, err := leecher.NewED2K(leechURI)
+	requireOK(t, err)
+
+	waitFor(t, "leecher eD2K download from seeder engine", func() bool {
+		cur := leecher.GetTorrents()[leechID]
+		return cur != nil && cur.Ready
+	})
+
+	leechedData, err := os.ReadFile(filepath.Join(leecherCfg.DownloadDirectory, "Seeded.Film.2026.mkv"))
+	requireOK(t, err)
+	if !bytes.Equal(leechedData, payload) {
+		t.Fatal("leeched eD2K file mismatch")
+	}
+	if seeder.GetTorrents()[ed2kID].Uploaded <= 0 {
+		t.Fatalf("expected seeder Uploaded > 0 after serving leecher, got %d", seeder.GetTorrents()[ed2kID].Uploaded)
+	}
+
+	// Stream reader on an in-progress stalled HTTP transfer must unblock immediately when paused!
+	releaseSlow := make(chan struct{})
+	defer close(releaseSlow)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", "1048576")
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes 0-0/1048576")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte{'A'})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("HEAD"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-releaseSlow:
+		}
+	}))
+	defer slowSrv.Close()
+
+	slowID, err := leecher.NewHTTP(slowSrv.URL + "/Stalled.2026.mp4")
+	requireOK(t, err)
+	waitFor(t, "stalled HTTP metadata loaded", func() bool {
+		cur := leecher.GetTorrents()[slowID]
+		return cur != nil && cur.Loaded && len(cur.Files) == 1
+	})
+
+	streamReader, _, err := leecher.OpenStreamReader(context.Background(), "Stalled.2026.mp4")
+	requireOK(t, err)
+	defer streamReader.Close()
+	_, err = streamReader.Seek(512*1024, io.SeekStart)
+	requireOK(t, err)
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 1024)
+		_, rErr := streamReader.Read(buf)
+		readErrCh <- rErr
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	requireOK(t, leecher.StopTorrent(slowID))
+
+	select {
+	case rErr := <-readErrCh:
+		if !errors.Is(rErr, ErrStreamUnavailable) {
+			t.Fatalf("expected ErrStreamUnavailable on paused external stream, got %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("externalStreamReader.Read hung after transfer was paused")
+	}
+}
+
+func TestExternalTransferSecurityBoundsAndSymlinkGuard(t *testing.T) {
+	// 1. Oversized eD2K file size (>256 GiB) must be rejected at parse time.
+	if _, err := ed2k.ParseLink("ed2k://|file|bomb.mkv|9223372036854775807|31D6CFE0D16AE931B73C59D7E0C089C0|/"); err == nil {
+		t.Fatal("expected oversized eD2K file link to be rejected")
+	}
+
+	// 2. ParseServerMet must drop 169.254.169.254 link-local metadata & 224.0.0.1 multicast entries.
+	var met bytes.Buffer
+	met.WriteByte(0x0E)
+	_ = binary.Write(&met, binary.LittleEndian, uint32(3))
+	for _, ip := range [][4]byte{{169, 254, 169, 254}, {224, 0, 0, 1}, {198, 51, 100, 42}} {
+		met.Write(ip[:])
+		_ = binary.Write(&met, binary.LittleEndian, uint16(4661))
+		_ = binary.Write(&met, binary.LittleEndian, uint32(0))
+	}
+	servers, err := ed2k.ParseServerMet(met.Bytes())
+	requireOK(t, err)
+	if len(servers) != 1 || servers[0].Addr != "198.51.100.42:4661" {
+		t.Fatalf("expected link-local and multicast server.met entries to be filtered, got %+v", servers)
+	}
+
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := New()
+	defer e.Close()
+	requireOK(t, e.Configure(cfg))
+	allowLocalTestDialer(e)
+
+	// 3. Oversized HTTP Content-Length (>512 GiB) must fail cleanly without OOM or sparse allocation.
+	if _, err := e.NewHTTPWithOptions("https://example.com/huge.iso", HTTPAddOptions{Size: MaxHTTPFileSize + 1}); err == nil {
+		t.Fatal("expected oversized HTTPAddOptions.Size to be rejected")
+	}
+
+	victimPath := filepath.Join(t.TempDir(), "secret.txt")
+	requireOK(t, os.WriteFile(victimPath, []byte("DO-NOT-OVERWRITE"), 0600))
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oom.bin":
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Content-Length", "9000000000000000")
+			w.WriteHeader(http.StatusOK)
+		case "/planted.mp4":
+			_, _ = w.Write([]byte("evil-payload-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	oomID, err := e.NewHTTP(ts.URL + "/oom.bin")
+	requireOK(t, err)
+	waitFor(t, "oversized HTTP rejected with error", func() bool {
+		cur := e.GetTorrents()[oomID]
+		return cur != nil && !cur.Started && strings.Contains(cur.Error, "exceeds maximum supported limit")
+	})
+
+	// 4. Pre-planted symlink at target path must never be followed or overwritten!
+	plantedID, err := e.NewHTTPWithOptions(ts.URL+"/planted.mp4", HTTPAddOptions{
+		Filename:      "planted.mp4",
+		Size:          18,
+		MetadataKnown: true,
+		AddOptions:    AddOptions{Review: true},
+	})
+	requireOK(t, err)
+	symlinkTarget := filepath.Join(cfg.DownloadDirectory, "planted.mp4")
+	requireOK(t, os.Symlink(victimPath, symlinkTarget))
+	requireOK(t, e.ConfirmSelection(plantedID, Selection{All: true}))
+
+	waitFor(t, "symlink target refused", func() bool {
+		cur := e.GetTorrents()[plantedID]
+		return cur != nil && !cur.Started && strings.Contains(cur.Error, "non-regular file or symlink")
+	})
+	gotVictim, err := os.ReadFile(victimPath)
+	requireOK(t, err)
+	if string(gotVictim) != "DO-NOT-OVERWRITE" {
+		t.Fatalf("symlink victim was modified: %q", gotVictim)
+	}
+}
+
+
+
+

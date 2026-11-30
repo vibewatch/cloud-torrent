@@ -345,7 +345,8 @@ func selectBestWatchlistTorrent(torrents []movieTorrent, rule watchlistItem) (mo
 	var eligible []movieTorrent
 	for _, raw := range torrents {
 		t := enrichMovieTorrent(raw)
-		if t.Seeders <= 0 {
+		isDirectHTTP := t.Magnet == "" && t.ED2K == "" && strings.TrimSpace(t.Torrent) != ""
+		if t.Seeders <= 0 && !isDirectHTTP {
 			continue
 		}
 		if rule.ExcludeCam && t.Cam {

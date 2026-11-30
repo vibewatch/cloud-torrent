@@ -109,15 +109,33 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 	}
 	defer release()
 
-	var servers []ed2k.ServerEntry
+	var rawServers []ed2k.ServerEntry
+	var listenPort uint16 = 4662
 	if s.engine != nil {
-		servers = s.engine.ED2KServers()
+		rawServers = s.engine.ED2KServers()
+		if p := s.engine.ED2KListenPort(); p > 0 && p <= 65535 {
+			listenPort = uint16(p)
+		}
+	}
+	if len(rawServers) == 0 {
+		rawServers = ed2k.DefaultBootstrapServers
+	}
+	var servers []ed2k.ServerEntry
+	for _, entry := range rawServers {
+		// Skip servers that mandate RC4 protocol obfuscation on their TCP port.
+		if entry.TCPFlags&0x1000 != 0 {
+			continue
+		}
+		servers = append(servers, entry)
+		if len(servers) >= 4 {
+			break
+		}
 	}
 	if len(servers) == 0 {
-		servers = ed2k.DefaultBootstrapServers
-	}
-	if len(servers) > 3 {
-		servers = servers[:3]
+		servers = rawServers
+		if len(servers) > 4 {
+			servers = servers[:4]
+		}
 	}
 
 	dial := s.ed2kDialer
@@ -136,9 +154,10 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 		wg.Add(1)
 		go func(entry ed2k.ServerEntry) {
 			defer wg.Done()
-			sCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			// Public lugdunum eD2K servers perform a ~6.5-8.5s TCP callback probe for NAT/LowID clients before OP_IDCHANGE.
+			sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			defer cancel()
-			files, err := ed2k.SearchServerTCP(sCtx, dial, entry.Addr, userHash, query)
+			files, err := ed2k.SearchServerTCPWithPort(sCtx, dial, entry.Addr, userHash, listenPort, query)
 			ch <- srvOutcome{files: files, err: err}
 		}(srv)
 	}
@@ -169,6 +188,14 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 				}
 				if f.CompleteSources > cur.file.CompleteSources {
 					cur.file.CompleteSources = f.CompleteSources
+				}
+				if cur.file.FileType == "" && f.FileType != "" {
+					cur.file.FileType = f.FileType
+				}
+				for _, ps := range f.PeerSources {
+					if len(cur.file.PeerSources) < 8 && !slices.Contains(cur.file.PeerSources, ps) {
+						cur.file.PeerSources = append(cur.file.PeerSources, ps)
+					}
 				}
 				byHash[f.Hash] = cur
 				continue
@@ -216,7 +243,7 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 			Size:       entry.Size,
 			Seeders:    &sources,
 			Leechers:   &incomplete,
-			Categories: ed2kFileTypeCategories("", lnk.Name),
+			Categories: ed2kFileTypeCategories(entry.FileType, lnk.Name),
 		})
 	}
 	return results, nil

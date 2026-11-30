@@ -218,10 +218,7 @@ func (e *Engine) Maintain() error {
 func (e *Engine) CompleteTorrent(hash string) (bool, error) {
 	e.mut.Lock()
 	defer e.mut.Unlock()
-	if e.client == nil || e.closed {
-		return false, nil
-	}
-	if (e.config.EnableUpload && e.config.EnableSeeding) || e.config.CompletedRetentionHours > 0 {
+	if e.client == nil || e.closed || e.config.CompletedRetentionHours > 0 {
 		return false, nil
 	}
 	t, err := e.getTorrentLocked(hash)
@@ -230,6 +227,9 @@ func (e *Engine) CompleteTorrent(hash string) (bool, error) {
 	}
 	t.Update(t.t)
 	t.updateDiagnostics(e.config)
+	if e.config.EnableUpload && e.config.EnableSeeding && t.Protocol != ProtocolHTTP {
+		return false, nil
+	}
 	if t.Review || t.Error != "" || !t.Loaded || !t.metadataReady || !t.SelectedReady || t.CompletedAt == 0 {
 		return false, nil
 	}

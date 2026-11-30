@@ -458,34 +458,42 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
         const dataLen = (bytes[bodyStart + 4] << 16) | (bytes[bodyStart + 5] << 8) | bytes[bodyStart + 6];
         const width = view.getUint16(bodyStart + 7, false);
         const height = view.getUint16(bodyStart + 9, false);
-        const chunk = bytes.slice(bodyStart + 11, bodyEnd);
-        if (isLast) {
-          objects.set(objectId, { width, height, rle: chunk });
+        if (width <= 0 || width > 4096 || height <= 0 || height > 2160 || dataLen > 8 * 1024 * 1024) {
           partialOds.delete(objectId);
         } else {
-          partialOds.set(objectId, {
-            width,
-            height,
-            expectedBytes: Math.max(0, dataLen - 4),
-            chunks: [chunk],
-            collected: chunk.byteLength,
-          });
+          const chunk = bytes.slice(bodyStart + 11, bodyEnd);
+          if (isLast) {
+            objects.set(objectId, { width, height, rle: chunk });
+            partialOds.delete(objectId);
+          } else {
+            partialOds.set(objectId, {
+              width,
+              height,
+              expectedBytes: Math.max(0, dataLen - 4),
+              chunks: [chunk],
+              collected: chunk.byteLength,
+            });
+          }
         }
       } else if (!isFirst) {
         const pending = partialOds.get(objectId);
         if (pending) {
           const chunk = bytes.slice(bodyStart + 4, bodyEnd);
-          pending.chunks.push(chunk);
-          pending.collected += chunk.byteLength;
-          if (isLast) {
-            const full = new Uint8Array(pending.collected);
-            let dst = 0;
-            for (const part of pending.chunks) {
-              full.set(part, dst);
-              dst += part.byteLength;
-            }
-            objects.set(objectId, { width: pending.width, height: pending.height, rle: full });
+          if (pending.collected + chunk.byteLength > 8 * 1024 * 1024) {
             partialOds.delete(objectId);
+          } else {
+            pending.chunks.push(chunk);
+            pending.collected += chunk.byteLength;
+            if (isLast) {
+              const full = new Uint8Array(pending.collected);
+              let dst = 0;
+              for (const part of pending.chunks) {
+                full.set(part, dst);
+                dst += part.byteLength;
+              }
+              objects.set(objectId, { width: pending.width, height: pending.height, rle: full });
+              partialOds.delete(objectId);
+            }
           }
         }
       }
@@ -515,7 +523,7 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
         }
         if (items.length > 0) {
           const cue: PgsCue = {
-            id: `${Math.round(pcs.pts * 1000)}:${items[0].x}:${items[0].y}`,
+            id: `${Math.round(pcs.pts * 1000)}:${pcs.paletteId}:${items.length}:${items[0].x}:${items[0].y}:${items[0].object.rle.byteLength}`,
             start: pcs.pts,
             end: pcs.pts + 5.5,
             screenWidth: pcs.screenWidth,

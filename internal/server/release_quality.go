@@ -261,6 +261,12 @@ func movieTorrentDedupKey(item movieTorrent) string {
 	if item.Magnet != "" {
 		return "magnet:" + item.Magnet
 	}
+	if strings.TrimSpace(item.ED2K) != "" {
+		if link, err := parseED2KFileLink(item.ED2K); err == nil {
+			return "ed2k:" + link.TransferID()
+		}
+		return "ed2k:" + strings.TrimSpace(item.ED2K)
+	}
 	if item.Torrent != "" {
 		return "torrent:" + item.Torrent
 	}
@@ -274,6 +280,20 @@ func mergeMovieTorrentPair(primary, secondary movieTorrent) movieTorrent {
 		primary.Magnet = mergeMagnetTrackers(primary.Magnet, secondary.Magnet)
 	} else if primary.Magnet == "" {
 		primary.Magnet = secondary.Magnet
+	}
+	if primary.ED2K != "" && secondary.ED2K != "" {
+		if pLink, pErr := parseED2KFileLink(primary.ED2K); pErr == nil {
+			if sLink, sErr := parseED2KFileLink(secondary.ED2K); sErr == nil && pLink.Hash == sLink.Hash {
+				for _, src := range sLink.Sources {
+					if !slices.Contains(pLink.Sources, src) {
+						pLink.Sources = append(pLink.Sources, src)
+					}
+				}
+				primary.ED2K = pLink.String()
+			}
+		}
+	} else if primary.ED2K == "" {
+		primary.ED2K = secondary.ED2K
 	}
 	if primary.Torrent == "" {
 		primary.Torrent = secondary.Torrent

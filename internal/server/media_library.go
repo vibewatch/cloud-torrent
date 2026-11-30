@@ -137,7 +137,7 @@ type mediaLibraryManager struct {
 }
 
 func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
-	directory := filepath.Dir(server.CatalogPath)
+	directory := filepath.Dir(server.releaseCatalogPath())
 	manager := &mediaLibraryManager{
 		server: server, path: filepath.Join(directory, mediaLibraryFile),
 		previewRoot:  filepath.Join(directory, mediaPreviewDirectory),
@@ -423,7 +423,12 @@ func (m *mediaLibraryManager) recordAcquisition(acquisition mediaAcquisition, an
 
 func (m *mediaLibraryManager) reconcile(ctx context.Context) {
 	m.server.opMu.Lock()
-	defer m.server.opMu.Unlock()
+	opLocked := true
+	defer func() {
+		if opLocked {
+			m.server.opMu.Unlock()
+		}
+	}()
 	directory := m.server.engine.Config().DownloadDirectory
 	torrents := m.server.engine.GetTorrentSummaries()
 	m.mu.Lock()
@@ -581,8 +586,12 @@ acquisitionsLoop:
 		return
 	}
 	if !dirty {
+		opLocked = false
+		m.server.opMu.Unlock()
 		m.autoImportVerifiedCatalogItems(ctx)
-		m.completeFinishedTorrents(directory, torrents)
+		m.server.opMu.Lock()
+		opLocked = true
+		m.completeFinishedTorrents(m.server.engine.Config().DownloadDirectory, m.server.engine.GetTorrentSummaries())
 	}
 	// Completed downloads can outlive the engine's retained torrent records.
 	m.mu.Lock()
@@ -603,14 +612,18 @@ acquisitionsLoop:
 
 func (m *mediaLibraryManager) completeFinishedTorrents(directory string, torrents map[string]*engine.Torrent) {
 	config := m.server.engine.Config()
-	if (config.EnableUpload && config.EnableSeeding) || config.CompletedRetentionHours > 0 {
+	if config.CompletedRetentionHours > 0 {
 		return
 	}
+	seedingActive := config.EnableUpload && config.EnableSeeding
 	m.annotateArchiveState(torrents)
 	completedAny := false
 	for hash, current := range torrents {
 		if current == nil || current.Review || current.Error != "" || !current.Loaded ||
 			!current.SelectedReady || current.CompletedAt == 0 || current.ArchiveState != "" {
+			continue
+		}
+		if seedingActive && current.Protocol != engine.ProtocolHTTP {
 			continue
 		}
 		if !m.acquisitionsReadyForCompletion(directory, hash) {
@@ -1477,6 +1490,13 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, err.Error(), status)
 		return
+	}
+	if strings.HasPrefix(acquisition.InfoHash, "ed2k-") {
+		w.Header().Set("X-Transfer-Protocol", engine.ProtocolED2K)
+	} else if strings.HasPrefix(acquisition.InfoHash, "http-") {
+		w.Header().Set("X-Transfer-Protocol", engine.ProtocolHTTP)
+	} else {
+		w.Header().Set("X-Transfer-Protocol", engine.ProtocolBitTorrent)
 	}
 	writeJSON(w, acquisition)
 }

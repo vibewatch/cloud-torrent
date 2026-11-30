@@ -792,9 +792,17 @@ export class VideoGpuRenderer {
       };
       const vs = compile(gl.VERTEX_SHADER, GLSL_VS);
       const fs = compile(gl.FRAGMENT_SHADER, GLSL_FS);
-      if (!vs || !fs) return false;
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return false;
+      }
       const program = gl.createProgram();
-      if (!program) return false;
+      if (!program) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return false;
+      }
       gl.attachShader(program, vs);
       gl.attachShader(program, fs);
       gl.linkProgram(program);
@@ -807,7 +815,12 @@ export class VideoGpuRenderer {
 
       const vao = gl.createVertexArray();
       const tex = gl.createTexture();
-      if (!vao || !tex) return false;
+      if (!vao || !tex) {
+        if (vao) gl.deleteVertexArray(vao);
+        if (tex) gl.deleteTexture(tex);
+        gl.deleteProgram(program);
+        return false;
+      }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -821,9 +834,12 @@ export class VideoGpuRenderer {
 
       canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
+        this.cancelLoop();
+        canvas.hidden = true;
         this.webgl2 = null;
         this.hwTier = null;
         delete this.host.dataset.gpuActive;
+        this.setBackend('css');
       });
       canvas.addEventListener('webglcontextrestored', () => {
         this.syncState();

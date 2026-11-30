@@ -100,4 +100,41 @@ func TestAudioSelectedContentStrongETagPreservesIfRange(t *testing.T) {
 			t.Fatalf("%s expected TrackNumber 3 (default=1) before TrackNumber 2 (default=0), got idx3=%d idx2=%d", endpoint, idxTrack3, idxTrack2)
 		}
 	}
+
+	// Base (unpatched) endpoint must also return a distinct strong ETag so switching
+	// back to track 0 never collides with ?audio=2 in browser HTTP/Range caches.
+	baseReq := httptest.NewRequest(http.MethodGet, "/download/dual.mkv", nil)
+	baseReq.Header.Set("Range", "bytes=0-31")
+	baseRec := httptest.NewRecorder()
+	handler.ServeHTTP(baseRec, baseReq)
+	baseETag := baseRec.Header().Get("ETag")
+	audioReq := httptest.NewRequest(http.MethodGet, "/download/dual.mkv?audio=2", nil)
+	audioReq.Header.Set("Range", "bytes=0-31")
+	audioRec := httptest.NewRecorder()
+	handler.ServeHTTP(audioRec, audioReq)
+	if baseETag == "" || baseETag == audioRec.Header().Get("ETag") {
+		t.Fatalf("expected distinct strong ETags for base (%q) vs ?audio=2 (%q)", baseETag, audioRec.Header().Get("ETag"))
+	}
 }
+
+func TestBOMLessUTF16SubtitleAndArrowEscaping(t *testing.T) {
+	if !strings.Contains(inputFormats, ",rm") {
+		t.Fatalf("expected inputFormats whitelist to include rm for .rmvb/.rm files: %q", inputFormats)
+	}
+	srtText := "1\r\n00:00:01,000 --> 00:00:03,500\r\n中文字幕 A --> B 测试\r\n\r\n"
+	// Encode as UTF-16LE WITHOUT BOM (0xFF 0xFE), a common Windows/eMule sidecar format.
+	var utf16LE []byte
+	for _, r := range srtText {
+		utf16LE = append(utf16LE, byte(r), byte(r>>8))
+	}
+	vtt, err := convertSubtitleToWebVTT(utf16LE, "srt")
+	if err != nil {
+		t.Fatalf("BOM-less UTF-16LE SRT conversion failed: %v", err)
+	}
+	got := string(vtt)
+	if !strings.HasPrefix(got, "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n") ||
+		!strings.Contains(got, "中文字幕 A -- > B 测试") {
+		t.Fatalf("unexpected WebVTT output for BOM-less UTF-16LE SRT: %q", got)
+	}
+}
+

@@ -398,7 +398,7 @@ export class MovieView {
         }
         const next = new Map(data.titles.map(status => [`${status.kind}:${status.catalogId}`, status]));
         for (const key of this.titles.keys()) if (!next.has(key)) {
-          for (const option of this.downloads.get(key)?.items || []) this.addedSources.delete(option.magnet || option.torrent || '');
+          for (const option of this.downloads.get(key)?.items || []) this.addedSources.delete(option.magnet || option.ed2k || option.torrent || '');
           this.messages.delete(key);
           this.anotherVersions.delete(key);
         }
@@ -707,11 +707,15 @@ export class MovieView {
           <p className="muted">{t('No torrent options are available for this title. Search torrent sites instead.')}</p> :
           state.items.map(option => {
             const source = option.magnet || option.ed2k || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
+            const isDirectHTTP = option.type?.toUpperCase() === 'HTTP' || (!option.magnet && !option.ed2k && !!option.torrent &&
+              !/\.torrent(?:$|[?#])/i.test(option.torrent) &&
+              /\.(mp4|m4v|mkv|webm|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|ogg|opus|wav)(?:$|[?#])/i.test(option.torrent));
             const metadata = [option.provider || t('Torrent source')];
             if (option.ed2k && !option.magnet && !/ed2k/i.test(option.provider || '')) metadata.push('eD2K');
+            else if (isDirectHTTP && !/\bhttp\b/i.test(option.provider || '')) metadata.push('HTTP');
             if (option.quality) metadata.push(option.quality);
             if (option.size && option.size > 0) metadata.push(bytes(option.size));
-            if (Number.isInteger(option.seeders)) metadata.push(t`${option.seeders} seeders`);
+            if (Number.isInteger(option.seeders) && (!isDirectHTTP || (option.seeders ?? 0) > 0)) metadata.push(t`${option.seeders} seeders`);
             const badges = releaseBadges(option);
             return <div className="movie-download-row" data-key={source} key={source}>
               <div className="movie-download-copy">

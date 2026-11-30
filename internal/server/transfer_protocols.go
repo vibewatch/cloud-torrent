@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/anacrolix/torrent"
@@ -146,6 +147,7 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 		return probedURLResult{}, errors.New("invalid URL")
 	}
 	req.Header.Set("User-Agent", "Cloud-Torrent")
+	req.Header.Set("Accept-Encoding", "identity")
 	client := s.remote
 	if client == nil {
 		client = remoteClient()
@@ -202,10 +204,11 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 		return probedURLResult{}, errors.New("invalid torrent file")
 	}
 
-	// 2. Check eMule server.met list when URL ends with .met.
-	if strings.HasSuffix(strings.ToLower(finalURL.Path), ".met") && len(prefix) > 0 &&
-		(prefix[0] == 0x0E || prefix[0] == 0xE0) &&
-		(resp.ContentLength < 0 || resp.ContentLength <= maxRequestBytes) {
+	// 2. Check eMule server.met / server.met.gz list.
+	lowerPath := strings.ToLower(finalURL.Path)
+	isMetExt := strings.HasSuffix(lowerPath, ".met") || strings.HasSuffix(lowerPath, ".met.gz")
+	isMetMagic := len(prefix) > 0 && (prefix[0] == 0x0E || prefix[0] == 0xE0 || (len(prefix) > 1 && prefix[0] == 0x1f && prefix[1] == 0x8b))
+	if isMetExt && isMetMagic && (resp.ContentLength < 0 || resp.ContentLength <= maxRequestBytes) {
 		restLimit := int64(maxRequestBytes) - int64(len(prefix)) + 1
 		rest, err := io.ReadAll(io.LimitReader(resp.Body, restLimit))
 		if err == nil && int64(len(prefix)+len(rest)) <= maxRequestBytes {
@@ -239,103 +242,215 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 	if normErr != nil {
 		return probedURLResult{}, normErr
 	}
+	acceptRanges := strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes")
 	return probedURLResult{
 		kind:     "http",
 		infoHash: httpID,
 		httpOpts: engine.HTTPAddOptions{
-			FinalURL:      finalURL.String(),
-			Filename:      filename,
-			ContentType:   ct,
-			Size:          resp.ContentLength,
-			AcceptRanges:  strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes"),
-			ETag:          strings.TrimSpace(resp.Header.Get("ETag")),
-			MetadataKnown: true,
+			FinalURL:     finalURL.String(),
+			Filename:     filename,
+			ContentType:  ct,
+			Size:         resp.ContentLength,
+			AcceptRanges: acceptRanges,
+			ETag:         normalizeStrongETag(resp.Header.Get("ETag")),
+			// If a large file (>4 MiB) did not advertise Accept-Ranges on a plain GET,
+			// let runHTTPTransfer send a 1-byte Range probe before falling back to single-stream.
+			MetadataKnown: acceptRanges || resp.ContentLength <= 4<<20,
 		},
 	}, nil
 }
 
-func (s *Server) addSmartURL(ctx context.Context, rawURL string, review bool) (string, error) {
-	probed, err := s.probeURLSubmission(ctx, rawURL, true)
-	if err != nil {
-		return "", fmt.Errorf("Download URL: %w", err)
+func normalizeStrongETag(v string) string {
+	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "W/") || strings.HasPrefix(v, "w/") {
+		return ""
 	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	switch probed.kind {
-	case "torrent":
-		if err := s.engine.NewTorrentWithOptions(probed.torrentSpec, engine.AddOptions{Review: review}); err != nil {
-			return "", err
-		}
-		return engine.ProtocolBitTorrent, nil
-	case "servermet":
-		if err := s.engine.ImportED2KServerMet(probed.serverMet); err != nil {
-			return "", err
-		}
-		return engine.ProtocolED2K, nil
-	case "http":
-		opts := probed.httpOpts
-		opts.Review = review
-		if _, err := s.engine.NewHTTPWithOptions(strings.TrimSpace(rawURL), opts); err != nil {
-			return "", err
-		}
-		return engine.ProtocolHTTP, nil
-	default:
-		return "", errors.New("unsupported URL target")
-	}
+	return v
 }
 
-func (s *Server) addExplicitHTTP(ctx context.Context, rawURL string, review bool) error {
-	trimmed := strings.TrimSpace(rawURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+func parseTotalFromContentRange(cr string) (int64, bool) {
+	slash := strings.LastIndexByte(cr, '/')
+	if slash < 0 {
+		return 0, false
+	}
+	totalStr := strings.TrimSpace(cr[slash+1:])
+	if totalStr == "" || totalStr == "*" {
+		return 0, false
+	}
+	sz, err := strconv.ParseInt(totalStr, 10, 64)
+	if err != nil || sz <= 0 {
+		return 0, false
+	}
+	return sz, true
+}
+
+func (s *Server) addSmartURL(ctx context.Context, rawPayload string, review bool) (string, error) {
+	var lines []string
+	for _, line := range strings.Split(rawPayload, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
+		return "", errors.New("Download URL: provide a valid URL")
+	}
+	lastProto := ""
+	for _, rawURL := range lines {
+		lower := strings.ToLower(rawURL)
+		if strings.HasPrefix(lower, "magnet:") {
+			s.opMu.Lock()
+			mErr := s.engine.NewMagnetWithOptions(rawURL, engine.AddOptions{Review: review})
+			s.opMu.Unlock()
+			if mErr != nil {
+				return "", mErr
+			}
+			lastProto = engine.ProtocolBitTorrent
+			continue
+		}
+		if strings.HasPrefix(lower, "ed2k://") {
+			if err := s.addED2KPayload(ctx, rawURL, review); err != nil {
+				return "", err
+			}
+			lastProto = engine.ProtocolED2K
+			continue
+		}
+		probed, err := s.probeURLSubmission(ctx, rawURL, true)
+		if err != nil {
+			return "", fmt.Errorf("Download URL: %w", err)
+		}
+		s.opMu.Lock()
+		switch probed.kind {
+		case "torrent":
+			err = s.engine.NewTorrentWithOptions(probed.torrentSpec, engine.AddOptions{Review: review})
+			lastProto = engine.ProtocolBitTorrent
+		case "servermet":
+			err = s.engine.ImportED2KServerMet(probed.serverMet)
+			lastProto = engine.ProtocolED2K
+		case "http":
+			opts := probed.httpOpts
+			opts.Review = review
+			if review {
+				opts.MetadataKnown = true
+			}
+			_, err = s.engine.NewHTTPWithOptions(rawURL, opts)
+			lastProto = engine.ProtocolHTTP
+		default:
+			err = errors.New("unsupported URL target")
+		}
+		s.opMu.Unlock()
+		if err != nil {
+			return "", err
+		}
+	}
+	return lastProto, nil
+}
+
+func (s *Server) addExplicitHTTP(ctx context.Context, rawPayload string, review bool) error {
+	var urls []string
+	for _, line := range strings.Split(rawPayload, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+	if len(urls) == 0 {
 		return errors.New("use a public HTTP or HTTPS URL without credentials")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return errors.New("invalid HTTP URL")
-	}
-	req.Header.Set("User-Agent", "Cloud-Torrent")
 	client := s.remote
 	if client == nil {
 		client = remoteClient()
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return errors.New("remote request failed (only public internet addresses are allowed)")
+
+	var prepared []struct {
+		raw  string
+		opts engine.HTTPAddOptions
 	}
-	finalURL := u
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL
-	}
-	filename := parseDispositionFilename(resp.Header.Get("Content-Disposition"))
-	if filename == "" && finalURL != nil {
-		if base := path.Base(finalURL.Path); base != "" && base != "." && base != "/" {
-			if decoded, uErr := url.PathUnescape(base); uErr == nil && decoded != "" {
-				filename = decoded
-			} else {
-				filename = base
+	for _, trimmed := range urls {
+		u, err := url.Parse(trimmed)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return errors.New("use a public HTTP or HTTPS URL without credentials")
+		}
+		doProbe := func(withRange bool) (*http.Response, error) {
+			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+			if rErr != nil {
+				return nil, errors.New("invalid HTTP URL")
+			}
+			req.Header.Set("User-Agent", "Cloud-Torrent")
+			req.Header.Set("Accept-Encoding", "identity")
+			if withRange {
+				req.Header.Set("Range", "bytes=0-0")
+			}
+			return client.Do(req)
+		}
+		resp, err := doProbe(true)
+		if err != nil {
+			return errors.New("remote request failed (only public internet addresses are allowed)")
+		}
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable ||
+			resp.StatusCode == http.StatusBadRequest ||
+			resp.StatusCode == http.StatusMethodNotAllowed ||
+			resp.StatusCode == http.StatusNotImplemented {
+			resp.Body.Close()
+			resp, err = doProbe(false)
+			if err != nil {
+				return errors.New("remote request failed (only public internet addresses are allowed)")
 			}
 		}
+
+		finalURL := u
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalURL = resp.Request.URL
+		}
+		filename := parseDispositionFilename(resp.Header.Get("Content-Disposition"))
+		if filename == "" && finalURL != nil {
+			if base := path.Base(finalURL.Path); base != "" && base != "." && base != "/" {
+				if decoded, uErr := url.PathUnescape(base); uErr == nil && decoded != "" {
+					filename = decoded
+				} else {
+					filename = base
+				}
+			}
+		}
+		statusCode := resp.StatusCode
+		var totalSize int64
+		acceptRanges := false
+		if statusCode == http.StatusPartialContent {
+			if sz, ok := parseTotalFromContentRange(resp.Header.Get("Content-Range")); ok {
+				totalSize = sz
+				acceptRanges = true
+			}
+			_, _ = io.CopyN(io.Discard, resp.Body, 1)
+		} else if resp.ContentLength >= 0 {
+			totalSize = resp.ContentLength
+			acceptRanges = totalSize > 0 && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes")
+		}
+		opts := engine.HTTPAddOptions{
+			AddOptions:    engine.AddOptions{Review: review},
+			FinalURL:      finalURL.String(),
+			Filename:      filename,
+			ContentType:   resp.Header.Get("Content-Type"),
+			Size:          totalSize,
+			AcceptRanges:  acceptRanges,
+			ETag:          normalizeStrongETag(resp.Header.Get("ETag")),
+			MetadataKnown: true,
+		}
+		resp.Body.Close()
+		if statusCode != http.StatusOK && statusCode != http.StatusPartialContent {
+			return fmt.Errorf("remote server returned HTTP %d", statusCode)
+		}
+		prepared = append(prepared, struct {
+			raw  string
+			opts engine.HTTPAddOptions
+		}{raw: trimmed, opts: opts})
 	}
-	statusCode := resp.StatusCode
-	opts := engine.HTTPAddOptions{
-		AddOptions:    engine.AddOptions{Review: review},
-		FinalURL:      finalURL.String(),
-		Filename:      filename,
-		ContentType:   resp.Header.Get("Content-Type"),
-		Size:          resp.ContentLength,
-		AcceptRanges:  strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes"),
-		ETag:          strings.TrimSpace(resp.Header.Get("ETag")),
-		MetadataKnown: true,
-	}
-	resp.Body.Close()
-	if statusCode != http.StatusOK {
-		return fmt.Errorf("remote server returned HTTP %d", statusCode)
-	}
+
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	_, err = s.engine.NewHTTPWithOptions(trimmed, opts)
-	return err
+	for _, item := range prepared {
+		if _, err := s.engine.NewHTTPWithOptions(item.raw, item.opts); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) addED2KPayload(ctx context.Context, payload string, review bool) error {
@@ -343,7 +458,7 @@ func (s *Server) addED2KPayload(ctx context.Context, payload string, review bool
 	if trimmed == "" {
 		return errors.New("provide an ed2k:// link")
 	}
-	extracted := ed2k.ExtractLinks(strings.NewReader(trimmed), 64)
+	extracted := ed2k.ExtractAllLinks(strings.NewReader(trimmed), 64, false)
 	var candidates []string
 	for _, lnk := range extracted {
 		candidates = append(candidates, lnk.String())
@@ -442,6 +557,9 @@ func (s *Server) prepareAcquisitionSource(ctx context.Context, rawSource string,
 	case "http":
 		opts := probed.httpOpts
 		opts.Review = review
+		if review {
+			opts.MetadataKnown = true
+		}
 		return probed.infoHash, func() error {
 			_, addErr := s.engine.NewHTTPWithOptions(source, opts)
 			return addErr

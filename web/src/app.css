@@ -660,6 +660,9 @@ html.movie-dialog-open { overflow: hidden; padding-right: var(--movie-scrollbar-
 .danger { border-color: var(--line-danger); color: var(--red); background: var(--red-soft); box-shadow: none; }
 .small { min-height: var(--control-compact); padding: var(--control-padding-compact); }
 .badge { display: inline-flex; align-items: center; border-radius: var(--radius-pill); padding: var(--space-1) var(--space-4); color: var(--ink-secondary); background: var(--surface-soft); font-size: var(--text-caption); font-weight: var(--weight-badge); }
+.badge[data-protocol] { border: var(--border-width) solid var(--line); border-radius: var(--radius-small); padding: var(--space-1) var(--space-2); line-height: var(--leading-caption); white-space: nowrap; }
+.badge[data-protocol="ed2k"] { border-color: var(--line-warning); color: var(--orange); background: var(--surface-warm); }
+.badge[data-protocol="http"] { border-color: var(--line-success); color: var(--green); background: var(--green-soft); }
 #rate-cap { border: var(--border-width) solid var(--line-warning); color: var(--orange); background: var(--surface-warm); }
 .muted { color: var(--muted); }
 .text-button { min-height: 0; border: 0; padding: 0; color: var(--accent-hover); background: transparent; box-shadow: none; white-space: normal; text-align: left; justify-content: flex-start; }

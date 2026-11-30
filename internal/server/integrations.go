@@ -460,7 +460,7 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid test request", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(withBypassProviderCooldown(r.Context()), 15*time.Second)
 	defer cancel()
 
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
@@ -561,7 +561,7 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 			"results":   len(results),
 			"detail":    fmt.Sprintf("%s OK (%d results in %dms)", found.name, len(results), max(int(rtt.Milliseconds()), 1)),
 		})
-	case "custom-indexer":
+	case "custom-indexer", "custom":
 		var def customIndexerDefinition
 		if strings.TrimSpace(req.URL) != "" {
 			kind := strings.ToLower(strings.TrimSpace(req.Kind))

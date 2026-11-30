@@ -2,6 +2,7 @@ package ed2k
 
 import (
 	"bytes"
+	"compress/gzip"
 	"compress/zlib"
 	"crypto/rand"
 	"encoding/binary"
@@ -109,6 +110,7 @@ const (
 	// File search / server tags
 	FTFileName        byte = 0x01
 	FTFileSize        byte = 0x02
+	FTFileType        byte = 0x03
 	FTSources         byte = 0x15
 	FTCompleteSources byte = 0x30
 	FTFileSizeHi      byte = 0x3A
@@ -125,15 +127,20 @@ type ServerEntry struct {
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
 	Addr        string `json:"addr"`
+	TCPFlags    uint32 `json:"tcpFlags,omitempty"`
 }
 
-// DefaultBootstrapServers lists well-known public eD2K servers used as initial
-// source-discovery and search bootstrap nodes.
+// DefaultBootstrapServers lists verified public plain-TCP eD2K servers used as
+// initial source-discovery and search bootstrap nodes.
 var DefaultBootstrapServers = []ServerEntry{
-	{Name: "eMule Security", Addr: "45.82.80.155:5687"},
-	{Name: "Sharing-Devils No.1", Addr: "5.45.85.226:6584"},
-	{Name: "Sharing-Devils No.2", Addr: "91.208.184.143:4232"},
-	{Name: "eDonkey Server No.1", Addr: "176.123.5.89:4725"},
+	{Name: "anarchia networks 1", Addr: "54.37.74.32:4661"},
+	{Name: "ed2k-rust", Addr: "85.17.116.222:6082"},
+	{Name: "Drunken Donkey", Addr: "82.192.72.186:4661"},
+	{Name: "Razorback 4", Addr: "176.116.0.62:7555"},
+	{Name: "emule-qt.org - eNode", Addr: "176.125.242.230:5555"},
+	{Name: "anarchia networks 2", Addr: "185.213.22.235:4661"},
+	{Name: "emule-qt.org - BiG BanG eNode", Addr: "176.116.0.51:6555"},
+	{Name: "eMule Sunrise", Addr: "176.123.5.89:4725"},
 }
 
 // NewUserHash generates a random 16-byte eMule-compatible user hash
@@ -349,8 +356,20 @@ func ReadTags(r *bytes.Reader, count uint32) ([]Tag, error) {
 	return tags, nil
 }
 
-// ParseServerMet parses a binary eDonkey/eMule server.met file (header 0x0E or 0xE0).
+// ParseServerMet parses a binary eDonkey/eMule server.met (or gzipped server.met.gz) file.
 func ParseServerMet(data []byte) ([]ServerEntry, error) {
+	if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
+		gr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("invalid gzipped server.met: %w", err)
+		}
+		inflated, rErr := io.ReadAll(io.LimitReader(gr, 8<<20+1))
+		_ = gr.Close()
+		if rErr != nil || len(inflated) > 8<<20 {
+			return nil, errors.New("gzipped server.met exceeds size limit or is corrupt")
+		}
+		data = inflated
+	}
 	r := bytes.NewReader(data)
 	header, err := r.ReadByte()
 	if err != nil || (header != 0x0E && header != 0xE0) {
@@ -389,7 +408,7 @@ func ParseServerMet(data []byte) ([]ServerEntry, error) {
 			continue
 		}
 		ip := net.IPv4(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3])
-		if ip.IsUnspecified() || ip.IsLoopback() {
+		if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
 			continue
 		}
 		addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
@@ -404,6 +423,8 @@ func ParseServerMet(data []byte) ([]ServerEntry, error) {
 				entry.Name = t.Str
 			case 0x0B:
 				entry.Description = t.Str
+			case 0x92:
+				entry.TCPFlags = uint32(t.Uint64)
 			}
 		}
 		out = append(out, entry)

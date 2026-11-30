@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -47,15 +49,18 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 				s.opMu.Unlock()
 				if statErr == nil && stat.Mode().IsRegular() {
 					defer file.Close()
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 					w.Header().Set("Content-Type", mimeType)
 					w.Header().Set("Cache-Control", "private, no-store")
 					var content io.ReadSeeker = file
+					etag := fmt.Sprintf(`"%x-%x"`, stat.ModTime().UnixNano(), stat.Size())
 					if audioIdx, ok := parseAudioTrackQuery(r); ok {
 						if wrapped, patched := wrapAudioSelectedContent(file, stat.Size(), stat.Name(), audioIdx); patched {
 							content = wrapped
-							w.Header().Set("ETag", fmt.Sprintf(`"%x-%x-a%d"`, stat.ModTime().UnixNano(), stat.Size(), audioIdx))
+							etag = fmt.Sprintf(`"%x-%x-a%d"`, stat.ModTime().UnixNano(), stat.Size(), audioIdx)
 						}
 					}
+					w.Header().Set("ETag", etag)
 					http.ServeContent(w, r, stat.Name(), stat.ModTime(), content)
 					return
 				}
@@ -87,11 +92,17 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, no-store")
 	var streamContent io.ReadSeeker = reader
-	if audioIdx, ok := parseAudioTrackQuery(r); ok && meta.Size > 0 {
-		if wrapped, patched := wrapAudioSelectedContent(reader, meta.Size, path.Base(rel), audioIdx); patched {
-			streamContent = wrapped
-			w.Header().Set("ETag", fmt.Sprintf(`"stream-%x-a%d"`, meta.Size, audioIdx))
+	relSum := sha256.Sum256([]byte(rel))
+	relTag := hex.EncodeToString(relSum[:6])
+	if meta.Size > 0 {
+		etag := fmt.Sprintf(`"stream-%s-%x"`, relTag, meta.Size)
+		if audioIdx, ok := parseAudioTrackQuery(r); ok {
+			if wrapped, patched := wrapAudioSelectedContent(reader, meta.Size, path.Base(rel), audioIdx); patched {
+				streamContent = wrapped
+				etag = fmt.Sprintf(`"stream-%s-%x-a%d"`, relTag, meta.Size, audioIdx)
+			}
 		}
+		w.Header().Set("ETag", etag)
 	}
 	http.ServeContent(w, r, path.Base(rel), time.Time{}, streamContent)
 }

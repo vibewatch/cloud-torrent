@@ -34,6 +34,9 @@ The upstream MPL-2.0 license and source notices are retained. Local changes:
   registrations owned by the closing torrent.
 - `t.go`: atomically release a duplicate hybrid handle and retain the survivor's
   hash registrations. This does not delete downloaded files.
+- `t.go` and `torrent.go`: guard `Torrent.Name()` / `setDisplayName` with a
+  read-write mutex so concurrent status snapshots cannot race with asynchronous
+  magnet display-name or metadata updates.
 - `tracker/http/client.go`: verify HTTPS tracker certificates and hostnames.
   Untrusted certificates are rejected instead of silently disabling TLS
   authentication. `internal/engine/outbound_test.go` covers the rejection.

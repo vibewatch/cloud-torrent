@@ -341,6 +341,8 @@ export class MediaLibraryView {
   mutationNeedsRefresh = false;
   listSignature = '';
   private revealedSelection = '';
+  private consecutiveSyncFailures = 0;
+  private transientRetryTimer = 0;
   private pendingImports = new Map<string, Set<string>>();
   previews = new Map<string, PreviewState>();
   previewErrors = new Map<string, string>();
@@ -439,11 +441,15 @@ export class MediaLibraryView {
 
   async load(background = false, afterMutation = false): Promise<void> {
     if (this.working && !afterMutation || background && (this.loading || this.retryFilter && this.retryFilter !== this.filter)) return;
+    if (this.transientRetryTimer) {
+      window.clearTimeout(this.transientRetryTimer);
+      this.transientRetryTimer = 0;
+    }
     this.loadController?.abort();
     const controller = new AbortController();
     this.loadController = controller;
     this.loading = true;
-    requiredElement<HTMLButtonElement>('media-retry').disabled = true;
+    if (!background) requiredElement<HTMLButtonElement>('media-retry').disabled = true;
     this.list.setAttribute('aria-busy', 'true');
     if (!background) {
       this.showStatus(this.items.length || this.filter !== this.loadedFilter ? t('Loading your library…') : '');
@@ -485,6 +491,11 @@ export class MediaLibraryView {
       this.mutationNeedsRefresh = false;
       this.loadedFilter = this.filter;
       this.loadError = '';
+      this.consecutiveSyncFailures = 0;
+      if (this.transientRetryTimer) {
+        window.clearTimeout(this.transientRetryTimer);
+        this.transientRetryTimer = 0;
+      }
       this.retryFilter = undefined;
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
@@ -496,8 +507,14 @@ export class MediaLibraryView {
       if (this.selected) void this.loadPreviews();
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (background && !afterMutation && this.items.length > 0 && this.filter === this.loadedFilter && !this.catalogSelection) {
-          console.warn('[media-library] background sync failed:', errorMessage(error));
+        if (background && !afterMutation && !this.loadError && !this.mutationNeedsRefresh && this.items.length > 0 && this.filter === this.loadedFilter && !this.catalogSelection && ++this.consecutiveSyncFailures < 2) {
+          console.warn('[media-library] transient background sync failed, retrying:', errorMessage(error));
+          this.transientRetryTimer = window.setTimeout(() => {
+            this.transientRetryTimer = 0;
+            if (!this.working && !this.loading && !document.hidden && (!requiredElement('media-view').hidden || this.inspection)) {
+              void this.load(true);
+            }
+          }, 250);
         } else {
           this.loadError = errorMessage(error);
           this.retryFilter = this.filter;
@@ -1251,6 +1268,10 @@ export class MediaLibraryView {
     const restoreFocus = document.activeElement === control;
     this.working = true;
     this.mutationNeedsRefresh = true;
+    if (this.transientRetryTimer) {
+      window.clearTimeout(this.transientRetryTimer);
+      this.transientRetryTimer = 0;
+    }
     this.loadController?.abort();
     this.previewController?.abort();
     const filters = [...document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')];

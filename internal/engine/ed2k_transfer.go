@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -194,10 +195,9 @@ func mergeUniqueStrings(existing, incoming []string) []string {
 	return existing
 }
 
-func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir string, limiter *rate.Limiter) error {
+func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir string, limiter *rate.Limiter, incomingPort uint16, engineCancel chan struct{}) error {
 	dial := e.dialContext()
 	httpClient := e.externalHTTPClient()
-	engineCancel := e.cancel
 
 	t.ext.mu.Lock()
 	relPath := t.ext.path
@@ -205,14 +205,14 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	fileHash := t.ext.ed2kHash
 	t.ext.mu.Unlock()
 
-	if relPath == "" || !validStateRelativePath(relPath) || fileSize <= 0 {
+	if relPath == "" || !validStateRelativePath(relPath) || fileSize <= 0 || fileSize > 256<<30 {
 		return errors.New("invalid eD2K target file metadata")
 	}
 	fullPath := filepath.Join(downloadDir, filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil {
 		return fmt.Errorf("prepare download directory: %w", err)
 	}
-	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_RDWR, 0640)
+	f, err := openSafeTransferFile(fullPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return fmt.Errorf("open destination file: %w", err)
 	}
@@ -225,10 +225,15 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	}
 
 	totalParts := ed2k.DataPartCount(fileSize)
-	// partState: 0 = pending, 1 = claimed by worker, 2 = verified complete
+	// partState: 0 = pending, 1 = claimed by worker, 2 = downloaded
 	var coordMu sync.Mutex
 	partState := make([]int, totalParts)
+	partVerified := make([]bool, totalParts)
 	partBytes := make([]int64, totalParts)
+	partClaimID := make([]uint64, totalParts)
+	partLastActive := make([]time.Time, totalParts)
+	partCancel := make([]context.CancelFunc, totalParts)
+	var nextClaimSeq uint64
 
 	// Re-verify any previously completed parts on disk before starting network workers.
 	t.ext.mu.Lock()
@@ -248,6 +253,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			ok, vErr := ed2k.VerifyPartReader(f, fileSize, i, knownHashes[i])
 			if vErr == nil && ok {
 				partState[i] = 2
+				partVerified[i] = true
 				s, end := ed2k.PartRange(fileSize, i)
 				partBytes[i] = end - s
 				verifiedBytes += partBytes[i]
@@ -313,9 +319,57 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}
 	}
 
-	finalizePart := func(partIdx int, downloadedOK bool) {
-		if !downloadedOK {
+	verifyCompletedUncheckedParts := func(hashes [][16]byte) bool {
+		if len(hashes) != totalParts {
+			return false
+		}
+		coordMu.Lock()
+		var toVerify []int
+		for i := range totalParts {
+			if partState[i] == 2 && !partVerified[i] {
+				toVerify = append(toVerify, i)
+			}
+		}
+		coordMu.Unlock()
+
+		allValid := true
+		for _, idx := range toVerify {
+			ok, vErr := ed2k.VerifyPartReader(f, fileSize, idx, hashes[idx])
 			coordMu.Lock()
+			if partState[idx] == 2 && !partVerified[idx] {
+				if vErr == nil && ok {
+					partVerified[idx] = true
+					coordMu.Unlock()
+					t.ext.mu.Lock()
+					t.ext.completedSegs[idx] = true
+					t.ext.mu.Unlock()
+					continue
+				}
+				allValid = false
+				log.Printf("[transfer-ed2k] corrupt part %d/%d detected after hashset; re-queueing", idx+1, totalParts)
+				partState[idx] = 0
+				partBytes[idx] = 0
+				sum := recomputeDownloadedLocked()
+				coordMu.Unlock()
+				t.ext.mu.Lock()
+				delete(t.ext.completedSegs, idx)
+				t.ext.downloaded = sum
+				t.ext.mu.Unlock()
+				continue
+			}
+			coordMu.Unlock()
+		}
+		return allValid
+	}
+
+	finalizePart := func(partIdx int, claimID uint64, downloadedOK bool) {
+		coordMu.Lock()
+		if partClaimID[partIdx] != claimID || partState[partIdx] != 1 {
+			coordMu.Unlock()
+			return
+		}
+		partCancel[partIdx] = nil
+		if !downloadedOK {
 			partState[partIdx] = 0
 			partBytes[partIdx] = 0
 			sum := recomputeDownloadedLocked()
@@ -325,34 +379,40 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			t.ext.mu.Unlock()
 			return
 		}
+		coordMu.Unlock()
 
-		// Verify MD4 of this part if partHashes are known!
 		t.ext.mu.Lock()
-		var expectedHash [16]byte
-		hasExpected := len(t.ext.partHashes) == totalParts
-		if hasExpected {
-			expectedHash = t.ext.partHashes[partIdx]
-		}
+		known := append([][16]byte(nil), t.ext.partHashes...)
 		t.ext.mu.Unlock()
+		hasExpected := len(known) == totalParts
 
 		if hasExpected {
-			ok, vErr := ed2k.VerifyPartReader(f, fileSize, partIdx, expectedHash)
+			ok, vErr := ed2k.VerifyPartReader(f, fileSize, partIdx, known[partIdx])
 			if vErr != nil || !ok {
 				log.Printf("[transfer-ed2k] corrupt part %d/%d on id=%s; re-queueing", partIdx+1, totalParts, t.InfoHash[:12])
 				coordMu.Lock()
-				partState[partIdx] = 0
-				partBytes[partIdx] = 0
-				sum := recomputeDownloadedLocked()
-				coordMu.Unlock()
-				t.ext.mu.Lock()
-				t.ext.downloaded = sum
-				t.ext.mu.Unlock()
+				if partClaimID[partIdx] == claimID {
+					partState[partIdx] = 0
+					partBytes[partIdx] = 0
+					sum := recomputeDownloadedLocked()
+					coordMu.Unlock()
+					t.ext.mu.Lock()
+					t.ext.downloaded = sum
+					t.ext.mu.Unlock()
+				} else {
+					coordMu.Unlock()
+				}
 				return
 			}
 		}
 
 		coordMu.Lock()
+		if partClaimID[partIdx] != claimID {
+			coordMu.Unlock()
+			return
+		}
 		partState[partIdx] = 2
+		partVerified[partIdx] = hasExpected
 		s, end := ed2k.PartRange(fileSize, partIdx)
 		partBytes[partIdx] = end - s
 		sum := recomputeDownloadedLocked()
@@ -367,19 +427,27 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		t.ext.mu.Unlock()
 
 		if doneAll {
-			// If multi-part file finished purely via HTTP webseeds without receiving OP_HASHSETANSWER,
-			// verify the full root eD2K MD4 digest across all parts before marking complete!
-			if !hasExpected {
-				if _, err := f.Seek(0, io.SeekStart); err != nil {
-					setFatalWrite(err)
+			t.ext.mu.Lock()
+			latestHashes := append([][16]byte(nil), t.ext.partHashes...)
+			t.ext.mu.Unlock()
+			if len(latestHashes) == totalParts {
+				if !verifyCompletedUncheckedParts(latestHashes) {
 					return
 				}
+				coordMu.Lock()
+				stillDone := allPartsCompleteLocked()
+				coordMu.Unlock()
+				if !stillDone {
+					return
+				}
+			} else {
 				computedRoot, dataHashes, _, hErr := ed2k.ComputeHashes(io.NewSectionReader(f, 0, fileSize), fileSize)
 				if hErr != nil || computedRoot != fileHash {
 					log.Printf("[transfer-ed2k] full root MD4 mismatch on id=%s; resetting parts", t.InfoHash[:12])
 					coordMu.Lock()
-					for i := range partState {
+					for i := range totalParts {
 						partState[i] = 0
+						partVerified[i] = false
 						partBytes[i] = 0
 					}
 					coordMu.Unlock()
@@ -389,6 +457,11 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					t.ext.mu.Unlock()
 					return
 				}
+				coordMu.Lock()
+				for i := range totalParts {
+					partVerified[i] = true
+				}
+				coordMu.Unlock()
 				t.ext.mu.Lock()
 				t.ext.partHashes = dataHashes
 				for i := range totalParts {
@@ -402,27 +475,56 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		maybeCheckpoint()
 	}
 
-	claimPart := func(peerBitmap []bool) (int, []ed2k.BlockRange, bool) {
-		coordMu.Lock()
-		defer coordMu.Unlock()
-		for i := range totalParts {
-			if partState[i] == 0 && (peerBitmap == nil || (i < len(peerBitmap) && peerBitmap[i])) {
-				partState[i] = 1
-				partBytes[i] = 0
-				start, end := ed2k.PartRange(fileSize, i)
-				var blocks []ed2k.BlockRange
-				for off := start; off < end; off += ed2k.BlockSize {
-					blocks = append(blocks, ed2k.BlockRange{Start: off, End: min(off+ed2k.BlockSize, end)})
-				}
-				return i, blocks, true
-			}
+	buildPartBlocks := func(partIdx int) []ed2k.BlockRange {
+		start, end := ed2k.PartRange(fileSize, partIdx)
+		var blocks []ed2k.BlockRange
+		for off := start; off < end; off += ed2k.BlockSize {
+			blocks = append(blocks, ed2k.BlockRange{Start: off, End: min(off+ed2k.BlockSize, end)})
 		}
-		return 0, nil, false
+		return blocks
 	}
 
-	writeBlock := func(partIdx int, offset int64, data []byte) error {
+	claimPart := func(peerBitmap []bool, workerCancel context.CancelFunc) (int, uint64, []ed2k.BlockRange, bool) {
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		now := time.Now()
+		for i := range totalParts {
+			if partState[i] == 0 && (peerBitmap == nil || (i < len(peerBitmap) && peerBitmap[i])) {
+				nextClaimSeq++
+				partState[i] = 1
+				partBytes[i] = 0
+				partClaimID[i] = nextClaimSeq
+				partLastActive[i] = now
+				partCancel[i] = workerCancel
+				return i, nextClaimSeq, buildPartBlocks(i), true
+			}
+		}
+		for i := range totalParts {
+			if partState[i] == 1 && (peerBitmap == nil || (i < len(peerBitmap) && peerBitmap[i])) &&
+				!partLastActive[i].IsZero() && now.Sub(partLastActive[i]) > 8*time.Second {
+				if prevCancel := partCancel[i]; prevCancel != nil {
+					prevCancel()
+				}
+				nextClaimSeq++
+				partBytes[i] = 0
+				partClaimID[i] = nextClaimSeq
+				partLastActive[i] = now
+				partCancel[i] = workerCancel
+				return i, nextClaimSeq, buildPartBlocks(i), true
+			}
+		}
+		return 0, 0, nil, false
+	}
+
+	writeBlock := func(partIdx int, claimID uint64, offset int64, data []byte) error {
 		if err := waitRateLimiter(swarmCtx, limiter, len(data)); err != nil {
 			return err
+		}
+		coordMu.Lock()
+		stale := partClaimID[partIdx] != claimID || partState[partIdx] != 1
+		coordMu.Unlock()
+		if stale {
+			return errors.New("part claim superseded")
 		}
 		if _, err := f.WriteAt(data, offset); err != nil {
 			wErr := fmt.Errorf("write downloaded data: %w", err)
@@ -430,7 +532,12 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			return wErr
 		}
 		coordMu.Lock()
+		if partClaimID[partIdx] != claimID || partState[partIdx] != 1 {
+			coordMu.Unlock()
+			return errors.New("part claim superseded")
+		}
 		partBytes[partIdx] += int64(len(data))
+		partLastActive[partIdx] = time.Now()
 		sum := recomputeDownloadedLocked()
 		coordMu.Unlock()
 		t.ext.mu.Lock()
@@ -481,7 +588,10 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	go func() {
 		defer wg.Done()
 		queryOnce := func() {
-			servers := e.ED2KServers()
+			servers := e.ed2kServersForWorker(engineCancel)
+			if len(servers) == 0 {
+				return
+			}
 			queries := []ed2k.SourceQuery{{Hash: fileHash, Size: fileSize}}
 			var qwg sync.WaitGroup
 			sem := make(chan struct{}, 3)
@@ -508,8 +618,8 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					if swarmCtx.Err() != nil {
 						return
 					}
-					tCtx, tCancel := context.WithTimeout(swarmCtx, 5*time.Second)
-					if res, err := ed2k.QueryServerSourcesTCP(tCtx, dial, addr, userHash, uint16(e.config.IncomingPort), queries); err == nil {
+					tCtx, tCancel := context.WithTimeout(swarmCtx, 12*time.Second)
+					if res, err := ed2k.QueryServerSourcesTCP(tCtx, dial, addr, userHash, incomingPort, queries); err == nil {
 						if peers := res[fileHash]; len(peers) > 0 {
 							enqueuePeers(peers)
 						}
@@ -543,8 +653,10 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			defer wg.Done()
 			buf := make([]byte, 64*1024)
 			for swarmCtx.Err() == nil {
-				partIdx, _, ok := claimPart(nil)
+				wsCtx, wsCancel := context.WithCancel(swarmCtx)
+				partIdx, claimID, _, ok := claimPart(nil, wsCancel)
 				if !ok {
+					wsCancel()
 					select {
 					case <-swarmCtx.Done():
 						return
@@ -557,9 +669,10 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				t.ext.mu.Unlock()
 
 				start, end := ed2k.PartRange(fileSize, partIdx)
-				err := fetchED2KWebSeedPart(swarmCtx, httpClient, seedURL, start, end, buf, func(off int64, chunk []byte) error {
-					return writeBlock(partIdx, off, chunk)
+				err := fetchED2KWebSeedPart(wsCtx, httpClient, seedURL, start, end, buf, func(off int64, chunk []byte) error {
+					return writeBlock(partIdx, claimID, off, chunk)
 				})
+				wsCancel()
 
 				t.ext.mu.Lock()
 				if t.ext.activePeers > 0 {
@@ -567,7 +680,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				}
 				t.ext.mu.Unlock()
 
-				finalizePart(partIdx, err == nil)
+				finalizePart(partIdx, claimID, err == nil)
 				if err != nil && swarmCtx.Err() == nil {
 					select {
 					case <-swarmCtx.Done():
@@ -593,8 +706,11 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					t.ext.activePeers++
 					t.ext.mu.Unlock()
 
+					peerCtx, peerCancel := context.WithCancel(swarmCtx)
 					activePart := -1
-					_ = ed2k.DownloadFromPeer(swarmCtx, dial, peerAddr, userHash, uint16(e.config.IncomingPort), ed2k.PeerCallbacks{
+					var activeClaim uint64
+					var peerBytes int64
+					peerErr := ed2k.DownloadFromPeer(peerCtx, dial, peerAddr, userHash, incomingPort, ed2k.PeerCallbacks{
 						FileHash: fileHash,
 						FileSize: fileSize,
 						NeedHashSet: func() bool {
@@ -610,31 +726,37 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 							t.ext.mu.Lock()
 							t.ext.partHashes = verified
 							t.ext.mu.Unlock()
+							verifyCompletedUncheckedParts(verified)
 							e.saveCheckpointIfActive(t, engineCancel)
 							return nil
 						},
 						OnSources: enqueuePeers,
 						ClaimPart: func(peerBitmap []bool) (int, []ed2k.BlockRange, bool) {
-							idx, blocks, ok := claimPart(peerBitmap)
+							idx, cid, blocks, ok := claimPart(peerBitmap, peerCancel)
 							if ok {
 								activePart = idx
+								activeClaim = cid
 							}
 							return idx, blocks, ok
 						},
 						ReleasePart: func(partIndex int, completed bool) {
+							cid := activeClaim
 							activePart = -1
-							finalizePart(partIndex, completed)
+							activeClaim = 0
+							finalizePart(partIndex, cid, completed)
 						},
 						OnBlockData: func(offset int64, data []byte) error {
 							pIdx := activePart
 							if pIdx < 0 {
 								pIdx = int(offset / ed2k.PartSize)
 							}
-							return writeBlock(pIdx, offset, data)
+							peerBytes += int64(len(data))
+							return writeBlock(pIdx, activeClaim, offset, data)
 						},
 					})
+					peerCancel()
 					if activePart >= 0 {
-						finalizePart(activePart, false)
+						finalizePart(activePart, activeClaim, false)
 					}
 
 					t.ext.mu.Lock()
@@ -646,6 +768,16 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					peerMu.Lock()
 					delete(inFlightPeers, peerAddr)
 					peerMu.Unlock()
+
+					// Re-enqueue productive or momentarily disconnected peers after a short backoff
+					// while incomplete parts remain instead of waiting up to 45s.
+					if swarmCtx.Err() == nil && (peerBytes > 0 || peerErr != nil) {
+						time.AfterFunc(2*time.Second, func() {
+							if swarmCtx.Err() == nil {
+								enqueuePeers([]string{peerAddr})
+							}
+						})
+					}
 				}
 			}
 		}()
@@ -717,4 +849,213 @@ func fetchED2KWebSeedPart(ctx context.Context, client *http.Client, seedURL stri
 		}
 	}
 	return nil
+}
+
+func (e *Engine) ed2kServersForWorker(engineCancel chan struct{}) []ed2k.ServerEntry {
+	if !e.lockIfActive(engineCancel) {
+		return nil
+	}
+	defer e.mut.Unlock()
+	if len(e.ed2kServers) == 0 {
+		return append([]ed2k.ServerEntry(nil), ed2k.DefaultBootstrapServers...)
+	}
+	return append([]ed2k.ServerEntry(nil), e.ed2kServers...)
+}
+
+// ED2KListenPort returns the TCP port currently bound for inbound eD2K peer seeding,
+// or 0 when upload is disabled or the engine is closed.
+func (e *Engine) ED2KListenPort() int {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.closed || e.client == nil {
+		return 0
+	}
+	return e.ed2kPort
+}
+
+type rateLimitedReaderAt struct {
+	ctx     context.Context
+	file    *os.File
+	limiter *rate.Limiter
+}
+
+func (r *rateLimitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if err := waitRateLimiter(r.ctx, r.limiter, len(p)); err != nil {
+		return 0, err
+	}
+	return r.file.ReadAt(p, off)
+}
+
+func (e *Engine) startED2KPeerListenerLocked() {
+	e.ed2kPort = 0
+	if !e.config.EnableUpload {
+		return
+	}
+	var ln net.Listener
+	var err error
+	if e.config.IncomingPort > 0 && e.config.IncomingPort < 65535 {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", e.config.IncomingPort+1))
+	}
+	if ln == nil || err != nil {
+		ln, err = net.Listen("tcp", ":0")
+	}
+	if err != nil || ln == nil {
+		return
+	}
+	e.ed2kLn = ln
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		e.ed2kPort = tcpAddr.Port
+	}
+	e.ed2kConnMu.Lock()
+	e.ed2kConns = make(map[net.Conn]struct{})
+	e.ed2kConnMu.Unlock()
+
+	engineCancel := e.cancel
+	listenPort := uint16(e.ed2kPort)
+	serverHash := ed2k.NewUserHash()
+	connSem := make(chan struct{}, 16)
+
+	e.ed2kWG.Add(1)
+	go func() {
+		defer e.ed2kWG.Done()
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			select {
+			case connSem <- struct{}{}:
+			default:
+				_ = conn.Close()
+				continue
+			}
+			e.ed2kConnMu.Lock()
+			if e.ed2kConns == nil {
+				e.ed2kConnMu.Unlock()
+				<-connSem
+				_ = conn.Close()
+				return
+			}
+			e.ed2kConns[conn] = struct{}{}
+			e.ed2kConnMu.Unlock()
+
+			e.ed2kWG.Add(1)
+			go func(c net.Conn) {
+				defer e.ed2kWG.Done()
+				defer func() {
+					<-connSem
+					e.ed2kConnMu.Lock()
+					delete(e.ed2kConns, c)
+					e.ed2kConnMu.Unlock()
+					_ = c.Close()
+				}()
+
+				connCtx, cancelConn := context.WithCancel(context.Background())
+				defer cancelConn()
+				go func() {
+					select {
+					case <-engineCancel:
+						cancelConn()
+						_ = c.Close()
+					case <-connCtx.Done():
+					}
+				}()
+
+				var openFiles []*os.File
+				defer func() {
+					for _, f := range openFiles {
+						_ = f.Close()
+					}
+				}()
+
+				lookup := func(hash [16]byte) *ed2k.SharedFile {
+					if !e.lockIfActive(engineCancel) {
+						return nil
+					}
+					var matched *Torrent
+					downloadDir := e.config.DownloadDirectory
+					upLimiter := e.uploadLimiter
+					canSeed := e.config.EnableUpload && e.config.EnableSeeding
+					for _, t := range e.ts {
+						if t.ext == nil || t.ext.protocol != ProtocolED2K {
+							continue
+						}
+						if !t.Started || t.Review || t.Error != "" || !canSeed {
+							continue
+						}
+						t.ext.mu.Lock()
+						ok := t.ext.verified && t.ext.loaded && t.ext.ed2kHash == hash && t.ext.path != "" && t.ext.size > 0
+						t.ext.mu.Unlock()
+						if ok {
+							matched = t
+							break
+						}
+					}
+					e.mut.Unlock()
+					if matched == nil {
+						return nil
+					}
+					matched.ext.mu.Lock()
+					rel := matched.ext.path
+					name := matched.ext.name
+					size := matched.ext.size
+					partHashes := append([][16]byte(nil), matched.ext.partHashes...)
+					matched.ext.mu.Unlock()
+
+					f, oErr := os.Open(filepath.Join(downloadDir, filepath.FromSlash(rel)))
+					if oErr != nil {
+						return nil
+					}
+					openFiles = append(openFiles, f)
+					return &ed2k.SharedFile{
+						Name:       name,
+						Size:       size,
+						Hash:       hash,
+						PartHashes: partHashes,
+						Reader: &rateLimitedReaderAt{
+							ctx:     connCtx,
+							file:    f,
+							limiter: upLimiter,
+						},
+					}
+				}
+
+				onUpload := func(hash [16]byte, n int64) {
+					if n <= 0 || !e.lockIfActive(engineCancel) {
+						return
+					}
+					for _, t := range e.ts {
+						if t.ext != nil && t.ext.protocol == ProtocolED2K {
+							t.ext.mu.Lock()
+							same := t.ext.ed2kHash == hash
+							if same {
+								t.ext.sessionUp += n
+							}
+							t.ext.mu.Unlock()
+							if same {
+								break
+							}
+						}
+					}
+					e.mut.Unlock()
+				}
+
+				ed2k.ServePeerConn(c, serverHash, listenPort, lookup, onUpload)
+			}(conn)
+		}
+	}()
+}
+
+func (e *Engine) stopED2KPeerListenerLocked() {
+	if e.ed2kLn != nil {
+		_ = e.ed2kLn.Close()
+		e.ed2kLn = nil
+	}
+	e.ed2kPort = 0
+	e.ed2kConnMu.Lock()
+	for c := range e.ed2kConns {
+		_ = c.Close()
+	}
+	e.ed2kConns = nil
+	e.ed2kConnMu.Unlock()
 }

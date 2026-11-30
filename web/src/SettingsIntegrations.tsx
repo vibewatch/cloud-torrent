@@ -106,7 +106,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(20000),
       });
       const result = await resp.json() as { detail?: string };
       setFeedback(prev => ({ ...prev, [key]: { text: result.detail || t('Connection verified.'), error: false } }));
@@ -302,20 +302,22 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         <p className="muted">{t('Built-in multi-mirror indexers rank healthy servers automatically without requiring Jackett. Set custom mirror hostnames or priority weights per site.')}</p>
         <div className="settings-indexer-list">
           {data.builtinIndexers.map(item => {
-            const busy = busyKey === `builtin:${item.id}`;
+            const key = `builtin:${item.id}`;
+            const busy = busyKey === key || busyKey === `test:${key}`;
             const mirror = mirrorDrafts[item.id] ?? item.mirrorHost ?? '';
-            const msg = feedback[`builtin:${item.id}`];
+            const hasMirrors = (item.defaultMirrors?.length ?? 0) > 0 || !!item.mirrorHost;
+            const msg = feedback[key];
             return <div className="settings-indexer-row" key={item.id} data-builtin-indexer={item.id}>
               <div className="settings-indexer-main">
                 <div className="settings-indexer-title">
-                  <strong>{item.name}</strong>
+                  <strong>{t(item.name)}</strong>
                   {(item.domains || []).map(domain => <span className="badge" key={domain}>{(DOMAIN_LABELS[domain] || (() => domain))()}</span>)}
                   <span className="status-pill" data-status={item.enabled ? (item.status === 'down' ? 'error' : 'complete') : 'paused'}>
                     {!item.enabled ? t('Disabled') : `${t('Score')} ${item.effectiveScore ?? 100}${item.latencyMs ? ` · ${item.latencyMs}ms` : ''}`}
                   </span>
                 </div>
                 <div className="settings-indexer-controls">
-                  <label className="settings-inline-field">
+                  {hasMirrors && <label className="settings-inline-field">
                     <span>{t('Mirror host')}</span>
                     <input
                       value={mirror}
@@ -323,7 +325,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
                       aria-label={`${item.name} ${t('Mirror host')}`}
                       onChange={event => setMirrorDrafts(prev => ({ ...prev, [item.id]: event.currentTarget.value }))}
                     />
-                  </label>
+                  </label>}
                   <label className="settings-inline-field">
                     <span>{t('Priority weight')}</span>
                     <select
@@ -338,12 +340,19 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
                       <option value="3">3.0×</option>
                     </select>
                   </label>
-                  <button
+                  {hasMirrors && <button
                     type="button"
                     className="small secondary"
                     disabled={busy || mirror.trim() === (item.mirrorHost || '')}
                     onClick={() => updateBuiltin(item, { mirrorHost: mirror })}>
                     {t('Save mirror')}
+                  </button>}
+                  <button
+                    type="button"
+                    className="small secondary"
+                    disabled={busy}
+                    onClick={() => { void runTest(key, { provider: 'builtin-indexer', id: item.id }); }}>
+                    {t('Test')}
                   </button>
                   <button
                     type="button"
@@ -379,7 +388,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
                 <p className="muted settings-indexer-url">{item.url}</p>
                 <div className="settings-inline-actions">
                   <button type="button" className="small secondary" disabled={busy}
-                    onClick={() => { void runTest(key, { provider: 'custom', id: item.id, kind: item.kind, url: item.url }); }}>
+                    onClick={() => { void runTest(key, { provider: 'custom-indexer', id: item.id, kind: item.kind, url: item.url }); }}>
                     {t('Test')}
                   </button>
                   <button type="button" className="small secondary" disabled={busy} onClick={() => toggleCustom(item)}>
@@ -435,7 +444,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
             <button type="button" className="small secondary" disabled={busyKey === 'test:custom:add' || !customUrl.trim()}
               onClick={() => {
                 void runTest('custom:add', {
-                  provider: 'custom',
+                  provider: 'custom-indexer',
                   name: customName.trim() || 'Test',
                   kind: customKind,
                   url: customUrl.trim(),

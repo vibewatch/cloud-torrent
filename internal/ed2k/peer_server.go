@@ -179,29 +179,36 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 func serveRequestedBlocks(conn net.Conn, sf *SharedFile, starts, ends [3]int64, i64 bool, onUpload func(hash [16]byte, n int64)) bool {
 	for i := range 3 {
 		s, e := starts[i], ends[i]
-		if e <= s || s < 0 || e > sf.Size || e-s > MaxPacketBytes {
+		if e <= s || s < 0 || e > sf.Size || e-s > 1<<20 {
 			continue
 		}
 		data := make([]byte, e-s)
 		if _, err := sf.Reader.ReadAt(data, s); err != nil {
 			return false
 		}
-		if sf.Compress && !i64 {
+		if sf.Compress {
 			var zbuf bytes.Buffer
 			zw := zlib.NewWriter(&zbuf)
 			_, _ = zw.Write(data)
 			_ = zw.Close()
 			comp := zbuf.Bytes()
+			use64 := i64 || e >= 1<<32
 			// Split into <= 10 KiB chunks to exercise real multi-packet OP_COMPRESSEDPART framing!
 			const maxChunk = 10240
 			for off := 0; off < len(comp); off += maxChunk {
 				chunk := comp[off:min(off+maxChunk, len(comp))]
 				var pkt bytes.Buffer
 				pkt.Write(sf.Hash[:])
-				_ = binary.Write(&pkt, binary.LittleEndian, uint32(s))
+				op := OpCompressedPart
+				if use64 {
+					op = OpCompressedPart64
+					_ = binary.Write(&pkt, binary.LittleEndian, uint64(s))
+				} else {
+					_ = binary.Write(&pkt, binary.LittleEndian, uint32(s))
+				}
 				_ = binary.Write(&pkt, binary.LittleEndian, uint32(len(comp)))
 				pkt.Write(chunk)
-				if err := WritePacket(conn, ProtoEMule, OpCompressedPart, pkt.Bytes()); err != nil {
+				if err := WritePacket(conn, ProtoEMule, op, pkt.Bytes()); err != nil {
 					return false
 				}
 			}
@@ -288,16 +295,11 @@ func ServeServerConn(conn net.Conn, entries []IndexEntry) {
 			}
 
 		case OpSearchRequest:
-			var kw string
-			if len(payload) >= 3 && payload[0] == 0x01 {
-				kLen := int(binary.LittleEndian.Uint16(payload[1:3]))
-				if 3+kLen <= len(payload) {
-					kw = strings.ToLower(strings.TrimSpace(string(payload[3 : 3+kLen])))
-				}
-			}
+			r := bytes.NewReader(payload)
+			eval := parseSearchExpr(r)
 			var matched []IndexEntry
 			for _, ent := range entries {
-				if kw == "" || strings.Contains(strings.ToLower(ent.Name), kw) {
+				if eval == nil || eval(strings.ToLower(ent.Name)) {
 					matched = append(matched, ent)
 				}
 			}
@@ -305,11 +307,22 @@ func ServeServerConn(conn net.Conn, entries []IndexEntry) {
 			_ = binary.Write(&res, binary.LittleEndian, uint32(len(matched)))
 			for _, m := range matched {
 				res.Write(m.Hash[:])
-				_ = binary.Write(&res, binary.LittleEndian, uint32(0x05040302))
-				_ = binary.Write(&res, binary.LittleEndian, uint16(4662))
+				var srcIP [4]byte
+				var srcPort uint16
+				if len(m.Peers) > 0 {
+					if ip4, p, ok := splitIPv4HostPort(m.Peers[0]); ok {
+						copy(srcIP[:], ip4)
+						srcPort = p
+					}
+				}
+				res.Write(srcIP[:])
+				_ = binary.Write(&res, binary.LittleEndian, srcPort)
 				tagCount := uint32(4)
 				if m.Size >= 1<<32 {
-					tagCount = 5
+					tagCount++
+				}
+				if m.FileType != "" {
+					tagCount++
 				}
 				_ = binary.Write(&res, binary.LittleEndian, tagCount)
 				WriteTagString(&res, FTFileName, m.Name)
@@ -317,12 +330,59 @@ func ServeServerConn(conn net.Conn, entries []IndexEntry) {
 				if m.Size >= 1<<32 {
 					WriteTagUint32(&res, FTFileSizeHi, uint32(uint64(m.Size)>>32))
 				}
+				if m.FileType != "" {
+					WriteTagString(&res, FTFileType, m.FileType)
+				}
 				WriteTagUint32(&res, FTSources, uint32(m.Sources))
 				WriteTagUint32(&res, FTCompleteSources, uint32(m.CompleteSources))
 			}
 			_ = WritePacket(conn, ProtoEDonkey, OpSearchResults, res.Bytes())
 		}
 	}
+}
+
+func parseSearchExpr(r *bytes.Reader) func(lowerName string) bool {
+	op, err := r.ReadByte()
+	if err != nil {
+		return nil
+	}
+	switch op {
+	case 0x00:
+		boolOp, err := r.ReadByte()
+		if err != nil {
+			return nil
+		}
+		left := parseSearchExpr(r)
+		right := parseSearchExpr(r)
+		if left == nil || right == nil {
+			return nil
+		}
+		switch boolOp {
+		case 0x00: // AND
+			return func(s string) bool { return left(s) && right(s) }
+		case 0x01: // OR
+			return func(s string) bool { return left(s) || right(s) }
+		case 0x02: // NOT
+			return func(s string) bool { return left(s) && !right(s) }
+		}
+	case 0x01:
+		var kLen uint16
+		if err := binary.Read(r, binary.LittleEndian, &kLen); err != nil || int(kLen) > r.Len() {
+			return nil
+		}
+		buf := make([]byte, kLen)
+		_, _ = io.ReadFull(r, buf)
+		tokens := strings.Fields(strings.ToLower(string(buf)))
+		return func(s string) bool {
+			for _, tok := range tokens {
+				if !strings.Contains(s, tok) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return nil
 }
 
 func splitIPv4HostPort(addr string) ([]byte, uint16, bool) {

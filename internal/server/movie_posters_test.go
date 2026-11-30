@@ -318,3 +318,53 @@ func TestStoredMediaLibraryMoviePosterWithoutKindParam(t *testing.T) {
 	}
 }
 
+func TestProviderHostExponentialCooldownAndExplicitTestBypass(t *testing.T) {
+	if got := providerCooldownForFailures(providerFailureThreshold); got != 2*time.Minute {
+		t.Fatalf("first cooldown = %s, want 2m", got)
+	}
+	if got := providerCooldownForFailures(providerFailureThreshold + 2); got != 8*time.Minute {
+		t.Fatalf("third backoff cooldown = %s, want 8m", got)
+	}
+	if got := providerCooldownForFailures(87); got != providerCooldownMax {
+		t.Fatalf("capped cooldown = %s, want %s", got, providerCooldownMax)
+	}
+
+	s := testServer(t)
+	var healthy atomic.Bool
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if !healthy.Load() {
+			return nil, fmt.Errorf("connection reset by firewall")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"Response":"True","Title":"The Matrix"}`)),
+		}, nil
+	})}
+
+	for range providerFailureThreshold {
+		_, err := s.fetchProviderBytes(context.Background(), "https://www.omdbapi.com/?apikey=test&i=tt0133093", 64<<10, "www.omdbapi.com")
+		if err == nil {
+			t.Fatal("expected failure while host is blocked")
+		}
+	}
+	if !s.providerHostCoolingDown("www.omdbapi.com") {
+		t.Fatal("expected www.omdbapi.com to enter cooldown after threshold failures")
+	}
+
+	// Host recovers while still in cooldown: normal background fetch stays gated,
+	// whereas explicit /api/integrations/test bypasses cooldown and clears it on success!
+	healthy.Store(true)
+	if _, err := s.fetchProviderBytes(context.Background(), "https://www.omdbapi.com/?apikey=test&i=tt0133093", 64<<10, "www.omdbapi.com"); err == nil {
+		t.Fatal("expected normal fetch to stay gated during active cooldown")
+	}
+	w := request(s, http.MethodPost, "/api/integrations/test", `{"provider":"omdb","apiKey":"test"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected explicit integrations test to bypass cooldown and succeed, got %d: %s", w.Code, w.Body.String())
+	}
+	if s.providerHostCoolingDown("www.omdbapi.com") {
+		t.Fatal("expected successful explicit test to clear host cooldown")
+	}
+}
+
+

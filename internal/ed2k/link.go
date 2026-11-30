@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -21,7 +23,9 @@ const (
 	KindServer     = "server"
 	KindServerList = "serverlist"
 
-	maxED2KFileSize = 1 << 42 // 4 TiB
+	// MaxFileSize matches official eMule MAX_EMULE_FILE_SIZE (256 GiB = 28,257 parts),
+	// keeping wire uint16 part counts well below 65,535 and bounding part-table memory.
+	maxED2KFileSize = 256 << 30
 )
 
 // Link represents a parsed ed2k:// URI (file, server, or serverlist).
@@ -136,7 +140,40 @@ func decodeED2KName(raw string) string {
 		clean.WriteRune(r)
 	}
 	res := strings.TrimSpace(strings.TrimLeft(clean.String(), "."))
-	return res
+	return truncateFilenameUTF8(res, 240)
+}
+
+func truncateFilenameUTF8(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 16 {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(name, ext)
+	budget := maxBytes - len(ext)
+	if budget < 1 {
+		budget = maxBytes
+		ext = ""
+	}
+	cut := 0
+	for i := range stem {
+		if i > budget {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 && len(stem) > budget {
+		for cut < len(stem) && cut < budget {
+			_, size := utf8.DecodeRuneInString(stem[cut:])
+			if cut+size > budget {
+				break
+			}
+			cut += size
+		}
+	}
+	return strings.TrimSpace(stem[:cut]) + ext
 }
 
 func unescapePercentBytes(s string) ([]byte, error) {
@@ -262,8 +299,7 @@ func parseFileLink(parts []string) (*Link, error) {
 
 	for _, rawToken := range parts[3:] {
 		token := strings.TrimSpace(rawToken)
-		token = strings.Trim(token, "/")
-		if token == "" {
+		if token == "" || strings.Trim(token, "/") == "" {
 			continue
 		}
 		lower := strings.ToLower(token)
@@ -343,41 +379,90 @@ func isAlphaNum(s string) bool {
 
 // ExtractLinks scans text (such as HTML attributes or plain text) for valid ed2k:// file links.
 func ExtractLinks(r io.Reader, limit int) []*Link {
+	all := ExtractAllLinks(r, limit, true)
+	return all
+}
+
+// ExtractAllLinks scans text for valid ed2k:// links (file-only when filesOnly is true,
+// or file/server/serverlist when filesOnly is false), preserving unencoded spaces inside
+// the |file|<name>| segment.
+func ExtractAllLinks(r io.Reader, limit int, filesOnly bool) []*Link {
+	if limit <= 0 {
+		return nil
+	}
 	data, err := io.ReadAll(io.LimitReader(r, 4<<20))
 	if err != nil {
 		return nil
 	}
 	text := string(data)
-	lower := strings.ToLower(text)
+	lowerBytes := make([]byte, len(data))
+	for i, b := range data {
+		if b >= 'A' && b <= 'Z' {
+			lowerBytes[i] = b + ('a' - 'A')
+		} else {
+			lowerBytes[i] = b
+		}
+	}
+	lower := string(lowerBytes)
+	needle := "ed2k://|"
+	if filesOnly {
+		needle = "ed2k://|file|"
+	}
 	var out []*Link
 	seen := make(map[string]bool)
 	offset := 0
-	for len(out) < limit {
-		idx := strings.Index(lower[offset:], "ed2k://|file|")
+	for len(out) < limit && offset < len(lower) {
+		idx := strings.Index(lower[offset:], needle)
 		if idx < 0 {
 			break
 		}
 		start := offset + idx
-		end := start + len("ed2k://|file|")
+		isFile := strings.HasPrefix(lower[start:], "ed2k://|file|")
+		end := start + len(needle)
+		if !filesOnly && isFile {
+			end = start + len("ed2k://|file|")
+		}
+		seenNamePipe := !isFile
 		for end < len(text) {
 			ch := text[end]
-			if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if ch == '|' && !seenNamePipe {
+				seenNamePipe = true
+				end++
+				continue
+			}
+			if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '\r' || ch == '\n' {
+				break
+			}
+			if (ch == ' ' || ch == '\t') && seenNamePipe {
 				break
 			}
 			end++
 		}
-		candidate := text[start:end]
+		candidate := html.UnescapeString(text[start:end])
+		slashEnd := -1
 		if slashIdx := strings.LastIndex(candidate, "|/"); slashIdx >= 0 {
-			candidate = candidate[:slashIdx+2]
+			slashEnd = slashIdx + 2
 		}
-		if link, err := ParseLink(candidate); err == nil && link.Kind == KindFile {
-			id := link.TransferID()
-			if !seen[id] {
-				seen[id] = true
+		pipeEnd := -1
+		if pipeIdx := strings.LastIndexByte(candidate, '|'); pipeIdx >= 0 {
+			pipeEnd = pipeIdx + 1
+		}
+		if trimEnd := max(slashEnd, pipeEnd); trimEnd > 0 && trimEnd < len(candidate) {
+			candidate = candidate[:trimEnd]
+		}
+		if link, err := ParseLink(candidate); err == nil && (!filesOnly || link.Kind == KindFile) {
+			dedupKey := link.String()
+			if link.Kind == KindFile {
+				dedupKey = link.TransferID()
+			}
+			if !seen[dedupKey] {
+				seen[dedupKey] = true
 				out = append(out, link)
 			}
+			offset = end
+		} else {
+			offset = start + len(needle)
 		}
-		offset = end
 	}
 	return out
 }

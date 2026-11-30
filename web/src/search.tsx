@@ -115,6 +115,10 @@ function searchResultKeys(result: SearchResult): string[] {
 export function sourceTransferHashes(source: string, torrents: Record<string, Torrent>): string[] {
   const ed2kMatch = source.match(/^ed2k:\/\/\|file\|([^|]+)\|(\d+)\|([0-9a-f]{32})\|/i);
   if (ed2kMatch) {
+    const expectedHash = `ed2k-${ed2kMatch[3].toLowerCase()}`;
+    const byHash = Object.entries(torrents).filter(([key, torrent]) =>
+      (torrent.InfoHash || key).toLowerCase() === expectedHash).map(([hash]) => hash);
+    if (byHash.length) return byHash;
     let expectedName = ed2kMatch[1];
     try { expectedName = decodeURIComponent(expectedName); } catch { /* keep raw */ }
     const expectedSize = Number(ed2kMatch[2]);
@@ -674,13 +678,17 @@ export class SearchView {
     const visibleRows = rows.slice(0, this.visibleResults);
     renderInto(this.list, visibleRows.map(({ result, index }) => {
       const source = result.magnet || result.ed2k || result.torrent;
+      const isDirectHTTP = !result.magnet && !result.ed2k && !!result.torrent &&
+        !/\.torrent(?:$|[?#])/i.test(result.torrent) &&
+        /\.(mp4|m4v|mkv|webm|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|ogg|opus|wav)(?:$|[?#])/i.test(result.torrent);
       const metadata = [result.provider || t('Search provider')];
       if (result.ed2k && !result.magnet && !/ed2k/i.test(result.provider || '')) metadata.push('eD2K');
+      else if (isDirectHTTP && !/\bhttp\b/i.test(result.provider || '')) metadata.push('HTTP');
       if (result.indexer) metadata.push(result.indexer);
       metadata.push(...searchResultCategoryLabels(this.categoryMaps.categories, result.categories || []));
       if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
-      if (Number.isInteger(result.seeders)) metadata.push(t`${result.seeders} seeders`);
-      if (Number.isInteger(result.leechers)) metadata.push(t`${result.leechers} leechers`);
+      if (Number.isInteger(result.seeders) && (!isDirectHTTP || (result.seeders ?? 0) > 0)) metadata.push(t`${result.seeders} seeders`);
+      if (Number.isInteger(result.leechers) && (!isDirectHTTP || (result.leechers ?? 0) > 0)) metadata.push(t`${result.leechers} leechers`);
       const date = Date.parse(result.published || '');
       if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString(language()));
       return <div key={index} className="row" data-key={String(index)} tabIndex={-1}>
