@@ -275,7 +275,7 @@ export class MovieView {
         event.clientY < bounds.top || event.clientY > bounds.bottom)) this.closeDetails();
     });
     window.setInterval(() => {
-      if (!document.hidden && !requiredElement('movies-view').hidden) void this.load(true);
+      if (!document.hidden && !requiredElement('movies-view').hidden) void this.load(true, true);
     }, REFRESH_INTERVAL);
     window.setInterval(() => {
       if (!document.hidden && !requiredElement('movies-view').hidden) void this.refreshTitles();
@@ -328,13 +328,13 @@ export class MovieView {
     }
   }
 
-  load(refresh = false): Promise<void> {
+  load(refresh = false, background = false): Promise<void> {
     void this.refreshTitles();
     void this.catalogRefresh.check();
     const kind = this.kind, existing = this.tasks.get(kind);
     if (existing) return existing;
     if (this.loadedKinds.has(kind) && !refresh) return Promise.resolve();
-    this.errors.delete(kind);
+    if (!background) this.errors.delete(kind);
     const task = (async () => {
       try {
         const response = await request(kind === 'movie' ? '/api/movies' : '/api/series', {
@@ -349,6 +349,7 @@ export class MovieView {
         const changed = this.updated.has(kind) && this.updated.get(kind) !== data.updatedAt;
         this.feeds[kind] = releases.map(movie => ({ ...movie, kind }));
         this.loadedKinds.add(kind);
+        this.errors.delete(kind);
         this.updated.set(kind, data.updatedAt);
         if (changed) {
           for (const key of this.downloads.keys()) if (key.startsWith(`${kind}:`)) this.downloads.delete(key);
@@ -369,7 +370,11 @@ export class MovieView {
         }
         if (kind === this.kind) this.syncFilters();
       } catch (error) {
-        this.errors.set(kind, t`Release feed unavailable: ${errorMessage(error)}`);
+        if (background && this.feeds[kind].length > 0) {
+          console.warn('[movies] background feed refresh failed:', errorMessage(error));
+        } else {
+          this.errors.set(kind, t`Release feed unavailable: ${errorMessage(error)}`);
+        }
       } finally {
         this.tasks.delete(kind);
         this.render();
@@ -401,9 +406,13 @@ export class MovieView {
         this.titlesError = '';
         if (changed) { this.render(); this.renderDetails(); }
       } catch (error) {
-        this.titlesError = t`Title availability unavailable: ${errorMessage(error)}`;
-        this.render();
-        this.renderDetails();
+        if (this.titlesLoaded) {
+          console.warn('[movies] background title availability poll failed:', errorMessage(error));
+        } else {
+          this.titlesError = t`Title availability unavailable: ${errorMessage(error)}`;
+          this.render();
+          this.renderDetails();
+        }
       } finally {
         this.titlesTask = undefined;
       }
@@ -425,7 +434,7 @@ export class MovieView {
   async collectionFinished(): Promise<void> {
     await Promise.all(this.tasks.values());
     this.loadedKinds.clear();
-    if (!document.hidden && !requiredElement('movies-view').hidden) await this.load(true);
+    if (!document.hidden && !requiredElement('movies-view').hidden) await this.load(true, true);
   }
 
   showMore(focus = false): void {

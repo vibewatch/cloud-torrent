@@ -31,6 +31,9 @@ interface Entry {
   warning?: string;
   episodeDetails?: boolean;
   error?: unknown;
+  failedAt?: number;
+  retryCount?: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
 }
 type MetadataRelease = Partial<Release>;
 interface Job { key: string; release: MetadataRelease & Pick<Release, 'id' | 'kind'>; entry: Entry; episode: boolean; priority: boolean }
@@ -45,6 +48,13 @@ export function setChineseMetadataActive(enabled: boolean): void {
   if (backgroundActive === enabled) return;
   backgroundActive = enabled;
   if (!enabled) {
+    for (const [key, entry] of entries) {
+      if (entry.retryTimer) {
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = undefined;
+        entries.delete(key);
+      }
+    }
     for (const item of queue) entries.delete(item.key);
     queue.length = 0;
     for (const [, state] of inFlight) {
@@ -98,12 +108,14 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
     if (!release?.id || release.kind !== 'movie' && release.kind !== 'series') continue;
     const key = keyFor(release, episode);
     let entry = entries.get(key);
-    if (retry && entry?.error) {
+    let nextRetryCount = 0;
+    if (entry?.error && !entry.retryTimer && (retry || (priority && (entry.retryCount ?? 0) < 1) || (entry.failedAt != null && Date.now() - entry.failedAt >= 30000))) {
+      nextRetryCount = retry ? 0 : (entry.retryCount ?? 0) + (priority ? 1 : 0);
       entries.delete(key);
       entry = undefined;
     }
     if (entry) {
-      if (entry.loading) entry.listeners.add(onUpdate);
+      if (entry.loading || entry.retryTimer) entry.listeners.add(onUpdate);
       if (priority) {
         const index = queue.findIndex(job => job.entry === entry);
         if (index >= 0) {
@@ -119,7 +131,7 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
       entries.set(key, { loading: false, listeners: new Set(), error: lastOutageError });
       continue;
     }
-    entry = { loading: true, listeners: new Set([onUpdate]) };
+    entry = { loading: true, listeners: new Set([onUpdate]), retryCount: nextRetryCount };
     entries.set(key, entry);
     const job: Job = { key, release: { ...release, id: release.id, kind: release.kind }, entry, episode, priority };
     if (priority) queue.unshift(job);
@@ -170,22 +182,46 @@ function drain(): void {
         consecutiveOutages = 0;
         outageUntil = 0;
         lastOutageError = null;
+        entry.error = undefined;
+        entry.failedAt = undefined;
         entry.metadata = data.metadata;
         entry.available = data.available;
         entry.stale = data.stale === true;
         entry.warning = typeof data.warning === 'string' ? data.warning : '';
         entry.episodeDetails = data.episodeDetails === true;
+        if (entry.warning) {
+          console.warn('[catalog-metadata]', release.id, entry.warning);
+        } else if (entry.stale) {
+          console.warn('[catalog-metadata]', release.id, 'serving cached Chinese metadata while upstream source is unavailable');
+        }
       } catch (error) {
         if (state.canceledByLifecycle) {
           entries.delete(job.key);
         } else {
           entry.error = error;
+          entry.failedAt = Date.now();
           consecutiveOutages++;
           if (consecutiveOutages >= 3) {
             outageUntil = Date.now() + 60000;
             lastOutageError = error;
           }
-          console.warn('Chinese catalog metadata:', errorMessage(error));
+          console.warn('[catalog-metadata]', release.id, errorMessage(error));
+          if (job.priority && backgroundActive && (entry.retryCount ?? 0) < 1) {
+            entry.retryCount = (entry.retryCount ?? 0) + 1;
+            const retryListeners = new Set(entry.listeners);
+            entry.retryTimer = setTimeout(() => {
+              entry.retryTimer = undefined;
+              if (!backgroundActive) {
+                entries.delete(job.key);
+                return;
+              }
+              entry.error = undefined;
+              entry.loading = true;
+              for (const fn of retryListeners) entry.listeners.add(fn);
+              queue.unshift({ key: job.key, release: job.release, entry, episode, priority: true });
+              drain();
+            }, 1000);
+          }
         }
       } finally {
         inFlight.delete(job);
@@ -201,43 +237,42 @@ function drain(): void {
   }
 }
 
-export function metadataNotice(release: MetadataRelease | undefined | null, retry: () => void): ReactNode {
+function validMetadataSources(entry?: Entry): Array<{ href: string; label: string }> {
+  if (!entry || entry.loading || entry.error || !entry.available) return [];
+  const meta = entry.metadata;
+  const candidates = meta?.sources?.length ? meta.sources : [{ url: meta?.sourceUrl, name: meta?.sourceName }];
+  const out: Array<{ href: string; label: string }> = [];
+  for (const source of candidates) {
+    if (!source?.url) continue;
+    let url: URL;
+    try { url = new URL(source.url); } catch { continue; }
+    if (url.protocol !== 'https:' || url.username || url.password ||
+      !['www.wikidata.org', 'zh.wikipedia.org', 'www.themoviedb.org', 'bgm.tv'].includes(url.hostname)) continue;
+    out.push({ href: url.href, label: t(source.name || url.hostname) });
+  }
+  return out;
+}
+
+export function metadataNotice(release: MetadataRelease | undefined | null, _retry?: () => void): ReactNode {
   if (language() !== 'zh-CN' || !release) return null;
   const entry = entries.get(keyFor(release));
+  const mainSources = validMetadataSources(entry);
+  const episodeSources = release.kind === 'series' && entry?.episodeDetails
+    ? validMetadataSources(entries.get(keyFor(release, true)))
+    : [];
+  if (!mainSources.length && !episodeSources.length) return null;
   return <div className="movie-metadata">
-    <EntryNotice entry={entry} retry={retry} episode={false} />
-    {release.kind === 'series' && entry?.episodeDetails &&
-      <EntryNotice entry={entries.get(keyFor(release, true))} retry={retry} episode />}
+    {mainSources.length > 0 && <p className="movie-source">
+      {`${t('Metadata source')} · `}
+      {mainSources.map((source, index) => <span key={`${source.href}:${index}`}>
+        <a href={source.href} target="_blank" rel="noopener noreferrer">{source.label}</a>{' '}
+      </span>)}
+    </p>}
+    {episodeSources.length > 0 && <p className="movie-source">
+      {`${t('Episode metadata source')} · `}
+      {episodeSources.map((source, index) => <span key={`${source.href}:${index}`}>
+        <a href={source.href} target="_blank" rel="noopener noreferrer">{source.label}</a>{' '}
+      </span>)}
+    </p>}
   </div>;
-}
-
-function EntryNotice({ entry, retry, episode }: { entry?: Entry; retry: () => void; episode: boolean }): ReactNode {
-  if (!entry || entry.loading) return <p className="movie-source" role="status">
-    {episode ? t('Loading Chinese episode details…') : t('Loading Chinese metadata…')}
-  </p>;
-  if (entry.error) return <p className="movie-source">
-    {episode ? t('Chinese episode details could not be loaded.') : t('Chinese metadata could not be loaded.')}
-    {' '}<button type="button" className="text-button" data-metadata-retry="" onClick={retry}>{t('Retry Chinese metadata')}</button>
-  </p>;
-  if (!entry.available) return <p className="movie-source">
-    {episode ? t('Chinese episode details unavailable; original episode information is retained.') :
-      t('Chinese metadata unavailable; original information is shown.')}
-  </p>;
-  const source = entry.metadata;
-  const sources = source?.sources?.length ? source.sources : [{ url: source?.sourceUrl, name: source?.sourceName }];
-  return <p className="movie-source">
-    {entry.stale ? `${t('Showing cached Chinese metadata while the source is unavailable.')} ` : ''}
-    {entry.warning ? `${t(entry.warning)} ` : ''}
-    {`${episode ? t('Episode metadata source') : t('Metadata source')} · `}
-    {sources.map((source, index) => <SourceLink key={`${source.url}:${index}`} source={source} />)}
-  </p>;
-}
-
-function SourceLink({ source }: { source: MetadataSource }): ReactNode {
-  if (!source.url) return null;
-  let url: URL;
-  try { url = new URL(source.url); } catch { return null; }
-  if (url.protocol !== 'https:' || url.username || url.password ||
-    !['www.wikidata.org', 'zh.wikipedia.org', 'www.themoviedb.org', 'bgm.tv'].includes(url.hostname)) return null;
-  return <><a href={url.href} target="_blank" rel="noopener noreferrer">{t(source.name || url.hostname)}</a>{' '}</>;
 }

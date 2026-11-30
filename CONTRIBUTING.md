@@ -84,7 +84,16 @@ Opening title details also suspends wall posters, leaving HTTP connections for
 the selected cover and torrent options. Failed covers need an explicit retry.
 Leaving catalog and media views must likewise cancel in-flight Chinese metadata
 requests without marking errors, and gallery metadata loads stay scoped to
-visible stored items rather than hidden staged files.
+visible stored items rather than hidden staged files. Keep frontend surfaces
+free of transient or non-actionable error/loading banners: Chinese metadata
+loading, missing translations, stale-cache fallbacks, partial upstream warnings,
+and transient provider errors must log to `console.warn` (`[catalog-metadata]`)
+with automatic background retry while preserving original or cached fields and
+rendering only verified attribution links (`资料来源`); likewise, active native
+playback `media/info` probe hiccups (`probe-warning`), `AbortError` `play()`
+interruptions during source switches, single-poll conversion check hiccups, and
+background poll failures over already-loaded catalog/library views must log and
+recover silently unless user intervention is genuinely required.
 Poster fallback lookups must verify the exact IMDb identity, retain strict
 provider/redirect allowlists and image limits, coalesce concurrent cold requests,
 and cancel upstream work only when all waiting clients disconnect.
@@ -170,8 +179,11 @@ downmix node before `ChannelSplitterNode` so 5.1/7.1 surround Center dialogue is
 never dropped), client-side audio track switching across native `HTMLMediaElement.audioTracks`,
 zero-copy virtual container header track selection (`?audio=<streamIndex>`,
 reordering Matroska/WebM `TrackEntry` elements with recomputed EBML CRC-32 and
-MP4/MOV `moov` `trak`/`tkhd` flags over HTTP Range without server remuxing when
-video and selected audio decode natively), and multi-audio fMP4 HLS
+MP4/MOV `moov` `trak`/`tkhd` flags over HTTP Range with strong quoted `ETag`
+validators so browser `If-Range` seeks stay `206 Partial Content` instead of
+downgrading to `200 OK` full-file downloads, normalizing the default audio stream
+to the base URL, and falling back to lossless remux if a container seek stalls),
+and multi-audio fMP4 HLS
 `#EXT-X-MEDIA:TYPE=AUDIO` MSE `audioTracks()` (`multiAudio: true`, with nominal
 `-b:v:0` stream-copy bitrate metadata for zero-bitrate Matroska streams and exact
 RFC-6381 `CODECS` parsed from `init*.mp4` `hvcC`/`dvcC`/`av1C`/`avcC` boxes),

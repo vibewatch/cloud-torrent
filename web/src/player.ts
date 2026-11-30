@@ -365,6 +365,8 @@ export class Player {
   menuFrame = 0;
   job: MediaJob | null = null;
   jobTimer: ReturnType<typeof setTimeout> | undefined;
+  jobPollFailures = 0;
+  nativeAudioSwitchTimer: ReturnType<typeof setTimeout> | undefined;
   probeController: AbortController | undefined;
   preparation: Promise<void> | undefined;
   sourceDuration: number | undefined;
@@ -698,8 +700,13 @@ export class Player {
       this.updateLoopBar();
     });
     this.media.on('progress', () => this.applyResume());
-    this.media.on('canplay', () => { this.applyResume(); this.autoPlay(); });
+    this.media.on('canplay', () => {
+      this.applyResume();
+      if (!this.pendingResume && !this.media.seeking()) this.clearNativeAudioSwitchTimer();
+      this.autoPlay();
+    });
     this.media.on('seeked', () => {
+      if (!this.pendingResume && this.media.readyState() >= 2) this.clearNativeAudioSwitchTimer();
       this.updateBitmapCaptions();
       this.updateSecondaryCaptions();
       this.refreshSubtitleWindowsForPosition();
@@ -1937,6 +1944,7 @@ export class Player {
       return true;
     }
 
+    if (this.activeNativeAudioParam) return false;
     const nativeTracks = el.audioTracks && el.audioTracks.length >= 2
       ? el.audioTracks
       : vjsTracks && vjsTracks.length >= 2 ? vjsTracks : undefined;
@@ -1992,8 +2000,9 @@ export class Player {
     if (!this.supportsNativeContainerAudioSelection()) return false;
 
     const selectedVal = $('audio').value;
+    const defaultStream = this.audioStreams.find(stream => stream.default) ?? this.audioStreams[0];
     const targetStream = selectedVal === ''
-      ? this.audioStreams[0]
+      ? defaultStream
       : this.audioStreams.find(stream => String(stream.index) === selectedVal);
     if (!targetStream?.codec || !checkAudioCodecSupport(targetStream.codec)) return false;
 
@@ -2003,7 +2012,7 @@ export class Player {
     } catch {
       return false;
     }
-    const nextParam = selectedVal === '' ? '' : String(targetStream.index);
+    const nextParam = selectedVal === '' || targetStream.index === defaultStream?.index ? '' : String(targetStream.index);
     if (nextParam) nextURL.searchParams.set('audio', nextParam);
     else nextURL.searchParams.delete('audio');
 
@@ -2024,6 +2033,7 @@ export class Player {
     const volume = this.media.volume();
     const muted = this.media.muted();
 
+    this.clearNativeAudioSwitchTimer();
     this.activeNativeAudioParam = nextParam;
     this.healthCheckAnchorTime = null;
     this.gpu.resetForSourceChange();
@@ -2036,6 +2046,19 @@ export class Player {
     this.media.playbackRate(rate);
     this.media.volume(volume);
     this.media.muted(muted);
+    if (this.getState().Media?.Available) {
+      const generation = this.generation;
+      this.nativeAudioSwitchTimer = setTimeout(() => {
+        this.nativeAudioSwitchTimer = undefined;
+        if (generation !== this.generation || !this.path || this.compatible || this.preparing) return;
+        if (this.pendingResume > 0 || this.media.seeking() || this.media.readyState() < 2) {
+          console.warn('[player] native audio switch stalled; falling back to lossless remux');
+          this.reportPlaybackDiagnostic('auto-remux', 'native-audio-switch-timeout');
+          this.containerAutoRemuxed = true;
+          void this.prepare('auto');
+        }
+      }, 8000);
+    }
     this.renderBadges();
     if (notify) {
       const label = $('audio').selectedOptions[0]?.textContent || t('Original audio');
@@ -2811,6 +2834,10 @@ export class Player {
     this.autoplayRequested = false;
     const generation = this.generation;
     Promise.resolve(this.media.play()).catch((error: unknown) => {
+      if ((error instanceof DOMException && error.name === 'AbortError') || (error instanceof Error && error.name === 'AbortError')) {
+        console.debug('[player] autoplay interrupted by load or pause');
+        return;
+      }
       if (generation === this.generation && !this.preparing) this.status(t`Automatic playback was blocked: ${errorMessage(error)}. Press play in the player to continue.`, 'warning');
     });
   }
@@ -3458,8 +3485,14 @@ export class Player {
     }
   }
 
+  private clearNativeAudioSwitchTimer(): void {
+    clearTimeout(this.nativeAudioSwitchTimer);
+    this.nativeAudioSwitchTimer = undefined;
+  }
+
   clearMedia(preserveCaptions = false): void {
     clearTimeout(this.jobTimer);
+    this.clearNativeAudioSwitchTimer();
     this.healthCheckAnchorTime = null;
     this.decodedFrame = null;
     this.gpu.resetForSourceChange();
@@ -3507,7 +3540,7 @@ export class Player {
     $('online-subtitles-status').textContent = '';
     this.lastSaved = 0; this.savePosition(); this.syncServerWatchHistory(true); ++this.generation;
     this.probeController?.abort(); this.clearMedia();
-    void this.release(this.job?.id); this.job = null;
+    void this.release(this.job?.id); this.job = null; this.jobPollFailures = 0;
     this.path = null; this.preparing = false; this.compatible = false; this.transcodeEscalated = false;
     this.itemId = null; this.itemNavigator = null; this.autoplayRequested = false;
     this.rawSourceURL = ''; this.sourceType = undefined; this.probedFormat = ''; this.activeNativeAudioParam = '';
@@ -3646,7 +3679,8 @@ export class Player {
         }
       } catch (error) {
         if (conversionAvailable && !controller.signal.aborted && path === this.path && !(error instanceof Error && error.name === 'AbortError') && !this.compatible && !this.preparing && !this.streamMode) {
-          this.status(t`Original playback is available. Track information unavailable: ${errorMessage(error)}`, 'warning');
+          console.warn('[player] media info probe unavailable:', errorMessage(error));
+          this.reportPlaybackDiagnostic('probe-warning', errorMessage(error));
         }
       }
     }
@@ -3700,7 +3734,7 @@ export class Player {
     const path = this.path, generation = ++this.generation;
     const position = this.media.currentTime() || this.pendingResume || 0;
     this.autoplayRequested ||= !this.media.paused();
-    this.preparing = true; this.compatible = true; this.clearMedia(true); this.pendingResume = position;
+    this.preparing = true; this.compatible = true; this.jobPollFailures = 0; this.clearMedia(true); this.pendingResume = position;
     const previous = this.job; this.job = null; $('compatible').disabled = true;
     $('compatible').setAttribute('aria-pressed', 'true');
     this.renderBadges();
@@ -3767,11 +3801,17 @@ export class Player {
           signal: AbortSignal.timeout(12000), cache: 'no-store',
         })).json();
         if (generation !== this.generation) return;
+        this.jobPollFailures = 0;
         this.job = { ...job, ...update };
         $('compatible').setAttribute('aria-pressed', String(!this.job.directVideo));
         void this.checkJob(generation);
       } catch (error) {
         if (generation === this.generation) {
+          if (++this.jobPollFailures < 3) {
+            console.warn('[player] transient conversion status check failed:', errorMessage(error));
+            void this.checkJob(generation);
+            return;
+          }
           this.preparing = false; $('compatible').disabled = false;
           this.status(t`Conversion status unavailable: ${errorMessage(error)}. Retry compatible playback or download the original.`, 'warning');
         }

@@ -586,7 +586,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 	if audioIdx, ok := parseAudioTrackQuery(r); ok {
 		if wrapped, patched := wrapAudioSelectedContent(file, info.Size(), info.Name(), audioIdx); patched {
 			content = wrapped
-			w.Header().Set("ETag", fmt.Sprintf(`W/"%x-%x-a%d"`, info.ModTime().UnixNano(), info.Size(), audioIdx))
+			w.Header().Set("ETag", fmt.Sprintf(`"%x-%x-a%d"`, info.ModTime().UnixNano(), info.Size(), audioIdx))
 		}
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), content)

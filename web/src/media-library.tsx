@@ -496,10 +496,14 @@ export class MediaLibraryView {
       if (this.selected) void this.loadPreviews();
     } catch (error) {
       if (!controller.signal.aborted) {
-        this.loadError = errorMessage(error);
-        this.retryFilter = this.filter;
-        this.filter = this.loadedFilter;
-        this.showStatus(t`Library unavailable: ${this.loadError}`, true);
+        if (background && !afterMutation && this.items.length > 0 && this.filter === this.loadedFilter && !this.catalogSelection) {
+          console.warn('[media-library] background sync failed:', errorMessage(error));
+        } else {
+          this.loadError = errorMessage(error);
+          this.retryFilter = this.filter;
+          this.filter = this.loadedFilter;
+          this.showStatus(t`Library unavailable: ${this.loadError}`, true);
+        }
       }
     } finally {
       if (this.loadController === controller) {

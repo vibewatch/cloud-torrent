@@ -647,8 +647,10 @@ for (const width of [1440, 320]) test(`TMDB Chinese episode details are lazy and
   expect(f.errors).toEqual([]);
 });
 
-test('TMDB Chinese episode failures retry without discarding the series or original episode title', async ({ page }) => {
+test('TMDB Chinese episode failures retry silently without error banners or discarding series/original episode titles', async ({ page }) => {
   let attempts = 0;
+  const warnings = [];
+  page.on('console', msg => { if (msg.type() === 'warning') warnings.push(msg.text()); });
   const f = await fixture(page, {
     language: 'zh-CN', url: '/?view=movies',
     series: { series: [{ ...browseReleases(1)[0], id: 'tt1234567:1:2', kind: 'series',
@@ -665,20 +667,23 @@ test('TMDB Chinese episode failures retry without discarding the series or origi
   await page.locator('#movies-kind-series').click();
   await page.locator('.movie-card button').click();
   const dialog = page.locator('#movie-dialog');
-  await expect(dialog).toContainText('本集中文资料加载失败');
-  await expect(dialog).toContainText('部分中文资料源暂不可用');
-  await expect(dialog).toContainText('整剧简介');
-  await dialog.locator('[data-metadata-retry]').click();
-  await expect(dialog).toContainText('暂无本集中文资料');
-  await expect(dialog).toContainText('Original episode');
   await expect(page.locator('#movie-detail-title')).toHaveText('中文剧名');
-  expect(attempts).toBe(2);
+  await expect(dialog).toContainText('整剧简介');
+  await expect(dialog).toContainText('Original episode');
+  await expect.poll(() => attempts, { timeout: 5000 }).toBe(2);
+  await expect(dialog).not.toContainText('本集中文资料加载失败');
+  await expect(dialog).not.toContainText('部分中文资料源暂不可用');
+  await expect(dialog).not.toContainText('暂无本集中文资料');
+  await expect(dialog.locator('[data-metadata-retry]')).toHaveCount(0);
+  expect(warnings.some(text => text.includes('[catalog-metadata]'))).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/catalog/metadata' && !call.query.includes('scope=episode'))).toHaveLength(1);
   expect(f.errors).toEqual([]);
 });
 
-test('Chinese catalog metadata errors retry explicitly and missing translations keep originals', async ({ page }) => {
+test('Chinese catalog metadata transient errors retry automatically in background and missing translations keep originals silently', async ({ page }) => {
   let attempts = 0;
+  const warnings = [];
+  page.on('console', msg => { if (msg.type() === 'warning') warnings.push(msg.text()); });
   const f = await fixture(page, {
     language: 'zh-CN', url: '/?view=movies',
     movies: { movies: [{ ...browseReleases(1)[0], id: 'tt1234567', kind: 'movie', name: 'Original Movie' }], updatedAt: new Date().toISOString() },
@@ -687,12 +692,12 @@ test('Chinese catalog metadata errors retry explicitly and missing translations 
   });
   await page.locator('.movie-card button').click();
   const dialog = page.locator('#movie-dialog');
-  await expect(dialog.locator('[data-metadata-retry]')).toBeVisible();
   await expect(page.locator('#movie-detail-title')).toHaveText('Original Movie');
-  await dialog.locator('[data-metadata-retry]').click();
-  await expect(dialog).toContainText('暂无中文资料，当前显示原文。');
+  await expect.poll(() => attempts, { timeout: 5000 }).toBe(2);
   await expect(dialog.locator('[data-metadata-retry]')).toHaveCount(0);
-  expect(attempts).toBe(2);
+  await expect(dialog).not.toContainText('中文资料加载失败');
+  await expect(dialog).not.toContainText('暂无中文资料');
+  expect(warnings.some(text => text.includes('[catalog-metadata]'))).toBe(true);
   expect(f.errors).toEqual([]);
 });
 
@@ -817,7 +822,7 @@ test('Chinese library metadata preserves previews and shows offline cache attrib
   await expect.poll(() => typeof releaseMetadata).toBe('function');
   releaseMetadata();
   await expect(page.locator('.media-detail-header h2')).toHaveText('中文电影');
-  await expect(page.locator('#media-detail')).toContainText('当前显示缓存的中文资料');
+  await expect(page.locator('#media-detail')).not.toContainText('当前显示缓存的中文资料');
   await expect(page.locator('#media-detail')).toContainText('维基数据／中文维基百科');
   await expect(page.locator('[data-preview-status]')).not.toContainText('加载');
   expect(await page.evaluate(() => window.originalPreview === document.querySelector('.preview-frame img'))).toBe(true);
@@ -8517,6 +8522,80 @@ test('WebAssembly Blu-ray PGS bitmap subtitles, 360° VR pan, Ambilight, Spatial
   expect(orderOk).toBe(true);
   await page.locator('.media-file-details summary').click();
   await expect(page.locator('.media-file-details')).toContainText('8.0 GB');
+  expect(f.errors).toEqual([]);
+});
+
+test('native HEVC multi-audio switching normalizes default track, switches via ?audio= without transcode, and suppresses transient probe/abort warnings', async ({ page }) => {
+  const wav = wavFixture(120);
+  const prepares = [];
+  const requestedURLs = [];
+  await page.addInitScript(() => {
+    const origIsTypeSupported = window.MediaSource?.isTypeSupported?.bind(window.MediaSource);
+    if (window.MediaSource) {
+      window.MediaSource.isTypeSupported = mime => {
+        if (/hvc1|hev1/i.test(mime)) return true;
+        return origIsTypeSupported ? origIsTypeSupported(mime) : true;
+      };
+    }
+  });
+
+  const f = await fixture(page, {
+    media: true,
+    state: {
+      Torrents: {},
+      Downloads: { Children: [{ Name: 'Back.to.the.Past.2025.mkv', Size: 2_164_341_360 }, { Name: 'probe-hiccup.mp4', Size: 1048576 }] },
+    },
+    mediaInfo: (route, url) => {
+      if (url.searchParams.get('path') === 'probe-hiccup.mp4') {
+        return route.fulfill({ status: 503, body: 'Temporary ffprobe timeout' });
+      }
+      return route.fulfill({
+        json: {
+          format: 'matroska,webm',
+          duration: 6420,
+          streams: [
+            { index: 0, type: 'video', codec: 'hevc', width: 1920, height: 804, pixelFormat: 'yuv420p' },
+            { index: 1, type: 'audio', codec: 'aac', channels: 6, language: 'yue', title: 'Cantonese 5.1', default: true },
+            { index: 2, type: 'audio', codec: 'aac', channels: 6, language: 'cmn', title: 'Mandarin 5.1' },
+          ],
+        },
+      });
+    },
+  });
+  await page.route('**/download/**', route => {
+    requestedURLs.push(route.request().url());
+    return fulfillRange(route, wav, 'video/x-matroska');
+  });
+  await page.route('**/api/media/prepare', async route => {
+    prepares.push(JSON.parse(route.request().postData() || '{}'));
+    await route.fulfill({ json: { id: 'unexpected-job', status: 'ready', url: '/media/unexpected-job/index.m3u8' } });
+  });
+
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('[data-key="Back.to.the.Past.2025.mkv"] .library-file-target').click();
+  await expect(page.locator('#player-audio-option')).toBeVisible();
+
+  const initialLoads = requestedURLs.length;
+  // Selecting stream 1 (already default) is an instant no-op without reloading ?audio=1.
+  await page.getByLabel('Audio track', { exact: true }).selectOption('1');
+  expect(requestedURLs.some(u => u.includes('audio=1'))).toBe(false);
+  expect(requestedURLs.length).toBe(initialLoads);
+
+  // Switching to stream 2 (Mandarin) switches via ?audio=2 with zero /api/media/prepare calls;
+  // switching back to stream 1 restores the clean base URL without ?audio=1.
+  await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).toContain('audio=2');
+  expect(prepares).toHaveLength(0);
+
+  await page.getByLabel('Audio track', { exact: true }).selectOption('1');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).not.toContain('audio=');
+  expect(prepares).toHaveLength(0);
+
+  // Transient media/info failure on native playback logs probe-warning without displaying an error banner.
+  await page.locator('#player-close').click();
+  await page.locator('[data-key="probe-hiccup.mp4"] .library-file-target').click();
+  await expect.poll(() => f.diagnostics.some(d => d.event === 'probe-warning')).toBe(true);
+  await expect(page.locator('#player-status')).toBeHidden();
   expect(f.errors).toEqual([]);
 });
 

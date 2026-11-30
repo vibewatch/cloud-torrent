@@ -53,7 +53,7 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 					if audioIdx, ok := parseAudioTrackQuery(r); ok {
 						if wrapped, patched := wrapAudioSelectedContent(file, stat.Size(), stat.Name(), audioIdx); patched {
 							content = wrapped
-							w.Header().Set("ETag", fmt.Sprintf(`W/"%x-%x-a%d"`, stat.ModTime().UnixNano(), stat.Size(), audioIdx))
+							w.Header().Set("ETag", fmt.Sprintf(`"%x-%x-a%d"`, stat.ModTime().UnixNano(), stat.Size(), audioIdx))
 						}
 					}
 					http.ServeContent(w, r, stat.Name(), stat.ModTime(), content)
@@ -90,6 +90,7 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 	if audioIdx, ok := parseAudioTrackQuery(r); ok && meta.Size > 0 {
 		if wrapped, patched := wrapAudioSelectedContent(reader, meta.Size, path.Base(rel), audioIdx); patched {
 			streamContent = wrapped
+			w.Header().Set("ETag", fmt.Sprintf(`"stream-%x-a%d"`, meta.Size, audioIdx))
 		}
 	}
 	http.ServeContent(w, r, path.Base(rel), time.Time{}, streamContent)

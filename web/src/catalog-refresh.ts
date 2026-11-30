@@ -51,7 +51,7 @@ export class CatalogRefresh {
     if (completed) this.finished();
   }
 
-  check(): Promise<void> {
+  check(manual = false): Promise<void> {
     if (this.checking) return this.checking;
     if (!this.visible()) return Promise.resolve();
     const generation = this.generation;
@@ -62,7 +62,13 @@ export class CatalogRefresh {
         if (!validCatalogRefresh(data)) throw new Error(t('Invalid catalog refresh response.'));
         if (generation === this.generation) this.accept(data);
       } catch (error) {
-        if (generation === this.generation) this.statusError = t`Catalog update status unavailable: ${errorMessage(error)}`;
+        if (generation === this.generation) {
+          if (!manual && this.state) {
+            console.warn('[catalog-refresh] background status check failed:', errorMessage(error));
+          } else {
+            this.statusError = t`Catalog update status unavailable: ${errorMessage(error)}`;
+          }
+        }
       } finally {
         this.checking = undefined;
         this.changed();
@@ -89,7 +95,7 @@ export class CatalogRefresh {
     } finally {
       // Reconcile an ambiguous POST using a read; never replay the mutation automatically.
       await this.checking;
-      await this.check();
+      await this.check(true);
       this.busy = false;
       this.changed();
     }
