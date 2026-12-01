@@ -11,6 +11,7 @@ interface Props {
   tab: Exclude<SettingsTab, 'general'>;
   mediaAvailable: boolean;
   onNotice: (message: string) => void;
+  onIndexersChanged?: () => void;
 }
 
 const DOMAIN_LABELS: Record<string, () => string> = {
@@ -27,7 +28,7 @@ function credentialBadge(status: KeyCredentialStatus): string {
   return `${t('Saved key')} · ${status.preview || '••••'}`;
 }
 
-export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
+export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexersChanged }: Props) {
   const [data, setData] = useState<IntegrationsState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -92,6 +93,9 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
       });
       const updated = await resp.json() as IntegrationsState;
       setData(updated);
+      if ('indexerOverrides' in payload || 'upsertCustomIndexer' in payload || 'deleteCustomIndexerId' in payload) {
+        onIndexersChanged?.();
+      }
       if (successMsg) {
         setFeedback(prev => ({ ...prev, [key]: { text: successMsg, error: false } }));
         onNotice(successMsg);
@@ -121,6 +125,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         try {
           const refreshed = await request('/api/integrations', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
           setData(await refreshed.json() as IntegrationsState);
+          onIndexersChanged?.();
         } catch { /* keep current view if background refresh fails */ }
       }
     } catch (err) {
@@ -129,6 +134,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
         try {
           const refreshed = await request('/api/integrations', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
           setData(await refreshed.json() as IntegrationsState);
+          onIndexersChanged?.();
         } catch { /* keep current view if background refresh fails */ }
       }
     } finally {

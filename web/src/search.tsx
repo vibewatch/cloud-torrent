@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { t, language } from './i18n.js';
 import { actionIcon } from './icons.js';
-import { bytes, request } from './utils.js';
+import { bytes, isDirectHTTPSourceUrl, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
 import type { ActionData, Torrent } from './types.js';
@@ -348,6 +348,7 @@ export class SearchView {
       healthyTrackers: typeof data.healthyTrackers === 'number' ? data.healthyTrackers : undefined,
     };
     const categoryValue = this.category.value;
+    const previousKnown = this.options ? new Set(this.options.providers.map(p => p.id)) : null;
     const previousSelected = this.options ? new Set(this.selectedProviders()) : null;
     if (categoryValue && !maps.categories.has(Number(categoryValue))) {
       throw new Error(t('The selected category is no longer available. Choose All categories and retry filters.'));
@@ -381,7 +382,7 @@ export class SearchView {
       if (common.length) summary.push(common.length > 4 ? t`${common.length} common categories` : common.map(category => t(category.name)).join(', '));
       if (native) summary.push(t`${native} provider ${native === 1 ? 'category' : 'categories'}`);
       const checked = reachableIds && reachableIds.size > 0 ? reachableIds.has(provider.id) :
-        previousSelected ? previousSelected.has(provider.id) : true;
+        previousSelected ? (previousKnown?.has(provider.id) ? previousSelected.has(provider.id) : previousSelected.size > 0) : true;
       return <label key={provider.id} className="search-provider-choice" data-key={provider.id} data-name={provider.name.toLowerCase()} data-status={provider.status || 'untested'}>
         <input type="checkbox" value={provider.id} defaultChecked={checked} aria-label={provider.name}
           ref={input => { if (input) input.checked = checked; }} />
@@ -457,8 +458,18 @@ export class SearchView {
     }
   }
 
+  private optionsStale = false;
+
+  invalidateOptions(): void {
+    if (!this.options && !this.optionsTask) return;
+    this.optionsStale = true;
+    const discoverView = document.getElementById('discover-view');
+    if (discoverView && !discoverView.hidden) void this.loadOptions({ refresh: true });
+  }
+
   loadOptions({ refresh = false } = {}): Promise<void> | null {
-    if (this.optionsTask || this.options && !refresh) return this.optionsTask;
+    const shouldRefresh = refresh || this.optionsStale;
+    if (this.optionsTask || this.options && !shouldRefresh) return this.optionsTask;
     const state = requiredElement('search-options-state'), status = requiredElement('search-options-status');
     const retry = requiredElement('search-options-retry');
     state.hidden = false; retry.hidden = true;
@@ -466,6 +477,7 @@ export class SearchView {
     this.optionsTask = (async () => {
       try {
         const data: SearchOptions = await (await request('/api/search/options', { signal: AbortSignal.timeout(10000) })).json();
+        this.optionsStale = false;
         this.applyLoadedOptions(data);
         requiredElement<HTMLFieldSetElement>('search-filters').disabled = false;
         requiredElement<HTMLButtonElement>('search-submit').disabled = false;
@@ -698,9 +710,7 @@ export class SearchView {
     const visibleRows = rows.slice(0, this.visibleResults);
     renderInto(this.list, visibleRows.map(({ result, index }) => {
       const source = result.magnet || result.ed2k || result.torrent;
-      const isDirectHTTP = !result.magnet && !result.ed2k && !!result.torrent &&
-        !/\.torrent(?:$|[?#])/i.test(result.torrent) &&
-        /\.(mp4|m4v|mkv|webm|ogv|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|m4b|aac|wma|mka|ogg|opus|wav|zip|rar|7z|tar|tgz|gz|bz2|xz|iso)(?:$|[?#])/i.test(result.torrent);
+      const isDirectHTTP = !result.magnet && !result.ed2k && isDirectHTTPSourceUrl(result.torrent);
       const metadata = [result.provider || t('Search provider')];
       if (result.ed2k && !result.magnet && !/ed2k/i.test(result.provider || '')) metadata.push('eD2K');
       else if (isDirectHTTP && !/\bhttp\b/i.test(result.provider || '')) metadata.push('HTTP');

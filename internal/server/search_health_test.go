@@ -338,6 +338,21 @@ func TestMirrorSoftFailuresClearDeadPreferredHostAndTrackerBackoff(t *testing.T)
 	if s.shouldSkipBackgroundTrackerProbe("https://dead.tracker.example:443/announce", nowUTC.Add(7*time.Hour)) {
 		t.Fatal("expected chronic failing tracker to be re-probed after 6h window")
 	}
+
+	// 4. Host CooldownUntil survives saveProviderHealth -> loadProviderHealth across restarts!
+	for range providerFailureThreshold + 1 {
+		s.recordProviderHostFailure("blocked.example.org")
+	}
+	if !s.providerHostCoolingDown("blocked.example.org") {
+		t.Fatal("expected blocked.example.org to enter cooldown")
+	}
+	s.saveProviderHealth()
+	reloaded := testServer(t)
+	reloaded.ConfigPath = s.ConfigPath
+	reloaded.loadProviderHealth()
+	if !reloaded.providerHostCoolingDown("blocked.example.org") {
+		t.Fatal("expected host CooldownUntil to survive restart via provider-health.json")
+	}
 }
 
 

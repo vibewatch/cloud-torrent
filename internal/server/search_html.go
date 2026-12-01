@@ -134,7 +134,7 @@ func (s *Server) recordProviderHostFailure(host string) {
 	failures := state.consecutiveFailures
 	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
-	if entered && (failures <= providerFailureThreshold+8 || failures%25 == 0) {
+	if entered && (failures == providerFailureThreshold || failures == providerFailureThreshold+3 || failures%50 == 0) {
 		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, cooldown, failures)
 	}
 }

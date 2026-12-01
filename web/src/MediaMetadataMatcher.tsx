@@ -39,8 +39,18 @@ export function validMetadataSearchResponse(value: unknown): value is { candidat
   return Array.isArray(record.candidates) && record.candidates.every(validMetadataCandidate);
 }
 
+export function cleanReleaseTitleHint(raw: string): string {
+  const base = raw.split('/').pop() || raw;
+  const stem = base.replace(/\.[^.]+$/, '');
+  const normalized = stem.replace(/^(?:\[[^\]]+\]\s*)+/, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const stripped = normalized
+    .replace(/\s+(?:S\d{1,2}E\d{1,3}|S\d{1,2}|(?:19|20)\d{2}|2160p|1080p|720p|480p|4K|UHD|WEB[- ]?DL|WEBRip|BluRay|BDRip|BRRip|HDRip|DVDRip|HDTV|REMUX|HEVC|H\s?26[45]|x26[45]|AV1|10bit|HDR10\+?|HDR|DV|DoVi|Atmos|TrueHD|DDP?\d(?:\s\d)?|AAC\d?(?:\s\d)?|DTS(?:-HD)?|FLAC)\b.*$/i, '')
+    .trim();
+  return stripped || normalized || stem.trim();
+}
+
 function defaultSearchQuery(item: Omit<MediaItem, 'catalog'> & { catalog?: Partial<Release> }): string {
-  return (item.catalog?.name || item.organization?.title || item.libraryTitle || item.fileName.replace(/\.[^.]+$/, '')).trim();
+  return (item.catalog?.name || item.organization?.title || item.libraryTitle || cleanReleaseTitleHint(item.fileName)).trim();
 }
 
 function CandidateThumb({ poster }: { poster?: string }) {

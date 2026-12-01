@@ -6,6 +6,10 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 )
 
 func TestSubtitleArgumentsExtractOnlyTheSelectedTextStream(t *testing.T) {
@@ -252,6 +256,34 @@ func TestPGSSubtitleArgsSidecarsInlineASSTagsAndDiagnosticEndpoint(t *testing.T)
 	vttMislabeled, err := convertSubtitleToWebVTT([]byte("1\n00:00:01,250 --> 00:00:03,500\nMislabeled SRT as VTT\n"), "vtt")
 	if err != nil || !strings.Contains(string(vttMislabeled), "00:00:01.250 --> 00:00:03.500") {
 		t.Fatalf("expected mislabeled .vtt SRT timestamps to normalize, got %q (%v)", string(vttMislabeled), err)
+	}
+
+	// Legacy GB18030, Big5 Traditional Chinese, and Windows-1252 subtitles decode without mojibake!
+	gbRaw, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("1\n00:00:01,000 --> 00:00:03,000\n你好，世界！这是简体中文字幕测试\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gbVTT, err := convertSubtitleToWebVTT(gbRaw, "srt")
+	if err != nil || !strings.Contains(string(gbVTT), "这是简体中文字幕测试") {
+		t.Fatalf("GB18030 SRT decode failed: err=%v vtt=%q", err, gbVTT)
+	}
+
+	big5Raw, err := traditionalchinese.Big5.NewEncoder().Bytes([]byte("1\n00:00:01,000 --> 00:00:03,000\n繁體中文字幕測試，香港電影雙語校對\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	big5VTT, err := convertSubtitleToWebVTT(big5Raw, "srt")
+	if err != nil || !strings.Contains(string(big5VTT), "繁體中文字幕測試，香港電影雙語校對") {
+		t.Fatalf("Big5 SRT decode failed: err=%v vtt=%q", err, big5VTT)
+	}
+
+	winRaw, err := charmap.Windows1252.NewEncoder().Bytes([]byte("1\n00:00:01,000 --> 00:00:03,000\nDon’t worry, Señor! Café “au lait”\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	winVTT, err := convertSubtitleToWebVTT(winRaw, "srt")
+	if err != nil || !strings.Contains(string(winVTT), "Don’t worry, Señor! Café “au lait”") {
+		t.Fatalf("Windows-1252 SRT decode failed: err=%v vtt=%q", err, winVTT)
 	}
 }
 

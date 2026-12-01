@@ -901,6 +901,80 @@ func TestBogusAcceptRangesFallbackMisrangedResumeAndFixedSizeSeekEnd(t *testing.
 	}
 }
 
+func TestExternalRetryOnReAddSymlinkStreamGuardAndVerifiedSegmentCount(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+
+	// 1. Re-submitting an errored HTTP download via NewHTTP must clear the stale error and retry cleanly.
+	var serveOK atomic.Bool
+	body := []byte("recovered-http-transfer-payload")
+	retrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !serveOK.Load() {
+			http.Error(w, "upstream temporary 503", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer retrySrv.Close()
+
+	retryID, err := e.NewHTTP(retrySrv.URL + "/Recoverable.mkv")
+	requireOK(t, err)
+	waitFor(t, "initial HTTP failure recorded", func() bool {
+		cur := e.GetTorrents()[retryID]
+		return cur != nil && cur.Error != "" && !cur.Started
+	})
+	serveOK.Store(true)
+	sameID, err := e.NewHTTP(retrySrv.URL + "/Recoverable.mkv")
+	requireOK(t, err)
+	if sameID != retryID {
+		t.Fatalf("expected same transfer ID %s, got %s", retryID, sameID)
+	}
+	waitFor(t, "re-added HTTP transfer recovered to completion", func() bool {
+		cur := e.GetTorrents()[retryID]
+		return cur != nil && cur.Error == "" && cur.Ready && cur.Status == "complete"
+	})
+
+	// 2. OpenStreamReader on an external transfer must refuse symlink backing files via ensureFile().
+	targetOutside := filepath.Join(t.TempDir(), "secret.txt")
+	requireOK(t, os.WriteFile(targetOutside, []byte("secret"), 0600))
+	requireOK(t, os.Remove(filepath.Join(cfg.DownloadDirectory, "Recoverable.mkv")))
+	requireOK(t, os.Symlink(targetOutside, filepath.Join(cfg.DownloadDirectory, "Recoverable.mkv")))
+	if r, _, sErr := e.OpenStreamReader(context.Background(), "Recoverable.mkv"); sErr == nil {
+		_ = r.Close()
+		t.Fatal("expected OpenStreamReader to refuse symlink backing file")
+	}
+
+	// 3. Verified segment counts on eD2K transfers reflect actual verified parts rather than raw downloaded/PartSize.
+	e.mut.Lock()
+	ed2kEntry := &Torrent{
+		InfoHash: "0123456789abcdef0123456789abcdef01234567",
+		Protocol: ProtocolED2K,
+		Started:  true,
+		allFiles: true,
+		selected: make(map[string]bool),
+		ext: &externalTransfer{
+			protocol:      ProtocolED2K,
+			path:          "TwoPart.mkv",
+			name:          "TwoPart.mkv",
+			size:          ed2k.PartSize + 2048, // 2 parts: 9.28 MiB + 2 KiB tail
+			downloaded:    2048,                 // tail part verified, part 0 still pending
+			loaded:        true,
+			completedSegs: map[int]bool{1: true},
+		},
+	}
+	ed2kEntry.updateFromExternal()
+	gotChunks, gotCompleted := ed2kEntry.Files[0].Chunks, ed2kEntry.Files[0].Completed
+	e.mut.Unlock()
+	if gotChunks != 2 || gotCompleted != 1 {
+		t.Fatalf("expected 1/2 verified eD2K chunks when tail part is verified, got %d/%d", gotCompleted, gotChunks)
+	}
+}
+
+
 
 
 

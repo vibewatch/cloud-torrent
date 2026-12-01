@@ -1,7 +1,7 @@
 import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { t, language } from './i18n.js';
 import { actionIcon } from './icons.js';
-import { bytes, errorMessage, request } from './utils.js';
+import { bytes, errorMessage, isDirectHTTPSourceUrl, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent, WatchlistItem } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
@@ -747,9 +747,7 @@ export class MovieView {
           <p className="muted">{t('No torrent options are available for this title. Search torrent sites instead.')}</p> :
           state.items.map(option => {
             const source = option.magnet || option.ed2k || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
-            const isDirectHTTP = option.type?.toUpperCase() === 'HTTP' || (!option.magnet && !option.ed2k && !!option.torrent &&
-              !/\.torrent(?:$|[?#])/i.test(option.torrent) &&
-              /\.(mp4|m4v|mkv|webm|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|ogg|opus|wav)(?:$|[?#])/i.test(option.torrent));
+            const isDirectHTTP = option.type?.toUpperCase() === 'HTTP' || (!option.magnet && !option.ed2k && isDirectHTTPSourceUrl(option.torrent));
             const metadata = [option.provider || t('Torrent source')];
             if (option.ed2k && !option.magnet && !/ed2k/i.test(option.provider || '')) metadata.push('eD2K');
             else if (isDirectHTTP && !/\bhttp\b/i.test(option.provider || '')) metadata.push('HTTP');

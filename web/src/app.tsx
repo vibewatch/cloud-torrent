@@ -1,5 +1,5 @@
 import { t, language, initializeLanguage } from './i18n.js';
-import { awaitingArchive, bytes, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
+import { awaitingArchive, bytes, canSeedTransfer, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
 import { Player } from './player.js';
 import { Fragment, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
@@ -1083,11 +1083,11 @@ async function addSource(source: string, review = false) {
   source = source.trim();
   const suffix = review ? '?review=1' : '';
   const parts = splitTransferSources(source);
-  if (parts.length === 1 && /^magnet:\?/i.test(parts[0]) && !/\s/.test(parts[0])) {
-    return mutate(`/api/magnet${suffix}`, parts[0]);
+  if (parts.length > 0 && parts.every(part => /^magnet:\?/i.test(part) && !/\s/.test(part))) {
+    return mutate(`/api/magnet${suffix}`, parts.join('\n'));
   }
   if (parts.length > 0 && parts.every(part => /^ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(part))) {
-    return mutate(`/api/ed2k${suffix}`, source);
+    return mutate(`/api/ed2k${suffix}`, parts.join('\n'));
   }
   if (parts.length === 1) {
     const url = isValidHTTPTransferURL(parts[0]);
@@ -1099,7 +1099,7 @@ async function addSource(source: string, review = false) {
 }
 function transferAddedNotice(protocol: string | null | undefined, review: boolean, rawSource = ''): string {
   if (protocol === 'ed2k') {
-    if (!/ed2k:\/\/\|file\|/i.test(rawSource) && (/ed2k:\/\/\|(?:server|serverlist)\|/i.test(rawSource) || /^https?:\/\//i.test(rawSource.trim()))) {
+    if (!/ed2k:\/\/\|file\|/i.test(rawSource) && (/ed2k:\/\/\|(?:server|serverlist)\|/i.test(rawSource) || /^https?:\/\/\S+\.met(?:\.gz)?(?:[?#]\S*)?$/i.test(rawSource.trim()))) {
       return t('eD2K server list updated.');
     }
     return review ? t('eD2K download added. Choose files when ready.') : t('eD2K download added to transfers.');
@@ -1322,12 +1322,12 @@ document.addEventListener('click', async event => {
       const hasDiskData = !!torrent && !torrent.Review && torrent.Loaded !== false &&
         (Number(torrent.Downloaded) > 0 || (!!rootName && diskNames.has(rootName)));
       if (torrent && downloadFinished(torrent)) {
-        const isHTTP = torrent.Protocol === 'http';
+        const seeding = canSeedTransfer(torrent, state.Config);
         await confirmAction(
-          isHTTP ? t('Remove download task?') : t('Stop seeding?'),
-          isHTTP ? t`Remove “${name}” from the transfer list? Your downloaded files will stay in Files & downloads.` :
-            t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.`,
-          isHTTP ? t('Remove download task') : t('Stop seeding'),
+          seeding ? t('Stop seeding?') : t('Remove download task?'),
+          seeding ? t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.` :
+            t`Remove “${name}” from the transfer list? Your downloaded files will stay in Files & downloads.`,
+          seeding ? t('Stop seeding') : t('Remove download task'),
           target,
           () => mutate('/api/torrent', `delete:${hash}`), { destructive: false });
       } else if (hasDiskData) {
@@ -1699,7 +1699,7 @@ function setSettingsTab(tab: SettingsTab) {
   integrationsRoot.hidden = general;
   if (!general) {
     integrationsRoot.setAttribute('aria-labelledby', `settings-tab-${tab}`);
-    renderInto(integrationsRoot, <SettingsIntegrations tab={tab} mediaAvailable={!!state.Media?.Available} onNotice={notice} />);
+    renderInto(integrationsRoot, <SettingsIntegrations tab={tab} mediaAvailable={!!state.Media?.Available} onNotice={notice} onIndexersChanged={() => searchView.invalidateOptions()} />);
   }
 }
 $('settings-tabs').addEventListener('click', event => {

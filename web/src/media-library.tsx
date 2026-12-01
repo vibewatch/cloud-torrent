@@ -27,6 +27,7 @@ interface LibraryPlayer {
     groupPlaylist?: { itemIds: string[]; titles?: Record<string, string>; resumePosition?: number; onSelect: (nextItemId: string, autoplay: boolean) => void },
     resumePosition?: number,
     subtitleKey?: string,
+    audioTrack?: number,
   ): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
@@ -733,8 +734,8 @@ export class MediaLibraryView {
     const group = mediaGroups(this.items).find(candidate => candidate.members.some(member => member.id === item.id));
     const readyMembers = (group?.members || [item]).filter(member => member.contentState === 'ready' && member.deleteState === 'active');
     const multiMember = !!group && group.members.length > 1;
-    const savedWatch = this.watchHistory.find(entry => entry.itemId === item.id && !entry.completed);
-    const savedServerResume = resumePosition ?? savedWatch?.position;
+    const savedWatch = this.watchHistory.find(entry => entry.itemId === item.id);
+    const savedServerResume = resumePosition ?? (!savedWatch?.completed ? savedWatch?.position : undefined);
     const titles: Record<string, string> = {};
     for (const member of readyMembers) titles[member.id] = playbackTitle(member, multiMember);
     try {
@@ -763,6 +764,7 @@ export class MediaLibraryView {
         } : undefined,
         savedServerResume,
         savedWatch?.subtitleKey,
+        savedWatch?.audioTrack,
       );
     } catch (error) {
       this.report(error);

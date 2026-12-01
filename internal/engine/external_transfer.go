@@ -89,34 +89,38 @@ type externalTransfer struct {
 }
 
 type externalSnapshot struct {
-	protocol    string
-	path        string
-	name        string
-	size        int64
-	downloaded  int64
-	sessionDown int64
-	sessionUp   int64
-	verified    bool
-	loaded      bool
-	activePeers int
-	totalPeers  int
+	protocol      string
+	path          string
+	name          string
+	size          int64
+	downloaded    int64
+	sessionDown   int64
+	sessionUp     int64
+	verified      bool
+	loaded        bool
+	acceptRanges  bool
+	completedSegs int
+	activePeers   int
+	totalPeers    int
 }
 
 func (ext *externalTransfer) snapshot() externalSnapshot {
 	ext.mu.Lock()
 	defer ext.mu.Unlock()
 	return externalSnapshot{
-		protocol:    ext.protocol,
-		path:        ext.path,
-		name:        ext.name,
-		size:        ext.size,
-		downloaded:  ext.downloaded,
-		sessionDown: ext.sessionDown,
-		sessionUp:   ext.sessionUp,
-		verified:    ext.verified,
-		loaded:      ext.loaded,
-		activePeers: ext.activePeers,
-		totalPeers:  ext.totalPeers,
+		protocol:      ext.protocol,
+		path:          ext.path,
+		name:          ext.name,
+		size:          ext.size,
+		downloaded:    ext.downloaded,
+		sessionDown:   ext.sessionDown,
+		sessionUp:     ext.sessionUp,
+		verified:      ext.verified,
+		loaded:        ext.loaded,
+		acceptRanges:  ext.acceptRanges,
+		completedSegs: len(ext.completedSegs),
+		activePeers:   ext.activePeers,
+		totalPeers:    ext.totalPeers,
 	}
 }
 
@@ -269,7 +273,14 @@ func (t *Torrent) updateFromExternal() {
 		if snap.verified {
 			completed = chunks
 		} else {
-			completed = int(snap.downloaded / ed2k.PartSize)
+			completed = min(snap.completedSegs, chunks)
+		}
+	} else if snap.protocol == ProtocolHTTP && snap.acceptRanges && snap.size > httpSegmentSize {
+		chunks = int((snap.size + httpSegmentSize - 1) / httpSegmentSize)
+		if snap.verified {
+			completed = chunks
+		} else {
+			completed = min(snap.completedSegs, chunks)
 		}
 	} else if snap.verified {
 		completed = 1

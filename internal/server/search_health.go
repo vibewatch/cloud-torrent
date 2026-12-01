@@ -269,6 +269,7 @@ type persistedHostHealth struct {
 	LatencyMs           float64 `json:"latencyMs,omitempty"`
 	Samples             int     `json:"samples"`
 	ConsecutiveFailures int     `json:"consecutiveFailures,omitempty"`
+	CooldownUntil       string  `json:"cooldownUntil,omitempty"`
 }
 
 type providerHealthDiskSnapshot struct {
@@ -311,6 +312,8 @@ func (s *Server) loadProviderHealth() {
 	if s.providerHealth == nil {
 		s.providerHealth = make(map[string]providerHostHealth, len(snapshot.Hosts))
 	}
+	now := time.Now()
+	maxUntil := now.Add(providerCooldownMax)
 	for host, record := range snapshot.Hosts {
 		if record.Samples > 0 {
 			current := s.providerHealth[host]
@@ -318,6 +321,14 @@ func (s *Server) loadProviderHealth() {
 			current.latencyMs = max(record.LatencyMs, 0)
 			current.samples = record.Samples
 			current.consecutiveFailures = max(record.ConsecutiveFailures, 0)
+			if record.CooldownUntil != "" {
+				if until, err := time.Parse(time.RFC3339, record.CooldownUntil); err == nil && until.After(now) {
+					if until.After(maxUntil) {
+						until = maxUntil
+					}
+					current.cooldownUntil = until
+				}
+			}
 			s.providerHealth[host] = current
 		}
 	}
@@ -338,8 +349,9 @@ func (s *Server) saveProviderHealth() {
 		return
 	}
 	s.providerHealthMu.Lock()
+	now := time.Now()
 	snapshot := providerHealthDiskSnapshot{
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		UpdatedAt: now.UTC().Format(time.RFC3339),
 		Providers: make(map[string]providerHealthRecord, len(s.providerMetrics)),
 		Hosts:     make(map[string]persistedHostHealth, len(s.providerHealth)),
 	}
@@ -350,11 +362,16 @@ func (s *Server) saveProviderHealth() {
 	}
 	for host, state := range s.providerHealth {
 		if state.samples > 0 {
+			cooldownUntil := ""
+			if state.cooldownUntil.After(now) {
+				cooldownUntil = state.cooldownUntil.UTC().Format(time.RFC3339)
+			}
 			snapshot.Hosts[host] = persistedHostHealth{
 				Reliability:         state.reliability,
 				LatencyMs:           state.latencyMs,
 				Samples:             state.samples,
 				ConsecutiveFailures: state.consecutiveFailures,
+				CooldownUntil:       cooldownUntil,
 			}
 		}
 	}

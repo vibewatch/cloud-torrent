@@ -341,3 +341,52 @@ func TestUnnumberedSeriesSpecialsOmitZeroEpisodeCodeFromSearchQuery(t *testing.T
 		t.Fatalf("persisted S00E00 searchQuery was not cleaned: %+v", legacy)
 	}
 }
+
+func TestSeriesIncrementalRefreshStopsEarlyAndHandlesPaginationCeiling(t *testing.T) {
+	s := testServer(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. EZTV pagination ceiling (clamped response.Page < requested page or repeated page) ends backfill cleanly with seriesNextPage = 1.
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			return searchHTTPResponse(`{"meta":{"name":"Ceiling Show","year":"2025"}}`), nil
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		clamped := min(page, 4)
+		return searchHTTPResponse(fmt.Sprintf(`{"page":%d,"torrents":[{"hash":"%040x","imdb_id":"11280740",
+			"season":"2","episode":"%d","title":"Ceiling Show","date_released_unix":%d}]}`,
+			clamped, clamped, clamped, now.Add(-time.Duration(clamped)*time.Hour).Unix())), nil
+	})}
+	items, err := s.loadRecentSeries(t.Context(), now)
+	if err != nil || len(items) != 4 || s.seriesNextPage != 1 {
+		t.Fatalf("expected pagination ceiling to collect 4 episodes and reset cursor to 1, got count=%d cursor=%d err=%v",
+			len(items), s.seriesNextPage, err)
+	}
+
+	// 2. Warm incremental refresh (seriesNextPage == 1, len(s.series) > 0, !s.seriesUpdated.IsZero()) stops at page 3 once reachedRefresh.
+	s.series = items
+	s.seriesUpdated = now
+	var warmPages []int
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			return searchHTTPResponse(`{"meta":{"name":"Ceiling Show","year":"2025"}}`), nil
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		warmPages = append(warmPages, page)
+		if page > 3 {
+			t.Errorf("warm incremental refresh crawled past page 3: page %d", page)
+		}
+		released := now.Add(10 * time.Minute).Unix()
+		if page >= 2 {
+			released = now.Add(-time.Duration(page) * time.Hour).Unix()
+		}
+		return searchHTTPResponse(fmt.Sprintf(`{"page":%d,"torrents":[{"hash":"%040x","imdb_id":"11280740",
+			"season":"2","episode":"%d","title":"Ceiling Show","date_released_unix":%d}]}`,
+			page, 100+page, 10+page, released)), nil
+	})}
+	warmItems, err := s.loadRecentSeries(t.Context(), now.Add(15*time.Minute))
+	if err != nil || fmt.Sprint(warmPages) != "[1 2 3]" || s.seriesNextPage != 1 || len(warmItems) != 3 {
+		t.Fatalf("expected warm incremental refresh to stop at [1 2 3], got pages=%v cursor=%d count=%d err=%v",
+			warmPages, s.seriesNextPage, len(warmItems), err)
+	}
+}

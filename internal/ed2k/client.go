@@ -209,38 +209,65 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 	defer conn.Close()
 	stopCancel := bindConnContext(ctx, conn)
 	defer stopCancel()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	if deadline, ok := ctx.Deadline(); ok && deadline.Before(time.Now().Add(2*time.Second)) {
-		_ = conn.SetDeadline(deadline)
+	overallDeadline := time.Now().Add(2 * time.Second)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(overallDeadline) {
+		overallDeadline = deadline
 	}
+	_ = conn.SetDeadline(overallDeadline)
 
-	var pkt bytes.Buffer
-	pkt.WriteByte(ProtoEDonkey)
-	pkt.WriteByte(OpGlobGetSources2)
+	const maxQueriesPerPacket = 32
+	pending := make(map[[16]byte]bool, len(queries))
 	for _, q := range queries {
-		pkt.Write(q.Hash[:])
-		if q.Size >= 1<<32 {
-			_ = binary.Write(&pkt, binary.LittleEndian, uint32(0))
-			_ = binary.Write(&pkt, binary.LittleEndian, uint64(q.Size))
-		} else {
-			_ = binary.Write(&pkt, binary.LittleEndian, uint32(q.Size))
-		}
+		pending[q.Hash] = true
 	}
-	if _, err := conn.Write(pkt.Bytes()); err != nil {
-		return nil, err
+	expectedPackets := 0
+	for start := 0; start < len(queries); start += maxQueriesPerPacket {
+		chunk := queries[start:min(start+maxQueriesPerPacket, len(queries))]
+		var pkt bytes.Buffer
+		pkt.WriteByte(ProtoEDonkey)
+		pkt.WriteByte(OpGlobGetSources2)
+		for _, q := range chunk {
+			pkt.Write(q.Hash[:])
+			if q.Size >= 1<<32 {
+				_ = binary.Write(&pkt, binary.LittleEndian, uint32(0))
+				_ = binary.Write(&pkt, binary.LittleEndian, uint64(q.Size))
+			} else {
+				_ = binary.Write(&pkt, binary.LittleEndian, uint32(q.Size))
+			}
+		}
+		if _, err := conn.Write(pkt.Bytes()); err != nil {
+			return nil, err
+		}
+		expectedPackets++
 	}
 
 	found := make(map[[16]byte][]string)
 	buf := make([]byte, 8192)
-	for range len(queries) + 2 {
+	for range len(queries) + expectedPackets + 2 {
 		n, err := conn.Read(buf)
-		if err != nil || n < 19 {
+		if err != nil || n < 4 {
 			break
 		}
-		if buf[0] != ProtoEDonkey || buf[1] != OpGlobFoundSources {
+		if (buf[0] != ProtoEDonkey && buf[0] != ProtoPacked) || buf[1] != OpGlobFoundSources {
 			continue
 		}
-		r := bytes.NewReader(buf[2:n])
+		body := buf[2:n]
+		if buf[0] == ProtoPacked {
+			zr, zErr := zlib.NewReader(bytes.NewReader(body))
+			if zErr != nil {
+				continue
+			}
+			inflated, rErr := io.ReadAll(io.LimitReader(zr, 64<<10+1))
+			_ = zr.Close()
+			if rErr != nil || len(inflated) > 64<<10 {
+				continue
+			}
+			body = inflated
+		}
+		if len(body) < 17 {
+			continue
+		}
+		r := bytes.NewReader(body)
 		for r.Len() >= 17 {
 			var hash [16]byte
 			if _, err := io.ReadFull(r, hash[:]); err != nil {
@@ -264,10 +291,15 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 					peers = append(peers, addr)
 				}
 			}
+			delete(pending, hash)
 			if len(peers) > 0 {
 				found[hash] = appendUniqueAddrs(found[hash], peers)
 			}
 		}
+		if len(pending) == 0 {
+			break
+		}
+		_ = conn.SetReadDeadline(minTime(overallDeadline, time.Now().Add(250*time.Millisecond)))
 	}
 	return found, nil
 }
@@ -620,7 +652,10 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			return err
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
-			return errors.New("peer does not share requested ed2k file")
+			if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+				return errors.New("peer does not share requested ed2k file")
+			}
+			continue
 		}
 		if proto == ProtoEMule && opcode == OpEMuleInfo {
 			var reply bytes.Buffer
@@ -680,8 +715,11 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			if err != nil {
 				return err
 			}
-			if proto == ProtoEDonkey && opcode == OpFileReqAnsNoFil {
-				return errors.New("peer does not share requested ed2k file")
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
+				if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+					return errors.New("peer does not share requested ed2k file")
+				}
+				continue
 			}
 			if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
 				h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
@@ -750,9 +788,12 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			break
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
-			return errors.New("peer does not share requested ed2k file")
+			if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+				return errors.New("peer does not share requested ed2k file")
+			}
+			continue
 		}
-		if proto == ProtoEDonkey && opcode == OpOutOfPartReqs {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpOutOfPartReqs {
 			return errors.New("ed2k peer reported out of part requests")
 		}
 		if (proto == ProtoEDonkey && opcode == OpQueueRank) || (proto == ProtoEMule && opcode == OpQueueRanking) {
@@ -762,7 +803,7 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			}
 			continue
 		}
-		if proto == ProtoEDonkey && opcode == OpCancelTransfer {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpCancelTransfer {
 			return errors.New("ed2k peer cancelled upload slot")
 		}
 	}
@@ -851,7 +892,7 @@ func downloadPartBlocksWithSources(ctx context.Context, conn net.Conn, fileHash 
 				return err
 			}
 			switch {
-			case proto == ProtoEDonkey && opcode == OpSendingPart && len(payload) >= 24:
+			case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpSendingPart && len(payload) >= 24:
 				var h [16]byte
 				copy(h[:], payload[:16])
 				if h != fileHash {
@@ -994,7 +1035,7 @@ func downloadPartBlocksWithSources(ctx context.Context, conn net.Conn, fileHash 
 					onSources(addrs)
 				}
 
-			case proto == ProtoEDonkey && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
+			case (proto == ProtoEDonkey || proto == ProtoEMule) && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
 				return errors.New("peer ended block transfer")
 
 			default:

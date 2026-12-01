@@ -441,9 +441,9 @@ func (s *Server) addExplicitHTTP(ctx context.Context, rawPayload string, review 
 		var totalSize int64
 		acceptRanges := false
 		if statusCode == http.StatusPartialContent {
+			acceptRanges = true
 			if sz, ok := parseTotalFromContentRange(resp.Header.Get("Content-Range")); ok {
 				totalSize = sz
-				acceptRanges = true
 			}
 			_, _ = io.CopyN(io.Discard, resp.Body, 1)
 		} else if resp.ContentLength >= 0 {

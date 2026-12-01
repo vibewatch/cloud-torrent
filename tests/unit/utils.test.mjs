@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { bytes, canSeedTransfer, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
 
@@ -223,5 +224,24 @@ test('inspectHardwareVideoFrame extracts 10-bit HDR WebCodecs metadata and close
   assert.equal(typeof caps.dolbyVision.mseSupported, 'boolean');
   assert.equal(typeof caps.av1.mseSupported, 'boolean');
 });
+
+test('canSeedTransfer, isDirectHTTPSourceUrl, and cleanReleaseTitleHint handle protocol and release edge cases', () => {
+  assert.equal(canSeedTransfer({ Protocol: 'bittorrent', Ready: true }, { EnableSeeding: true, EnableUpload: true }), true);
+  assert.equal(canSeedTransfer({ Protocol: 'ed2k', Ready: true }, { EnableSeeding: true, EnableUpload: true }), true);
+  assert.equal(canSeedTransfer({ Protocol: 'http', Ready: true }, { EnableSeeding: true, EnableUpload: true }), false);
+  assert.equal(canSeedTransfer({ Protocol: 'bittorrent', Ready: true }, { EnableSeeding: false, EnableUpload: true }), false);
+  assert.equal(canSeedTransfer({ Protocol: 'bittorrent', Ready: true }, { EnableSeeding: true, EnableUpload: false }), false);
+
+  assert.equal(isDirectHTTPSourceUrl('https://cdn.example.org/media/Back.to.the.Past.2025.2160p.mkv?token=1'), true);
+  assert.equal(isDirectHTTPSourceUrl('https://cdn.example.org/music/album.flac'), true);
+  assert.equal(isDirectHTTPSourceUrl('https://cdn.example.org/releases/archive.7z'), true);
+  assert.equal(isDirectHTTPSourceUrl('https://tracker.example.org/torrents/12345'), false);
+
+  assert.equal(cleanReleaseTitleHint('[SubGroup] Back.to.the.Past.2025.S01E03.2160p.WEB-DL.H265.AAC-Group.mkv'), 'Back to the Past');
+  assert.equal(cleanReleaseTitleHint('1917.2019.1080p.BluRay.x265.mkv'), '1917');
+  assert.equal(cleanReleaseTitleHint('2012.2009.UHD.BluRay.REMUX.HEVC.mkv'), '2012');
+  assert.equal(cleanReleaseTitleHint('Dune.Part.Two.2024.IMAX.2160p.DV.HDR10.mkv'), 'Dune Part Two');
+});
+
 
 

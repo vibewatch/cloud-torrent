@@ -688,6 +688,81 @@ func TestFileNameOnlySeedAckDelimitedLinksAndTagStringClamp(t *testing.T) {
 	}
 }
 
+func TestQueryServerSourcesUDPPackedAndChunked(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	defer pc.Close()
+
+	const queryCount = 40 // > 32 maxQueriesPerPacket, so must split across 2 UDP datagrams
+	queries := make([]SourceQuery, queryCount)
+	for i := range queries {
+		queries[i].Hash = MD4Sum(fmt.Appendf(nil, "ed2k-udp-query-%d", i))
+		queries[i].Size = int64(1024 * (i + 1))
+	}
+
+	var datagramSizes []int
+	var sizeMu sync.Mutex
+	go func() {
+		buf := make([]byte, 4096)
+		for range 2 {
+			n, addr, rErr := pc.ReadFrom(buf)
+			if rErr != nil {
+				return
+			}
+			sizeMu.Lock()
+			datagramSizes = append(datagramSizes, n)
+			sizeMu.Unlock()
+			if n < 22 || buf[0] != ProtoEDonkey || buf[1] != OpGlobGetSources2 {
+				continue
+			}
+			// Reply with a ProtoPacked (0xD4) zlib-compressed OpGlobFoundSources packet for the first hash in this batch!
+			var rawBody bytes.Buffer
+			rawBody.Write(buf[2:18])
+			rawBody.WriteByte(1) // 1 High-ID peer
+			rawBody.Write([]byte{8, 8, 8, byte(len(datagramSizes))})
+			_ = binary.Write(&rawBody, binary.LittleEndian, uint16(4662))
+
+			var zbuf bytes.Buffer
+			zw := zlib.NewWriter(&zbuf)
+			_, _ = zw.Write(rawBody.Bytes())
+			_ = zw.Close()
+
+			var resp bytes.Buffer
+			resp.WriteByte(ProtoPacked)
+			resp.WriteByte(OpGlobFoundSources)
+			resp.Write(zbuf.Bytes())
+			_, _ = pc.WriteTo(resp.Bytes(), addr)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	udpPort := pc.LocalAddr().(*net.UDPAddr).Port
+	serverTCPAddr := fmt.Sprintf("127.0.0.1:%d", udpPort-4)
+	found, err := QueryServerSourcesUDP(ctx, func(ctx context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}, serverTCPAddr, queries)
+	if err != nil {
+		t.Fatalf("QueryServerSourcesUDP failed: %v", err)
+	}
+	sizeMu.Lock()
+	sizes := append([]int(nil), datagramSizes...)
+	sizeMu.Unlock()
+	if len(sizes) != 2 || sizes[0] > 1200 || sizes[1] > 1200 {
+		t.Fatalf("expected 2 MTU-safe UDP datagrams (<1200B), got %v", sizes)
+	}
+	if got1 := found[queries[0].Hash]; len(got1) != 1 || got1[0] != "8.8.8.1:4662" {
+		t.Fatalf("expected ProtoPacked peer for batch 1 hash, got %v", got1)
+	}
+	if got2 := found[queries[32].Hash]; len(got2) != 1 || got2[0] != "8.8.8.2:4662" {
+		t.Fatalf("expected ProtoPacked peer for batch 2 hash, got %v", got2)
+	}
+}
+
+
 
 
 

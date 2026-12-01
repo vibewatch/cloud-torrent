@@ -177,6 +177,7 @@ export interface PlaybackItem {
   streamMode?: boolean;
   resumePosition?: number;
   subtitleKey?: string;
+  audioTrack?: number;
   playlistTitles?: Record<string, string>;
   onNavigate?: (itemId: string, autoplay: boolean) => void;
 }
@@ -345,6 +346,7 @@ export class Player {
   onlineSubtitlesSearched = false;
   onlineSubtitleLoading = '';
   initialSubtitleKey = '';
+  initialAudioTrack = '';
   transientConversionStatus = false;
   pendingReleases = new Set<string>();
   releasing = new Map<string, Promise<boolean>>();
@@ -667,6 +669,7 @@ export class Player {
     $('compatible').addEventListener('click', () => { void this.prepare(this.compatible && this.job?.directVideo ? 'transcode' : 'auto'); });
     $('caption-upload-option').addEventListener('click', () => $('caption-upload').click());
     $('audio').addEventListener('change', () => {
+      this.saveTrackPref();
       this.syncToolStates();
       if (this.trySwitchClientAudioTrack() || this.trySwitchNativeContainerAudioTrack()) return;
       void this.prepare(this.compatible && !this.job?.directVideo ? 'transcode' : 'auto');
@@ -1936,6 +1939,7 @@ export class Player {
     this.setOptions('audio', this.audioStreams, t('Original audio'));
     $('tracks').hidden = false;
     $('audio-option').hidden = $('audio').options.length < 3;
+    if (!this.panel.classList.contains('audio-only')) this.restoreTrackPref();
     this.positionMenus();
   }
 
@@ -2042,7 +2046,10 @@ export class Player {
       || this.audioStreams.length < 2 || Boolean(this.media.error()) || this.maxHeight > 0) {
       return false;
     }
-    if (this.techVideo.videoWidth === 0 && !this.canPlayVideoStreamNatively()) return false;
+    if ((this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported)
+      || (this.techVideo.videoWidth === 0 && !this.canPlayVideoStreamNatively())) {
+      return false;
+    }
     if (!this.supportsNativeContainerAudioSelection()) return false;
 
     const selectedVal = $('audio').value;
@@ -2082,6 +2089,7 @@ export class Player {
     this.clearNativeAudioSwitchTimer();
     this.activeNativeAudioParam = nextParam;
     this.healthCheckAnchorTime = null;
+    this.decodedFrame = null;
     this.gpu.resetForSourceChange();
     this.pendingResume = resumePos;
     this.autoplayRequested = wasPlaying;
@@ -3365,35 +3373,66 @@ export class Player {
     const key = `${TRACK_PREF_PREFIX}${this.path}`;
     const sub = this.selectedSubtitle && !this.selectedSubtitle.startsWith('local:') && !this.selectedSubtitle.startsWith('online:') ? this.selectedSubtitle : '';
     const sec = this.secondarySubtitle && !this.secondarySubtitle.startsWith('local:') && !this.secondarySubtitle.startsWith('online:') ? this.secondarySubtitle : '';
-    if (!sub && !sec) {
+    const aud = $('audio').value;
+    if (!sub && !sec && !aud) {
       this.storage(() => localStorage.removeItem(key));
       return;
     }
-    this.storage(() => localStorage.setItem(key, JSON.stringify({ subtitle: sub, secondary: sec })));
+    this.storage(() => localStorage.setItem(key, JSON.stringify({ subtitle: sub, secondary: sec, audio: aud || undefined })));
   }
 
   private restoreTrackPref(): void {
-    if (!this.path || this.selectedSubtitle) return;
-    const available = new Set(
+    if (!this.path) return;
+    const availableSubs = new Set(
       [...$('subtitle').options].filter(opt => opt.value !== '' && !opt.disabled).map(opt => opt.value),
     );
+    const availableAudio = new Set(
+      [...$('audio').options].filter(opt => opt.value !== '' && !opt.disabled).map(opt => opt.value),
+    );
+    let desiredSub = '';
+    let desiredSec = '';
+    let desiredAudio = '';
+    let hasLocalAudioPref = false;
     const raw = this.storage(() => localStorage.getItem(`${TRACK_PREF_PREFIX}${this.path}`));
     if (raw) {
       try {
-        const parsed = JSON.parse(raw) as { subtitle?: string; secondary?: string };
-        if (parsed.subtitle && available.has(parsed.subtitle)) {
-          void this.selectSubtitle(parsed.subtitle, false);
-        } else if (this.initialSubtitleKey && available.has(this.initialSubtitleKey)) {
-          void this.selectSubtitle(this.initialSubtitleKey, false);
+        const parsed = JSON.parse(raw) as { subtitle?: string; secondary?: string; audio?: string };
+        if (parsed.subtitle && availableSubs.has(parsed.subtitle)) {
+          desiredSub = parsed.subtitle;
         }
-        if (parsed.secondary && available.has(parsed.secondary) && parsed.secondary !== parsed.subtitle) {
-          void this.selectSecondarySubtitle(parsed.secondary, false);
+        if (parsed.secondary && availableSubs.has(parsed.secondary)) {
+          desiredSec = parsed.secondary;
         }
-        return;
+        if (typeof parsed.audio === 'string') {
+          hasLocalAudioPref = true;
+          if (parsed.audio && availableAudio.has(parsed.audio)) {
+            desiredAudio = parsed.audio;
+          }
+        }
       } catch { /* ignore invalid json */ }
     }
-    if (this.initialSubtitleKey && available.has(this.initialSubtitleKey)) {
-      void this.selectSubtitle(this.initialSubtitleKey, false);
+    if (!desiredSub && this.initialSubtitleKey && availableSubs.has(this.initialSubtitleKey)) {
+      desiredSub = this.initialSubtitleKey;
+    }
+    if (!hasLocalAudioPref && this.initialAudioTrack && availableAudio.has(this.initialAudioTrack)) {
+      desiredAudio = this.initialAudioTrack;
+    }
+    if (!this.selectedSubtitle && desiredSub) {
+      void this.selectSubtitle(desiredSub, false);
+    }
+    if (!this.secondarySubtitle && desiredSec && desiredSec !== (desiredSub || this.selectedSubtitle)) {
+      void this.selectSecondarySubtitle(desiredSec, false);
+    }
+    if ($('audio').value === '' && desiredAudio && $('audio').options.length >= 3) {
+      $('audio').value = desiredAudio;
+      $('audio').dispatchEvent(new Event('custom-select-sync'));
+      this.syncToolStates();
+      if (!this.preparing && !(this.trySwitchClientAudioTrack(false) || this.trySwitchNativeContainerAudioTrack(false))) {
+        if (this.getState().Media?.Available) {
+          this.containerAutoRemuxed = true;
+          void this.prepare('auto');
+        }
+      }
     }
   }
 
@@ -3646,6 +3685,7 @@ export class Player {
     this.onlineSubtitlesSearched = false;
     this.onlineSubtitleLoading = '';
     this.initialSubtitleKey = '';
+    this.initialAudioTrack = '';
     this.transientConversionStatus = false;
     $('online-subtitles-results').replaceChildren();
     $('online-subtitles-status').hidden = true;
@@ -3737,6 +3777,7 @@ export class Player {
     const savedLocal = Math.max(0, Number(this.storage(() => localStorage.getItem(`cloud-torrent:resume:${path}`))) || 0);
     this.pendingResume = item?.resumePosition && item.resumePosition > savedLocal ? item.resumePosition : savedLocal;
     this.initialSubtitleKey = item?.subtitleKey || '';
+    this.initialAudioTrack = item?.audioTrack != null && Number.isFinite(item.audioTrack) ? String(item.audioTrack) : '';
     this.autoplayRequested = autoplay;
     this.setOptions('audio', [], t('Original audio')); this.syncSubtitles();
     $('title').textContent = displayName; $('title').title = displayName;
@@ -3818,6 +3859,7 @@ export class Player {
     groupPlaylist?: { itemIds: string[]; titles?: Record<string, string>; resumePosition?: number; onSelect: (nextItemId: string, autoplay: boolean) => void },
     resumePosition?: number,
     subtitleKey?: string,
+    audioTrack?: number,
   ): Promise<void> {
     const key = `item:${itemId}`;
     const keys = groupPlaylist && groupPlaylist.itemIds.length > 1 ? groupPlaylist.itemIds.map(id => `item:${id}`) : [key];
@@ -3833,6 +3875,7 @@ export class Player {
       mediaType,
       resumePosition: resumePosition ?? groupPlaylist?.resumePosition,
       subtitleKey,
+      audioTrack,
       playlistTitles,
       contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content`,
       onNavigate: groupPlaylist && keys.length > 1 ? groupPlaylist.onSelect : undefined,

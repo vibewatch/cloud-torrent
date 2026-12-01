@@ -134,7 +134,15 @@ func (e *Engine) NewED2KWithOptions(rawURI string, opts AddOptions) (string, err
 			}
 			return "", errors.New("download already exists and is awaiting file review")
 		}
+		if !opts.Review && existing.Error != "" {
+			existing.Error = ""
+			if e.config.AutoStart && !existing.Started {
+				existing.queueOrder = e.allocateQueueOrderLocked()
+				existing.setStarted(true)
+			}
+		}
 		_ = e.saveLocked()
+		e.scheduleLocked(true)
 		return id, nil
 	}
 	if bt, err := e.lookupIdentityLocked(id); err != nil {
@@ -695,7 +703,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				t.ext.mu.Unlock()
 
 				start, end := ed2k.PartRange(fileSize, partIdx)
-				err := fetchED2KWebSeedPart(wsCtx, httpClient, seedURL, start, end, buf, func(off int64, chunk []byte) error {
+				err := fetchED2KWebSeedPart(wsCtx, httpClient, seedURL, start, end, fileSize, buf, func(off int64, chunk []byte) error {
 					return writeBlock(partIdx, claimID, off, chunk)
 				})
 				wsCancel()
@@ -841,7 +849,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	return nil
 }
 
-func fetchED2KWebSeedPart(ctx context.Context, client *http.Client, seedURL string, start, end int64, buf []byte, onChunk func(offset int64, data []byte) error) error {
+func fetchED2KWebSeedPart(ctx context.Context, client *http.Client, seedURL string, start, end, totalSize int64, buf []byte, onChunk func(offset int64, data []byte) error) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, seedURL, nil)
 	if err != nil {
 		return err
@@ -854,7 +862,14 @@ func fetchED2KWebSeedPart(ctx context.Context, client *http.Client, seedURL stri
 	}
 	defer resp.Body.Close()
 	// Accept 206 Partial Content, or 200 OK when the entire file fits in part 0!
-	if resp.StatusCode != http.StatusPartialContent && !(start == 0 && resp.StatusCode == http.StatusOK) {
+	if resp.StatusCode == http.StatusPartialContent {
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			crStart, crEnd, crTotal, ok := parseContentRangeBounds(cr)
+			if !ok || crStart != start || crEnd < end-1 || (crTotal > 0 && totalSize > 0 && crTotal != totalSize) {
+				return fmt.Errorf("unexpected webseed Content-Range %q", cr)
+			}
+		}
+	} else if !(start == 0 && totalSize <= ed2k.PartSize && resp.StatusCode == http.StatusOK) {
 		return fmt.Errorf("webseed HTTP %d", resp.StatusCode)
 	}
 	offset := start

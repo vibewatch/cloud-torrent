@@ -389,7 +389,8 @@ func decodeSubtitlePacketText(codec string, raw []byte) string {
 		}
 	}
 	raw = bytes.TrimRight(raw, "\x00")
-	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
+	decoded := strings.TrimPrefix(decodeSubtitleBytes(raw), "\uFEFF")
+	text := strings.ReplaceAll(strings.ReplaceAll(decoded, "\r\n", "\n"), "\r", "\n")
 	isASS := codec == "ass" || codec == "ssa"
 	if isASS {
 		trimmed := strings.TrimSpace(text)

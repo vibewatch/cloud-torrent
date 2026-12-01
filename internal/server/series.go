@@ -85,6 +85,9 @@ func (s *Server) recentSeries(ctx context.Context) ([]movieRelease, time.Time, e
 func (s *Server) loadRecentSeries(ctx context.Context, now time.Time) ([]movieRelease, error) {
 	s.moviesMu.Lock()
 	resume, refreshed := s.seriesNextPage, s.seriesUpdated
+	if len(s.series) == 0 {
+		refreshed = time.Time{}
+	}
 	s.moviesMu.Unlock()
 	items, next, err := s.scanRecentSeries(ctx, now, resume, refreshed)
 	supplemental := s.loadSupplementalSeries(ctx, now)
@@ -127,6 +130,7 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 			return collected, next, err
 		}
 		var response struct {
+			Page     int           `json:"page"`
 			Torrents []eztvTorrent `json:"torrents"`
 		}
 		if json.Unmarshal(data, &response) != nil || response.Torrents == nil {
@@ -137,7 +141,7 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 		}
 		signature := sha256.Sum256(data)
 		if _, repeated := seenPages[signature]; repeated {
-			return collected, next, errors.New("EZTV returned a repeated page")
+			return collected, 1, nil
 		}
 		seenPages[signature] = struct{}{}
 		allOlder, reachedRefresh := true, false
@@ -146,7 +150,7 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 			if torrent.ReleasedUnix <= 0 || !published.Before(cutoff) {
 				allOlder = false
 			}
-			if torrent.ReleasedUnix > 0 && !published.After(refreshed) {
+			if !refreshed.IsZero() && torrent.ReleasedUnix > 0 && !published.After(refreshed) {
 				reachedRefresh = true
 			}
 		}
@@ -155,13 +159,19 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 		if ctx.Err() != nil {
 			return collected, next, ctx.Err()
 		}
-		if allOlder {
+		if allOlder || (response.Page > 0 && response.Page < page) {
 			return collected, 1, nil
 		}
 		// Refresh new releases first, then resume the historical scan. Revisit
 		// the cursor page because inserts at the head shift page boundaries.
-		if page >= 3 && reachedRefresh && resume > page+1 {
-			page = resume
+		if page >= 3 && reachedRefresh {
+			if resume > page+1 {
+				page = resume
+			} else if resume <= 1 && !refreshed.IsZero() {
+				return collected, 1, nil
+			} else {
+				page++
+			}
 		} else {
 			page++
 		}

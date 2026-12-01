@@ -75,17 +75,25 @@ export function protocolBadgeLabel(protocol?: string): string {
 export function awaitingArchive(torrent: Torrent | undefined): boolean {
   return torrent?.ArchiveState === 'pending' || torrent?.ArchiveState === 'error';
 }
+export function canSeedTransfer(torrent: Torrent | undefined, config: Configuration = {}): boolean {
+  return !!torrent && torrent.Protocol !== 'http' && !!config.EnableSeeding && config.EnableUpload !== false;
+}
+export function isDirectHTTPSourceUrl(url?: string | null): boolean {
+  return !!url && /^https?:\/\//i.test(url) &&
+    !/\.torrent(?:$|[?#])/i.test(url) &&
+    /\.(mp4|m4v|mkv|webm|ogv|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|m4b|aac|wma|mka|ogg|opus|wav|zip|rar|7z|tar|tgz|gz|bz2|xz|iso)(?:$|[?#])/i.test(url);
+}
 export function torrentStatusCode(torrent: Torrent, config: Configuration = {}): keyof typeof torrentStatusLabels {
   if (awaitingArchive(torrent)) return torrent.ArchiveState === 'error' ? 'archive-error' : 'archive-pending';
   if (torrent.Error) return 'error';
   if (torrent.Status && Object.hasOwn(torrentStatusLabels, torrent.Status)) {
-    return torrent.Status === 'seeding' && (torrent.Protocol === 'http' || config.EnableSeeding === false) ? 'complete' : torrent.Status as keyof typeof torrentStatusLabels;
+    return torrent.Status === 'seeding' && !canSeedTransfer(torrent, config) ? 'complete' : torrent.Status as keyof typeof torrentStatusLabels;
   }
   if (!torrent.Loaded) return 'metadata';
   if (!torrent.Started) return 'paused';
   if (Number(torrent.Percent) >= 100) {
     if (torrent.Ready === false && torrent.SelectedReady !== true) return 'checking';
-    return torrent.Protocol !== 'http' && config.EnableSeeding ? 'seeding' : 'complete';
+    return canSeedTransfer(torrent, config) ? 'seeding' : 'complete';
   }
   return 'downloading';
 }

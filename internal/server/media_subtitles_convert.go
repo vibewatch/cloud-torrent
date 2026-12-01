@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -93,11 +94,94 @@ func decodeSubtitleBytes(raw []byte) string {
 	if utf8.Valid(raw) {
 		return string(raw)
 	}
-	if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
-		return string(decoded)
+	return bestLegacySubtitleDecode(raw)
+}
+
+const commonChineseSubtitleRunes = "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题程展五果料象员位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争阶油思术极交受联什认六共权收证改清己美再转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报完类离华名确才科张信马节话整空元况今集温传土许步群广石记需段研界拉林叫且观越装影算低持音众书布复容儿须际商非验连断深难近千周素技备半办青省列习响约支般史感便团往历市克何除消构称太准精值号率族维选标写存候亲快效院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满照参红细引听该铁价严" +
+	"這為國們來對時會過學後麼動還發當無開見經頭長樣現將與進實點種聲話兒問機給幾業間變條結意體電門東聽氣關並內卻軍產萬總場師書員難數車應常愛讓認算論義繁體測試電影粵語雙語字幕翻譯壓製時間軸校對說著裡於沒開見經頭兩長樣現將與進實回點種聲話兒問機給幾業間新開讓認說請謝謝對不起怎麼為什麼覺得喜歡開始結束問題時間地方東西沒有已經現在時候知道看見聽見"
+
+func isCommonChineseSubtitleRune(r rune) bool {
+	return strings.ContainsRune(commonChineseSubtitleRunes, r)
+}
+
+func isASCIIAlpha(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func scoreLegacySubtitleCandidate(s string, isWin1252 bool) int {
+	runes := []rune(s)
+	score := 0
+	consecutiveLatinHigh := 0
+	for i, r := range runes {
+		if r == '\uFFFD' {
+			score -= 40
+			consecutiveLatinHigh = 0
+			continue
+		}
+		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || (r >= 0x7F && r <= 0x9F) || (r >= 0xE000 && r <= 0xF8FF) {
+			score -= 25
+			consecutiveLatinHigh = 0
+			continue
+		}
+		if isWin1252 {
+			if r >= 0x00A1 && r <= 0x00FF {
+				consecutiveLatinHigh++
+				if consecutiveLatinHigh >= 2 {
+					score -= 6
+				} else {
+					score += 3
+				}
+			} else {
+				consecutiveLatinHigh = 0
+				if (r >= 0x2013 && r <= 0x2026) || r == 0x20AC || r == 0x2122 {
+					score += 3
+				}
+			}
+			continue
+		}
+		if r >= 0x4E00 && r <= 0x9FFF {
+			if i > 0 && i+1 < len(runes) && isASCIIAlpha(runes[i-1]) && isASCIIAlpha(runes[i+1]) {
+				score -= 20
+				continue
+			}
+			if isCommonChineseSubtitleRune(r) {
+				score += 6
+			} else {
+				score += 1
+			}
+		} else if (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF01 && r <= 0xFF5E) {
+			score += 2
+		}
 	}
-	if decoded, err := traditionalchinese.Big5.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
-		return string(decoded)
+	return score
+}
+
+func bestLegacySubtitleDecode(raw []byte) string {
+	type candidate struct {
+		text  string
+		score int
+	}
+	var best candidate
+	hasBest := false
+	tryCandidate := func(decoded []byte, err error, isWin1252 bool) {
+		if err != nil || !utf8.Valid(decoded) {
+			return
+		}
+		s := string(decoded)
+		sc := scoreLegacySubtitleCandidate(s, isWin1252)
+		if !hasBest || sc > best.score {
+			best = candidate{text: s, score: sc}
+			hasBest = true
+		}
+	}
+	gb, gbErr := simplifiedchinese.GB18030.NewDecoder().Bytes(raw)
+	tryCandidate(gb, gbErr, false)
+	b5, b5Err := traditionalchinese.Big5.NewDecoder().Bytes(raw)
+	tryCandidate(b5, b5Err, false)
+	win, winErr := charmap.Windows1252.NewDecoder().Bytes(raw)
+	tryCandidate(win, winErr, true)
+	if hasBest {
+		return best.text
 	}
 	return strings.ToValidUTF8(string(raw), "\uFFFD")
 }

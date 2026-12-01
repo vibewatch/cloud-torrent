@@ -280,7 +280,24 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 		}
 		return s.reconfigure(c)
 	case "magnet":
-		return s.engine.NewMagnetWithOptions(strings.TrimSpace(string(data)), engine.AddOptions{Review: review})
+		var magnets []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				magnets = append(magnets, trimmed)
+			}
+		}
+		if len(magnets) == 0 {
+			return s.engine.NewMagnetWithOptions("", engine.AddOptions{Review: review})
+		}
+		if len(magnets) > maxBatchTransferURLs {
+			return fmt.Errorf("batch magnet submission cannot exceed %d URIs", maxBatchTransferURLs)
+		}
+		for _, uri := range magnets {
+			if err := s.engine.NewMagnetWithOptions(uri, engine.AddOptions{Review: review}); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "torrentfile":
 		info, err := metainfo.Load(bytes.NewReader(data))
 		if err != nil {

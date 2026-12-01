@@ -8578,6 +8578,7 @@ test('native HEVC multi-audio switching normalizes default track, switches via ?
   await page.locator('.main-nav [data-view="library"]').click();
   await page.locator('[data-key="Back.to.the.Past.2025.mkv"] .library-file-target').click();
   await expect(page.locator('#player-audio-option')).toBeVisible();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2);
 
   const initialLoads = requestedURLs.length;
   // Selecting stream 1 (already default) is an instant no-op without reloading ?audio=1.
@@ -8585,9 +8586,16 @@ test('native HEVC multi-audio switching normalizes default track, switches via ?
   expect(requestedURLs.some(u => u.includes('audio=1'))).toBe(false);
   expect(requestedURLs.length).toBe(initialLoads);
 
-  // Switching to stream 2 (Mandarin) switches via ?audio=2 with zero /api/media/prepare calls;
-  // switching back to stream 1 restores the clean base URL without ?audio=1.
+  // Switching to stream 2 (Mandarin) switches via ?audio=2 with zero /api/media/prepare calls,
+  // persists across closing/reopening the file, and switching back to stream 1 restores clean base URL.
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).toContain('audio=2');
+  expect(prepares).toHaveLength(0);
+
+  await page.locator('#player-close').click();
+  await page.locator('[data-key="Back.to.the.Past.2025.mkv"] .library-file-target').click();
+  await expect(page.locator('#player-audio-option')).toBeVisible();
+  await expect(page.getByLabel('Audio track', { exact: true })).toHaveValue('2');
   await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).toContain('audio=2');
   expect(prepares).toHaveLength(0);
 
@@ -9039,5 +9047,107 @@ test('Watchlist preloads cross-kind series details without marking TV seen, inde
   const resultRow = page.locator('#search-results .row').first();
   await expect(resultRow).toContainText('HTTP');
   await expect(resultRow.locator('[data-action="search-add"]')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+
+test('multi-magnet batch submit, non-uploading seeding completion labels, and live Search indexer invalidation work end-to-end', async ({ page }) => {
+  const magnetA = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Release.One';
+  const magnetB = 'magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=Release.Two';
+  const customIndexers = [];
+  const state = initialState();
+  state.Config.EnableSeeding = true;
+  state.Config.EnableUpload = false;
+  state.Torrents = {
+    doneBt: {
+      InfoHash: 'doneBt',
+      Name: 'Finished.No.Upload.mkv',
+      Loaded: true,
+      Started: true,
+      Ready: true,
+      SelectedReady: true,
+      Downloaded: 4096,
+      Size: 4096,
+      Percent: 100,
+      Status: 'seeding',
+    },
+  };
+
+  const f = await fixture(page, {
+    url: '/?view=library',
+    state,
+    integrations: async (route, _url, req) => {
+      if (req.method() === 'POST') {
+        const patch = JSON.parse(req.postData() || '{}');
+        if (patch.upsertCustomIndexer) {
+          customIndexers.push({
+            id: 'custom-new',
+            name: patch.upsertCustomIndexer.name,
+            kind: patch.upsertCustomIndexer.kind,
+            url: patch.upsertCustomIndexer.url,
+            enabled: true,
+          });
+        }
+      }
+      return route.fulfill({
+        json: {
+          tmdb: { configured: false, source: 'none' },
+          omdb: { configured: false, source: 'none' },
+          openSubtitles: { configured: false, source: 'none' },
+          openSubtitlesUserAgent: 'CloudTorrent v2.0',
+          preferDirectStream: true,
+          preferHardwareAccel: true,
+          autoImportCatalog: true,
+          autoFetchChineseSubs: true,
+          hardwareEncoder: '',
+          builtinIndexers: [
+            { id: 'yts', name: 'YTS', enabled: true, weightBoost: 1.5, effectiveScore: 94, status: 'healthy', mirrorHost: '' },
+          ],
+          customIndexers,
+        },
+      });
+    },
+    searchOptions: route => route.fulfill({
+      json: {
+        providers: [
+          { id: 'archive', name: 'Internet Archive', categories: [2000] },
+          { id: 'yts', name: 'YTS', categories: [2000] },
+          ...customIndexers.map(item => ({ id: `custom:${item.id}`, name: item.name, categories: [2000] })),
+        ],
+        categories: [{ id: 2000, name: 'Movies' }],
+      },
+    }),
+  });
+
+  // 1. Multi-magnet paste flattens space-joined magnets and submits newline-joined batch to /api/magnet
+  await page.locator('#torrent-source').fill(`${magnetA} ${magnetB}`);
+  await page.locator('#add-submit').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/magnet' && c.body === `${magnetA}\n${magnetB}`)).toBe(true);
+
+  // 2. When EnableUpload is false, finished BitTorrent task displays Complete and "Remove download task" instead of Seeding
+  await page.locator('[data-library-scope="seeding"]').click();
+  const doneRow = page.locator('#library .library-entry[data-hash="doneBt"]');
+  await expect(doneRow).toBeVisible();
+  await expect(doneRow).toContainText('Complete');
+  await expect(doneRow).not.toContainText('Seeding');
+  await expect(doneRow.getByRole('button', { name: 'Remove download task', exact: true })).toBeVisible();
+
+  // 3. Unchecking one Search provider, adding a custom indexer in Settings, and returning to Search refreshes options & checks the new indexer
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-providers summary').click();
+  const archiveCheckbox = page.locator('#search-providers input[value="archive"]');
+  await expect(archiveCheckbox).toBeChecked();
+  await archiveCheckbox.uncheck({ force: true });
+
+  await page.locator('#settings-button').click();
+  await page.locator('#settings-tabs [data-settings-tab="indexers"]').click();
+  await page.locator('#custom-indexer-name').fill('Fresh Magnet Feed');
+  await page.locator('#custom-indexer-url').fill('https://fresh.example.org/search?q={q}');
+  await page.getByRole('button', { name: 'Add custom indexer' }).click();
+  await expect(page.locator('.settings-indexer-row[data-custom-indexer="custom-new"]')).toBeVisible();
+  await page.locator('#settings-dialog [data-close]').first().click();
+
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await expect(page.locator('#search-providers input[value="custom:custom-new"]')).toBeChecked();
+  await expect(page.locator('#search-providers input[value="archive"]')).not.toBeChecked();
   expect(f.errors).toEqual([]);
 });

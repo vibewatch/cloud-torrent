@@ -92,6 +92,15 @@ func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string,
 			}
 			return "", errors.New("download already exists and is awaiting file review")
 		}
+		if !opts.Review && existing.Error != "" {
+			existing.Error = ""
+			if e.config.AutoStart && !existing.Started {
+				existing.queueOrder = e.allocateQueueOrderLocked()
+				existing.setStarted(true)
+			}
+			_ = e.saveLocked()
+			e.scheduleLocked(true)
+		}
 		return id, nil
 	}
 	if bt, err := e.lookupIdentityLocked(id); err != nil {

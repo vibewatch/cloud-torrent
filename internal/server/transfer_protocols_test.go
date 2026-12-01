@@ -704,6 +704,18 @@ func TestRFC5987FilenameBatchURLCapAndRouteTemplates(t *testing.T) {
 	if w := request(s, http.MethodPost, "/api/http", many); w.Code != http.StatusBadRequest {
 		t.Fatalf("expected >64 URLs in /api/http to return 400, got %d", w.Code)
 	}
+	manyMagnets := strings.Repeat("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\n", 65)
+	if w := request(s, http.MethodPost, "/api/magnet", manyMagnets); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected >64 magnets in /api/magnet to return 400, got %d", w.Code)
+	}
+	batchMagnets := "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=BatchOne\n\nmagnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=BatchTwo\n"
+	if w := request(s, http.MethodPost, "/api/magnet?review=1", batchMagnets); w.Code != http.StatusOK {
+		t.Fatalf("expected multi-line batch /api/magnet to succeed, got %d: %s", w.Code, w.Body)
+	}
+	torrents := s.engine.GetTorrents()
+	if torrents["1111111111111111111111111111111111111111"] == nil || torrents["2222222222222222222222222222222222222222"] == nil {
+		t.Fatalf("expected both batch magnets to be registered, got %+v", torrents)
+	}
 }
 
 
