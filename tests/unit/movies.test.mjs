@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { episodeLabel, filterReleases, groupSeasons, releaseBadges, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
+import { forgetRemovedSources, sourceTransferHashes } from '../../web/src/search.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
 const defaults = { query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' };
@@ -16,6 +17,8 @@ test('title availability requires exact catalog identity and a safe navigation d
   const status = { catalogId: 'tt1:1:2', kind: 'series', state: 'downloading', infoHash: 'a'.repeat(40) };
   assert.equal(validTitleStatus(status), true);
   assert.equal(validTitleStatus({ ...status, infoHash: 'b'.repeat(64) }), true);
+  assert.equal(validTitleStatus({ ...status, infoHash: `ed2k-${'c'.repeat(32)}` }), true);
+  assert.equal(validTitleStatus({ ...status, infoHash: `http-${'d'.repeat(40)}` }), true);
   assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'library', itemId: 'item' }), true);
   assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'deleting' }), true);
   assert.equal(validTitleStatus({ catalogId: 'tt1', kind: 'movie', state: 'other-directory' }), true);
@@ -24,6 +27,31 @@ test('title availability requires exact catalog identity and a safe navigation d
     { ...status, state: 'library' }, { ...status, state: 'library', itemId: '' }]) {
     assert.equal(validTitleStatus(value), false, JSON.stringify(value));
   }
+});
+
+test('sourceTransferHashes tracks BitTorrent, eD2K, and direct HTTP transfers across removals', () => {
+  const httpHash = '1'.repeat(40);
+  const ed2kHash = '2'.repeat(40);
+  const otherHash = '3'.repeat(40);
+  const torrents = {
+    [httpHash]: { InfoHash: httpHash, Protocol: 'http', Name: 'Film.2026.1080p.mp4', Size: 1048576 },
+    [ed2kHash]: { InfoHash: ed2kHash, Protocol: 'ed2k', Name: 'Classic.1999.mkv', Size: 2097152 },
+    [otherHash]: { InfoHash: otherHash, Protocol: 'bittorrent', Name: 'Other.Torrent' },
+  };
+  const httpURL = 'https://cdn.example.org/releases/Film.2026.1080p.mp4?token=abc';
+  const ed2kURI = 'ed2k://|file|folder%2FClassic.1999.mkv|2097152|0123456789abcdef0123456789abcdef|/';
+  assert.deepEqual(sourceTransferHashes(httpURL, torrents), [httpHash]);
+  assert.deepEqual(sourceTransferHashes(ed2kURI, torrents), [ed2kHash]);
+  assert.deepEqual(sourceTransferHashes('https://cdn.example.org/download?id=99', torrents, [httpHash]), [httpHash]);
+
+  const added = new Map([[httpURL, sourceTransferHashes(httpURL, torrents)]]);
+  // Removing an unrelated transfer must not prematurely unlock an active HTTP download.
+  const afterOtherRemoved = { [httpHash]: torrents[httpHash], [ed2kHash]: torrents[ed2kHash] };
+  assert.deepEqual(forgetRemovedSources(added, torrents, afterOtherRemoved), []);
+  assert.equal(added.has(httpURL), true);
+  // Once the HTTP transfer itself finishes/disappears, unlock it.
+  assert.deepEqual(forgetRemovedSources(added, afterOtherRemoved, { [ed2kHash]: torrents[ed2kHash] }), [httpURL]);
+  assert.equal(added.has(httpURL), false);
 });
 
 test('TV seasons group by series identity and season with ordered, unique episodes', () => {

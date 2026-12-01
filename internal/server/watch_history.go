@@ -9,8 +9,10 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -105,11 +107,11 @@ func (s *Server) listWatchHistory() []watchHistoryItem {
 	}
 	s.watchHistoryMu.Unlock()
 
-	// Filter out media library items that no longer exist so stale cards never appear.
+	// Filter out media library items that no longer exist or are being deleted so stale cards never appear.
 	filtered := make([]watchHistoryItem, 0, len(items))
 	for _, it := range items {
 		if it.ItemID != "" && s.mediaLibrary != nil {
-			if _, exists := s.mediaLibrary.item(it.ItemID); !exists {
+			if item, exists := s.mediaLibrary.item(it.ItemID); !exists || item.DeleteState != "active" {
 				continue
 			}
 		}
@@ -149,6 +151,11 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 		if math.IsNaN(duration) || math.IsInf(duration, 0) {
 			duration = 0
 		}
+		var audioTrack *int
+		if req.AudioTrack != nil && *req.AudioTrack >= 0 && *req.AudioTrack <= 64 {
+			idx := *req.AudioTrack
+			audioTrack = &idx
+		}
 		completed := req.Completed || (duration > 60 && req.Position/duration >= 0.93)
 		entry := watchHistoryItem{
 			Key:         key,
@@ -161,7 +168,7 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 			Position:    math.Round(req.Position*10) / 10,
 			Duration:    math.Round(duration*10) / 10,
 			Completed:   completed,
-			AudioTrack:  req.AudioTrack,
+			AudioTrack:  audioTrack,
 			SubtitleKey: boundedSearchValue(strings.TrimSpace(req.SubtitleKey), 160),
 			UpdatedAt:   time.Now().Unix(),
 		}
@@ -182,7 +189,9 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 				s.watchHistory[it.Key] = it
 			}
 		}
-		_ = s.saveWatchHistoryLocked()
+		if err := s.saveWatchHistoryLocked(); err != nil {
+			log.Printf("Save watch history: %v", err)
+		}
 		s.watchHistoryMu.Unlock()
 		writeJSONResponse(w, http.StatusOK, map[string]any{"item": entry})
 	case http.MethodDelete:
@@ -206,7 +215,9 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(s.watchHistory, key)
 		}
-		_ = s.saveWatchHistoryLocked()
+		if err := s.saveWatchHistoryLocked(); err != nil {
+			log.Printf("Save watch history after delete: %v", err)
+		}
 		s.watchHistoryMu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -214,14 +225,30 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func sanitizeOriginHost(raw string) string {
+	first, _, _ := strings.Cut(raw, ",")
+	host := strings.TrimSpace(first)
+	if host == "" || len(host) > 255 {
+		return ""
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '?' || c == '#' || c == '@' {
+			return ""
+		}
+	}
+	return host
+}
+
 func requestOriginBaseURL(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	firstProto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(firstProto), "https") {
 		scheme = "https"
 	}
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	host := sanitizeOriginHost(r.Header.Get("X-Forwarded-Host"))
 	if host == "" {
-		host = r.Host
+		host = sanitizeOriginHost(r.Host)
 	}
 	if host == "" {
 		host = "localhost"
@@ -311,10 +338,14 @@ func (s *Server) serveMediaPlaylistM3U(w http.ResponseWriter, r *http.Request, t
 		b.WriteString("/content\n")
 	}
 
+	payload := []byte(b.String())
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 	w.Header().Set("Content-Disposition", `inline; filename="playlist.m3u"`)
 	w.Header().Set("Cache-Control", "private, no-store")
-	_, _ = w.Write([]byte(b.String()))
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(payload)
+	}
 }
 
 // autoImportVerifiedCatalogItems optionally organizes verified catalog/watchlist
@@ -383,7 +414,7 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 }
 
 func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibraryItem) {
-	if item.DownloadDirectory == "" || item.Path == "" {
+	if item.DownloadDirectory == "" || item.Path == "" || !validDownloadPath(item.Path) {
 		return
 	}
 	existing := discoverSidecarSubtitles(item.DownloadDirectory, item.Path)
@@ -392,23 +423,19 @@ func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibrar
 			return
 		}
 	}
-	fullVideoPath := filepath.Join(item.DownloadDirectory, filepath.FromSlash(item.Path))
-	f, err := os.Open(fullVideoPath)
+	f, stat, err := openMediaFile(item.DownloadDirectory, item.Path)
 	if err != nil {
 		return
 	}
-	stat, statErr := f.Stat()
 	var movieHash string
-	var byteSize int64
-	if statErr == nil && stat.Mode().IsRegular() {
-		byteSize = stat.Size()
-		movieHash, _ = computeOpenSubtitlesHash(f, byteSize)
-	}
+	byteSize := stat.Size()
+	movieHash, _ = computeOpenSubtitlesHash(f, byteSize)
 	f.Close()
 
 	subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	imdbID := canonicalCatalogIMDb(item.Catalog.ID)
+	baseCatalogID, _, _ := strings.Cut(item.Catalog.ID, ":")
+	imdbID := canonicalCatalogIMDb(baseCatalogID)
 	seriesTitle, season, episode, _ := itemSeriesSeasonEpisode(item)
 	queryText := cmp.Or(strings.TrimSpace(item.LibraryTitle), strings.TrimSpace(item.Catalog.Name), seriesTitle, strings.TrimSpace(item.FileName))
 	results, err := s.searchOnlineSubtitles(subCtx, movieHash, byteSize, imdbID, season, episode, queryText)
@@ -446,10 +473,42 @@ func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibrar
 	if strings.EqualFold(chosen.LangCode, "zh-TW") {
 		langSuffix = ".zh-TW"
 	}
-	ext := filepath.Ext(fullVideoPath)
-	sidecarFullPath := strings.TrimSuffix(fullVideoPath, ext) + langSuffix + "." + format
-	if _, statErr := os.Stat(sidecarFullPath); statErr == nil {
+	ext := path.Ext(item.Path)
+	sidecarRel := strings.TrimSuffix(item.Path, ext) + langSuffix + "." + format
+	if !validDownloadPath(sidecarRel) {
 		return
 	}
-	_ = writeAtomicStateFile(sidecarFullPath, unpacked)
+	if parent := path.Dir(sidecarRel); parent != "." {
+		checked, err := openDownloadRoot(item.DownloadDirectory, parent)
+		if err != nil {
+			return
+		}
+		checked.Close()
+	}
+	root, err := os.OpenRoot(item.DownloadDirectory)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if _, statErr := root.Lstat(sidecarRel); statErr == nil {
+		return
+	}
+	tmpRel := sidecarRel + ".tmp"
+	_ = root.Remove(tmpRel)
+	out, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	if _, err := out.Write(unpacked); err != nil {
+		out.Close()
+		_ = root.Remove(tmpRel)
+		return
+	}
+	if err := out.Close(); err != nil {
+		_ = root.Remove(tmpRel)
+		return
+	}
+	if err := root.Rename(tmpRel, sidecarRel); err != nil {
+		_ = root.Remove(tmpRel)
+	}
 }

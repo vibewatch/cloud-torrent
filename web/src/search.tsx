@@ -112,7 +112,14 @@ function searchResultKeys(result: SearchResult): string[] {
   return keys;
 }
 
-export function sourceTransferHashes(source: string, torrents: Record<string, Torrent>): string[] {
+export function sourceTransferHashes(source: string, torrents: Record<string, Torrent>, knownHashes: string[] = []): string[] {
+  const known = knownHashes.map(hash => hash.trim().toLowerCase()).filter(Boolean);
+  if (known.length) {
+    const matched = Object.entries(torrents)
+      .filter(([key, torrent]) => known.includes((torrent.InfoHash || key).toLowerCase()))
+      .map(([hash]) => hash);
+    if (matched.length) return matched;
+  }
   const ed2kMatch = source.match(/^ed2k:\/\/\|file\|([^|]+)\|(\d+)\|([0-9a-f]{32})\|/i);
   if (ed2kMatch) {
     const expectedHash = `ed2k-${ed2kMatch[3].toLowerCase()}`;
@@ -121,10 +128,23 @@ export function sourceTransferHashes(source: string, torrents: Record<string, To
     if (byHash.length) return byHash;
     let expectedName = ed2kMatch[1];
     try { expectedName = decodeURIComponent(expectedName); } catch { /* keep raw */ }
+    const expectedBase = expectedName.split(/[\\/]/).pop() || expectedName;
     const expectedSize = Number(ed2kMatch[2]);
     return Object.entries(torrents).filter(([, torrent]) =>
       torrent.Protocol === 'ed2k' && Number(torrent.Size) === expectedSize &&
-      (!torrent.Name || torrent.Name === expectedName)).map(([hash]) => hash);
+      (!torrent.Name || torrent.Name === expectedName || torrent.Name === expectedBase)).map(([hash]) => hash);
+  }
+  if (/^https?:\/\//i.test(source)) {
+    try {
+      const parsed = new URL(source);
+      const rawLeaf = parsed.pathname.split('/').filter(Boolean).pop() || '';
+      const decodedLeaf = decodeURIComponent(rawLeaf);
+      if (decodedLeaf && !/\.torrent$/i.test(decodedLeaf)) {
+        const httpMatches = Object.entries(torrents).filter(([, torrent]) =>
+          torrent.Protocol === 'http' && torrent.Name === decodedLeaf).map(([hash]) => hash);
+        if (httpMatches.length === 1) return httpMatches;
+      }
+    } catch { /* ignore malformed URL */ }
   }
   const keys = new Set(searchResultKeys({ magnet: source }));
   return Object.entries(torrents).filter(([key, torrent]) => {
@@ -649,8 +669,8 @@ export class SearchView {
     }
   }
 
-  markAdded(source: string, torrents: Record<string, Torrent> = {}): void {
-    this.addedSources.set(source, sourceTransferHashes(source, torrents)); this.renderResults();
+  markAdded(source: string, torrents: Record<string, Torrent> = {}, knownHashes: string[] = []): void {
+    this.addedSources.set(source, sourceTransferHashes(source, torrents, knownHashes)); this.renderResults();
   }
 
   updateTransfers(previous: Record<string, Torrent>, current: Record<string, Torrent>): void {

@@ -109,9 +109,11 @@ export function checkAudioCodecSupport(codec: string): boolean {
   const mimeMap: Record<string, string[]> = {
     aac: ['audio/mp4; codecs="mp4a.40.2"', 'audio/aac'],
     mp3: ['audio/mpeg'],
+    mp2: ['audio/mpeg'],
     opus: ['audio/webm; codecs="opus"', 'audio/ogg; codecs="opus"', 'audio/mp4; codecs="opus"'],
     vorbis: ['audio/ogg; codecs="vorbis"', 'audio/webm; codecs="vorbis"'],
     flac: ['audio/flac', 'audio/mp4; codecs="flac"'],
+    alac: ['audio/mp4; codecs="alac"'],
     pcm: ['audio/wav'],
     ac3: ['audio/mp4; codecs="ac-3"', 'video/mp4; codecs="ac-3"'],
     eac3: ['audio/mp4; codecs="ec-3"', 'video/mp4; codecs="ec-3"'],

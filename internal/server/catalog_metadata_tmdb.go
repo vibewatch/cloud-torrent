@@ -26,11 +26,12 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 		wikidataCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		entry, err := s.fetchChineseMetadata(wikidataCtx, imdb)
 		cancel()
-		if err != nil && errors.Is(err, errProviderTransport) && s.publicMetadataFallback {
+		needFallback := (err != nil && errors.Is(err, errProviderTransport)) || (err == nil && !entry.Metadata.available())
+		if needFallback && s.publicMetadataFallback {
 			publicCtx, cancelPublic := context.WithTimeout(ctx, 8*time.Second)
 			fallback, fallbackErr := s.fetchPublicTMDBChineseMetadata(publicCtx, imdb, kind)
 			cancelPublic()
-			if fallbackErr == nil && fallback.Metadata.available() {
+			if fallbackErr == nil && fallback.Metadata.available() && fallback.Metadata.Summary != "" {
 				return fallback, nil
 			}
 			doubanCtx, cancelDouban := context.WithTimeout(ctx, 8*time.Second)
@@ -41,7 +42,15 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 					mergeChineseMetadata(&fallback.Metadata, doubanEntry.Metadata)
 					return fallback, nil
 				}
-				return doubanEntry, nil
+				if doubanEntry.Metadata.available() {
+					return doubanEntry, nil
+				}
+			}
+			if fallbackErr == nil && fallback.Metadata.available() {
+				return fallback, nil
+			}
+			if err == nil {
+				return entry, nil
 			}
 			if fallbackErr == nil {
 				return fallback, nil

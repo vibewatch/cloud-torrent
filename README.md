@@ -888,8 +888,8 @@ display fields do not replace the canonical catalog or acquisition metadata;
 search matches available Chinese fields and their original titles and credits.
 Missing Chinese fields retain their original text, and missing coverage or
 provider failures are shown explicitly, with retry for failures. Without a TMDB
-key, the public Wikidata/Bangumi/Wikipedia path remains available, but it requires
-a verified identity link and cannot guarantee coverage for every new release.
+key, the public Wikidata/Bangumi/Wikipedia/Douban exact-IMDb path remains available,
+though third-party coverage cannot be guaranteed for every new release.
 The private `chinese-metadata.json` cache lives beside `media-catalog.json`.
 Entries refresh after seven days; previously successful Chinese data remains
 available during an outage, with a visible cached-data notice. Negative lookups

@@ -52,10 +52,18 @@ test('organization metadata rejects malformed category and numeric fields', () =
   assert.equal(validItem({ ...item, organization: { category: ['movie'], title: 'Film' } }), false);
 });
 
-test('a movie group opens its main feature ahead of nested extras', () => {
+test('a movie group opens its main feature ahead of nested extras and orders numbered episodes and tracks', () => {
   const extra = { id: 'extra', groupId: 'movie', groupFolder: true, fileName: 'interview.mp4', groupMemberName: 'extras/interview.mp4' };
   const main = { ...extra, id: 'main', fileName: 'Film.2026.mp4', groupMemberName: 'Film.2026.mp4' };
   assert.deepEqual(mediaGroups([extra, main])[0].members.map(item => item.id), ['main', 'extra']);
+
+  const ep10 = { id: 'ep10', groupId: 'show', groupFolder: true, groupName: 'Show', fileName: 'Show.S01E10.mkv', organization: { category: 'series', title: 'Show', season: 1, episode: 10 } };
+  const ep2 = { id: 'ep2', groupId: 'show', groupFolder: true, groupName: 'Show', fileName: 'Show.S01E02.mkv', organization: { category: 'series', title: 'Show', season: 1, episode: 2 } };
+  assert.deepEqual(mediaGroups([ep10, ep2])[0].members.map(item => item.id), ['ep2', 'ep10']);
+
+  const trk10 = { id: 't10', groupId: 'album', groupFolder: true, groupName: 'Album', fileName: '10.flac', organization: { category: 'music', title: 'Ten', disc: 1, track: 10 } };
+  const trk2 = { id: 't2', groupId: 'album', groupFolder: true, groupName: 'Album', fileName: '02.flac', organization: { category: 'music', title: 'Two', disc: 1, track: 2 } };
+  assert.deepEqual(mediaGroups([trk10, trk2])[0].members.map(item => item.id), ['t2', 't10']);
 });
 
 test('import preview validates explicit exclusions rather than ignoring malformed reasons', () => {

@@ -8801,3 +8801,127 @@ test('eD2K spaced filenames, serverlist notices, HTTP seeding exclusion, and ind
   await expect.poll(() => testPayloads.some(p => p.provider === 'custom-indexer' && p.id === 'cust-1')).toBe(true);
   expect(f.errors).toEqual([]);
 });
+
+test('Settings tablist roving keyboard navigation, .met.gz serverlist import, Douban attribution, and eD2K/HTTP catalog options work in zh-CN', async ({ page }) => {
+  const ed2kLink = 'ed2k://|file|Back.To.The.Past.2026.1080p.mkv|2147483648|31D6CFE0D16AE931B73C59D7E0C089C0|/';
+  const httpLink = 'https://cdn.example.org/movies/Back.To.The.Past.2026.1080p.mp4';
+  const metGzUrl = 'https://upd.emule-security.org/server.met.gz';
+  const state = initialState();
+  const f = await fixture(page, {
+    language: 'zh-CN',
+    url: '/?view=library',
+    state,
+    movies: {
+      movies: [{
+        id: 'tt8877665', kind: 'movie', name: 'Back to the Past', year: 2026, rating: 8.2, runtime: 124,
+        genres: ['Action', 'Sci-Fi'], published: new Date().toISOString(),
+        summary: 'A time traveler returns to ancient Qin.',
+        poster: '/api/movies/poster?id=tt8877665&kind=movie',
+        sources: ['YTS', 'eD2K Network'], searchQuery: 'Back to the Past 2026', variants: 2,
+      }],
+      updatedAt: new Date().toISOString(),
+    },
+    catalogMetadata: {
+      available: true,
+      metadata: {
+        name: '寻秦记',
+        summary: '项少龙重返秦代的历史科幻冒险。',
+        director: ['吴炫辉'],
+        stars: ['古天乐', '林峯'],
+        sourceName: 'Douban',
+        sourceUrl: 'https://movie.douban.com/subject/3541415/',
+      },
+    },
+    catalogDownloads: {
+      downloads: [
+        {
+          name: 'Back.To.The.Past.2026.1080p.mkv',
+          provider: 'eD2K Network',
+          ed2k: ed2kLink,
+          quality: '1080p',
+          size: 2147483648,
+          seeders: 42,
+        },
+        {
+          name: 'Back.To.The.Past.2026.1080p.mp4',
+          provider: 'Direct Mirror',
+          torrent: httpLink,
+          quality: '1080p',
+          size: 1610612736,
+          seeders: 1,
+        },
+      ],
+      searchQuery: 'Back to the Past 2026',
+    },
+    mutation: (route, url) => {
+      const body = route.request().postData() || '';
+      if (url.pathname === '/api/ed2k' || (url.pathname === '/api/url' && body.includes('.met'))) {
+        return route.fulfill({ status: 200, headers: { 'X-Transfer-Protocol': 'ed2k' }, body: 'OK' });
+      }
+      if (url.pathname === '/api/acquisitions') {
+        state.Torrents = {
+          ed2k_31d6cfe0d16ae931b73c59d7e0c089c0: {
+            InfoHash: 'ed2k_31d6cfe0d16ae931b73c59d7e0c089c0',
+            Protocol: 'ed2k',
+            Name: 'Back.To.The.Past.2026.1080p.mkv',
+            RootPath: 'Back.To.The.Past.2026.1080p.mkv',
+            Loaded: true,
+            Started: true,
+            Ready: false,
+            SelectedReady: false,
+            Downloaded: 104857600,
+            Size: 2147483648,
+            Percent: 4.88,
+            Status: 'downloading',
+            Files: [{ Path: 'Back.To.The.Past.2026.1080p.mkv', Size: 2147483648, Downloaded: 104857600, Percent: 4.88, Started: true, Ready: false }],
+          },
+        };
+        return route.fulfill({ status: 200, headers: { 'X-Transfer-Protocol': 'ed2k' }, json: { ok: true } });
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+  });
+
+  // 1. .met.gz server list URL routes through /api/url smart probe and shows localized server-list notice
+  await page.locator('#torrent-source').fill(metGzUrl);
+  await page.locator('#add-submit').click();
+  await expect.poll(() => f.calls.some(c => c.path === '/api/url' && c.body === metGzUrl)).toBe(true);
+  await expect(page.locator('#notice')).toContainText('电驴服务器列表已更新。');
+
+  // 2. Settings WAI-ARIA tablist supports roving tabIndex + ArrowRight / End / Home keyboard navigation
+  await page.locator('#settings-button').click();
+  const generalTab = page.locator('#settings-tab-general');
+  const providersTab = page.locator('#settings-tab-providers');
+  const playbackTab = page.locator('#settings-tab-playback');
+  await expect(generalTab).toHaveAttribute('tabindex', '0');
+  await expect(providersTab).toHaveAttribute('tabindex', '-1');
+  await generalTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(providersTab).toBeFocused();
+  await expect(providersTab).toHaveAttribute('aria-selected', 'true');
+  await expect(providersTab).toHaveAttribute('tabindex', '0');
+  await expect(generalTab).toHaveAttribute('tabindex', '-1');
+  await page.keyboard.press('End');
+  await expect(playbackTab).toBeFocused();
+  await expect(playbackTab).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Home');
+  await expect(generalTab).toBeFocused();
+  await expect(generalTab).toHaveAttribute('aria-selected', 'true');
+
+  // 3. Catalog movie detail shows Douban Chinese metadata link and tracks active eD2K option as Added
+  await page.locator('[data-view="movies"]').click();
+  await expect(page.locator('.movie-card').first()).toContainText('寻秦记');
+  await page.locator('.movie-card').first().getByRole('button').click();
+  const dialog = page.locator('#movie-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('项少龙重返秦代的历史科幻冒险。');
+  await expect(dialog.locator('a[href="https://movie.douban.com/subject/3541415/"]')).toBeVisible();
+  const rows = dialog.locator('.movie-download-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText('Direct Mirror · HTTP · 1080p');
+  await rows.nth(0).locator('[data-action="catalog-add"]').click();
+  await expect(rows.nth(0).locator('[data-action="catalog-add"]')).toBeDisabled();
+  await expect(rows.nth(0).locator('[data-action="catalog-add"]')).toHaveAttribute('aria-label', '已添加');
+  await expect(rows.nth(1).locator('[data-action="catalog-add"]')).toBeEnabled();
+  expect(f.errors).toEqual([]);
+});

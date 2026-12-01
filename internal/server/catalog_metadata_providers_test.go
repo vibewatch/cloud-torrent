@@ -314,3 +314,87 @@ func TestChineseMetadataPublicTMDBFallbackOnWikidataOutage(t *testing.T) {
 	}
 }
 
+func TestChineseMetadataPublicFallbackOnEmptyWikidataAndLiveED2KSupplements(t *testing.T) {
+	// 1. When Wikidata is online (200 OK) but has no entity for a brand-new 2026 film,
+	// publicMetadataFallback still resolves Chinese title + summary via public TMDB.
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "www.wikidata.org":
+			return searchHTTPResponse(`{"query":{"search":[]}}`), nil
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt55555555","moviedb_id":999999,"type":"movie"}}`), nil
+		case "www.themoviedb.org":
+			return searchHTTPResponse(`<!doctype html><html><head>
+				<meta property="og:title" content="破浪2026" />
+				<meta property="og:description" content="一部2026年全新上映的剧情电影。" />
+			</head><body></body></html>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	s.publicMetadataFallback = true
+	s.movies = []movieRelease{{ID: "tt55555555", Kind: "movie", Name: "Breaking Waves", Year: 2026}}
+	got := metadataDecode(t, metadataRequest(s, "tt55555555", "movie"))
+	if !got.Available || got.Metadata.Name != "破浪2026" || got.Metadata.Summary != "一部2026年全新上映的剧情电影。" {
+		t.Fatalf("expected public TMDB fallback when Wikidata returns empty search: %+v", got)
+	}
+
+	// 2. Verify all Douban CDN shards (including img4..img7) are accepted as valid poster hosts.
+	for _, shard := range []string{"img4.doubanio.com", "img5.doubanio.com", "img6.doubanio.com", "img7.doubanio.com"} {
+		if !exactProviderURL("https://"+shard+"/view/photo/s_ratio_poster/public/p123.jpg", doubanPosterHosts...) {
+			t.Fatalf("expected %s to be accepted in doubanPosterHosts", shard)
+		}
+	}
+
+	// 3. Verify resolveLiveCatalogDownloads keeps ED2K and direct HTTP supplements from custom indexers.
+	feedTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel>
+			<item>
+				<title>Breaking.Waves.2026.1080p.WEB-DL.mkv</title>
+				<link>ed2k://|file|Breaking.Waves.2026.1080p.WEB-DL.mkv|2147483648|31D6CFE0D16AE931B73C59D7E0C089C0|/</link>
+				<torznab:attr xmlns:torznab="http://torznab.com/schemas/2015/feed" name="seeders" value="25"/>
+			</item>
+			<item>
+				<title>Breaking.Waves.2026.2160p.WEB-DL.mp4</title>
+				<link>https://cdn.example.org/Breaking.Waves.2026.2160p.WEB-DL.mp4</link>
+			</item>
+		</channel></rss>`))
+	}))
+	defer feedTS.Close()
+
+	s2 := testServer(t)
+	s2.multiSourceCatalog = true
+	s2.remote = feedTS.Client()
+	s2.integrationsLoaded = true
+	s2.integrations.CustomIndexers = []customIndexerDefinition{{
+		ID:         "custom-ed2k-http",
+		Name:       "Hybrid Feed",
+		Kind:       "rss",
+		URL:        feedTS.URL + "/rss?q={q}",
+		Categories: []int{2000},
+		Enabled:    true,
+	}}
+	rel := movieRelease{
+		ID:          "tt55555555",
+		Kind:        "movie",
+		Name:        "Breaking Waves",
+		Year:        2026,
+		SearchQuery: "Breaking Waves 2026",
+	}
+	downloads := s2.resolveLiveCatalogDownloads(t.Context(), rel)
+	hasED2K, hasHTTP := false, false
+	for _, dl := range downloads {
+		if strings.HasPrefix(dl.ED2K, "ed2k://|file|") {
+			hasED2K = true
+		}
+		if dl.Torrent == "https://cdn.example.org/Breaking.Waves.2026.2160p.WEB-DL.mp4" {
+			hasHTTP = true
+		}
+	}
+	if !hasED2K || !hasHTTP {
+		t.Fatalf("expected both ED2K and direct HTTP supplements in live catalog downloads, got %+v", downloads)
+	}
+}
+
+

@@ -457,4 +457,125 @@ func TestExtractAllLinksSpacesSourcesAndMixedKinds(t *testing.T) {
 	}
 }
 
+func TestSourceExchangeV1V2AndHighIDFiltering(t *testing.T) {
+	var fileHash [16]byte
+	_, _ = rand.Read(fileHash[:])
+
+	// 1. SX1 v4 (28-byte entries: 4B IP + 2B Port + 6B Srv + 16B UserHash) must parse every entry without skew.
+	var sx1v4 bytes.Buffer
+	sx1v4.Write(fileHash[:])
+	_ = binary.Write(&sx1v4, binary.LittleEndian, uint16(2))
+	// Entry 1: valid HighID 8.8.4.4:4662 + 6B srv + 16B hash
+	sx1v4.Write([]byte{8, 8, 4, 4})
+	_ = binary.Write(&sx1v4, binary.LittleEndian, uint16(4662))
+	sx1v4.Write(make([]byte, 22))
+	// Entry 2: multicast 224.0.0.1:4662 (must be filtered by HighIDToPeerAddr!)
+	sx1v4.Write([]byte{224, 0, 0, 1})
+	_ = binary.Write(&sx1v4, binary.LittleEndian, uint16(4662))
+	sx1v4.Write(make([]byte, 22))
+
+	gotHash, peers := parseSourceExchangePayload(sx1v4.Bytes(), false)
+	if gotHash != fileHash || len(peers) != 1 || peers[0] != "8.8.4.4:4662" {
+		t.Fatalf("SX1 v4 parse mismatch: hash=%x peers=%+v", gotHash, peers)
+	}
+
+	// 2. SX2 v2 (19-byte header: 1B version + 16B hash + 2B count, 29-byte entries with crypt byte).
+	var sx2 bytes.Buffer
+	sx2.WriteByte(2) // SX2 version 2
+	sx2.Write(fileHash[:])
+	_ = binary.Write(&sx2, binary.LittleEndian, uint16(2))
+	for _, ip := range [][4]byte{{1, 1, 1, 1}, {9, 9, 9, 9}} {
+		sx2.Write(ip[:])
+		_ = binary.Write(&sx2, binary.LittleEndian, uint16(5662))
+		sx2.Write(make([]byte, 23)) // 6B srv + 16B hash + 1B crypt
+	}
+	gotHash2, peers2 := parseSourceExchangePayload(sx2.Bytes(), true)
+	if gotHash2 != fileHash || len(peers2) != 2 || peers2[0] != "1.1.1.1:5662" || peers2[1] != "9.9.9.9:5662" {
+		t.Fatalf("SX2 v2 parse mismatch: hash=%x peers=%+v", gotHash2, peers2)
+	}
+
+	// 3. ServePeerConn must answer OP_REQUESTSOURCES2 (0x83, 19-byte payload with 3-byte version/options prefix).
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	shared := &SharedFile{
+		Name:    "Matrix.mkv",
+		Size:    1024,
+		Hash:    fileHash,
+		Sources: []string{"45.82.80.155:4662"},
+		Reader:  bytes.NewReader(make([]byte, 1024)),
+	}
+	go ServePeerConn(s, NewUserHash(), 4662, func(h [16]byte) *SharedFile {
+		if h == fileHash {
+			return shared
+		}
+		return nil
+	}, nil)
+
+	var req2 bytes.Buffer
+	req2.WriteByte(2)                                     // SX2 version
+	_ = binary.Write(&req2, binary.LittleEndian, uint16(0)) // SX2 options
+	req2.Write(fileHash[:])
+	if err := WritePacket(c, ProtoEMule, OpRequestSources2, req2.Bytes()); err != nil {
+		t.Fatalf("WritePacket OpRequestSources2: %v", err)
+	}
+	proto, opcode, ansPayload, err := ReadPacket(c)
+	if err != nil || proto != ProtoEMule || opcode != OpAnswerSources {
+		t.Fatalf("expected OpAnswerSources reply to OpRequestSources2, got proto=0x%x op=0x%x err=%v", proto, opcode, err)
+	}
+	ansHash, ansPeers := parseSourceExchangePayload(ansPayload, false)
+	if ansHash != fileHash || len(ansPeers) != 1 || ansPeers[0] != "45.82.80.155:4662" {
+		t.Fatalf("unexpected OpRequestSources2 answer: hash=%x peers=%+v", ansHash, ansPeers)
+	}
+}
+
+func TestDeepSearchExprAndPeerSpamProtection(t *testing.T) {
+	// 1. Deeply nested 0x00 boolean search expression must not stack-overflow.
+	deep := bytes.Repeat([]byte{0x00, 0x00}, 50000)
+	if eval := parseSearchExpr(bytes.NewReader(deep)); eval != nil {
+		t.Fatal("expected overly deep boolean search expression to return nil safely")
+	}
+
+	// 2. Peer flooding unrelated packets during downloadPartBlocks must abort fast without hanging.
+	var fileHash [16]byte
+	_, _ = rand.Read(fileHash[:])
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		defer s.Close()
+		_, _, _, _ = ReadPacket(s) // OP_REQUESTPARTS
+		for range 80 {
+			if err := WritePacket(s, ProtoEDonkey, OpMessage, []byte("keepalive-spam")); err != nil {
+				return
+			}
+		}
+	}()
+	err := downloadPartBlocks(context.Background(), c, fileHash, []BlockRange{{Start: 0, End: 1024}}, func(off int64, data []byte) error {
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "excessive") {
+		t.Fatalf("expected fast abort on non-data packet spam, got %v", err)
+	}
+}
+
+func FuzzED2KProtocolParsers(f *testing.F) {
+	f.Add([]byte("ed2k://|file|Test.mkv|1024|31d6cfe0d16ae931b73c59d7e0c089c0|/"))
+	f.Add([]byte{0x0E, 1, 0, 0, 0, 8, 8, 8, 8, 0x35, 0x12, 0, 0, 0, 0})
+	f.Add([]byte{ProtoEDonkey, 5, 0, 0, 0, OpIDChange, 1, 2, 3, 4})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = ParseLink(string(data))
+		_ = ExtractAllLinks(bytes.NewReader(data), 8, false)
+		_, _ = ParseServerMet(data)
+		_, _, _, _ = ReadPacket(bytes.NewReader(data))
+		_, _ = ReadTags(bytes.NewReader(data), 16)
+		_, _ = parseSearchResultsPayload(data)
+		_, _ = parseFoundSourcesPayload(data, true)
+		_, _ = parseSourceExchangePayload(data, false)
+		_, _ = parseSourceExchangePayload(data, true)
+		_ = parseSearchExpr(bytes.NewReader(data))
+	})
+}
+
+
 

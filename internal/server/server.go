@@ -194,6 +194,9 @@ func (s *Server) Run(version string) error {
 	defer func() {
 		stop()
 		workers.Wait()
+		if s.remote != nil {
+			s.remote.CloseIdleConnections()
+		}
 	}()
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 	h := s.handler()
@@ -335,7 +338,9 @@ func (s *Server) reconfigure(c engine.Config) error {
 		return err
 	}
 	if s.media != nil && (old.DownloadDirectory != c.DownloadDirectory || !slices.Equal(old.MediaRoots(), c.MediaRoots())) {
+		s.media.cancelBackgroundSubtitles()
 		s.media.cancelAll()
+		s.media.clearProbeCache()
 	}
 	if s.mediaLibrary != nil {
 		if !slices.Equal(old.MediaDirectories, c.MediaDirectories) {

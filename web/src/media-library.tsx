@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react';
-import { t } from './i18n.js';
+import { language, t } from './i18n.js';
 import { actionIcon } from './icons.js';
 import { bytes, errorMessage, fileKind, request, timeLabel } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
@@ -26,6 +26,7 @@ interface LibraryPlayer {
     mediaType?: 'audio' | 'video',
     groupPlaylist?: { itemIds: string[]; titles?: Record<string, string>; resumePosition?: number; onSelect: (nextItemId: string, autoplay: boolean) => void },
     resumePosition?: number,
+    subtitleKey?: string,
   ): Promise<void>;
   closeForDelete(key: string): Promise<void>;
 }
@@ -49,7 +50,22 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
     group.members.sort((a, b) => {
       const aDepth = (a.groupMemberName || a.fileName).split('/').length;
       const bDepth = (b.groupMemberName || b.fileName).split('/').length;
-      return aDepth - bDepth;
+      if (aDepth !== bDepth) return aDepth - bDepth;
+      const aEp = a.organization?.episode || a.catalog?.episode || 0;
+      const bEp = b.organization?.episode || b.catalog?.episode || 0;
+      if (aEp > 0 && bEp > 0) {
+        const aSeason = a.organization?.season ?? a.catalog?.season ?? 0;
+        const bSeason = b.organization?.season ?? b.catalog?.season ?? 0;
+        return (aSeason - bSeason) || (aEp - bEp);
+      }
+      const aTrack = a.organization?.track || 0;
+      const bTrack = b.organization?.track || 0;
+      if (aTrack > 0 && bTrack > 0) {
+        const aDisc = a.organization?.disc ?? 1;
+        const bDisc = b.organization?.disc ?? 1;
+        return (aDisc - bDisc) || (aTrack - bTrack);
+      }
+      return 0;
     });
   }
   return [...groups.values()];
@@ -128,7 +144,7 @@ function title(item: LibraryItem): string {
     const origKey = titleCompareKey(item.catalog?.originalName);
     if (!catKey || (libKey !== catKey && (!origKey || libKey !== origKey))) return item.libraryTitle;
   }
-  return localizedRelease(item.catalog)?.name || item.catalog?.name || item.libraryTitle || item.fileName || t('Untitled media');
+  return localizedRelease(item.catalog)?.name || item.catalog?.name || item.libraryTitle || item.organization?.title || item.fileName || t('Untitled media');
 }
 
 function playbackTitle(item: LibraryItem, multiMember: boolean): string {
@@ -669,13 +685,19 @@ export class MediaLibraryView {
 
   private renderContinueWatching(): void {
     const show = !this.inspection && !this.detailOpen && !this.query && this.filter === 'all' && this.filter === this.loadedFilter;
+    const storedPool = show ? this.visibleItems() : [];
     const entries = show ? this.watchHistory.flatMap(entry => {
       if (entry.completed || entry.position < 5) return [];
-      const item = entry.itemId ? this.items.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
-      return item ? [{ entry, item }] : [];
+      const item = entry.itemId ? storedPool.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
+      if (!item) return [];
+      const localizedName = localizedRelease(item.catalog)?.name;
+      const displayTitle = (localizedName && localizedName !== item.catalog?.name)
+        ? playbackTitle(item, !!item.groupFolder)
+        : (entry.title || playbackTitle(item, !!item.groupFolder));
+      return [{ entry, item, displayTitle }];
     }).slice(0, 6) : [];
     this.continueWatchingHost.hidden = entries.length === 0;
-    const sig = JSON.stringify(entries.map(({ entry, item }) => [entry.key, entry.position, entry.duration, item.id]));
+    const sig = JSON.stringify([language(), entries.map(({ entry, item, displayTitle }) => [entry.key, entry.position, entry.duration, item.id, displayTitle])]);
     if (sig === this.continueSignature) return;
     this.continueSignature = sig;
     if (!entries.length) {
@@ -687,9 +709,8 @@ export class MediaLibraryView {
         <h3>{t('Continue watching')}</h3>
       </div>
       <div className="media-continue-rail">
-        {entries.map(({ entry, item }) => {
+        {entries.map(({ entry, item, displayTitle }) => {
           const pct = entry.duration && entry.duration > 0 ? Math.min(98, Math.max(2, Math.round((entry.position / entry.duration) * 100))) : 0;
-          const displayTitle = entry.title || playbackTitle(item, !!item.groupFolder);
           return <div className="media-continue-card" key={entry.key} data-continue-key={entry.key}>
             <button type="button" className="media-continue-resume" data-continue-id={item.id} data-continue-position={String(entry.position)}>
               <strong>{displayTitle}</strong>
@@ -712,7 +733,8 @@ export class MediaLibraryView {
     const group = mediaGroups(this.items).find(candidate => candidate.members.some(member => member.id === item.id));
     const readyMembers = (group?.members || [item]).filter(member => member.contentState === 'ready' && member.deleteState === 'active');
     const multiMember = !!group && group.members.length > 1;
-    const savedServerResume = resumePosition ?? this.watchHistory.find(entry => entry.itemId === item.id && !entry.completed)?.position;
+    const savedWatch = this.watchHistory.find(entry => entry.itemId === item.id && !entry.completed);
+    const savedServerResume = resumePosition ?? savedWatch?.position;
     const titles: Record<string, string> = {};
     for (const member of readyMembers) titles[member.id] = playbackTitle(member, multiMember);
     try {
@@ -740,6 +762,7 @@ export class MediaLibraryView {
           },
         } : undefined,
         savedServerResume,
+        savedWatch?.subtitleKey,
       );
     } catch (error) {
       this.report(error);
@@ -845,9 +868,14 @@ export class MediaLibraryView {
         isAudio ? t('{0} tracks', group.members.length) : t('{0} media files', group.members.length);
       const year = item.organization?.year || item.catalog?.year;
       const badge = mediaItemStatus(item, mediaWatchState(group.members, this.watchHistory));
+      const folderMatchesCatalog = !isAudio && group.folder && !!original.catalog?.name &&
+        (titleCompareKey(group.name) === titleCompareKey(original.catalog.name) ||
+          (!!original.catalog.originalName && titleCompareKey(group.name) === titleCompareKey(original.catalog.originalName)));
+      const rowTitle = single ? title(original) :
+        (group.folder ? (folderMatchesCatalog ? (item.catalog?.name || group.name) : group.name) : title(original));
       return {
         key: group.id, active: group.members.some(member => member.id === this.selected),
-        id: item.id, title: single ? title(original) : (group.folder ? group.name : title(original)),
+        id: item.id, title: rowTitle,
         kind: isAudio ? t('Music') : isSeries ? t('TV Series') : t('Movies'),
         description: single ? cardFacts(item) : [isAudio ? item.organization?.artist || '' : '', year ? String(year) : '', countLabel].filter(Boolean).join(' · '),
         poster: item.catalog?.poster,

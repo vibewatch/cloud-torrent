@@ -43,6 +43,12 @@ function defaultSearchQuery(item: Omit<MediaItem, 'catalog'> & { catalog?: Parti
   return (item.catalog?.name || item.organization?.title || item.libraryTitle || item.fileName.replace(/\.[^.]+$/, '')).trim();
 }
 
+function CandidateThumb({ poster }: { poster?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!poster || failed) return <span className="media-metadata-thumb media-metadata-thumb-empty" aria-hidden="true" />;
+  return <img className="media-metadata-thumb" src={poster} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
+}
+
 export function MediaMetadataMatcher({
   item,
   multiMember,
@@ -197,9 +203,7 @@ export function MediaMetadataMatcher({
         ].filter(Boolean).join(' · ');
         const credits = [...(candidate.director || []), ...(candidate.stars || [])].slice(0, 4).join(', ');
         return <li key={key} className="media-metadata-candidate">
-          {candidate.poster ?
-            <img className="media-metadata-thumb" src={candidate.poster} alt="" loading="lazy" decoding="async" /> :
-            <span className="media-metadata-thumb media-metadata-thumb-empty" aria-hidden="true" />}
+          <CandidateThumb poster={candidate.poster} />
           <div className="media-metadata-candidate-body">
             <strong>{candidate.name}</strong>
             <span className="muted">{metaParts}</span>

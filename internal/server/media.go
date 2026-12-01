@@ -160,6 +160,7 @@ type mediaManager struct {
 	bgSubSem        chan struct{}
 	stop            chan struct{}
 	stopped         chan struct{}
+	closeOnce       sync.Once
 }
 
 func randomID() string {
@@ -1106,6 +1107,9 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	ready, err, stderrData := runAttempt(args)
 	if err != nil && !ready && len(fallbackArgs) > 0 && ctx.Err() == nil {
 		log.Printf("[playback] hw-fallback job=%s encoder=%s err=%v -> retrying software libx264", job.ID, job.HWAccel, err)
+		job.readMu.Lock()
+		cleanMediaJobDir(job.dir)
+		job.readMu.Unlock()
 		m.mu.Lock()
 		job.HWAccel = ""
 		m.mu.Unlock()
@@ -1131,6 +1135,16 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	m.mu.Unlock()
 	log.Printf("[playback] job-complete job=%s source=%q directVideo=%v hw=%q elapsed=%s", job.ID, job.name, job.DirectVideo, job.HWAccel, time.Since(startedAt).Round(time.Millisecond))
 	_ = ready
+}
+
+func cleanMediaJobDir(directory string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		_ = os.RemoveAll(filepath.Join(directory, entry.Name()))
+	}
 }
 
 func mediaPlaylistReady(directory, filename string) bool {
@@ -1345,6 +1359,24 @@ func (m *mediaManager) cancelBackgroundSubtitles() {
 	}
 }
 
+func (m *mediaManager) clearProbeCache() {
+	m.mu.Lock()
+	clear(m.probeCache)
+	m.mu.Unlock()
+}
+
+func (m *mediaManager) closeAllSources() {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.sources))
+	for id := range m.sources {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.removeSource(id)
+	}
+}
+
 func (m *mediaManager) cancelAll() {
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.jobs))
@@ -1382,25 +1414,32 @@ func (m *mediaManager) expire() {
 }
 
 func (m *mediaManager) close() {
-	if m.stop != nil {
-		close(m.stop)
+	if m == nil {
+		return
 	}
-	if m.stopped != nil {
-		<-m.stopped
-	}
-	m.cancelBackgroundSubtitles()
-	m.cancelAll()
-	if m.server != nil {
-		m.server.Close()
-	}
-	if m.dir != "" {
-		if err := os.Remove(m.dir); err != nil {
-			log.Printf("Remove media cache directory: %v", err)
+	m.closeOnce.Do(func() {
+		if m.stop != nil {
+			close(m.stop)
 		}
-	}
-	if m.tempSubDir && m.subDir != "" {
-		_ = os.RemoveAll(m.subDir)
-	}
+		if m.stopped != nil {
+			<-m.stopped
+		}
+		m.cancelBackgroundSubtitles()
+		m.cancelAll()
+		if m.server != nil {
+			m.server.Close()
+		}
+		m.closeAllSources()
+		m.clearProbeCache()
+		if m.dir != "" {
+			if err := os.RemoveAll(m.dir); err != nil {
+				log.Printf("Remove media cache directory: %v", err)
+			}
+		}
+		if m.tempSubDir && m.subDir != "" {
+			_ = os.RemoveAll(m.subDir)
+		}
+	})
 }
 
 type mediaDiagnosticEvent struct {
@@ -2018,23 +2057,24 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	defer http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	switch kind {
 	case "m3u8":
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		w.Header().Set("Cache-Control", "no-store")
-		if name == "master.m3u8" {
-			raw, err := os.ReadFile(filepath.Join(directory, name))
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			patched := ensureMasterPlaylistCodecs(directory, raw)
-			if r.Method == http.MethodHead {
-				w.Header().Set("Content-Length", strconv.Itoa(len(patched)))
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			_, _ = w.Write(patched)
+		raw, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			http.NotFound(w, r)
 			return
 		}
+		payload := raw
+		if name == "master.m3u8" {
+			payload = ensureMasterPlaylistCodecs(directory, raw)
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(payload)
+		return
 	case "mp4":
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Cache-Control", "private, max-age=3600")

@@ -58,12 +58,16 @@ test('file readiness requires verified completion, not received bytes or percent
 });
 test('SRT conversion preserves caption text and normalizes timestamp punctuation', () => {
   assert.equal(srtToVtt('\uFEFF1\r\n00:00:01,200 --> 00:00:02,500\r\nHello, world\r\n'), 'WEBVTT\n\n1\n00:00:01.200 --> 00:00:02.500\nHello, world\n');
+  assert.equal(
+    srtToVtt('1\n0:01:02,345 --> 0:01:04,678\nLiteral 12:34:56,789 in dialogue stays untouched\n'),
+    'WEBVTT\n\n1\n00:01:02.345 --> 00:01:04.678\nLiteral 12:34:56,789 in dialogue stays untouched\n',
+  );
   assert.equal(srtToVtt('WEBVTT\n\n'), 'WEBVTT\n\n');
   assert.equal(timeLabel(3723), '1:02:03');
 });
-test('ASS/SSA conversion strips style overrides, preserves inline WebVTT tags, bilingual line breaks and formats cues', () => {
-  const ass = `[Script Info]\r\nTitle: Demo\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\an8\\b1}第一行字幕\\N{\\i1}Second line, with comma{\\i0}\r\n`;
-  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n<b>第一行字幕</b>\n<i><b>Second line, with comma</b></i>\n');
+test('ASS/SSA conversion strips style overrides, sorts out-of-order layers chronologically, and skips zero-length cues', () => {
+  const ass = `[Script Info]\r\nTitle: Demo\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 1,0:00:05.00,0:00:07.00,EN,,0,0,0,,Later layer line\r\nDialogue: 0,0:00:04.00,0:00:04.00,Zero,,0,0,0,,Skipped zero-length cue\r\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\an8\\b1}第一行字幕\\N{\\i1}Second line, with comma{\\i0}\r\n`;
+  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n<b>第一行字幕</b>\n<i><b>Second line, with comma</b></i>\n\n00:00:05.000 --> 00:00:07.000\nLater layer line\n');
   assert.equal(subtitleLanguagePriority('chs'), 0);
   assert.equal(subtitleLanguagePriority('简繁双语'), 0);
   assert.equal(subtitleLanguagePriority('eng'), 1);

@@ -212,29 +212,29 @@ func convertSRTToWebVTT(text string) ([]byte, error) {
 	return []byte(out.String()), nil
 }
 
-func parseASSTimestamp(raw string) (string, bool) {
+func parseASSTimestamp(raw string) (string, int64, bool) {
 	raw = strings.TrimSpace(raw)
 	parts := strings.Split(raw, ":")
 	if len(parts) != 3 {
-		return "", false
+		return "", 0, false
 	}
 	hours, errH := strconv.Atoi(parts[0])
 	mins, errM := strconv.Atoi(parts[1])
 	secParts := strings.SplitN(parts[2], ".", 2)
-	if errH != nil || errM != nil || len(secParts) != 2 {
-		return "", false
+	if errH != nil || errM != nil || hours < 0 || len(secParts) != 2 {
+		return "", 0, false
 	}
 	secs, errS := strconv.Atoi(secParts[0])
 	fracStr := secParts[1]
 	if errS != nil || mins < 0 || mins >= 60 || secs < 0 || secs >= 60 {
-		return "", false
+		return "", 0, false
 	}
 	for len(fracStr) < 3 {
 		if len(fracStr) == 2 {
 			// Centiseconds -> milliseconds
 			cs, err := strconv.Atoi(fracStr)
-			if err != nil {
-				return "", false
+			if err != nil || cs < 0 {
+				return "", 0, false
 			}
 			fracStr = fmt.Sprintf("%03d", cs*10)
 			break
@@ -245,10 +245,11 @@ func parseASSTimestamp(raw string) (string, bool) {
 		fracStr = fracStr[:3]
 	}
 	ms, errMS := strconv.Atoi(fracStr)
-	if errMS != nil {
-		return "", false
+	if errMS != nil || ms < 0 {
+		return "", 0, false
 	}
-	return fmt.Sprintf("%02d:%02d:%02d.%03d", hours, mins, secs, ms), true
+	totalMS := int64(hours)*3_600_000 + int64(mins)*60_000 + int64(secs)*1_000 + int64(ms)
+	return fmt.Sprintf("%02d:%02d:%02d.%03d", hours, mins, secs, ms), totalMS, true
 }
 
 func parseASSInlineBlock(block string, wantI, wantB, wantU *bool) {
@@ -425,9 +426,9 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 		if len(parts) <= max(startIdx, max(endIdx, textIdx)) {
 			continue
 		}
-		start, okStart := parseASSTimestamp(parts[startIdx])
-		end, okEnd := parseASSTimestamp(parts[endIdx])
-		if !okStart || !okEnd || start >= end {
+		start, startMS, okStart := parseASSTimestamp(parts[startIdx])
+		end, endMS, okEnd := parseASSTimestamp(parts[endIdx])
+		if !okStart || !okEnd || startMS >= endMS {
 			continue
 		}
 		cueText := cleanASSText(parts[textIdx])
@@ -565,8 +566,8 @@ func discoverSidecarSubtitles(directory, mediaRelPath string) []sidecarSubtitle 
 			if format == "sup" {
 				maxSidecar = maxBitmapSubtitleBytes
 			}
-			info, statErr := root.Stat(relPath)
-			if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSidecar {
+			info, statErr := root.Lstat(relPath)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSidecar {
 				continue
 			}
 			seen[relPath] = struct{}{}
@@ -658,7 +659,7 @@ func readSidecarSubtitle(directory, mediaRelPath, sidecarRelPath string) ([]byte
 	if matched == nil {
 		return nil, "", "", os.ErrNotExist
 	}
-	root, err := os.OpenRoot(directory)
+	root, err := openDownloadRoot(directory, sidecarRelPath)
 	if err != nil {
 		return nil, "", "", err
 	}

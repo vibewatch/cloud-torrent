@@ -206,11 +206,18 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 	return data, headers, nil
 }
 
+var doubanPosterHosts = []string{
+	"img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com",
+	"img4.doubanio.com", "img5.doubanio.com", "img6.doubanio.com",
+	"img7.doubanio.com", "img8.doubanio.com", "img9.doubanio.com",
+}
+
 func (s *Server) fetchPosterImage(ctx context.Context, address string) ([]byte, http.Header, error) {
-	data, headers, status, err := s.fetchProviderData(ctx, address, maxMoviePoster,
+	allowedHosts := append([]string{
 		"yts.gg", "img.yts.gg", "images.metahub.space", "live.metahub.space", "static.tvmaze.com",
 		"image.tmdb.org", "lain.bgm.tv", "m.media-amazon.com",
-		"img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com", "img8.doubanio.com", "img9.doubanio.com")
+	}, doubanPosterHosts...)
+	data, headers, status, err := s.fetchProviderData(ctx, address, maxMoviePoster, allowedHosts...)
 	if err != nil {
 		return nil, nil, err
 	}

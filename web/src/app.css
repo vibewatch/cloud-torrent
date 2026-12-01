@@ -530,8 +530,8 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .movies-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); padding: var(--space-4) var(--browse-gutter) var(--space-5); }
 .movie-heading-actions, .movie-kind-switch { display: flex; align-items: center; gap: var(--space-3); }
 .movie-heading-actions { min-width: 0; gap: var(--space-5); }
-.movie-kind-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-1); border-radius: var(--radius-control); padding: var(--space-1); background: var(--surface-soft); }
-.movie-kind-switch button { border-color: transparent; background: transparent; box-shadow: none; }
+.movie-kind-switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; gap: var(--space-1); border-radius: var(--radius-control); padding: var(--space-1); background: var(--surface-soft); }
+.movie-kind-switch button { min-width: 0; border-color: transparent; background: transparent; box-shadow: none; }
 .movie-kind-switch button.active { color: var(--ink); background: transparent; }
 .movies-status { padding: 0 var(--space-6) var(--space-6); font-size: var(--text-meta); }
 .movies-view .movies-status { padding: 0 var(--browse-gutter) var(--space-5); }
@@ -897,7 +897,7 @@ input.readonly-input:hover { border-color: var(--control-border); }
   background: var(--surface-soft);
 }
 .player-online-subtitles-form { display: flex; gap: var(--space-3); margin-bottom: var(--space-4); }
-.player-online-subtitles-form input { flex: 1 1 auto; min-width: 0; }
+.player-online-subtitles-form input { flex: 1 1 0%; width: 0; min-width: 0; }
 .player-online-subtitles-results { display: grid; gap: var(--space-3); max-height: 240px; overflow: auto; }
 .player-online-subtitle-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--overlay-line); border-radius: var(--radius-control); background: var(--surface); }
 .player-online-subtitle-copy { display: grid; gap: var(--space-1); min-width: 0; flex: 1 1 auto; }
@@ -1356,7 +1356,7 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .watchlist-card-remove { width: 100%; }
 .media-continue-watching { display: grid; gap: var(--space-3); margin-bottom: var(--space-6); padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); }
 .media-continue-header h3 { margin: 0; font-size: var(--text-body); font-weight: var(--weight-title); }
-.media-continue-rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); }
+.media-continue-rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--space-3); }
 .media-continue-card { position: relative; display: flex; align-items: stretch; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--surface-raised); }
 .media-continue-resume { display: grid; gap: var(--space-1); flex: 1 1 auto; min-width: 0; padding: var(--space-3) var(--space-4); border: 0; background: transparent; text-align: left; }
 .media-continue-resume strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-control); }
@@ -1781,6 +1781,10 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .library-toolbar button.small { padding-inline: var(--space-2); }
   .library-toolbar button.icon-button.small { padding: 0; }
   .player-shortcuts { padding: var(--space-4); }
+  .movies-heading { gap: var(--space-1); }
+  .movie-heading-actions { flex: 1 1 auto; min-width: 0; gap: var(--space-1); }
+  .movie-kind-switch { flex: 1 1 auto; min-width: 0; }
+  .movie-kind-switch button.small { padding-inline: var(--space-1); overflow: hidden; text-overflow: ellipsis; }
   .movie-kind-switch button .action-icon, .media-review-filters button .action-icon { display: none; }
   .movie-filter-extra { grid-template-columns: 1fr; }
   .search-filter-field { flex-basis: 100%; }

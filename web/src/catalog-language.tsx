@@ -247,7 +247,7 @@ function validMetadataSources(entry?: Entry): Array<{ href: string; label: strin
     let url: URL;
     try { url = new URL(source.url); } catch { continue; }
     if (url.protocol !== 'https:' || url.username || url.password ||
-      !['www.wikidata.org', 'zh.wikipedia.org', 'www.themoviedb.org', 'bgm.tv'].includes(url.hostname)) continue;
+      !['www.wikidata.org', 'zh.wikipedia.org', 'www.themoviedb.org', 'bgm.tv', 'movie.douban.com'].includes(url.hostname)) continue;
     out.push({ href: url.href, label: t(source.name || url.hostname) });
   }
   return out;

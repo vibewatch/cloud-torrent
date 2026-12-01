@@ -73,10 +73,10 @@ export function AppShell() {
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
       <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
-        <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" aria-selected="true" aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
-        <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" aria-selected="false" aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
-        <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" aria-selected="false" aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
-        <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" aria-selected="false" aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
+        <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" aria-selected="true" tabIndex={0} aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
+        <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
+        <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
+        <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
       </div>
       <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general">
         <form id="settings-form">

@@ -228,8 +228,16 @@ func unpackOnlineSubtitleArchive(data []byte, fallbackFormat string) ([]byte, st
 			return nil, "", errors.New("corrupt zip subtitle archive")
 		}
 		for _, f := range zr.File {
-			ext := supportedSidecarExt(f.Name)
-			if ext == "" || f.UncompressedSize64 > maxSubtitleBytes {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			cleanName := strings.ReplaceAll(f.Name, "\\", "/")
+			baseName := path.Base(cleanName)
+			if strings.HasPrefix(cleanName, "__MACOSX/") || strings.Contains(cleanName, "/__MACOSX/") || strings.HasPrefix(baseName, "._") {
+				continue
+			}
+			ext := supportedSidecarExt(cleanName)
+			if ext == "" || ext == "sup" || f.UncompressedSize64 > maxSubtitleBytes {
 				continue
 			}
 			rc, err := f.Open()
@@ -724,6 +732,19 @@ func (s *Server) searchOpenSubtitlesV1(
 	return out, nil
 }
 
+func allowedOpenSubtitlesDownloadURL(raw string) (*url.URL, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" {
+		return nil, false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "opensubtitles.com" || strings.HasSuffix(host, ".opensubtitles.com") ||
+		host == "opensubtitles.org" || strings.HasSuffix(host, ".opensubtitles.org") {
+		return parsed, true
+	}
+	return nil, false
+}
+
 func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) ([]byte, error) {
 	apiKey := s.openSubtitlesAPIKey()
 	if apiKey == "" {
@@ -769,8 +790,8 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	if json.Unmarshal(linkBody, &dlResp) != nil || dlResp.Link == "" {
 		return nil, errors.New("invalid OpenSubtitles v1 download response")
 	}
-	parsedLink, err := url.Parse(dlResp.Link)
-	if err != nil || parsedLink.Scheme != "https" || !strings.HasSuffix(strings.ToLower(parsedLink.Hostname()), "opensubtitles.com") {
+	parsedLink, ok := allowedOpenSubtitlesDownloadURL(dlResp.Link)
+	if !ok {
 		return nil, errors.New("disallowed OpenSubtitles download host")
 	}
 

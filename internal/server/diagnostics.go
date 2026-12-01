@@ -15,6 +15,7 @@ type catalogDiagnostics struct {
 type diagnosticsReport struct {
 	Version       string       `json:"version"`
 	Runtime       string       `json:"runtime"`
+	Goroutines    int          `json:"goroutines"`
 	Generated     time.Time    `json:"generated"`
 	UptimeSeconds int64        `json:"uptimeSeconds"`
 	Health        healthReport `json:"health"`
@@ -38,7 +39,7 @@ type diagnosticsReport struct {
 
 func (s *Server) diagnostics() diagnosticsReport {
 	now := time.Now().UTC()
-	report := diagnosticsReport{Version: s.version, Runtime: runtime.Version(), Generated: now, Health: s.health()}
+	report := diagnosticsReport{Version: s.version, Runtime: runtime.Version(), Goroutines: runtime.NumGoroutine(), Generated: now, Health: s.health()}
 	if !s.started.IsZero() {
 		report.UptimeSeconds = max(0, int64(now.Sub(s.started).Seconds()))
 	}
@@ -64,7 +65,9 @@ func (s *Server) diagnostics() diagnosticsReport {
 			}
 			switch item.PreviewState {
 			case "pending":
-				report.Library.Pending++
+				if item.ContentState == "" || item.ContentState == "ready" {
+					report.Library.Pending++
+				}
 			case "running":
 				report.Library.Running++
 			case "ready":

@@ -141,7 +141,7 @@ func effectiveMediaNaming(item mediaLibraryItem) mediaOrganization {
 				suggested.Category, suggested.Title, suggested.Year = "movie", title, year
 			}
 		}
-	} else if strings.HasPrefix(item.Path, "TV/") {
+	} else if strings.HasPrefix(item.Path, "TV/") || strings.HasPrefix(item.Path, "TV Series/") {
 		parts := strings.Split(item.Path, "/")
 		if len(parts) >= 2 {
 			if title, year := splitSeriesTitleYear(parts[1]); title != "" {
@@ -1404,7 +1404,7 @@ func (s *Server) fetchDoubanReleaseWithType(ctx context.Context, subjectID, targ
 	}
 	posterURL := ""
 	for _, candidateURL := range []string{detail.Pic.Large, detail.Pic.Normal} {
-		if exactProviderURL(candidateURL, "img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com", "img8.doubanio.com", "img9.doubanio.com") {
+		if exactProviderURL(candidateURL, doubanPosterHosts...) {
 			posterURL = candidateURL
 			break
 		}
@@ -1680,7 +1680,7 @@ func (s *Server) searchDoubanMetadataCandidates(ctx context.Context, query strin
 			name = sub
 		}
 		pURL := ""
-		if exactProviderURL(item.Img, "img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com", "img8.doubanio.com", "img9.doubanio.com") {
+		if exactProviderURL(item.Img, doubanPosterHosts...) {
 			pURL = item.Img
 		}
 		out = append(out, mediaMetadataCandidate{

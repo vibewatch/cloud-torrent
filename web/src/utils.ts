@@ -5,12 +5,12 @@ export function seekStep(duration?: number): number {
   return duration != null && Number.isFinite(duration) && duration > 0 ?
     Math.min(60, Math.max(5, Math.round(duration / 1000) * 5)) : 5;
 }
-const mediaCodecNames: Record<string, string> = {
-  aac: 'AAC', ac3: 'Dolby Digital', alac: 'ALAC', ass: 'ASS', dts: 'DTS', dvb_subtitle: 'DVB',
-  dvd_subtitle: 'DVD', eac3: 'Dolby Digital Plus', flac: 'FLAC', h264: 'H.264',
-  hdmv_pgs_subtitle: 'Blu-ray PGS', hevc: 'H.265 / HEVC', mp2: 'MP2', mp3: 'MP3',
-  mov_text: t('Timed text'), opus: 'Opus', pcm_s16le: 'PCM', ssa: 'SSA', subrip: 'SRT',
-  truehd: 'Dolby TrueHD', vorbis: 'Vorbis', webvtt: 'WebVTT', xsub: 'XSUB',
+const mediaCodecNames: Record<string, () => string> = {
+  aac: () => 'AAC', ac3: () => 'Dolby Digital', alac: () => 'ALAC', ass: () => 'ASS', dts: () => 'DTS', dvb_subtitle: () => 'DVB',
+  dvd_subtitle: () => 'DVD', eac3: () => 'Dolby Digital Plus', flac: () => 'FLAC', h264: () => 'H.264',
+  hdmv_pgs_subtitle: () => 'Blu-ray PGS', hevc: () => 'H.265 / HEVC', mp2: () => 'MP2', mp3: () => 'MP3',
+  mov_text: () => t('Timed text'), opus: () => 'Opus', pcm_s16le: () => 'PCM', ssa: () => 'SSA', subrip: () => 'SRT',
+  truehd: () => 'Dolby TrueHD', vorbis: () => 'Vorbis', webvtt: () => 'WebVTT', xsub: () => 'XSUB',
 };
 export function bytes(value: unknown) {
   let size = Math.max(0, Number(value) || 0), unit = 0;
@@ -51,7 +51,22 @@ export function fileReadiness(torrents: Record<string, Torrent>) {
   }
   return ready;
 }
-const torrentStatusLabels = { 'archive-pending': t('Waiting for library'), 'archive-error': t('Library import failed'), error: t('Error'), paused: t('Paused'), metadata: t('Fetching metadata'), 'review-metadata': t('Getting file list'), review: t('Choose files'), queued: t('Queued'), waiting: t('Waiting for peers'), downloading: t('Downloading'), checking: t('Verifying files'), seeding: t('Seeding'), complete: t('Complete'), 'selected-complete': t('Selected files complete') };
+const torrentStatusLabels = {
+  'archive-pending': () => t('Waiting for library'),
+  'archive-error': () => t('Library import failed'),
+  error: () => t('Error'),
+  paused: () => t('Paused'),
+  metadata: () => t('Fetching metadata'),
+  'review-metadata': () => t('Getting file list'),
+  review: () => t('Choose files'),
+  queued: () => t('Queued'),
+  waiting: () => t('Waiting for peers'),
+  downloading: () => t('Downloading'),
+  checking: () => t('Verifying files'),
+  seeding: () => t('Seeding'),
+  complete: () => t('Complete'),
+  'selected-complete': () => t('Selected files complete'),
+};
 export function protocolBadgeLabel(protocol?: string): string {
   if (protocol === 'ed2k') return 'eD2K';
   if (protocol === 'http') return 'HTTP';
@@ -74,7 +89,7 @@ export function torrentStatusCode(torrent: Torrent, config: Configuration = {}):
   }
   return 'downloading';
 }
-export const torrentStatus = (torrent: Torrent, config: Configuration = {}) => torrentStatusLabels[torrentStatusCode(torrent, config)];
+export const torrentStatus = (torrent: Torrent, config: Configuration = {}) => torrentStatusLabels[torrentStatusCode(torrent, config)]();
 export function downloadFinished(torrent: Torrent) {
   if (awaitingArchive(torrent) || torrent.Review || torrent.Error || torrent.Status === 'checking') return false;
   if (typeof torrent.Ready === 'boolean' || typeof torrent.SelectedReady === 'boolean') {
@@ -91,14 +106,28 @@ export function etaLabel(seconds: unknown) {
 export function srtToVtt(text: string) {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   if (normalized.trimStart().startsWith('WEBVTT')) return normalized;
-  return `WEBVTT\n\n${normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}`;
+  const converted = normalized
+    .split('\n')
+    .map(line => line.includes('-->')
+      ? line.replace(/\b(\d{1,2}):(\d{2}:\d{2}),(\d{3})\b/g, (_, h: string, ms: string, frac: string) => `${h.padStart(2, '0')}:${ms}.${frac}`)
+      : line)
+    .join('\n');
+  return `WEBVTT\n\n${converted}`;
 }
-function assTimestampToVtt(raw: string): string | null {
+function assTimestampToVtt(raw: string): { vtt: string; ms: number } | null {
   const match = String(raw || '').trim().match(/^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$/);
   if (!match) return null;
+  const hNum = Number(match[1]);
+  const mNum = Number(match[2]);
+  const sNum = Number(match[3]);
+  const millisStr = match[4].length === 1 ? `${match[4]}00` : match[4].length === 2 ? `${match[4]}0` : match[4].slice(0, 3);
+  const msNum = Number(millisStr);
+  if (!Number.isFinite(hNum) || !Number.isFinite(mNum) || !Number.isFinite(sNum) || !Number.isFinite(msNum)) return null;
   const hours = match[1].padStart(2, '0');
-  const millis = match[4].length === 1 ? `${match[4]}00` : match[4].length === 2 ? `${match[4]}0` : match[4].slice(0, 3);
-  return `${hours}:${match[2]}:${match[3]}.${millis}`;
+  return {
+    vtt: `${hours}:${match[2]}:${match[3]}.${millisStr}`,
+    ms: ((hNum * 3600 + mNum * 60 + sNum) * 1000) + msNum,
+  };
 }
 function escapeVttInlineText(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -191,7 +220,7 @@ export function assToVtt(text: string): string {
   if (clean.trimStart().startsWith('WEBVTT')) return clean;
   let inEvents = false;
   let startIdx = 1, endIdx = 2, textIdx = 9, fieldCount = 10;
-  const cues: string[] = [];
+  const cues: { startMs: number; endMs: number; order: number; block: string }[] = [];
   for (const rawLine of clean.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith(';')) continue;
@@ -221,7 +250,7 @@ export function assToVtt(text: string): string {
     parts.push(rest);
     if (parts.length <= Math.max(startIdx, endIdx, textIdx)) continue;
     const start = assTimestampToVtt(parts[startIdx]), end = assTimestampToVtt(parts[endIdx]);
-    if (!start || !end) continue;
+    if (!start || !end || end.ms <= start.ms) continue;
     const inlineState: AssInlineState = { italic: false, bold: false, underline: false, drawing: false };
     const caption = parts[textIdx]
       .replace(/\\[Nn]/g, '\n')
@@ -230,9 +259,17 @@ export function assToVtt(text: string): string {
       .map(row => formatAssCueLineToVtt(row, inlineState))
       .filter(Boolean)
       .join('\n');
-    if (caption) cues.push(`${start} --> ${end}\n${caption}`);
+    if (caption) {
+      cues.push({
+        startMs: start.ms,
+        endMs: end.ms,
+        order: cues.length,
+        block: `${start.vtt} --> ${end.vtt}\n${caption}`,
+      });
+    }
   }
-  return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : 'WEBVTT\n\n';
+  cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.order - b.order);
+  return cues.length ? `WEBVTT\n\n${cues.map(cue => cue.block).join('\n\n')}\n` : 'WEBVTT\n\n';
 }
 export function subtitleLanguagePriority(value?: string): number {
   const normalized = String(value || '').trim().toLowerCase();
@@ -285,7 +322,7 @@ export function mediaStreamLabel(stream: MediaStream) {
   else if (title && langName && !title.toLowerCase().includes(langName.toLowerCase())) name = `${langName} (${title})`;
   if (!name) name = t`Track ${Number(stream.index) + 1}`;
   const codec = String(stream.codec || stream.type || '').trim().toLowerCase();
-  const codecLabel = codec.startsWith('pcm_') ? 'PCM' : (codec ? mediaCodecNames[codec] || codec.toUpperCase() : '');
+  const codecLabel = codec.startsWith('pcm_') ? 'PCM' : (codec ? mediaCodecNames[codec]?.() || codec.toUpperCase() : '');
   const channels = audioChannelLabel(stream.channels, stream.channelLayout);
   const forced = stream.forced && !/forced|强制/i.test(name) ? t('Forced') : '';
   return [name, codecLabel, channels, forced].filter(Boolean).join(' · ');

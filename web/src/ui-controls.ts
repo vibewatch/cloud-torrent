@@ -303,7 +303,7 @@ class CustomSelect {
 
   keydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      if (openSelect === this) { event.preventDefault(); this.close(); }
+      if (openSelect === this) { event.preventDefault(); event.stopPropagation(); this.close(); }
       return;
     }
     if (event.key === 'Tab') { this.close(); return; }

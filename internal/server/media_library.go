@@ -225,6 +225,9 @@ func (m *mediaLibraryManager) load() error {
 		}
 		item.PreviewCount = m.availablePreviewCount(id)
 		if item.DeleteState == "deleted" {
+			if isEphemeralLibraryItem(item) {
+				continue
+			}
 			item.PreviewState = "deleted"
 		} else if item.PreviewCount == mediaPreviewCount {
 			item.PreviewState, item.PreviewError = "ready", ""
@@ -1452,7 +1455,7 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := strings.TrimSpace(request.Source)
-	infoHash, prepareAdd, prepErr := s.prepareAcquisitionSource(r.Context(), source, request.Review)
+	infoHash, protocol, prepareAdd, prepErr := s.prepareAcquisitionSource(r.Context(), source, request.Review)
 	if prepErr != nil {
 		http.Error(w, prepErr.Error(), http.StatusBadRequest)
 		return
@@ -1491,13 +1494,10 @@ func (s *Server) serveAcquisitions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	if strings.HasPrefix(acquisition.InfoHash, "ed2k-") {
-		w.Header().Set("X-Transfer-Protocol", engine.ProtocolED2K)
-	} else if strings.HasPrefix(acquisition.InfoHash, "http-") {
-		w.Header().Set("X-Transfer-Protocol", engine.ProtocolHTTP)
-	} else {
-		w.Header().Set("X-Transfer-Protocol", engine.ProtocolBitTorrent)
+	if protocol == "" {
+		protocol = engine.ProtocolBitTorrent
 	}
+	w.Header().Set("X-Transfer-Protocol", protocol)
 	writeJSON(w, acquisition)
 }
 

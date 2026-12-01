@@ -9,7 +9,7 @@ import (
 )
 
 func TestPublicDialRejectsEveryNonPublicAnswerBeforeConnecting(t *testing.T) {
-	for _, address := range []string{"127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "::ffff:127.0.0.1", "100.64.0.1", "64:ff9b::7f00:1"} {
+	for _, address := range []string{"127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "::ffff:127.0.0.1", "100.64.0.1", "64:ff9b::7f00:1", "100::1", "2001:2::1", "2001:10::1"} {
 		t.Run(address, func(t *testing.T) {
 			_, err := dialPublic(context.Background(), "tcp", "example.org:80",
 				func(context.Context, string, string) ([]netip.Addr, error) {

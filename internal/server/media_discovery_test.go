@@ -303,3 +303,98 @@ func TestExistingMediaCatalogAcquisitionReusesImportedReview(t *testing.T) {
 		t.Fatalf("catalog acquisition duplicated or changed imported ownership: %+v", items)
 	}
 }
+
+func TestActiveDownloadChurnDoesNotAccumulateEphemeralTombstones(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	data, _ := torrentFileFixture(t)
+	data = bytes.ReplaceAll(data, []byte("data.bin"), []byte("film.mp4"))
+	if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	target := filepath.Join(s.engine.Config().DownloadDirectory, "sample", "film.mp4")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("partial-chunk-1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.discoverExisting(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(manager.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseTime := time.Now().Add(time.Minute)
+	for step := range 5 {
+		if err := os.WriteFile(target, []byte(fmt.Sprintf("partial-chunk-%d", step+2)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mtime := baseTime.Add(time.Duration(step) * time.Minute)
+		if err := os.Chtimes(target, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.discoverExisting(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := os.Stat(manager.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("active incomplete download churn rewrote media-library snapshot")
+	}
+	if len(manager.items) != 1 {
+		t.Fatalf("expected 1 tracked item without tombstones, got %d: %+v", len(manager.items), manager.items)
+	}
+	if diag := s.diagnostics(); diag.Library.Pending != 0 || diag.Library.Deleted != 0 {
+		t.Fatalf("expected 0 pending ready previews and 0 deleted tombstones, got %+v", diag.Library)
+	}
+
+	// Inject legacy ephemeral churn tombstones and verify reload compacts them while preserving completed tombstones.
+	manager.items["legacy-ephemeral-tombstone"] = mediaLibraryItem{
+		ID: "legacy-ephemeral-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
+		Path: "sample/old.mp4", DeletePath: "sample/old.mp4", Decision: "undecided",
+		DeleteState: "deleted", ContentState: "deleted", PreviewState: "deleted",
+	}
+	manager.items["kept-completed-tombstone"] = mediaLibraryItem{
+		ID: "kept-completed-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
+		Path: "sample/completed.mp4", DeletePath: "sample/completed.mp4", Decision: "kept",
+		CompletedAt: time.Now().UTC(), DeleteState: "deleted", ContentState: "deleted", PreviewState: "deleted",
+	}
+	if err := manager.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newMediaLibraryManager(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := reloaded.items["legacy-ephemeral-tombstone"]; exists {
+		t.Fatal("legacy ephemeral churn tombstone was not compacted on load")
+	}
+	if _, exists := reloaded.items["kept-completed-tombstone"]; !exists {
+		t.Fatal("completed kept tombstone was unexpectedly removed")
+	}
+
+	// Orphaned uncompleted library file removed before second scan must be cleaned up.
+	orphanPath := filepath.Join(s.engine.Config().DownloadDirectory, "orphan-checking.mp4")
+	if err := os.WriteFile(orphanPath, []byte("transient"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.discoverExisting(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(orphanPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.discoverExisting(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range reloaded.items {
+		if item.Path == "orphan-checking.mp4" {
+			t.Fatalf("orphaned checking item remained after removal: %+v", item)
+		}
+	}
+}
+

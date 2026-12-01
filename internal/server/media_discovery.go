@@ -164,6 +164,15 @@ func existingMediaID(directory, name string, info os.FileInfo) string {
 	return stableMediaItemID("library:"+directory, name+"\x00"+strconv.FormatInt(info.Size(), 10)+"\x00"+strconv.FormatInt(info.ModTime().UnixNano(), 10))
 }
 
+func isEphemeralLibraryItem(item mediaLibraryItem) bool {
+	return item.Origin == "library" &&
+		item.AcquisitionID == "" &&
+		item.InfoHash == "" &&
+		item.Archive == nil &&
+		item.Decision == "undecided" &&
+		item.CompletedAt.IsZero()
+}
+
 func (m *mediaLibraryManager) importExisting(ctx context.Context, directory string, files []libraryItem) error {
 	m.server.opMu.Lock()
 	defer m.server.opMu.Unlock()
@@ -297,7 +306,8 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 			continue
 		}
 		id := existingMediaID(directory, file.Path, info)
-		if exists && old.Size == info.Size() && old.FileModifiedAt.Equal(info.ModTime()) {
+		if exists && (old.Size == info.Size() && old.FileModifiedAt.Equal(info.ModTime()) ||
+			!ready[file.Path] && old.DeleteState == "active" && isEphemeralLibraryItem(old)) {
 			id = old.ID
 		}
 		item, same := m.items[id]
@@ -317,8 +327,12 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 					continue
 				}
 				previous[old.ID] = old
-				old.DeleteState, old.ContentState, old.PreviewState = "deleted", "deleted", "deleted"
-				m.items[old.ID] = old
+				if isEphemeralLibraryItem(old) {
+					delete(m.items, old.ID)
+				} else {
+					old.DeleteState, old.ContentState, old.PreviewState = "deleted", "deleted", "deleted"
+					m.items[old.ID] = old
+				}
 				retired = append(retired, old.ID)
 			}
 			item = mediaLibraryItem{
@@ -404,6 +418,15 @@ func (m *mediaLibraryManager) removeMissingExisting(ctx context.Context, directo
 	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil {
 		return fmt.Errorf("read media directory for cleanup: %w", errors.Join(readErr, closeErr))
 	}
+	engineReady := directory == m.server.engine.Config().DownloadDirectory && m.server.engine.Ready()
+	var activeHashes map[string]bool
+	if engineReady {
+		summaries := m.server.engine.GetTorrentSummaries()
+		activeHashes = make(map[string]bool, len(summaries))
+		for hash := range summaries {
+			activeHashes[hash] = true
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous := make(map[string]mediaLibraryItem)
@@ -411,8 +434,10 @@ func (m *mediaLibraryManager) removeMissingExisting(ctx context.Context, directo
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		uncompletedAbandoned := isEphemeralLibraryItem(item) ||
+			(engineReady && item.InfoHash != "" && item.Archive == nil && item.CompletedAt.IsZero() && !activeHashes[item.InfoHash])
 		if item.DownloadDirectory != directory || item.DeleteState != "active" || seen[item.Path] ||
-			item.ContentState != "ready" && item.ContentState != "missing" && item.CompletedAt.IsZero() ||
+			(item.ContentState != "ready" && item.ContentState != "missing" && item.CompletedAt.IsZero() && !uncompletedAbandoned) ||
 			m.archiveJobs[id] != nil {
 			continue
 		}

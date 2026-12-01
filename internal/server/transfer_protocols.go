@@ -20,7 +20,10 @@ import (
 	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
-const urlProbePrefixBytes = 1024
+const (
+	urlProbePrefixBytes  = 1024
+	maxBatchTransferURLs = 64
+)
 
 func (s *Server) setNetworkDialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
 	s.ed2kDialer = dial
@@ -117,13 +120,31 @@ func parseDispositionFilename(headerVal string) string {
 	}
 	for _, key := range []string{"filename*", "filename"} {
 		if v := strings.TrimSpace(params[key]); v != "" {
-			v = strings.TrimPrefix(v, "UTF-8''")
-			v = strings.TrimPrefix(v, "utf-8''")
+			if key == "filename*" {
+				if q1 := strings.IndexByte(v, '\''); q1 >= 0 {
+					if q2 := strings.IndexByte(v[q1+1:], '\''); q2 >= 0 {
+						v = v[q1+1+q2+1:]
+					}
+				}
+			}
 			if decoded, err := url.PathUnescape(v); err == nil && decoded != "" {
 				v = decoded
 			}
 			return path.Base(strings.ReplaceAll(v, "\\", "/"))
 		}
+	}
+	return ""
+}
+
+func specPrimaryHash(spec *torrent.TorrentSpec) string {
+	if spec == nil {
+		return ""
+	}
+	if spec.InfoHash != (metainfo.Hash{}) {
+		return spec.InfoHash.HexString()
+	}
+	if spec.InfoHashV2.Ok {
+		return spec.InfoHashV2.Value.HexString()
 	}
 	return ""
 }
@@ -191,7 +212,7 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 				return probedURLResult{
 					kind:        "torrent",
 					torrentSpec: spec,
-					infoHash:    meta.HashInfoBytes().HexString(),
+					infoHash:    specPrimaryHash(spec),
 				}, nil
 			}
 		}
@@ -250,12 +271,12 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 			FinalURL:     finalURL.String(),
 			Filename:     filename,
 			ContentType:  ct,
-			Size:         resp.ContentLength,
+			Size:         max(resp.ContentLength, 0),
 			AcceptRanges: acceptRanges,
 			ETag:         normalizeStrongETag(resp.Header.Get("ETag")),
-			// If a large file (>4 MiB) did not advertise Accept-Ranges on a plain GET,
+			// If a large or unknown-length file did not advertise Accept-Ranges on a plain GET,
 			// let runHTTPTransfer send a 1-byte Range probe before falling back to single-stream.
-			MetadataKnown: acceptRanges || resp.ContentLength <= 4<<20,
+			MetadataKnown: acceptRanges || (resp.ContentLength > 0 && resp.ContentLength <= 4<<20),
 		},
 	}, nil
 }
@@ -293,6 +314,9 @@ func (s *Server) addSmartURL(ctx context.Context, rawPayload string, review bool
 	}
 	if len(lines) == 0 {
 		return "", errors.New("Download URL: provide a valid URL")
+	}
+	if len(lines) > maxBatchTransferURLs {
+		return "", fmt.Errorf("Download URL: batch submission cannot exceed %d URLs", maxBatchTransferURLs)
 	}
 	lastProto := ""
 	for _, rawURL := range lines {
@@ -354,6 +378,9 @@ func (s *Server) addExplicitHTTP(ctx context.Context, rawPayload string, review 
 	}
 	if len(urls) == 0 {
 		return errors.New("use a public HTTP or HTTPS URL without credentials")
+	}
+	if len(urls) > maxBatchTransferURLs {
+		return fmt.Errorf("batch HTTP submission cannot exceed %d URLs", maxBatchTransferURLs)
 	}
 	client := s.remote
 	if client == nil {
@@ -518,40 +545,40 @@ func (s *Server) addED2KPayload(ctx context.Context, payload string, review bool
 
 // prepareAcquisitionSource validates and resolves magnet, ed2k://, .torrent URL,
 // or direct HTTP(S) media URL sources for catalog acquisitions and watchlist rules.
-func (s *Server) prepareAcquisitionSource(ctx context.Context, rawSource string, review bool) (string, func() error, error) {
+func (s *Server) prepareAcquisitionSource(ctx context.Context, rawSource string, review bool) (string, string, func() error, error) {
 	source := strings.TrimSpace(rawSource)
 	if source == "" {
-		return "", nil, errors.New("empty download source")
+		return "", "", nil, errors.New("empty download source")
 	}
 	if validMagnet(source) != "" {
 		hash := magnetHash(source)
 		if hash == "" {
-			return "", nil, errors.New("torrent identity is unavailable")
+			return "", "", nil, errors.New("torrent identity is unavailable")
 		}
-		return hash, func() error {
+		return hash, engine.ProtocolBitTorrent, func() error {
 			return s.engine.NewMagnetWithOptions(source, engine.AddOptions{Review: review})
 		}, nil
 	}
 	if strings.HasPrefix(strings.ToLower(source), "ed2k://") {
 		link, err := parseED2KFileLink(source)
 		if err != nil {
-			return "", nil, fmt.Errorf("invalid ed2k link: %w", err)
+			return "", "", nil, fmt.Errorf("invalid ed2k link: %w", err)
 		}
-		return link.TransferID(), func() error {
+		return link.TransferID(), engine.ProtocolED2K, func() error {
 			_, addErr := s.engine.NewED2KWithOptions(link.String(), engine.AddOptions{Review: review})
 			return addErr
 		}, nil
 	}
 	probed, err := s.probeURLSubmission(ctx, source, true)
 	if err != nil {
-		return "", nil, fmt.Errorf("Download torrent: %w", err)
+		return "", "", nil, fmt.Errorf("Download torrent: %w", err)
 	}
 	switch probed.kind {
 	case "torrent":
 		if probed.infoHash == "" {
-			return "", nil, errors.New("torrent identity is unavailable")
+			return "", "", nil, errors.New("torrent identity is unavailable")
 		}
-		return probed.infoHash, func() error {
+		return probed.infoHash, engine.ProtocolBitTorrent, func() error {
 			return s.engine.NewTorrentWithOptions(probed.torrentSpec, engine.AddOptions{Review: review})
 		}, nil
 	case "http":
@@ -560,11 +587,11 @@ func (s *Server) prepareAcquisitionSource(ctx context.Context, rawSource string,
 		if review {
 			opts.MetadataKnown = true
 		}
-		return probed.infoHash, func() error {
+		return probed.infoHash, engine.ProtocolHTTP, func() error {
 			_, addErr := s.engine.NewHTTPWithOptions(source, opts)
 			return addErr
 		}, nil
 	default:
-		return "", nil, errors.New("unsupported acquisition source")
+		return "", "", nil, errors.New("unsupported acquisition source")
 	}
 }

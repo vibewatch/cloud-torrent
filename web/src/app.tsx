@@ -1077,7 +1077,7 @@ function isAutoPasteTransferPayload(raw: string): boolean {
   return parts.length > 0 && parts.every(part =>
     /^magnet:\?/i.test(part) ||
     /^ed2k:\/\/\|(?:file|server|serverlist)\|/i.test(part) ||
-    (/^https?:\/\/\S+\.torrent(?:[?#]\S*)?$/i.test(part) && !!isValidHTTPTransferURL(part)));
+    (/^https?:\/\/\S+\.(?:torrent|met(?:\.gz)?)(?:[?#]\S*)?$/i.test(part) && !!isValidHTTPTransferURL(part)));
 }
 async function addSource(source: string, review = false) {
   source = source.trim();
@@ -1099,7 +1099,7 @@ async function addSource(source: string, review = false) {
 }
 function transferAddedNotice(protocol: string | null | undefined, review: boolean, rawSource = ''): string {
   if (protocol === 'ed2k') {
-    if (/ed2k:\/\/\|(?:server|serverlist)\|/i.test(rawSource) && !/ed2k:\/\/\|file\|/i.test(rawSource)) {
+    if (!/ed2k:\/\/\|file\|/i.test(rawSource) && (/ed2k:\/\/\|(?:server|serverlist)\|/i.test(rawSource) || /^https?:\/\//i.test(rawSource.trim()))) {
       return t('eD2K server list updated.');
     }
     return review ? t('eD2K download added. Choose files when ready.') : t('eD2K download added to transfers.');
@@ -1364,35 +1364,49 @@ document.addEventListener('click', async event => {
       });
       await confirmEmptyParents(deleted, target);
     } else if (action === 'search-add' || action === 'catalog-add') {
+      const beforeHashes = new Set(Object.keys(state.Torrents));
       let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
+      let addedHash = '';
       if (target.dataset.id && target.dataset.kind) {
         const resp = await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: false,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
+        try {
+          const payload = await resp.clone().json() as { infoHash?: string };
+          if (typeof payload?.infoHash === 'string') addedHash = payload.infoHash;
+        } catch { /* ignore non-JSON */ }
       } else {
         const resp = await addSource(source, false);
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
       }
-      if (action === 'search-add') searchView.markAdded(source, state.Torrents);
-      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
+      const knownHashes = [...(addedHash ? [addedHash] : []), ...Object.keys(state.Torrents).filter(h => !beforeHashes.has(h))];
+      if (action === 'search-add') searchView.markAdded(source, state.Torrents, knownHashes);
+      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents, knownHashes);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       notice(transferAddedNotice(addedProtocol, false, source));
     } else if (action === 'search-review' || action === 'catalog-review') {
+      const beforeHashes = new Set(Object.keys(state.Torrents));
       let addedProtocol: string | null = /^ed2k:\/\//i.test(source) ? 'ed2k' : null;
+      let addedHash = '';
       if (target.dataset.id && target.dataset.kind) {
         const resp = await mutate('/api/acquisitions', JSON.stringify({
           source, catalogId: target.dataset.id, kind: target.dataset.kind, review: true,
           anotherVersion: target.dataset.anotherVersion === 'true',
         }));
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
+        try {
+          const payload = await resp.clone().json() as { infoHash?: string };
+          if (typeof payload?.infoHash === 'string') addedHash = payload.infoHash;
+        } catch { /* ignore non-JSON */ }
       } else {
         const resp = await addSource(source, true);
         addedProtocol = resp.headers.get('X-Transfer-Protocol') || addedProtocol;
       }
-      if (action === 'search-review') searchView.markAdded(source, state.Torrents);
-      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents);
+      const knownHashes = [...(addedHash ? [addedHash] : []), ...Object.keys(state.Torrents).filter(h => !beforeHashes.has(h))];
+      if (action === 'search-review') searchView.markAdded(source, state.Torrents, knownHashes);
+      else movieView.markAdded(source, catalogId!, catalogKind, state.Torrents, knownHashes);
       if (target.dataset.id && target.dataset.kind) await movieView.refreshTitles();
       if (libraryScope !== 'all' && libraryScope !== 'downloading') libraryScope = 'all';
       navigate('library', '');
@@ -1534,7 +1548,9 @@ $('library-select-all').addEventListener('click', () => {
   }
   renderLibrary();
 });
+let autoPastePending = false;
 document.addEventListener('paste', async event => {
+  if (autoPastePending) return;
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
     (active instanceof HTMLElement && active.isContentEditable)) return;
@@ -1542,6 +1558,7 @@ document.addEventListener('paste', async event => {
   const pasted = event.clipboardData?.getData('text/plain')?.trim() || '';
   if (!isAutoPasteTransferPayload(pasted)) return;
   event.preventDefault();
+  autoPastePending = true;
   if (activeView !== 'library' || folder.length > 0) navigate('library', '');
   try {
     const review = $('add-review').checked;
@@ -1549,6 +1566,7 @@ document.addEventListener('paste', async event => {
     const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(pasted) ? 'ed2k' : null);
     notice(transferAddedNotice(proto, review, pasted));
   } catch (error) { report(error, $('add-dialog')); }
+  finally { autoPastePending = false; }
 });
 $('library-delete-selected').addEventListener('click', async event => {
   const paths = [...selectedFiles].filter(path => ![...selectedFiles].some(parent => parent !== path && path.startsWith(parent + '/')));
@@ -1673,6 +1691,7 @@ function setSettingsTab(tab: SettingsTab) {
     const selected = button.dataset.settingsTab === tab;
     button.classList.toggle('active', selected);
     button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
   }
   const general = tab === 'general';
   $('settings-panel-general').hidden = !general;
@@ -1687,6 +1706,20 @@ $('settings-tabs').addEventListener('click', event => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-settings-tab]') : null;
   if (!button?.dataset.settingsTab) return;
   setSettingsTab(button.dataset.settingsTab as SettingsTab);
+});
+$('settings-tabs').addEventListener('keydown', event => {
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  const tabs = [...$('settings-tabs').querySelectorAll<HTMLButtonElement>('[data-settings-tab]:not(:disabled):not([hidden])')];
+  if (!tabs.length) return;
+  const currentIdx = Math.max(0, tabs.findIndex(btn => btn.dataset.settingsTab === activeSettingsTab));
+  const nextIdx = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+    (currentIdx + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  event.preventDefault();
+  const next = tabs[nextIdx];
+  if (next?.dataset.settingsTab) {
+    setSettingsTab(next.dataset.settingsTab as SettingsTab);
+    next.focus({ preventScroll: true });
+  }
 });
 $('settings-button').addEventListener('click', () => {
   setSettingsTab('general');

@@ -404,7 +404,7 @@ func (s *Server) recordProviderOutcome(providerID string, rtt time.Duration, res
 	if providerID == "" {
 		return
 	}
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errProviderSlotWait)) {
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errProviderSlotWait) || (isProbe && errors.Is(err, errProviderCooldown))) {
 		return
 	}
 	now := time.Now().UTC()
@@ -965,6 +965,20 @@ func (s *Server) rankMultiProviderSearchResults(
 	return ranked
 }
 
+func (s *Server) shouldSkipBackgroundProviderProbe(providerID string, now time.Time) bool {
+	s.providerHealthMu.Lock()
+	record := s.providerMetrics[providerID]
+	s.providerHealthMu.Unlock()
+	if record.ConsecutiveFailures < 6 || record.LastFailureAt == "" {
+		return false
+	}
+	lastFailure, err := time.Parse(time.RFC3339, record.LastFailureAt)
+	if err != nil {
+		return false
+	}
+	return now.Sub(lastFailure) < 6*time.Hour
+}
+
 func (s *Server) runProviderHealthProber(ctx context.Context) {
 	s.loadProviderHealth()
 	timer := time.NewTimer(providerHealthStartupDelay)
@@ -980,7 +994,7 @@ func (s *Server) runProviderHealthProber(ctx context.Context) {
 			}
 			bgCtx := context.WithValue(ctx, catalogProviderRequest{}, true)
 			probeCtx, cancel := context.WithTimeout(bgCtx, 2*time.Minute)
-			_ = s.probeAllSearchProviders(probeCtx, 2)
+			_ = s.probeSearchProviders(probeCtx, 2, true)
 			cancel()
 			timer.Reset(providerHealthProbeInterval)
 		}
@@ -988,6 +1002,10 @@ func (s *Server) runProviderHealthProber(ctx context.Context) {
 }
 
 func (s *Server) probeAllSearchProviders(ctx context.Context, concurrency int) error {
+	return s.probeSearchProviders(ctx, concurrency, false)
+}
+
+func (s *Server) probeSearchProviders(ctx context.Context, concurrency int, background bool) error {
 	s.providerProbeMu.Lock()
 	if s.providerProbeRunning {
 		done := s.providerProbeDone
@@ -1011,7 +1029,18 @@ func (s *Server) probeAllSearchProviders(ctx context.Context, concurrency int) e
 		s.providerProbeMu.Unlock()
 	}()
 
-	providers := s.searchProviders()
+	now := time.Now().UTC()
+	allProviders := s.searchProviders()
+	providers := make([]searchProvider, 0, len(allProviders))
+	for _, provider := range allProviders {
+		if background && s.shouldSkipBackgroundProviderProbe(provider.id, now) {
+			continue
+		}
+		providers = append(providers, provider)
+	}
+	if len(providers) == 0 {
+		return nil
+	}
 	workers := max(min(concurrency, len(providers)), 1)
 	jobs := make(chan searchProvider, len(providers))
 	for _, provider := range providers {
@@ -1054,7 +1083,7 @@ func (s *Server) serveSearchProbe(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "POST")
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	probeCtx, cancel := context.WithTimeout(withBypassProviderCooldown(r.Context()), 90*time.Second)
 	defer cancel()
 	var trackerDone chan struct{}
 	if s.engine != nil {

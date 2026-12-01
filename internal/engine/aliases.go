@@ -61,7 +61,13 @@ func (e *Engine) mergeKnownAliasesLocked(keep *Torrent, spec *torrent.TorrentSpe
 	hashes := specInfoHashes(spec)
 	var duplicates []*Torrent
 	for _, other := range e.ts {
-		if other == keep || other.ext != nil || other.t == nil || !slices.Contains(hashes, other.InfoHash) {
+		if other == keep || !slices.Contains(hashes, other.InfoHash) {
+			continue
+		}
+		if other.ext != nil {
+			return errors.New("torrent metadata conflicts with an existing external transfer")
+		}
+		if other.t == nil {
 			continue
 		}
 		if other.t.Info() != nil && !bytes.Equal(other.t.Metainfo().InfoBytes, spec.InfoBytes) {

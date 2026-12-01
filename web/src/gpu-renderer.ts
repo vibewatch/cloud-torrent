@@ -981,7 +981,13 @@ export class VideoGpuRenderer {
         return true;
       } catch {
         // If zero-copy importExternalTexture fails on a specific platform/stream, fall through cleanly to WebGL2.
+        const stale = this.webgpu;
         this.webgpu = null;
+        if (stale) {
+          try { stale.uniformBuffer.destroy(); } catch { /* ignore */ }
+          try { stale.ctx.unconfigure(); } catch { /* ignore */ }
+          try { stale.device.destroy(); } catch { /* ignore */ }
+        }
         this.webgpuBlocked = true;
         this.hwTier = null;
         this.syncState();
@@ -1100,6 +1106,11 @@ export class AmbilightRenderer {
   private readonly getVideo: () => HTMLVideoElement;
   private enabled = false;
   private timer = 0;
+  private readonly handleVisibilityChange = (): void => {
+    if (!document.hidden && this.enabled) {
+      this.sync();
+    }
+  };
 
   constructor(canvas: HTMLCanvasElement, getVideo: () => HTMLVideoElement) {
     this.canvas = canvas;
@@ -1107,6 +1118,9 @@ export class AmbilightRenderer {
     this.canvas.height = 14;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.getVideo = getVideo;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
   get active(): boolean {

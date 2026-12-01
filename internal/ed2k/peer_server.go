@@ -97,9 +97,19 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			}
 			_ = WritePacket(conn, ProtoEDonkey, OpHashSetAnswer, hs.Bytes())
 
-		case proto == ProtoEMule && (opcode == OpRequestSources || opcode == OpRequestSources2) && len(payload) >= 16:
+		case proto == ProtoEMule && (opcode == OpRequestSources || opcode == OpRequestSources2):
 			var h [16]byte
-			copy(h[:], payload[:16])
+			if opcode == OpRequestSources2 {
+				if len(payload) < 19 {
+					continue
+				}
+				copy(h[:], payload[3:19])
+			} else {
+				if len(payload) < 16 {
+					continue
+				}
+				copy(h[:], payload[:16])
+			}
 			sf := lookup(h)
 			if sf == nil || len(sf.Sources) == 0 {
 				continue
@@ -342,6 +352,13 @@ func ServeServerConn(conn net.Conn, entries []IndexEntry) {
 }
 
 func parseSearchExpr(r *bytes.Reader) func(lowerName string) bool {
+	return parseSearchExprDepth(r, 0)
+}
+
+func parseSearchExprDepth(r *bytes.Reader, depth int) func(lowerName string) bool {
+	if depth > 32 {
+		return nil
+	}
 	op, err := r.ReadByte()
 	if err != nil {
 		return nil
@@ -352,8 +369,8 @@ func parseSearchExpr(r *bytes.Reader) func(lowerName string) bool {
 		if err != nil {
 			return nil
 		}
-		left := parseSearchExpr(r)
-		right := parseSearchExpr(r)
+		left := parseSearchExprDepth(r, depth+1)
+		right := parseSearchExprDepth(r, depth+1)
 		if left == nil || right == nil {
 			return nil
 		}

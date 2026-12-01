@@ -158,7 +158,7 @@ func waitForProviderSearch(ctx context.Context, call *providerSearchCall) ([]sea
 }
 
 func (cache *providerSearchCache) storeLocked(key string, results []searchResult, more bool, err error, now time.Time) {
-	if errors.Is(err, errProviderQuotaUnavailable) {
+	if errors.Is(err, errProviderQuotaUnavailable) || errors.Is(err, errProviderSlotWait) || errors.Is(err, context.Canceled) {
 		return
 	}
 	if cache.observedCategories == nil {
@@ -197,4 +197,28 @@ func (cache *providerSearchCache) storeLocked(key string, results []searchResult
 		err:     err,
 		expires: now.Add(ttl),
 	}
+}
+
+func (s *Server) invalidateProviderSearchCache(providerIDs ...string) {
+	if len(providerIDs) == 0 {
+		return
+	}
+	s.searchCacheMu.Lock()
+	for _, id := range providerIDs {
+		if s.searchCaches != nil {
+			delete(s.searchCaches, id)
+			if id == "acgrip" {
+				delete(s.searchCaches, "acg-rip")
+			}
+		}
+	}
+	s.searchCacheMu.Unlock()
+
+	s.catalogMu.Lock()
+	for _, id := range providerIDs {
+		if s.catalogs != nil {
+			delete(s.catalogs, id)
+		}
+	}
+	s.catalogMu.Unlock()
 }

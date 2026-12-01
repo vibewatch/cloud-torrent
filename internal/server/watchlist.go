@@ -528,7 +528,7 @@ func (s *Server) acquireWatchlistRelease(ctx context.Context, release movieRelea
 		return errors.New("empty torrent source")
 	}
 
-	infoHash, addFn, err := s.prepareAcquisitionSource(ctx, source, false)
+	infoHash, _, addFn, err := s.prepareAcquisitionSource(ctx, source, false)
 	if err != nil {
 		return err
 	}

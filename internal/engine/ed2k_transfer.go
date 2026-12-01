@@ -111,7 +111,10 @@ func (e *Engine) NewED2KWithOptions(rawURI string, opts AddOptions) (string, err
 	}
 
 	// Merge sources/webseeds/part-hashes when adding the same ed2k file again.
-	if existing, ok := e.ts[id]; ok && existing.ext != nil && existing.ext.protocol == ProtocolED2K {
+	if existing, ok := e.ts[id]; ok {
+		if existing.ext == nil || existing.ext.protocol != ProtocolED2K {
+			return "", fmt.Errorf("transfer identity %s conflicts with an existing %s transfer", id, existing.Protocol)
+		}
 		existing.ext.mu.Lock()
 		existing.ext.sources = mergeUniqueStrings(existing.ext.sources, link.Sources)
 		existing.ext.webSeeds = mergeUniqueStrings(existing.ext.webSeeds, link.WebSeeds)
@@ -129,8 +132,10 @@ func (e *Engine) NewED2KWithOptions(rawURI string, opts AddOptions) (string, err
 		_ = e.saveLocked()
 		return id, nil
 	}
-	if _, err := e.lookupIdentityLocked(id); err != nil {
+	if bt, err := e.lookupIdentityLocked(id); err != nil {
 		return "", err
+	} else if bt != nil {
+		return "", fmt.Errorf("transfer identity %s conflicts with an existing torrent", id)
 	}
 
 	relPath := e.uniqueTransferPathLocked(link.Name, id)
@@ -273,6 +278,11 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			t.ext.mu.Unlock()
 			return nil
 		}
+	} else if len(prevCompleted) > 0 {
+		t.ext.mu.Lock()
+		clear(t.ext.completedSegs)
+		t.ext.downloaded = 0
+		t.ext.mu.Unlock()
 	}
 
 	userHash := ed2k.NewUserHash()
@@ -710,7 +720,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					activePart := -1
 					var activeClaim uint64
 					var peerBytes int64
-					peerErr := ed2k.DownloadFromPeer(peerCtx, dial, peerAddr, userHash, incomingPort, ed2k.PeerCallbacks{
+					_ = ed2k.DownloadFromPeer(peerCtx, dial, peerAddr, userHash, incomingPort, ed2k.PeerCallbacks{
 						FileHash: fileHash,
 						FileSize: fileSize,
 						NeedHashSet: func() bool {
@@ -769,14 +779,20 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					delete(inFlightPeers, peerAddr)
 					peerMu.Unlock()
 
-					// Re-enqueue productive or momentarily disconnected peers after a short backoff
-					// while incomplete parts remain instead of waiting up to 45s.
-					if swarmCtx.Err() == nil && (peerBytes > 0 || peerErr != nil) {
-						time.AfterFunc(2*time.Second, func() {
-							if swarmCtx.Err() == nil {
-								enqueuePeers([]string{peerAddr})
+					// Re-enqueue productive peers after a short backoff while incomplete parts remain;
+					// unreachable/idle peers wait for the periodic 45s source-refresh cycle.
+					if swarmCtx.Err() == nil && peerBytes > 0 {
+						wg.Add(1)
+						go func(addr string) {
+							defer wg.Done()
+							select {
+							case <-swarmCtx.Done():
+							case <-time.After(2 * time.Second):
+								if swarmCtx.Err() == nil {
+									enqueuePeers([]string{addr})
+								}
 							}
-						})
+						}(peerAddr)
 					}
 				}
 			}
@@ -874,16 +890,24 @@ func (e *Engine) ED2KListenPort() int {
 }
 
 type rateLimitedReaderAt struct {
-	ctx     context.Context
-	file    *os.File
-	limiter *rate.Limiter
+	ctx      context.Context
+	fullPath string
+	limiter  *rate.Limiter
 }
 
 func (r *rateLimitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if err := waitRateLimiter(r.ctx, r.limiter, len(p)); err != nil {
 		return 0, err
 	}
-	return r.file.ReadAt(p, off)
+	f, err := os.Open(r.fullPath)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	if info, sErr := f.Stat(); sErr != nil || !info.Mode().IsRegular() {
+		return 0, errors.New("shared file unavailable")
+	}
+	return f.ReadAt(p, off)
 }
 
 func (e *Engine) startED2KPeerListenerLocked() {
@@ -961,13 +985,6 @@ func (e *Engine) startED2KPeerListenerLocked() {
 					}
 				}()
 
-				var openFiles []*os.File
-				defer func() {
-					for _, f := range openFiles {
-						_ = f.Close()
-					}
-				}()
-
 				lookup := func(hash [16]byte) *ed2k.SharedFile {
 					if !e.lockIfActive(engineCancel) {
 						return nil
@@ -1000,22 +1017,26 @@ func (e *Engine) startED2KPeerListenerLocked() {
 					name := matched.ext.name
 					size := matched.ext.size
 					partHashes := append([][16]byte(nil), matched.ext.partHashes...)
+					sources := append([]string(nil), matched.ext.sources...)
 					matched.ext.mu.Unlock()
 
-					f, oErr := os.Open(filepath.Join(downloadDir, filepath.FromSlash(rel)))
-					if oErr != nil {
+					if !validStateRelativePath(rel) {
 						return nil
 					}
-					openFiles = append(openFiles, f)
+					fullPath := filepath.Join(downloadDir, filepath.FromSlash(rel))
+					if info, sErr := os.Stat(fullPath); sErr != nil || !info.Mode().IsRegular() || info.Size() != size {
+						return nil
+					}
 					return &ed2k.SharedFile{
 						Name:       name,
 						Size:       size,
 						Hash:       hash,
 						PartHashes: partHashes,
+						Sources:    sources,
 						Reader: &rateLimitedReaderAt{
-							ctx:     connCtx,
-							file:    f,
-							limiter: upLimiter,
+							ctx:      connCtx,
+							fullPath: fullPath,
+							limiter:  upLimiter,
 						},
 					}
 				}

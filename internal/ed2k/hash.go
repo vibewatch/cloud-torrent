@@ -145,9 +145,6 @@ func VerifyHashSet(fileSize int64, fileHash [16]byte, candidate [][16]byte) ([][
 				return out, nil
 			}
 		}
-		if fileSize == PartSize && candidate[0] == fileHash {
-			return [][16]byte{fileHash}, nil
-		}
 	}
 	return nil, fmt.Errorf("ed2k hashset digest mismatch (got %d hashes for %d bytes)", len(candidate), fileSize)
 }

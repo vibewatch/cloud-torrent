@@ -104,7 +104,7 @@ export function validTitleStatus(value: unknown): value is AcquisitionTitleStatu
   return isRecord(value) && typeof value.catalogId === 'string' && !!value.catalogId &&
     (value.kind === 'movie' || value.kind === 'series') &&
     (value.state === 'library' && typeof value.itemId === 'string' && !!value.itemId ||
-      value.state === 'downloading' && typeof value.infoHash === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.infoHash) ||
+      value.state === 'downloading' && typeof value.infoHash === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64}|ed2k-[a-f0-9]{32}|http-[a-f0-9]{40})$/.test(value.infoHash) ||
       value.state === 'deleting' || value.state === 'other-directory') &&
     (value.itemId === undefined || typeof value.itemId === 'string') &&
     (value.infoHash === undefined || typeof value.infoHash === 'string') &&
@@ -185,6 +185,8 @@ export class MovieView {
   titlesTask?: Promise<void>;
   watchlist = new Map<string, WatchlistItem>();
   watchlistLoaded = false;
+  watchlistLoading = false;
+  watchlistError = '';
   watchlistActive = false;
   watchlistPending = new Set<string>();
   watchlistDraftQuality = new Map<string, string>();
@@ -262,8 +264,9 @@ export class MovieView {
     this.dialog.addEventListener('cancel', event => { event.preventDefault(); this.closeDetails(); });
     this.dialog.addEventListener('keydown', event => {
       if (event.key !== 'Tab') return;
-      const controls = [...this.dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')]
-        .filter(control => control.getClientRects().length);
+      const controls = [...this.dialog.querySelectorAll<HTMLElement>(
+        'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([type="hidden"]):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"])',
+      )].filter(control => control.getClientRects().length);
       const destination = event.shiftKey ? controls.at(-1) : controls[0];
       const boundary = event.shiftKey ? controls[0] : controls.at(-1);
       if (document.activeElement === boundary || !this.dialog.contains(document.activeElement)) {
@@ -487,6 +490,10 @@ export class MovieView {
   }
 
   async loadWatchlist(): Promise<void> {
+    if (this.watchlistLoading) return;
+    this.watchlistLoading = true;
+    this.watchlistError = '';
+    if (this.watchlistActive) this.render();
     try {
       const response = await request('/api/watchlist', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
       const text = await response.text();
@@ -500,10 +507,12 @@ export class MovieView {
         }
       }
       this.watchlistLoaded = true;
-      if (this.watchlistActive) this.render();
-      if (this.dialog.open) this.renderDetails();
     } catch {
       // Optional watchlist state does not block release browsing.
+    } finally {
+      this.watchlistLoading = false;
+      if (this.watchlistActive) this.render();
+      if (this.dialog.open) this.renderDetails();
     }
   }
 
@@ -638,9 +647,9 @@ export class MovieView {
     this.renderDetails();
   }
 
-  markAdded(source: string, id: string, kind: ReleaseKind, torrents: Record<string, Torrent>): void {
+  markAdded(source: string, id: string, kind: ReleaseKind, torrents: Record<string, Torrent>, knownHashes: string[] = []): void {
     this.anotherVersions.delete(`${kind}:${id}`);
-    this.addedSources.set(source, sourceTransferHashes(source, torrents));
+    this.addedSources.set(source, sourceTransferHashes(source, torrents, knownHashes));
     this.messages.set(`${kind}:${id}`, { text: t('Added to Downloads. You can keep browsing.'), error: false });
     this.renderDetails();
   }
@@ -920,29 +929,9 @@ export class MovieView {
 
   private renderWatchlist(): void {
     const query = this.filters[this.kind].query.trim().toLowerCase();
-    const items = [...this.watchlist.values()].filter(item =>
-      !query || item.name.toLowerCase().includes(query) || (item.imdbId || '').toLowerCase().includes(query));
-    requiredElement('movies-description').textContent = t('Tracked movies & series · auto-grabs verified HD releases');
-    requiredElement('movies-updated').textContent = '';
-    this.status.hidden = true;
-    requiredElement('movies-retry').hidden = true;
-    requiredElement('movies-posters-feedback').hidden = true;
-    requiredElement('movies-cover-credit').hidden = true;
-    requiredElement('movies-empty-reset').hidden = !query;
-    this.more.hidden = true;
-    requiredElement('movie-count').textContent = String(items.length);
-    requiredElement('movies-results').textContent = t('{0} tracked titles', items.length);
-    this.empty.hidden = items.length > 0;
-    requiredElement('movies-empty-title').textContent = query ? t('No matching watchlist items') : t('Your watchlist is empty');
-    requiredElement('movies-empty-description').textContent = query
-      ? t('Try another title or clear the search filter.')
-      : t('Open any movie or TV series and add it to your watchlist to automatically grab verified HD releases.');
-
-    renderInto(this.wall, items.map(item => {
-      const facts = [item.year ? String(item.year) : '', item.minQuality || '1080p', item.preferChineseSub ? t('Chinese subs') : ''].filter(Boolean);
+    const entries = [...this.watchlist.values()].map(item => {
       const inFeed = this.feeds[item.kind]?.find(entry => entry.id === item.catalogId || entry.id.startsWith(`${item.catalogId}:`));
-      const statusBadge = item.status === 'acquired' ? t('Acquired') : t('Watching');
-      const cardRelease: Release = inFeed || {
+      const baseRelease: Release = inFeed || {
         id: item.catalogId,
         kind: item.kind,
         name: item.name,
@@ -956,13 +945,43 @@ export class MovieView {
         sources: [],
         searchQuery: item.name,
       };
+      return { item, inFeed, baseRelease, cardRelease: localizedRelease(baseRelease) };
+    });
+    const items = entries.filter(({ item, cardRelease }) =>
+      !query || item.name.toLowerCase().includes(query) ||
+      cardRelease.name.toLowerCase().includes(query) ||
+      (item.imdbId || '').toLowerCase().includes(query));
+    this.wall.setAttribute('aria-busy', String(this.watchlistLoading && !this.watchlistLoaded));
+    requiredElement('movies-description').textContent = t('Tracked movies & series · auto-grabs verified HD releases');
+    requiredElement('movies-updated').textContent = '';
+    const statusText = this.watchlistError || (!this.watchlistLoaded && this.watchlistLoading ? t('Loading…') : '');
+    this.status.textContent = statusText;
+    this.status.hidden = !statusText;
+    this.status.setAttribute('role', this.watchlistError ? 'alert' : 'status');
+    this.status.classList.toggle('catalog-warning', !!this.watchlistError);
+    requiredElement('movies-retry').hidden = true;
+    requiredElement('movies-posters-feedback').hidden = true;
+    requiredElement('movies-cover-credit').hidden = true;
+    requiredElement('movies-empty-reset').hidden = !query;
+    this.more.hidden = true;
+    requiredElement('movie-count').textContent = String(items.length);
+    requiredElement('movies-results').textContent = t('{0} tracked titles', items.length);
+    this.empty.hidden = items.length > 0 || (!this.watchlistLoaded && this.watchlistLoading);
+    requiredElement('movies-empty-title').textContent = query ? t('No matching watchlist items') : t('Your watchlist is empty');
+    requiredElement('movies-empty-description').textContent = query
+      ? t('Try another title or clear the search filter.')
+      : t('Open any movie or TV series and add it to your watchlist to automatically grab verified HD releases.');
+
+    renderInto(this.wall, items.map(({ item, inFeed, cardRelease }) => {
+      const facts = [item.year ? String(item.year) : '', item.minQuality || '1080p', item.preferChineseSub ? t('Chinese subs') : ''].filter(Boolean);
+      const statusBadge = item.status === 'acquired' ? t('Acquired') : t('Watching');
       const poster = this.poster(cardRelease, true, <>
         <div className="movie-card-badges">
           <span className={`movie-new${item.status === 'acquired' ? ' movie-owned' : ''}`} data-tone={item.status === 'acquired' ? 'ready' : 'active'}>{statusBadge}</span>
           {item.minQuality && <span className="movie-published">{item.minQuality}</span>}
         </div>
         <div className="movie-overlay">
-          <h3>{item.name}</h3>
+          <h3>{cardRelease.name}</h3>
           <p className="movie-card-facts">{facts.join(' · ')}</p>
         </div>
       </>);
@@ -970,19 +989,22 @@ export class MovieView {
         {inFeed
           ? this.button(poster, inFeed.kind === 'series' ? 'catalog-season' : 'catalog-details',
               { id: inFeed.kind === 'series' ? groupSeasons(this.feeds.series).find(s => s.episodes.some(e => e.id === inFeed.id))?.id || inFeed.id : inFeed.id, kind: inFeed.kind },
-              'movie-card-open', { 'aria-label': `${t('Details for')} ${item.name}`, 'aria-haspopup': 'dialog' })
+              'movie-card-open', { 'aria-label': `${t('Details for')} ${cardRelease.name}`, 'aria-haspopup': 'dialog' })
           : <div className="movie-card-open">{poster}</div>}
         <button
           type="button"
           className="small secondary watchlist-card-remove"
           disabled={this.watchlistPending.has(item.id)}
-          aria-label={`${t('Remove watchlist')}: ${item.name}`}
+          aria-label={`${t('Remove watchlist')}: ${cardRelease.name}`}
           onClick={async () => {
             this.watchlistPending.add(item.id);
+            this.watchlistError = '';
             this.render();
             try {
               await request(`/api/watchlist?id=${encodeURIComponent(item.id)}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) });
               this.watchlist.delete(item.id);
+            } catch (error) {
+              this.watchlistError = errorMessage(error);
             } finally {
               this.watchlistPending.delete(item.id);
               this.render();
@@ -992,6 +1014,7 @@ export class MovieView {
         </button>
       </article>;
     }));
+    loadChineseMetadata(items.map(({ baseRelease }) => baseRelease), this.metadataUpdated);
   }
 }
 

@@ -353,11 +353,13 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 		if req.AutoFetchChineseSubs != nil {
 			s.integrations.AutoFetchChineseSubs = *req.AutoFetchChineseSubs
 		}
+		var invalidatedProviders []string
 		if req.IndexerOverrides != nil {
 			if s.integrations.IndexerOverrides == nil {
 				s.integrations.IndexerOverrides = make(map[string]builtinIndexerOverride)
 			}
 			for id, ov := range cleanedOverrides {
+				invalidatedProviders = append(invalidatedProviders, id)
 				isDefault := (ov.Enabled == nil || *ov.Enabled) && ov.MirrorHost == "" && (ov.WeightBoost == 0 || ov.WeightBoost == 1.0)
 				if isDefault {
 					delete(s.integrations.IndexerOverrides, id)
@@ -371,6 +373,8 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			for _, existing := range s.integrations.CustomIndexers {
 				if existing.ID != delID {
 					filtered = append(filtered, existing)
+				} else {
+					invalidatedProviders = append(invalidatedProviders, existing.providerID(), existing.ID)
 				}
 			}
 			s.integrations.CustomIndexers = filtered
@@ -417,6 +421,7 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			} else {
 				s.integrations.CustomIndexers = append(s.integrations.CustomIndexers, entry)
 			}
+			invalidatedProviders = append(invalidatedProviders, entry.providerID(), entry.ID)
 		}
 
 		if err := s.saveIntegrationsLocked(); err != nil {
@@ -426,6 +431,10 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.integrationsMu.Unlock()
+
+		if len(invalidatedProviders) > 0 {
+			s.invalidateProviderSearchCache(invalidatedProviders...)
+		}
 
 		if req.AutoImportCatalog != nil && *req.AutoImportCatalog && s.mediaLibrary != nil {
 			select {

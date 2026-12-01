@@ -675,5 +675,37 @@ func TestCatalogAutoImportForHTTPAndED2KAcquisitionsAndWatchlist(t *testing.T) {
 	}
 }
 
+func TestRFC5987FilenameBatchURLCapAndRouteTemplates(t *testing.T) {
+	// 1. RFC 5987 filename* with non-empty language tag (UTF-8'en'...) decodes cleanly.
+	got := parseDispositionFilename(`attachment; filename*=UTF-8'en'Seven%20Samurai%201954.mkv`)
+	if got != "Seven Samurai 1954.mkv" {
+		t.Fatalf("unexpected RFC 5987 filename: %q", got)
+	}
+
+	// 2. Observability route templates cover watchlist, integrations, watch-history, stream, and subtitles without leaking paths.
+	for _, exact := range []string{"/api/watchlist", "/api/integrations", "/api/integrations/test", "/api/watch-history"} {
+		if gotRoute := requestRoute(exact); gotRoute != exact {
+			t.Fatalf("requestRoute(%q) = %q, want %q", exact, gotRoute, exact)
+		}
+	}
+	if gotRoute := requestRoute("/api/stream/Downloads/Secret.mkv"); gotRoute != "/api/stream/{resource}" {
+		t.Fatalf("requestRoute(/api/stream/...) = %q", gotRoute)
+	}
+	if gotRoute := requestRoute("/api/subtitles/Downloads/Secret.mkv"); gotRoute != "/api/subtitles/{resource}" {
+		t.Fatalf("requestRoute(/api/subtitles/...) = %q", gotRoute)
+	}
+
+	// 3. Batch /api/url and /api/http submissions exceeding 64 URLs fail immediately without outbound probe amplification.
+	s := testServer(t)
+	many := strings.Repeat("https://example.com/file.mp4\n", 65)
+	if w := request(s, http.MethodPost, "/api/url", many); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected >64 URLs in /api/url to return 400, got %d", w.Code)
+	}
+	if w := request(s, http.MethodPost, "/api/http", many); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected >64 URLs in /api/http to return 400, got %d", w.Code)
+	}
+}
+
+
 
 

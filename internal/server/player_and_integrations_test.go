@@ -2,13 +2,16 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -248,3 +251,230 @@ func TestWatchHistoryAndIntegrationsEndpointsPersistCleanly(t *testing.T) {
 		t.Fatalf("expected stored TMDB API key, got %q", s.tmdbAPIKey())
 	}
 }
+
+func TestCustomIndexerCrossOriginRedirectCookieStripAndCacheInvalidation(t *testing.T) {
+	// 1. Validate mirror hostname rejects ports, IP literals, and localhost.
+	for _, bad := range []string{"mirror.example.org:8443", "127.0.0.1", "localhost", "[::1]"} {
+		if _, err := validateMirrorHostname(bad); err == nil {
+			t.Fatalf("expected validateMirrorHostname(%q) to fail", bad)
+		}
+	}
+	if got, err := validateMirrorHostname("https://Mirror.Example.org/"); err != nil || got != "mirror.example.org" {
+		t.Fatalf("unexpected validateMirrorHostname result: %q, %v", got, err)
+	}
+
+	// 2. Verify cross-origin redirect strips Cookie header while serving feed results,
+	// and updating Cookie via /api/integrations immediately invalidates cached 403 failure.
+	var redirectSeenCookie string
+	targetTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectSeenCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><item><title>Arrival 2016 1080p</title><link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link></item></channel></rss>`))
+	}))
+	defer targetTS.Close()
+
+	requireValidCookie := true
+	originTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requireValidCookie && r.Header.Get("Cookie") != "uid=valid" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		// Redirect to a different host (localhost vs 127.0.0.1) to simulate cross-origin CDN redirect.
+		crossOriginURL := strings.Replace(targetTS.URL, "127.0.0.1", "localhost", 1) + "/feed.xml"
+		http.Redirect(w, r, crossOriginURL, http.StatusFound)
+	}))
+	defer originTS.Close()
+
+	s := testServer(t)
+	s.remote = targetTS.Client()
+
+	badCookie := "uid=expired"
+	saveBody, _ := json.Marshal(integrationsUpdateRequest{
+		UpsertCustomIndexer: &customIndexerUpsert{
+			Name:    "Private Tracker",
+			Kind:    "rss",
+			URL:     originTS.URL + "/rss?q={q}",
+			Cookie:  &badCookie,
+			Enabled: true,
+		},
+	})
+	recSave := httptest.NewRecorder()
+	s.serveIntegrations(recSave, httptest.NewRequest(http.MethodPost, "/api/integrations", bytes.NewReader(saveBody)))
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("save custom indexer failed: %d", recSave.Code)
+	}
+	var saved integrationsResponse
+	_ = json.Unmarshal(recSave.Body.Bytes(), &saved)
+	customID := saved.CustomIndexers[0].ID
+
+	// First search fails with 403 (cached if not invalidated later).
+	recSearch1 := request(s, http.MethodGet, "/api/search?q=Arrival&provider="+customID, "")
+	if recSearch1.Code != http.StatusBadGateway {
+		t.Fatalf("expected initial 502 with expired cookie, got %d: %s", recSearch1.Code, recSearch1.Body.String())
+	}
+
+	// Update cookie via /api/integrations -> must invalidate search cache immediately!
+	goodCookie := "uid=valid"
+	updateBody, _ := json.Marshal(integrationsUpdateRequest{
+		UpsertCustomIndexer: &customIndexerUpsert{
+			ID:      customID,
+			Name:    "Private Tracker",
+			Kind:    "rss",
+			URL:     originTS.URL + "/rss?q={q}",
+			Cookie:  &goodCookie,
+			Enabled: true,
+		},
+	})
+	recUpdate := httptest.NewRecorder()
+	s.serveIntegrations(recUpdate, httptest.NewRequest(http.MethodPost, "/api/integrations", bytes.NewReader(updateBody)))
+	if recUpdate.Code != http.StatusOK {
+		t.Fatalf("update custom indexer failed: %d", recUpdate.Code)
+	}
+
+	recSearch2 := request(s, http.MethodGet, "/api/search?q=Arrival&provider="+customID, "")
+	if recSearch2.Code != http.StatusOK {
+		t.Fatalf("expected immediate 200 after cookie update & cache invalidation, got %d: %s", recSearch2.Code, recSearch2.Body.String())
+	}
+	if redirectSeenCookie != "" {
+		t.Fatalf("expected cross-origin redirect to strip Cookie header, got %q", redirectSeenCookie)
+	}
+}
+
+func TestPlaylistM3UHostSanitizationHeadAndSeriesAutoSidecarIMDb(t *testing.T) {
+	s := testServer(t)
+	s.ConfigPath = filepath.Join(t.TempDir(), "config", "cloud-torrent.json")
+	var err error
+	if s.mediaLibrary, err = newMediaLibraryManager(s); err != nil {
+		t.Fatalf("newMediaLibraryManager: %v", err)
+	}
+
+	dlDir := s.engine.Config().DownloadDirectory
+	videoRel := "Severance.S02E01.1080p.mkv"
+	if err := os.WriteFile(filepath.Join(dlDir, videoRel), bytes.Repeat([]byte("V"), 4096), 0o600); err != nil {
+		t.Fatalf("write video: %v", err)
+	}
+
+	item := mediaLibraryItem{
+		ID:                "item-severance-201",
+		Path:              videoRel,
+		FileName:          videoRel,
+		DownloadDirectory: dlDir,
+		Decision:          "kept",
+		ContentState:      "ready",
+		DeleteState:       "active",
+		LibraryCategory:   "series",
+		LibraryTitle:      "Severance",
+		Catalog: movieRelease{
+			ID:      "tt11280740:2:1",
+			Kind:    "series",
+			Name:    "Severance",
+			Season:  2,
+			Episode: 1,
+		},
+	}
+	s.mediaLibrary.mu.Lock()
+	s.mediaLibrary.items[item.ID] = item
+	s.mediaLibrary.mu.Unlock()
+
+	// 1. Multi-hop proxy headers pick first valid host/proto, while path/header injection falls back safely.
+	reqGood := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/api/media-library/"+item.ID+"/playlist.m3u", nil)
+	reqGood.Header.Set("X-Forwarded-Proto", "https, http")
+	reqGood.Header.Set("X-Forwarded-Host", "cinema.example.com:8443, 10.0.0.5")
+	recGood := httptest.NewRecorder()
+	s.serveMediaPlaylistM3U(recGood, reqGood, item)
+	if !strings.Contains(recGood.Body.String(), "https://cinema.example.com:8443/api/media-library/"+item.ID+"/content") {
+		t.Fatalf("expected multi-hop X-Forwarded-Host/Proto resolution, got:\n%s", recGood.Body.String())
+	}
+
+	reqInject := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/api/media-library/"+item.ID+"/playlist.m3u", nil)
+	reqInject.Header.Set("X-Forwarded-Host", "evil.example.com/../../pwn")
+	recInject := httptest.NewRecorder()
+	s.serveMediaPlaylistM3U(recInject, reqInject, item)
+	if strings.Contains(recInject.Body.String(), "evil.example.com") || !strings.Contains(recInject.Body.String(), "http://127.0.0.1:3000/api/media-library/") {
+		t.Fatalf("expected invalid X-Forwarded-Host to fall back to r.Host, got:\n%s", recInject.Body.String())
+	}
+
+	// 2. HEAD returns Content-Length with empty body.
+	reqHead := httptest.NewRequest(http.MethodHead, "http://127.0.0.1:3000/api/media-library/"+item.ID+"/playlist.m3u", nil)
+	recHead := httptest.NewRecorder()
+	s.serveMediaPlaylistM3U(recHead, reqHead, item)
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 || recHead.Header().Get("Content-Length") == "" || recHead.Header().Get("Content-Length") == "0" {
+		t.Fatalf("expected HEAD playlist.m3u to omit body and set non-zero Content-Length, code=%d len=%d cl=%q", recHead.Code, recHead.Body.Len(), recHead.Header().Get("Content-Length"))
+	}
+
+	// 3. Watch-history clamps out-of-range AudioTrack and hides items in "deleting" state.
+	badAudio := -5
+	whBody, _ := json.Marshal(watchHistoryItem{
+		ItemID:     item.ID,
+		Title:      "Severance S02E01",
+		Position:   120,
+		Duration:   3000,
+		AudioTrack: &badAudio,
+	})
+	recWH := httptest.NewRecorder()
+	s.serveWatchHistory(recWH, httptest.NewRequest(http.MethodPost, "/api/watch-history", bytes.NewReader(whBody)))
+	if recWH.Code != http.StatusOK {
+		t.Fatalf("save watch history failed: %d", recWH.Code)
+	}
+	listed := s.listWatchHistory()
+	if len(listed) != 1 || listed[0].AudioTrack != nil {
+		t.Fatalf("expected negative audioTrack to be sanitized to nil, got: %+v", listed)
+	}
+	s.mediaLibrary.mu.Lock()
+	deletingCopy := item
+	deletingCopy.DeleteState = "deleting"
+	s.mediaLibrary.items[item.ID] = deletingCopy
+	s.mediaLibrary.mu.Unlock()
+	if got := s.listWatchHistory(); len(got) != 0 {
+		t.Fatalf("expected deleting item to be hidden from watch history, got: %+v", got)
+	}
+
+	// 4. tryAutoSaveChineseSidecar strips :season:episode from TV Series Catalog.ID so OpenSubtitles receives base IMDb id.
+	var seenIMDbPaths []string
+	var seenMu sync.Mutex
+	osTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "imdbid-") {
+			seenMu.Lock()
+			seenIMDbPaths = append(seenIMDbPaths, r.URL.Path)
+			seenMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"IDSubtitleFile":"991","SubFileName":"Severance.S02E01.zh.srt","SubLanguageID":"chi","SubFormat":"srt","SubDownloadLink":"https://dl.opensubtitles.org/dl/991.srt"}]`))
+			return
+		}
+		if r.URL.Path == "/dl/991.srt" {
+			_, _ = w.Write([]byte("1\n00:00:01,000 --> 00:00:03,000\n你好，马克\n"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer osTS.Close()
+
+	osParsed, _ := url.Parse(osTS.URL)
+	origRemote := s.remote
+	s.remote = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			clone.URL.Scheme = osParsed.Scheme
+			clone.URL.Host = osParsed.Host
+			return osTS.Client().Transport.RoundTrip(clone)
+		}),
+	}
+	defer func() {
+		s.remote = origRemote
+	}()
+
+	s.tryAutoSaveChineseSidecar(context.Background(), item)
+	seenMu.Lock()
+	pathsSnapshot := append([]string(nil), seenIMDbPaths...)
+	seenMu.Unlock()
+	if !slices.ContainsFunc(pathsSnapshot, func(p string) bool { return strings.Contains(p, "imdbid-11280740") }) {
+		t.Fatalf("expected OpenSubtitles query to include series base imdbid-11280740, got paths %v", pathsSnapshot)
+	}
+	sidecarBytes, err := os.ReadFile(filepath.Join(dlDir, "Severance.S02E01.1080p.zh-CN.srt"))
+	if err != nil || !strings.Contains(string(sidecarBytes), "你好，马克") {
+		t.Fatalf("expected Chinese sidecar SRT to be saved on disk, err=%v content=%q", err, string(sidecarBytes))
+	}
+}
+
+

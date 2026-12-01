@@ -498,9 +498,20 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
         }
       }
     } else if (segType === 0x80 && activePcs) {
-      // END of Display Set: commit or close active cue
+      // END of Display Set: commit, update palette, or close active cue
       const pcs = activePcs;
       activePcs = null;
+      if (pcs.paletteUpdateOnly && pcs.refs.length === 0 && openCue) {
+        const updatedPal = palettes.get(pcs.paletteId);
+        if (updatedPal) {
+          const palSnapshot = new Uint32Array(updatedPal);
+          for (const item of openCue.items) {
+            item.palette = palSnapshot;
+          }
+        }
+        offset = bodyEnd;
+        continue;
+      }
       if (openCue && pcs.pts >= openCue.start) {
         openCue.end = Math.max(openCue.start + 0.08, pcs.pts);
         openCue = null;
@@ -553,7 +564,7 @@ export class PgsOverlayRenderer {
   private cues: PgsCue[] = [];
   private activeCueId = "";
   private scaleFactor = 1;
-  private bitmapCache = new Map<string, HTMLCanvasElement[]>();
+  private bitmapCache = new Map<string, (HTMLCanvasElement | null)[]>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -646,14 +657,17 @@ export class PgsOverlayRenderer {
     return mediaTime < cue.end ? cue : null;
   }
 
-  private getDecodedSurfaces(cue: PgsCue): HTMLCanvasElement[] {
+  private getDecodedSurfaces(cue: PgsCue): (HTMLCanvasElement | null)[] {
     const cached = this.bitmapCache.get(cue.id);
     if (cached) return cached;
-    const surfaces: HTMLCanvasElement[] = [];
+    const surfaces: (HTMLCanvasElement | null)[] = [];
     for (const item of cue.items) {
       const { width, height, rle } = item.object;
       const rgba = decodePgsBitmapRgba(rle, item.palette, width, height);
-      if (!rgba.length) continue;
+      if (!rgba.length) {
+        surfaces.push(null);
+        continue;
+      }
       const offscreen = document.createElement("canvas");
       offscreen.width = width;
       offscreen.height = height;
@@ -731,10 +745,12 @@ export class PgsOverlayRenderer {
     for (let i = 0; i < cue.items.length && i < surfaces.length; i += 1) {
       const item = cue.items[i];
       const surf = surfaces[i];
-      const srcX = item.crop ? item.crop.x : 0;
-      const srcY = item.crop ? item.crop.y : 0;
-      const srcW = item.crop ? item.crop.w : surf.width;
-      const srcH = item.crop ? item.crop.h : surf.height;
+      if (!surf) continue;
+      const srcX = item.crop ? Math.max(0, Math.min(surf.width, item.crop.x)) : 0;
+      const srcY = item.crop ? Math.max(0, Math.min(surf.height, item.crop.y)) : 0;
+      const srcW = item.crop ? Math.max(0, Math.min(surf.width - srcX, item.crop.w)) : surf.width;
+      const srcH = item.crop ? Math.max(0, Math.min(surf.height - srcY, item.crop.h)) : surf.height;
+      if (srcW <= 0 || srcH <= 0) continue;
       const baseW = srcW * sx;
       const baseH = srcH * sy;
       const drawW = baseW * this.scaleFactor;

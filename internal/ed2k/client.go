@@ -78,8 +78,8 @@ func buildHelloPayload(userHash [16]byte, listenPort uint16, includeHashSize boo
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(5)) // 5 tags
 	WriteTagString(&buf, CTName, "CloudTorrent")
 	WriteTagUint32(&buf, CTVersion, 0x3C)
-	// MiscOptions1: DataCompVer v1 (bits 20..23 = 1), UnicodeSupport (bit 16), SourceExchange1 v4 (bits 12..15 = 4), ExtendedRequests v2 (bits 8..11 = 2)
-	misc1 := uint32((1 << 20) | (1 << 16) | (4 << 12) | (2 << 8))
+	// MiscOptions1: DataCompVer v1 (bits 20..23 = 1), UnicodeSupport (bit 16), SourceExchange1 v3 (bits 12..15 = 3), ExtendedRequests v2 (bits 8..11 = 2)
+	misc1 := uint32((1 << 20) | (1 << 16) | (3 << 12) | (2 << 8))
 	// MiscOptions2: LargeFiles = 1 (bit 4)
 	misc2 := uint32(1 << 4)
 	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
@@ -416,8 +416,9 @@ func parseSearchResultsPayload(payload []byte) ([]SearchFile, error) {
 				sf.CompleteSources = int(t.Uint64)
 			}
 		}
-		sf.Size = int64(sizeLo | (sizeHi << 32))
-		if sf.Name != "" && sf.Size > 0 {
+		rawSize := sizeLo | (sizeHi << 32)
+		if sf.Name != "" && rawSize > 0 && rawSize <= maxED2KFileSize {
+			sf.Size = int64(rawSize)
 			out = append(out, sf)
 		}
 	}
@@ -460,32 +461,51 @@ func parseFoundSourcesPayload(payload []byte, obf bool) ([16]byte, []string) {
 
 func parseSourceExchangePayload(payload []byte, v2 bool) ([16]byte, []string) {
 	var hash [16]byte
-	if len(payload) < 18 {
+	var count int
+	var body []byte
+	var sxVer byte
+	if v2 {
+		if len(payload) < 19 {
+			return hash, nil
+		}
+		sxVer = payload[0]
+		copy(hash[:], payload[1:17])
+		count = int(binary.LittleEndian.Uint16(payload[17:19]))
+		body = payload[19:]
+	} else {
+		if len(payload) < 18 {
+			return hash, nil
+		}
+		copy(hash[:], payload[:16])
+		count = int(binary.LittleEndian.Uint16(payload[16:18]))
+		body = payload[18:]
+	}
+	if count <= 0 || len(body) < 12 {
 		return hash, nil
 	}
-	copy(hash[:], payload[:16])
-	count := int(binary.LittleEndian.Uint16(payload[16:18]))
-	r := bytes.NewReader(payload[18:])
+	if count > 512 {
+		count = 512
+	}
+	entrySize := 12
+	rem := len(body)
+	switch {
+	case rem == count*29 || (v2 && sxVer >= 2 && rem >= count*29):
+		entrySize = 29
+	case rem == count*28 || (v2 && sxVer == 1 && rem >= count*28):
+		entrySize = 28
+	case rem == count*13:
+		entrySize = 13
+	case rem == count*12:
+		entrySize = 12
+	case !v2 && rem > count*12 && rem >= count*28:
+		entrySize = 28
+	}
 	var peers []string
-	for range count {
+	for i := 0; i < count && (i+1)*entrySize <= len(body); i++ {
+		rec := body[i*entrySize : (i+1)*entrySize]
 		var ipRaw [4]byte
-		var port uint16
-		if _, err := io.ReadFull(r, ipRaw[:]); err != nil {
-			break
-		}
-		if err := binary.Read(r, binary.LittleEndian, &port); err != nil {
-			break
-		}
-		// Server IP (4B) + Server Port (2B)
-		if _, err := r.Seek(6, io.SeekCurrent); err != nil {
-			break
-		}
-		if v2 {
-			// 16-byte peer userHash in source exchange v2+
-			if _, err := r.Seek(16, io.SeekCurrent); err != nil {
-				break
-			}
-		}
+		copy(ipRaw[:], rec[0:4])
+		port := binary.LittleEndian.Uint16(rec[4:6])
 		if addr, ok := HighIDToPeerAddr(ipRaw, port); ok {
 			peers = append(peers, addr)
 		}
@@ -641,10 +661,20 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 		if err := WritePacket(conn, ProtoEDonkey, OpHashSetRequest, cb.FileHash[:]); err != nil {
 			return err
 		}
-		for range 10 {
+		for range 12 {
 			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
 				return err
+			}
+			if proto == ProtoEDonkey && opcode == OpFileReqAnsNoFil {
+				return errors.New("peer does not share requested ed2k file")
+			}
+			if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
+				h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
+				if h == cb.FileHash && len(addrs) > 0 && cb.OnSources != nil {
+					cb.OnSources(addrs)
+				}
+				continue
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpHashSetAnswer && len(payload) >= 18 {
 				var h [16]byte
@@ -668,6 +698,9 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 				break
 			}
 		}
+		if cb.NeedHashSet() {
+			return errors.New("peer did not provide required ed2k part hashset")
+		}
 	}
 
 	// Request upload slot!
@@ -677,9 +710,14 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 
 	accepted := false
 	queueDeadline := time.Now().Add(45 * time.Second)
+	queuePackets := 0
 	for !accepted {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		queuePackets++
+		if queuePackets > 128 {
+			return errors.New("excessive packets while waiting in ed2k upload queue")
 		}
 		_ = conn.SetReadDeadline(minTime(queueDeadline, time.Now().Add(20*time.Second)))
 		proto, opcode, payload, err := ReadPacket(conn)
@@ -779,9 +817,11 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 			totalRemaining += span
 		}
 		compStreams := make(map[int64]*compressedBlockState)
+		progressDeadline := time.Now().Add(25 * time.Second)
+		ignoredPackets := 0
 
 		for totalRemaining > 0 {
-			_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
+			_ = conn.SetDeadline(progressDeadline)
 			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
 				return err
@@ -791,6 +831,10 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 				var h [16]byte
 				copy(h[:], payload[:16])
 				if h != fileHash {
+					ignoredPackets++
+					if ignoredPackets > 64 {
+						return errors.New("excessive unrelated packets during ed2k block transfer")
+					}
 					continue
 				}
 				start := int64(binary.LittleEndian.Uint32(payload[16:20]))
@@ -806,11 +850,17 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					return err
 				}
 				totalRemaining -= int64(len(data))
+				progressDeadline = time.Now().Add(25 * time.Second)
+				ignoredPackets = 0
 
 			case proto == ProtoEMule && opcode == OpSendingPartI64 && len(payload) >= 32:
 				var h [16]byte
 				copy(h[:], payload[:16])
 				if h != fileHash {
+					ignoredPackets++
+					if ignoredPackets > 64 {
+						return errors.New("excessive unrelated packets during ed2k block transfer")
+					}
 					continue
 				}
 				start := int64(binary.LittleEndian.Uint64(payload[16:24]))
@@ -826,6 +876,8 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					return err
 				}
 				totalRemaining -= int64(len(data))
+				progressDeadline = time.Now().Add(25 * time.Second)
+				ignoredPackets = 0
 
 			case proto == ProtoEMule && (opcode == OpCompressedPart || opcode == OpCompressedPart64):
 				var start int64
@@ -838,6 +890,10 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					var h [16]byte
 					copy(h[:], payload[:16])
 					if h != fileHash {
+						ignoredPackets++
+						if ignoredPackets > 64 {
+							return errors.New("excessive unrelated packets during ed2k block transfer")
+						}
 						continue
 					}
 					start = int64(binary.LittleEndian.Uint32(payload[16:20]))
@@ -850,9 +906,17 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					var h [16]byte
 					copy(h[:], payload[:16])
 					if h != fileHash {
+						ignoredPackets++
+						if ignoredPackets > 64 {
+							return errors.New("excessive unrelated packets during ed2k block transfer")
+						}
 						continue
 					}
-					start = int64(binary.LittleEndian.Uint64(payload[16:24]))
+					rawStart := binary.LittleEndian.Uint64(payload[16:24])
+					if rawStart > uint64(maxED2KFileSize) {
+						return errors.New("out-of-range OP_COMPRESSEDPART_I64 start offset")
+					}
+					start = int64(rawStart)
 					compSize = binary.LittleEndian.Uint32(payload[24:28])
 					chunk = payload[28:]
 				}
@@ -880,6 +944,8 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					return errors.New("overflowing OP_COMPRESSEDPART stream")
 				}
 				st.buf.Write(chunk)
+				progressDeadline = time.Now().Add(25 * time.Second)
+				ignoredPackets = 0
 				if st.buf.Len() == st.compressedTotal {
 					zr, zErr := zlib.NewReader(bytes.NewReader(st.buf.Bytes()))
 					if zErr != nil {
@@ -900,6 +966,12 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 
 			case proto == ProtoEDonkey && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
 				return errors.New("peer ended block transfer")
+
+			default:
+				ignoredPackets++
+				if ignoredPackets > 64 {
+					return errors.New("excessive non-data packets during ed2k block transfer")
+				}
 			}
 		}
 	}

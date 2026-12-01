@@ -97,7 +97,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           <TransferAction label={torrent.Review || !finished ? t('Cancel download') : isHTTP ? t('Remove download task') : t('Stop seeding')} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>
-      <details className="torrent-files" open={expanded.has(hash)}>
+      <details className="torrent-files" data-hash={hash} open={expanded.has(hash)}>
         <summary>{!torrent.Loaded ? t('Getting file list…') : t`${fileCount} file${fileCount === 1 ? '' : 's'}`}</summary>
         {expanded.has(hash) && fileState?.loading && !fileState.loaded && !fileState.error && <p className="muted" role="status" data-key="files-loading">{t('Loading files…')}</p>}
         {expanded.has(hash) && fileState?.error && <p className="torrent-error" role="alert" data-key="files-error">{fileState.error}</p>}

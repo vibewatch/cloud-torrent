@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -498,6 +499,9 @@ func validateSavedTransfers(records []savedTransfer, seenShort map[string]bool) 
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 				return fmt.Errorf("invalid saved HTTP transfer URI for %s", rec.InfoHash)
 			}
+			if rec.Size > MaxHTTPFileSize {
+				return fmt.Errorf("saved HTTP transfer size exceeds maximum limit for %s", rec.InfoHash)
+			}
 		case ProtocolED2K:
 			link, err := ed2k.ParseLink(rec.URI)
 			if err != nil || link.Kind != ed2k.KindFile {
@@ -597,15 +601,21 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 		if ext.path == "" {
 			ext.path = sanitizeTransferFilename(link.Name, "ed2k-"+rec.InfoHash[:8])
 		}
-		if len(rec.PartHashes) > 0 {
+		ext.sources = mergeUniqueStrings(ext.sources, link.Sources)
+		ext.webSeeds = mergeUniqueStrings(ext.webSeeds, link.WebSeeds)
+		if ext.size < ed2k.PartSize {
+			ext.partHashes = [][16]byte{link.Hash}
+		} else if len(rec.PartHashes) > 0 {
 			parsed := make([][16]byte, 0, len(rec.PartHashes))
 			ok := true
 			for _, hexStr := range rec.PartHashes {
-				var ph [16]byte
-				if _, hErr := fmt.Sscanf(hexStr, "%32x", &ph); hErr != nil {
+				b, hErr := hex.DecodeString(strings.TrimSpace(hexStr))
+				if hErr != nil || len(b) != 16 {
 					ok = false
 					break
 				}
+				var ph [16]byte
+				copy(ph[:], b)
 				parsed = append(parsed, ph)
 			}
 			if ok {
@@ -616,8 +626,11 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 		} else if len(link.PartHashes) > 0 {
 			ext.partHashes = link.PartHashes
 		}
+		ext.totalPeers = len(ext.sources) + len(ext.webSeeds)
+	} else {
+		ext.totalPeers = 1
 	}
-	// Verify completed file still exists on disk; if removed externally while offline, reset verified state.
+	// Verify backing file on disk; if missing, truncated, or altered while offline, reset invalid progress.
 	if ext.path != "" && e.config.DownloadDirectory != "" {
 		full := filepath.Join(e.config.DownloadDirectory, filepath.FromSlash(ext.path))
 		info, err := os.Stat(full)
@@ -625,10 +638,12 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 			ext.verified = false
 			ext.downloaded = 0
 			clear(ext.completedSegs)
-		} else if ext.verified && ext.size > 0 && info.Size() != ext.size {
+		} else if (ext.verified || len(ext.completedSegs) > 0) && ext.size > 0 && info.Size() != ext.size {
 			ext.verified = false
 			ext.downloaded = 0
 			clear(ext.completedSegs)
+		} else if !ext.verified && len(ext.completedSegs) == 0 && ext.downloaded > info.Size() {
+			ext.downloaded = info.Size()
 		}
 	}
 
@@ -783,13 +798,27 @@ func (e *Engine) externalStreamErr(t *Torrent) error {
 	return nil
 }
 
+func (ext *externalTransfer) hasFixedSize() bool {
+	ext.mu.Lock()
+	defer ext.mu.Unlock()
+	return ext.protocol == ProtocolED2K || ext.acceptRanges
+}
+
 func (r *externalStreamReader) ensureFile() error {
 	if r.file != nil {
 		return nil
 	}
+	if info, err := os.Lstat(r.fullPath); err == nil && !info.Mode().IsRegular() {
+		return errors.New("refusing to stream non-regular file")
+	}
 	f, err := os.Open(r.fullPath)
 	if err != nil {
 		return err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return errors.New("refusing to stream non-regular file")
 	}
 	r.file = f
 	return nil
@@ -798,7 +827,13 @@ func (r *externalStreamReader) ensureFile() error {
 func (r *externalStreamReader) Read(p []byte) (int, error) {
 	for {
 		snap := r.t.ext.snapshot()
+		if snap.size > r.size {
+			r.size = snap.size
+		}
 		if snap.verified {
+			if snap.size > 0 {
+				r.size = snap.size
+			}
 			if err := r.ensureFile(); err != nil {
 				return 0, err
 			}
@@ -813,7 +848,7 @@ func (r *externalStreamReader) Read(p []byte) (int, error) {
 				toRead := min(int64(len(p)), contig-r.pos)
 				n, rErr := r.file.ReadAt(p[:toRead], r.pos)
 				r.pos += int64(n)
-				if rErr == io.EOF && r.pos < r.size {
+				if rErr == io.EOF && (r.size == 0 || r.pos < r.size || !r.t.ext.hasFixedSize()) {
 					rErr = nil
 				}
 				return n, rErr
@@ -821,7 +856,7 @@ func (r *externalStreamReader) Read(p []byte) (int, error) {
 				return 0, err
 			}
 		}
-		if r.size > 0 && r.pos >= r.size {
+		if r.size > 0 && r.pos >= r.size && r.t.ext.hasFixedSize() {
 			return 0, io.EOF
 		}
 		if err := r.e.externalStreamErr(r.t); err != nil {
@@ -836,6 +871,9 @@ func (r *externalStreamReader) Read(p []byte) (int, error) {
 }
 
 func (r *externalStreamReader) Seek(offset int64, whence int) (int64, error) {
+	if snap := r.t.ext.snapshot(); snap.size > r.size {
+		r.size = snap.size
+	}
 	var next int64
 	switch whence {
 	case io.SeekStart:

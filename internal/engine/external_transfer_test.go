@@ -611,6 +611,146 @@ func TestExternalTransferSecurityBoundsAndSymlinkGuard(t *testing.T) {
 	}
 }
 
+func TestHTTPTruncatedPartialResumeAndExactPartSizeHashSet(t *testing.T) {
+	// 1. Exact PartSize (9,728,000 B) eD2K file must reject poisoned [fileHash] hashset and accept [part0MD4, EmptyMD4].
+	exactBuf := bytes.Repeat([]byte{0x5A}, int(ed2k.PartSize))
+	rootHash, dataHashes, wireHashes, err := ed2k.ComputeHashes(bytes.NewReader(exactBuf), ed2k.PartSize)
+	requireOK(t, err)
+	if _, err := ed2k.VerifyHashSet(ed2k.PartSize, rootHash, [][16]byte{rootHash}); err == nil {
+		t.Fatal("expected poisoned [rootHash] hashset for exact PartSize file to be rejected")
+	}
+	verified, err := ed2k.VerifyHashSet(ed2k.PartSize, rootHash, wireHashes)
+	requireOK(t, err)
+	if len(verified) != 1 || verified[0] != dataHashes[0] {
+		t.Fatalf("expected verified dataHashes[0], got %+v", verified)
+	}
+
+	// 2. Partial multi-segment HTTP download whose backing file was truncated on disk while offline
+	// must NOT zero-fill and skip previously checkpointed segments!
+	payload := make([]byte, 5<<20+8192)
+	for i := range payload {
+		payload[i] = byte((i*31 + 7) % 251)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"stable-etag"`)
+		http.ServeContent(w, r, "ResumeCheck.mkv", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	cfg := testConfig(t)
+	cfg.AutoStart = false
+	e := New()
+	allowLocalTestDialer(e)
+	requireOK(t, e.Configure(cfg))
+
+	id, err := e.NewHTTPWithOptions(srv.URL+"/ResumeCheck.mkv", HTTPAddOptions{
+		Filename:      "ResumeCheck.mkv",
+		Size:          int64(len(payload)),
+		ETag:          `"stable-etag"`,
+		AcceptRanges:  true,
+		MetadataKnown: true,
+	})
+	requireOK(t, err)
+
+	// Simulate partial checkpoint where seg 0 was marked complete, then file on disk was truncated to 128 bytes offline.
+	diskPath := filepath.Join(cfg.DownloadDirectory, "ResumeCheck.mkv")
+	requireOK(t, os.WriteFile(diskPath, payload[:128], 0640))
+	e.mut.Lock()
+	e.ts[id].ext.mu.Lock()
+	e.ts[id].ext.completedSegs[0] = true
+	e.ts[id].ext.downloaded = 4 << 20
+	e.ts[id].ext.mu.Unlock()
+	requireOK(t, e.saveLocked())
+	e.mut.Unlock()
+	requireOK(t, e.Close())
+
+	restored := New()
+	allowLocalTestDialer(restored)
+	requireOK(t, restored.Configure(cfg))
+	defer func() { requireOK(t, restored.Close()) }()
+
+	if rSnap := restored.GetTorrents()[id]; rSnap == nil || rSnap.Downloaded != 0 {
+		t.Fatalf("expected truncated partial HTTP backing file to reset Downloaded to 0, got %+v", rSnap)
+	}
+
+	requireOK(t, restored.StartTorrent(id))
+	waitFor(t, "re-downloaded full HTTP payload after truncation", func() bool {
+		cur := restored.GetTorrents()[id]
+		return cur != nil && cur.Ready && cur.Status == "complete"
+	})
+	got, err := os.ReadFile(diskPath)
+	requireOK(t, err)
+	if !bytes.Equal(got, payload) {
+		t.Fatal("resumed HTTP file had zero-filled/corrupt segment 0 after truncation")
+	}
+}
+
+func TestChunkedHTTPProgressiveStreamAndCrossProtocolIdentityGuard(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+
+	// 1. Chunked HTTP stream without Content-Length must NOT prematurely return io.EOF
+	// when OpenStreamReader is opened after chunk 1 before chunk 2 arrives!
+	chunk1 := bytes.Repeat([]byte("A"), 32*1024)
+	chunk2 := bytes.Repeat([]byte("B"), 32*1024)
+	sentChunk1 := make(chan struct{})
+	releaseChunk2 := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			// Simulate server without Content-Length or Range support
+			w.Header().Set("Content-Disposition", `attachment; filename="LiveStream.mp4"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="LiveStream.mp4"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk1)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-sentChunk1:
+		default:
+			close(sentChunk1)
+		}
+		<-releaseChunk2
+		_, _ = w.Write(chunk2)
+	}))
+	defer srv.Close()
+
+	httpID, err := e.NewHTTP(srv.URL + "/live")
+	requireOK(t, err)
+	<-sentChunk1
+	waitFor(t, "chunk 1 written to disk", func() bool {
+		cur := e.GetTorrents()[httpID]
+		return cur != nil && cur.Loaded && cur.Downloaded >= int64(len(chunk1)) && !cur.Ready
+	})
+
+	reader, _, err := e.OpenStreamReader(context.Background(), "LiveStream.mp4")
+	requireOK(t, err)
+	defer reader.Close()
+
+	// Release chunk 2 slightly after reader starts reading past chunk 1!
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		close(releaseChunk2)
+	}()
+	streamed, err := io.ReadAll(reader)
+	requireOK(t, err)
+	if len(streamed) != len(chunk1)+len(chunk2) {
+		t.Fatalf("expected full %d streamed bytes across chunked HTTP growth, got %d", len(chunk1)+len(chunk2), len(streamed))
+	}
+
+	// 2. Adding a BitTorrent magnet whose 40-char v1 infohash collides with an existing HTTP transfer ID must fail cleanly.
+	if err := e.NewMagnet("magnet:?xt=urn:btih:" + httpID); err == nil {
+		t.Fatal("expected colliding BitTorrent magnet to be rejected when external transfer owns that ID")
+	}
+}
+
+
+
 
 
 

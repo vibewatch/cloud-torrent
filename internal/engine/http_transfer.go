@@ -83,6 +83,9 @@ func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string,
 		return "", errors.New("engine is not configured")
 	}
 	if existing, ok := e.ts[id]; ok {
+		if existing.ext == nil || existing.ext.protocol != ProtocolHTTP {
+			return "", fmt.Errorf("transfer identity %s conflicts with an existing %s transfer", id, existing.Protocol)
+		}
 		if existing.Review != opts.Review {
 			if opts.Review {
 				return "", errors.New("download already exists without file review")
@@ -91,8 +94,10 @@ func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string,
 		}
 		return id, nil
 	}
-	if _, err := e.lookupIdentityLocked(id); err != nil {
+	if bt, err := e.lookupIdentityLocked(id); err != nil {
 		return "", err
+	} else if bt != nil {
+		return "", fmt.Errorf("transfer identity %s conflicts with an existing torrent", id)
 	}
 
 	guessedName := deriveHTTPFilename(opts.Filename, opts.ContentType, opts.FinalURL, u, id)
@@ -191,10 +196,13 @@ func parseContentDispositionFilename(cd string) string {
 		return ""
 	}
 	if fn := strings.TrimSpace(params["filename*"]); fn != "" {
-		if idx := strings.Index(fn, "''"); idx >= 0 {
-			if decoded, dErr := url.PathUnescape(fn[idx+2:]); dErr == nil {
-				return decoded
+		if q1 := strings.IndexByte(fn, '\''); q1 >= 0 {
+			if q2 := strings.IndexByte(fn[q1+1:], '\''); q2 >= 0 {
+				fn = fn[q1+1+q2+1:]
 			}
+		}
+		if decoded, dErr := url.PathUnescape(fn); dErr == nil && decoded != "" {
+			return decoded
 		}
 		return fn
 	}
@@ -479,7 +487,14 @@ func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Clie
 	}
 	defer f.Close()
 
-	if info, err := f.Stat(); err == nil && info.Size() != totalSize {
+	if info, err := f.Stat(); err != nil {
+		return fmt.Errorf("stat destination file: %w", err)
+	} else if info.Size() != totalSize {
+		// Backing file was newly created or externally resized; prior segment checkpoints are invalid on disk.
+		t.ext.mu.Lock()
+		clear(t.ext.completedSegs)
+		t.ext.downloaded = 0
+		t.ext.mu.Unlock()
 		if err := f.Truncate(totalSize); err != nil {
 			return fmt.Errorf("allocate destination file: %w", err)
 		}
@@ -490,6 +505,11 @@ func (e *Engine) downloadHTTPMultiSegment(ctx context.Context, client *http.Clie
 	queue := make(chan int, totalSegs)
 
 	t.ext.mu.Lock()
+	for seg := range t.ext.completedSegs {
+		if seg < 0 || seg >= totalSegs {
+			delete(t.ext.completedSegs, seg)
+		}
+	}
 	var initialDone int64
 	for seg := range totalSegs {
 		segStart := int64(seg) * httpSegmentSize

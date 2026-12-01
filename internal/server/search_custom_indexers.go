@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -133,8 +134,9 @@ func validateMirrorHostname(raw string) (string, error) {
 	}
 	trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "https://"), "http://")
 	trimmed = strings.TrimSuffix(trimmed, "/")
-	if trimmed == "" || strings.ContainsAny(trimmed, "/?#@ \t\r\n") {
-		return "", errors.New("mirror domain must be a bare hostname such as mirror.example.org")
+	if trimmed == "" || strings.ContainsAny(trimmed, "/?#@:[] \t\r\n") || !strings.Contains(trimmed, ".") ||
+		strings.EqualFold(trimmed, "localhost") || net.ParseIP(trimmed) != nil {
+		return "", errors.New("mirror domain must be a bare public hostname such as mirror.example.org")
 	}
 	return strings.ToLower(boundedSearchValue(trimmed, 160)), nil
 }
@@ -283,6 +285,21 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 	}
 	client := *baseClient
 	client.Timeout = searchProviderTimeout
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || next.URL.User != nil || (next.URL.Scheme != "http" && next.URL.Scheme != "https") {
+			return errInvalidProviderRedirect
+		}
+		if len(via) > 0 {
+			if via[0].URL.Scheme == "https" && next.URL.Scheme != "https" {
+				return errInvalidProviderRedirect
+			}
+			if !strings.EqualFold(next.URL.Hostname(), via[0].URL.Hostname()) {
+				next.Header.Del("Cookie")
+				next.Header.Del("Authorization")
+			}
+		}
+		return nil
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, false, err

@@ -125,7 +125,7 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		categoryID = 5000
 	}
 
-	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "torrentscsv"}
+	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "ed2k", "torrentscsv"}
 	for _, custom := range s.enabledCustomIndexers() {
 		preferred = append([]string{custom.providerID()}, preferred...)
 	}
@@ -156,6 +156,9 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		status, _, _, effective := s.providerStatusAndWeight(spec.id, []int{categoryID})
 		if status == "down" {
 			continue
+		}
+		if strings.HasPrefix(spec.id, "custom-") {
+			effective *= 1.65
 		}
 		pool = append(pool, candidate{spec: spec, weight: effective})
 	}
@@ -235,20 +238,23 @@ func (s *Server) fetchLiveReleaseSupplements(ctx context.Context, release movieR
 				if res.Leechers != nil {
 					leechers = max(*res.Leechers, 0)
 				}
-				if seeders <= 0 {
-					continue
-				}
 				magnet := validMagnet(res.Magnet)
+				ed2kURI := validED2KLink(res.ED2K)
 				torrentURL := ""
-				if magnet == "" {
+				if magnet == "" && ed2kURI == "" {
 					torrentURL = validHTTPSource(res.Torrent)
 				}
-				if magnet == "" && torrentURL == "" {
+				isDirectHTTP := magnet == "" && ed2kURI == "" && torrentURL != ""
+				if seeders <= 0 && !isDirectHTTP {
+					continue
+				}
+				if magnet == "" && ed2kURI == "" && torrentURL == "" {
 					continue
 				}
 				matched = append(matched, enrichMovieTorrent(movieTorrent{
 					Name:      boundedSearchValue(res.Name, 200),
 					Magnet:    magnet,
+					ED2K:      ed2kURI,
 					Torrent:   torrentURL,
 					Provider:  res.Provider,
 					Size:      max(res.Size, 0),

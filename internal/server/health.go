@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -124,6 +125,7 @@ func (s *Server) health() healthReport {
 	}
 	report := s.healthCache
 	report.Warnings = append([]string{}, report.Warnings...)
+	report.Checks = maps.Clone(report.Checks)
 	report.DiskFree = system.DiskFree
 	if system.Set && system.DiskTotal > 0 && (system.DiskFree < 1<<30 || float64(system.DiskFree)/float64(system.DiskTotal) < 0.05) {
 		report.Warnings = append(report.Warnings, "Low disk space: less than 1 GiB or 5% is available. Free space before adding large downloads.")

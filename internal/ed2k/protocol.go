@@ -438,14 +438,13 @@ func ParseServerMet(data []byte) ([]ServerEntry, error) {
 // HighIDToPeerAddr converts a 4-byte eD2K High-ID IPv4 + uint16 port to "a.b.c.d:port".
 // Returns "", false for Low-ID clients (< 16777216) or invalid ports.
 func HighIDToPeerAddr(ipRaw [4]byte, port uint16) (string, bool) {
-	// In eD2K, client IDs < 16777216 (i.e. ipRaw[0] == 0 in little-endian uint32, wait:
-	// eD2K HighID = ip[0] + (ip[1]<<8) + (ip[2]<<16) + (ip[3]<<24), so network-order
-	// bytes are ipRaw[0].ipRaw[1].ipRaw[2].ipRaw[3] and LowID has numeric uint32 LE < 0x01000000,
-	// meaning ipRaw[1]==0 && ipRaw[2]==0 && ipRaw[3]==0, OR ipRaw[0]==0 invalid IPv4).
 	idLE := binary.LittleEndian.Uint32(ipRaw[:])
-	if idLE < 0x01000000 || ipRaw[0] == 0 || port == 0 {
+	if idLE < 0x01000000 || ipRaw[0] == 0 || ipRaw[0] >= 224 || port == 0 {
 		return "", false
 	}
 	ip := net.IPv4(ipRaw[0], ipRaw[1], ipRaw[2], ipRaw[3])
+	if ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
+		return "", false
+	}
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port))), true
 }

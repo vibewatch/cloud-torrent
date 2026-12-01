@@ -39,8 +39,14 @@ func providerCooldownForFailures(consecutiveFailures int) time.Duration {
 	return min(providerCooldownDuration<<shift, providerCooldownMax)
 }
 
+type providerCooldownError struct{}
+
+func (providerCooldownError) Error() string { return "provider host cooling down" }
+func (providerCooldownError) Unwrap() error { return errProviderTransport }
+
 var (
 	errProviderTransport       = errors.New("provider request failed")
+	errProviderCooldown  error = providerCooldownError{}
 	errInvalidProviderRedirect = errors.New("invalid provider redirect")
 )
 
@@ -179,7 +185,7 @@ func (s *Server) fetchProviderData(
 	}
 	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
 	if !bypassCooldown && s.providerHostCoolingDown(host) {
-		return nil, nil, 0, errProviderTransport
+		return nil, nil, 0, errProviderCooldown
 	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
@@ -220,6 +226,9 @@ func (s *Server) fetchProviderData(
 }
 
 func providerHTTPClient(base *http.Client, hosts ...string) *http.Client {
+	if base == nil {
+		base = remoteClient()
+	}
 	client := *base
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !exactProviderURL(next.URL.String(), hosts...) {

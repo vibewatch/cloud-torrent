@@ -246,3 +246,38 @@ func TestProviderHealthIgnoresLocalSlotWaitTimeouts(t *testing.T) {
 	}
 }
 
+func TestSearchProbeRecoversCooldownHostAndBackgroundSkipsChronicFailures(t *testing.T) {
+	s := testServer(t)
+	for range 6 {
+		s.recordProviderHostFailure("archive.org")
+		s.recordProviderOutcome("archive", 25*time.Millisecond, 0, true, errProviderTransport)
+	}
+	if !s.providerHostCoolingDown("archive.org") {
+		t.Fatal("expected archive.org to enter cooldown")
+	}
+	beforeFailures := s.providerMetrics["archive"].ConsecutiveFailures
+	s.recordProviderOutcome("archive", time.Millisecond, 0, true, errProviderCooldown)
+	if s.providerMetrics["archive"].ConsecutiveFailures != beforeFailures {
+		t.Fatal("cooldown fast-skip must not inflate consecutive failure count during background probe")
+	}
+	if !s.shouldSkipBackgroundProviderProbe("archive", time.Now().UTC()) {
+		t.Fatal("expected chronic failing provider to back off during background probe")
+	}
+
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "archive.org" {
+			return searchHTTPResponse(`{"response":{"numFound":1,"docs":[{"identifier":"item1","title":"Recovered Archive Item","item_size":2048}]}}`), nil
+		}
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Header: make(http.Header)}, nil
+	})}
+	rec := httptest.NewRecorder()
+	s.serveSearchProbe(rec, httptest.NewRequest(http.MethodPost, "/api/search/probe", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manual probe status = %d", rec.Code)
+	}
+	if s.providerHostCoolingDown("archive.org") {
+		t.Fatal("manual POST /api/search/probe must bypass cooldown and clear it upon recovery")
+	}
+}
+
+

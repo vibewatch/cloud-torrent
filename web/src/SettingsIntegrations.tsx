@@ -49,12 +49,16 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
   const [customApiKey, setCustomApiKey] = useState('');
   const [customCookie, setCustomCookie] = useState('');
 
-  const load = async () => {
+  const load = async (externalSignal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      const resp = await request('/api/integrations', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      const timeoutSignal = AbortSignal.timeout(10000);
+      const signal = externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal;
+      const resp = await request('/api/integrations', { cache: 'no-store', signal });
+      if (externalSignal?.aborted) return;
       const parsed = await resp.json() as IntegrationsState;
+      if (externalSignal?.aborted) return;
       setData(parsed);
       setOsUaDraft(parsed.openSubtitlesUserAgent || '');
       const mirrors: Record<string, string> = {};
@@ -63,14 +67,17 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
       }
       setMirrorDrafts(mirrors);
     } catch (err) {
+      if (externalSignal?.aborted) return;
       setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (!externalSignal?.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, []);
 
   const savePatch = async (key: string, payload: Record<string, unknown>, successMsg?: string) => {
