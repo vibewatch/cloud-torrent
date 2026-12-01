@@ -230,6 +230,9 @@ func WriteTagUint32(buf *bytes.Buffer, id byte, val uint32) {
 
 // WriteTagString appends a classic eD2K UTF-8 string tag with a 1-byte tag ID.
 func WriteTagString(buf *bytes.Buffer, id byte, val string) {
+	if len(val) > 8192 {
+		val = truncateFilenameUTF8(val, 8192)
+	}
 	buf.WriteByte(TagTypeString)
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
 	buf.WriteByte(id)

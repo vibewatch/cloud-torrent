@@ -606,11 +606,20 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 	// standard opcodes (0x50, 0x52, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
 	gotFileAck := false
 	for range 12 {
+		if gotFileAck {
+			_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		}
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
+			if gotFileAck && ctx.Err() == nil {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					break
+				}
+			}
 			return err
 		}
-		if proto == ProtoEDonkey && opcode == OpFileReqAnsNoFil {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
 			return errors.New("peer does not share requested ed2k file")
 		}
 		if proto == ProtoEMule && opcode == OpEMuleInfo {
@@ -628,8 +637,12 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			}
 			continue
 		}
-		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns {
-			gotFileAck = true
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns && len(payload) >= 16 {
+			var h [16]byte
+			copy(h[:], payload[:16])
+			if h == cb.FileHash {
+				gotFileAck = true
+			}
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus && len(payload) >= 18 {
 			var h [16]byte
@@ -655,6 +668,7 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 	if !gotFileAck {
 		return errors.New("peer did not confirm requested ed2k file")
 	}
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 
 	// Fetch MD4 part hashset if multi-part and not yet verified.
 	if cb.FileSize >= PartSize && cb.NeedHashSet != nil && cb.NeedHashSet() {
@@ -731,9 +745,15 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			}
 			continue
 		}
-		if proto == ProtoEDonkey && opcode == OpAcceptUploadReq {
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq {
 			accepted = true
 			break
+		}
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
+			return errors.New("peer does not share requested ed2k file")
+		}
+		if proto == ProtoEDonkey && opcode == OpOutOfPartReqs {
+			return errors.New("ed2k peer reported out of part requests")
 		}
 		if (proto == ProtoEDonkey && opcode == OpQueueRank) || (proto == ProtoEMule && opcode == OpQueueRanking) {
 			// Peer placed us in its upload queue; keep waiting until queueDeadline or ctx cancellation.
@@ -755,7 +775,7 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			return nil
 		}
 		partDone := false
-		partErr := downloadPartBlocks(ctx, conn, cb.FileHash, blocks, cb.OnBlockData)
+		partErr := downloadPartBlocksWithSources(ctx, conn, cb.FileHash, blocks, cb.OnBlockData, cb.OnSources)
 		if partErr == nil {
 			partDone = true
 		}
@@ -795,6 +815,10 @@ func acceptRawSubBlock(states []*blockRecvState, start, end int64) bool {
 }
 
 func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, blocks []BlockRange, onBlockData func(offset int64, data []byte) error) error {
+	return downloadPartBlocksWithSources(ctx, conn, fileHash, blocks, onBlockData, nil)
+}
+
+func downloadPartBlocksWithSources(ctx context.Context, conn net.Conn, fileHash [16]byte, blocks []BlockRange, onBlockData func(offset int64, data []byte) error, onSources func(addrs []string)) error {
 	for idx := 0; idx < len(blocks); idx += 3 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -962,6 +986,12 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 					bs.cursor = bs.end
 					totalRemaining -= int64(len(raw))
 					delete(compStreams, start)
+				}
+
+			case proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2):
+				h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
+				if h == fileHash && len(addrs) > 0 && onSources != nil {
+					onSources(addrs)
 				}
 
 			case proto == ProtoEDonkey && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):

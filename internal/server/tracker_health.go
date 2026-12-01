@@ -158,13 +158,32 @@ func (s *Server) applyRankedTrackers() {
 	s.engine.SetExtraTrackers(s.rankedHealthyTrackers())
 }
 
+func (s *Server) shouldSkipBackgroundTrackerProbe(trURL string, now time.Time) bool {
+	s.trackerHealthMu.Lock()
+	rec := s.trackerMetrics[trURL]
+	s.trackerHealthMu.Unlock()
+	if rec.ConsecutiveFailures < 6 || rec.LastCheckedAt == "" {
+		return false
+	}
+	lastChecked, err := time.Parse(time.RFC3339, rec.LastCheckedAt)
+	if err != nil {
+		return false
+	}
+	return now.Sub(lastChecked) < 6*time.Hour
+}
+
 func (s *Server) probeCuratedTrackers(ctx context.Context, dial engine.DialFunc) []string {
 	s.loadTrackerHealth()
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	nowUTC := time.Now().UTC()
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, trURL := range engine.CuratedPublicTrackers {
 		if ctx.Err() != nil {
 			break
+		}
+		if !bypassCooldown && dial == nil && s.shouldSkipBackgroundTrackerProbe(trURL, nowUTC) {
+			continue
 		}
 		wg.Add(1)
 		go func(target string) {

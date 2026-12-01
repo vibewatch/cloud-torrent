@@ -295,6 +295,7 @@ export class MovieView {
     this.season = null;
     this.watchlistActive = false;
     this.kind = kind;
+    if (this.loadedKinds.has(kind)) this.markKindSeen(kind);
     this.syncFilters();
     this.render();
     void this.load();
@@ -307,6 +308,9 @@ export class MovieView {
     this.watchlistActive = true;
     this.render();
     void this.loadWatchlist();
+    for (const kind of releaseKinds) {
+      if (!this.loadedKinds.has(kind)) void this.load(false, true, kind);
+    }
   }
 
   setVisible(visible: boolean): void {
@@ -333,10 +337,22 @@ export class MovieView {
     }
   }
 
-  load(refresh = false, background = false): Promise<void> {
+  private markKindSeen(kind: ReleaseKind): void {
+    const releases = this.feeds[kind];
+    if (!releases.length) return;
+    try {
+      if (!this.seenSince[kind]) this.seenSince[kind] = Number(localStorage.getItem(`${SEEN_KEY}.${kind}`)) || Date.now() - 86400000;
+      const newest = releases.reduce((value, movie) => Math.max(value, Date.parse(movie.published) || 0), 0);
+      if (newest) localStorage.setItem(`${SEEN_KEY}.${kind}`, String(newest));
+    } catch {
+      this.storageWarning = t('New-release markers cannot be saved because browser storage is unavailable.');
+    }
+  }
+
+  load(refresh = false, background = false, targetKind: ReleaseKind = this.kind): Promise<void> {
     void this.refreshTitles();
     void this.catalogRefresh.check();
-    const kind = this.kind, existing = this.tasks.get(kind);
+    const kind = targetKind, existing = this.tasks.get(kind);
     if (existing) return existing;
     if (this.loadedKinds.has(kind) && !refresh) return Promise.resolve();
     if (!background) this.errors.delete(kind);
@@ -368,11 +384,10 @@ export class MovieView {
         }
         try {
           if (!this.seenSince[kind]) this.seenSince[kind] = Number(localStorage.getItem(`${SEEN_KEY}.${kind}`)) || Date.now() - 86400000;
-          const newest = releases.reduce((value, movie) => Math.max(value, Date.parse(movie.published) || 0), 0);
-          if (newest) localStorage.setItem(`${SEEN_KEY}.${kind}`, String(newest));
         } catch {
           this.storageWarning = t('New-release markers cannot be saved because browser storage is unavailable.');
         }
+        if (kind === this.kind && !this.watchlistActive) this.markKindSeen(kind);
         if (kind === this.kind) this.syncFilters();
       } catch (error) {
         if (background && this.feeds[kind].length > 0) {
@@ -433,13 +448,29 @@ export class MovieView {
 
   async refreshCatalog(): Promise<void> {
     await this.catalogRefresh.start();
+    if (this.watchlistActive) {
+      await Promise.all([
+        this.loadWatchlist(),
+        ...releaseKinds.map(kind => this.load(true, true, kind)),
+      ]);
+      return;
+    }
     await this.load(true);
   }
 
   async collectionFinished(): Promise<void> {
     await Promise.all(this.tasks.values());
     this.loadedKinds.clear();
-    if (!document.hidden && !requiredElement('movies-view').hidden) await this.load(true, true);
+    if (!document.hidden && !requiredElement('movies-view').hidden) {
+      if (this.watchlistActive) {
+        await Promise.all([
+          this.loadWatchlist(),
+          ...releaseKinds.map(kind => this.load(true, true, kind)),
+        ]);
+      } else {
+        await this.load(true, true);
+      }
+    }
   }
 
   showMore(focus = false): void {

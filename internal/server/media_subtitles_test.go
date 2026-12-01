@@ -243,6 +243,16 @@ func TestPGSSubtitleArgsSidecarsInlineASSTagsAndDiagnosticEndpoint(t *testing.T)
 	if wBad := request(s, "POST", "/api/media/diagnostic", `{}`); wBad.Code != 400 {
 		t.Fatalf("expected 400 on empty diagnostic event, got %d", wBad.Code)
 	}
+
+	// Leading whitespace before WEBVTT and mislabeled .vtt files with SRT comma timestamps normalize cleanly
+	vttLeading, err := convertSubtitleToWebVTT([]byte("\n  WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n"), "vtt")
+	if err != nil || !strings.HasPrefix(string(vttLeading), "WEBVTT\n") {
+		t.Fatalf("expected WEBVTT at byte 0, got %q (%v)", string(vttLeading), err)
+	}
+	vttMislabeled, err := convertSubtitleToWebVTT([]byte("1\n00:00:01,250 --> 00:00:03,500\nMislabeled SRT as VTT\n"), "vtt")
+	if err != nil || !strings.Contains(string(vttMislabeled), "00:00:01.250 --> 00:00:03.500") {
+		t.Fatalf("expected mislabeled .vtt SRT timestamps to normalize, got %q (%v)", string(vttMislabeled), err)
+	}
 }
 
 

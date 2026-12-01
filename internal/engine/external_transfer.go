@@ -71,6 +71,7 @@ type externalTransfer struct {
 	sessionUp     int64
 	verified      bool
 	loaded        bool
+	sizeKnown     bool
 	etag          string
 	acceptRanges  bool
 	probedAt      time.Time
@@ -369,9 +370,11 @@ func (e *Engine) applyExternalLocked(t *Torrent) {
 			return
 		}
 
-		e.mut.Lock()
+		if !e.lockIfActive(engineCancel) {
+			return
+		}
 		defer e.mut.Unlock()
-		if e.closed || e.cancel != engineCancel || e.ts[t.InfoHash] != t {
+		if e.ts[t.InfoHash] != t {
 			return
 		}
 		t.ext.mu.Lock()
@@ -576,6 +579,7 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 		downloaded:    rec.Downloaded,
 		verified:      rec.Verified,
 		loaded:        rec.Loaded,
+		sizeKnown:     rec.Protocol == ProtocolED2K || rec.Verified || rec.AcceptRanges || (rec.Size > 0 && rec.Size > rec.Downloaded),
 		etag:          rec.ETag,
 		acceptRanges:  rec.AcceptRanges,
 		completedSegs: make(map[int]bool, len(rec.CompletedSegs)),
@@ -801,7 +805,7 @@ func (e *Engine) externalStreamErr(t *Torrent) error {
 func (ext *externalTransfer) hasFixedSize() bool {
 	ext.mu.Lock()
 	defer ext.mu.Unlock()
-	return ext.protocol == ProtocolED2K || ext.acceptRanges
+	return ext.protocol == ProtocolED2K || ext.acceptRanges || ext.sizeKnown || ext.verified
 }
 
 func (r *externalStreamReader) ensureFile() error {

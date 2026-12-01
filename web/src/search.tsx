@@ -700,7 +700,7 @@ export class SearchView {
       const source = result.magnet || result.ed2k || result.torrent;
       const isDirectHTTP = !result.magnet && !result.ed2k && !!result.torrent &&
         !/\.torrent(?:$|[?#])/i.test(result.torrent) &&
-        /\.(mp4|m4v|mkv|webm|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|ogg|opus|wav)(?:$|[?#])/i.test(result.torrent);
+        /\.(mp4|m4v|mkv|webm|ogv|avi|mov|mpg|mpeg|ts|m2ts|rmvb|rm|divx|mp3|flac|m4a|m4b|aac|wma|mka|ogg|opus|wav|zip|rar|7z|tar|tgz|gz|bz2|xz|iso)(?:$|[?#])/i.test(result.torrent);
       const metadata = [result.provider || t('Search provider')];
       if (result.ed2k && !result.magnet && !/ed2k/i.test(result.provider || '')) metadata.push('eD2K');
       else if (isDirectHTTP && !/\bhttp\b/i.test(result.provider || '')) metadata.push('HTTP');

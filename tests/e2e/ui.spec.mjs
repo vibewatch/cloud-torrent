@@ -8925,3 +8925,119 @@ test('Settings tablist roving keyboard navigation, .met.gz serverlist import, Do
   await expect(rows.nth(1).locator('[data-action="catalog-add"]')).toBeEnabled();
   expect(f.errors).toEqual([]);
 });
+
+test('Watchlist preloads cross-kind series details without marking TV seen, indexer Test refreshes status pills, and Search handles HTTP ISO/archive links', async ({ page }) => {
+  let indexerTested = false;
+  const isoUrl = 'https://dl-cdn.example.org/releases/Alpine.Linux.Live.x86_64.iso';
+  const f = await fixture(page, {
+    language: 'zh-CN',
+    url: '/?view=movies',
+    watchlist: route => route.fulfill({
+      json: {
+        items: [{
+          id: 'series:tt9911223',
+          catalogId: 'tt9911223',
+          kind: 'series',
+          name: 'Severance',
+          year: 2025,
+          poster: '/api/movies/poster?id=tt9911223&kind=series',
+          status: 'watching',
+          minQuality: '1080p',
+          preferChineseSub: true,
+          autoUpgrade: true,
+          updatedAt: new Date().toISOString(),
+        }],
+      },
+    }),
+    series: {
+      series: [{
+        id: 'tt9911223',
+        kind: 'series',
+        name: 'Severance',
+        year: 2025,
+        rating: 8.7,
+        genres: ['Drama', 'Sci-Fi'],
+        published: new Date().toISOString(),
+        summary: 'Mark leads a team of office workers whose memories have been surgically divided.',
+        poster: '/api/movies/poster?id=tt9911223&kind=series',
+        sources: ['EZTV'],
+        searchQuery: 'Severance S02',
+        seasonCount: 2,
+        episodeCount: 19,
+        seasons: [{ season: 2, episodeCount: 10, episodes: [] }],
+      }],
+      updatedAt: new Date().toISOString(),
+    },
+    integrations: route => route.fulfill({
+      json: {
+        tmdb: { configured: false, source: 'none' },
+        omdb: { configured: false, source: 'none' },
+        openSubtitles: { configured: false, source: 'none' },
+        openSubtitlesUserAgent: 'CloudTorrent v2.0',
+        preferDirectStream: true,
+        preferHardwareAccel: true,
+        autoImportCatalog: true,
+        autoFetchChineseSubs: true,
+        hardwareEncoder: 'h264_nvenc',
+        builtinIndexers: [
+          {
+            id: 'therarbg',
+            name: 'TheRARBG',
+            enabled: true,
+            weightBoost: 1.0,
+            effectiveScore: indexerTested ? 96 : 12,
+            status: indexerTested ? 'healthy' : 'unavailable',
+            mirrorHost: 'https://therarbg.to',
+          },
+        ],
+        customIndexers: [],
+      },
+    }),
+    integrationsTest: route => {
+      indexerTested = true;
+      return route.fulfill({ json: { ok: true, detail: 'Verified · 8 releases discovered.' } });
+    },
+    search: {
+      results: [{
+        name: 'Alpine.Linux.Live.x86_64.iso',
+        torrent: isoUrl,
+        url: 'https://dl-cdn.example.org/releases/',
+        provider: 'Direct Mirror',
+        size: 671088640,
+      }],
+      more: false,
+    },
+  });
+
+  // 1. Switching to Watchlist preloads both movies and series so clicking a tracked TV series opens its detail dialog without marking TV tab seen
+  await page.locator('#movies-kind-watchlist').click();
+  const seriesCard = page.locator('.watchlist-card').first();
+  await expect(seriesCard).toContainText('Severance');
+  await expect.poll(() => f.calls.some(c => c.path === '/api/series')).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem('cloud-torrent.series-seen'))).toBeNull();
+  await expect(seriesCard.locator('button.movie-card-open')).toBeVisible();
+  await seriesCard.locator('button.movie-card-open').click();
+  await expect(page.locator('#movie-dialog')).toBeVisible();
+  await expect(page.locator('#movie-dialog')).toContainText('Mark leads a team of office workers');
+  await page.keyboard.press('Escape');
+
+  // 2. Settings built-in indexer renders unavailable error status pill and refreshes live after Test succeeds
+  await page.locator('#settings-button').click();
+  await page.locator('#settings-tabs [data-settings-tab="indexers"]').click();
+  const indexerRow = page.locator('.settings-indexer-row[data-builtin-indexer="therarbg"]');
+  await expect(indexerRow.locator('.status-pill')).toHaveAttribute('data-status', 'error');
+  await expect(indexerRow.locator('.status-pill')).toContainText('健康分 12');
+  await indexerRow.getByRole('button', { name: '测试' }).click();
+  await expect(indexerRow.locator('.status-pill')).toHaveAttribute('data-status', 'complete');
+  await expect(indexerRow.locator('.status-pill')).toContainText('健康分 96');
+  await page.locator('#settings-dialog [data-close]').first().click();
+
+  // 3. Search classifies .iso HTTP URLs as direct HTTP downloads
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-query').fill('Alpine');
+  await page.locator('#search-query').press('Enter');
+  const resultRow = page.locator('#search-results .row').first();
+  await expect(resultRow).toContainText('HTTP');
+  await expect(resultRow.locator('[data-action="search-add"]')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});

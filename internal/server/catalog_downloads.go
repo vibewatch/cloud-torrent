@@ -142,7 +142,7 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		spec   searchProvider
 		weight float64
 	}
-	var pool []candidate
+	var pool, fallbackPool []candidate
 	seen := make(map[string]struct{})
 	for _, id := range preferred {
 		if _, ok := seen[id]; ok {
@@ -154,13 +154,17 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 			continue
 		}
 		status, _, _, effective := s.providerStatusAndWeight(spec.id, []int{categoryID})
-		if status == "down" {
-			continue
-		}
 		if strings.HasPrefix(spec.id, "custom-") {
 			effective *= 1.65
 		}
+		if status == "unavailable" || status == "down" {
+			fallbackPool = append(fallbackPool, candidate{spec: spec, weight: effective})
+			continue
+		}
 		pool = append(pool, candidate{spec: spec, weight: effective})
+	}
+	if len(pool) == 0 {
+		pool = fallbackPool
 	}
 	slices.SortStableFunc(pool, func(a, b candidate) int {
 		return cmp.Compare(b.weight, a.weight)

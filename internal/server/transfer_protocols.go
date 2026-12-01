@@ -448,7 +448,6 @@ func (s *Server) addExplicitHTTP(ctx context.Context, rawPayload string, review 
 			_, _ = io.CopyN(io.Discard, resp.Body, 1)
 		} else if resp.ContentLength >= 0 {
 			totalSize = resp.ContentLength
-			acceptRanges = totalSize > 0 && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes")
 		}
 		opts := engine.HTTPAddOptions{
 			AddOptions:    engine.AddOptions{Review: review},

@@ -22,7 +22,7 @@ const (
 	providerUserAgent        = "Cloud-Torrent/0.1 (+https://github.com/huangyingting/cloud-torrent)"
 	providerFailureThreshold = 3
 	providerCooldownDuration = 2 * time.Minute
-	providerCooldownMax      = 2 * time.Hour
+	providerCooldownMax      = 6 * time.Hour
 )
 
 type bypassProviderCooldownKey struct{}
@@ -35,7 +35,7 @@ func providerCooldownForFailures(consecutiveFailures int) time.Duration {
 	if consecutiveFailures <= providerFailureThreshold {
 		return providerCooldownDuration
 	}
-	shift := min(consecutiveFailures-providerFailureThreshold, 6)
+	shift := min(consecutiveFailures-providerFailureThreshold, 8)
 	return min(providerCooldownDuration<<shift, providerCooldownMax)
 }
 
@@ -131,10 +131,11 @@ func (s *Server) recordProviderHostFailure(host string) {
 		state.cooldownUntil = now.Add(cooldown)
 		entered = true
 	}
+	failures := state.consecutiveFailures
 	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
-	if entered {
-		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, cooldown, state.consecutiveFailures)
+	if entered && (failures <= providerFailureThreshold+8 || failures%25 == 0) {
+		log.Printf("Provider host %s entered %s cooldown after %d consecutive transport failures", host, cooldown, failures)
 	}
 }
 
@@ -148,6 +149,7 @@ func (s *Server) recordProviderHostSuccess(host string, rtt time.Duration) {
 		s.providerHealth = make(map[string]providerHostHealth)
 	}
 	state := s.providerHealth[host]
+	prevFailures := state.consecutiveFailures
 	if state.samples == 0 {
 		state.reliability = 0.94
 		state.latencyMs = ms
@@ -164,6 +166,9 @@ func (s *Server) recordProviderHostSuccess(host string, rtt time.Duration) {
 	state.cooldownUntil = time.Time{}
 	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
+	if prevFailures >= providerFailureThreshold {
+		log.Printf("Provider host %s recovered after %d consecutive failures", host, prevFailures)
+	}
 }
 
 func (s *Server) fetchProviderData(
@@ -216,11 +221,13 @@ func (s *Server) fetchProviderData(
 		}
 		return nil, nil, 0, errProviderTransport
 	}
-	s.recordProviderHostSuccess(host, rtt)
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
 		return nil, response.Header, response.StatusCode, errors.New("invalid provider response size")
+	}
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !isChallengeResponse(response, data) {
+		s.recordProviderHostSuccess(host, rtt)
 	}
 	return data, response.Header, response.StatusCode, nil
 }

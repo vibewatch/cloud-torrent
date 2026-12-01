@@ -577,5 +577,117 @@ func FuzzED2KProtocolParsers(f *testing.F) {
 	})
 }
 
+func TestFileNameOnlySeedAckDelimitedLinksAndTagStringClamp(t *testing.T) {
+	// 1. Minimal seed peer that answers OP_REQFILENAMEANSWER without OP_FILESTATUS
+	// must complete DownloadFromPeer promptly without hitting the 15s read deadline,
+	// and asynchronous OP_ANSWERSOURCES arriving during block transfer must be forwarded.
+	payload := bytes.Repeat([]byte("minimal-ed2k-seed-"), 64)
+	fileHash := MD4Sum(payload)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			proto, opcode, pkt, rErr := ReadPacket(conn)
+			if rErr != nil {
+				return
+			}
+			switch {
+			case proto == ProtoEDonkey && opcode == OpHello:
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 4662, false))
+			case proto == ProtoEDonkey && opcode == OpRequestFileName:
+				var ans bytes.Buffer
+				ans.Write(fileHash[:])
+				name := "MinimalSeed.mkv"
+				_ = binary.Write(&ans, binary.LittleEndian, uint16(len(name)))
+				ans.WriteString(name)
+				_ = WritePacket(conn, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
+			case proto == ProtoEDonkey && opcode == OpSetReqFileID:
+				// Intentionally omit OP_FILESTATUS to simulate minimal complete seed!
+			case proto == ProtoEDonkey && opcode == OpStartUploadReq:
+				_ = WritePacket(conn, ProtoEDonkey, OpAcceptUploadReq, nil)
+			case proto == ProtoEDonkey && opcode == OpRequestParts && len(pkt) >= 40:
+				// Send delayed SX1 answer mid-transfer before sending the requested block!
+				var sx bytes.Buffer
+				sx.Write(fileHash[:])
+				_ = binary.Write(&sx, binary.LittleEndian, uint16(1))
+				sx.Write([]byte{9, 9, 9, 9})
+				_ = binary.Write(&sx, binary.LittleEndian, uint16(4662))
+				sx.Write(make([]byte, 6))
+				_ = WritePacket(conn, ProtoEMule, OpAnswerSources, sx.Bytes())
+
+				s := binary.LittleEndian.Uint32(pkt[16:20])
+				e := binary.LittleEndian.Uint32(pkt[28:32])
+				var dp bytes.Buffer
+				dp.Write(fileHash[:])
+				_ = binary.Write(&dp, binary.LittleEndian, s)
+				_ = binary.Write(&dp, binary.LittleEndian, e)
+				dp.Write(payload[s:e])
+				_ = WritePacket(conn, ProtoEDonkey, OpSendingPart, dp.Bytes())
+			case proto == ProtoEDonkey && opcode == OpCancelTransfer:
+				return
+			}
+		}
+	}()
+
+	got := make([]byte, len(payload))
+	claimed := false
+	var lateSources []string
+	t0 := time.Now()
+	err = DownloadFromPeer(context.Background(), func(ctx context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}, ln.Addr().String(), NewUserHash(), 4662, PeerCallbacks{
+		FileHash: fileHash,
+		FileSize: int64(len(payload)),
+		OnSources: func(addrs []string) {
+			lateSources = append(lateSources, addrs...)
+		},
+		ClaimPart: func(peerBitmap []bool) (int, []BlockRange, bool) {
+			if claimed {
+				return 0, nil, false
+			}
+			claimed = true
+			return 0, []BlockRange{{Start: 0, End: int64(len(payload))}}, true
+		},
+		ReleasePart: func(partIndex int, completed bool) {},
+		OnBlockData: func(offset int64, data []byte) error {
+			copy(got[offset:], data)
+			return nil
+		},
+	})
+	if err != nil || !bytes.Equal(got, payload) || time.Since(t0) > 3*time.Second {
+		t.Fatalf("minimal seed download failed or stalled: elapsed=%v err=%v", time.Since(t0), err)
+	}
+	if len(lateSources) != 1 || lateSources[0] != "9.9.9.9:4662" {
+		t.Fatalf("expected late SX sources during block transfer, got %+v", lateSources)
+	}
+
+	// 2. Comma/semicolon delimited ed2k:// links without whitespace must both be extracted.
+	csv := "ed2k://|file|Ep1.mkv|1024|0123456789ABCDEF0123456789ABCDEF|/,ed2k://|file|Ep2.mkv|2048|FEDCBA9876543210FEDCBA9876543210|/"
+	extracted := ExtractLinks(strings.NewReader(csv), 10)
+	if len(extracted) != 2 || extracted[0].Name != "Ep1.mkv" || extracted[1].Name != "Ep2.mkv" {
+		t.Fatalf("expected 2 extracted links from comma-separated list, got %+v", extracted)
+	}
+
+	// 3. WriteTagString clamps strings > 8192B so ReadTags can always decode them without uint16 wraparound.
+	var tagBuf bytes.Buffer
+	WriteTagString(&tagBuf, FTFileName, strings.Repeat("中", 4000)) // 12,000 UTF-8 bytes
+	tags, err := ReadTags(bytes.NewReader(tagBuf.Bytes()), 1)
+	if err != nil || len(tags) != 1 || len(tags[0].Str) > 8192 || len(tags[0].Str) == 0 {
+		t.Fatalf("WriteTagString/ReadTags clamp failed: err=%v tags=%+v", err, tags)
+	}
+}
+
+
 
 

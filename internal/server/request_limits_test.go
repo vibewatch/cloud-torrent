@@ -95,3 +95,39 @@ func TestBodyDeadlinePreservesKeepAliveAfterCompleteRequest(t *testing.T) {
 		t.Fatal("finished body's deadline closed the keep-alive connection")
 	}
 }
+
+func TestObserveHTTPPreservesUnreadBodyDrainDeadline(t *testing.T) {
+	srv := &Server{}
+	handler := srv.observeHTTP(withRequestBodyDeadline(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Authentication required", http.StatusUnauthorized)
+	}), 50*time.Millisecond))
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(ts.URL, "http://"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(conn, "POST /api/configure HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatalf("ReadResponse: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	// Because the handler rejected early without reading the 4096-byte body and the client
+	// stalls, net/http must abort draining after the 50ms read deadline rather than hanging.
+	buf := make([]byte, 1)
+	if _, err := reader.Read(buf); err != io.EOF {
+		t.Fatalf("expected server to close stalled unread body connection after deadline, got err=%v", err)
+	}
+}
+

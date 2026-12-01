@@ -116,12 +116,15 @@ func convertSubtitleToWebVTT(raw []byte, formatHint string) ([]byte, error) {
 
 	hint := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(formatHint), "."))
 	if strings.HasPrefix(trimmed, "WEBVTT") {
-		return []byte(text), nil
+		return []byte(trimmed + "\n"), nil
 	}
 	if hint == "ass" || hint == "ssa" || looksLikeASSSubtitle(trimmed) {
 		return convertASSToWebVTT(text)
 	}
 	if hint == "vtt" {
+		if cues, err := convertSRTToWebVTT(text); err == nil {
+			return cues, nil
+		}
 		return []byte("WEBVTT\n\n" + trimmed + "\n"), nil
 	}
 	return convertSRTToWebVTT(text)

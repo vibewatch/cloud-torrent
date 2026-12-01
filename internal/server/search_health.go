@@ -321,6 +321,14 @@ func (s *Server) loadProviderHealth() {
 			s.providerHealth[host] = current
 		}
 	}
+	for id, record := range s.providerMetrics {
+		if record.PreferredHost != "" && record.ConsecutiveFailures >= providerFailureThreshold {
+			if state, exists := s.providerHealth[strings.ToLower(record.PreferredHost)]; !exists || state.consecutiveFailures >= providerFailureThreshold || state.reliability < 0.35 {
+				record.PreferredHost = ""
+				s.providerMetrics[id] = record
+			}
+		}
+	}
 	s.providerHealthMu.Unlock()
 }
 
@@ -465,6 +473,9 @@ func (s *Server) recordProviderOutcome(providerID string, rtt time.Duration, res
 		bestHost, bestScore := "", -1.0
 		for _, host := range profile.mirrors {
 			if state, exists := s.providerHealth[strings.ToLower(host)]; exists && state.samples > 0 {
+				if state.consecutiveFailures >= providerFailureThreshold || state.reliability < 0.35 {
+					continue
+				}
 				score := hostHealthScore(state, now)
 				if score > bestScore {
 					bestScore = score
@@ -474,6 +485,8 @@ func (s *Server) recordProviderOutcome(providerID string, rtt time.Duration, res
 		}
 		if bestHost != "" {
 			record.PreferredHost = bestHost
+		} else if record.ConsecutiveFailures >= providerFailureThreshold {
+			record.PreferredHost = ""
 		}
 	}
 	s.providerMetrics[providerID] = record
@@ -554,14 +567,13 @@ func (s *Server) recordMirrorSoftFailure(host string) {
 		s.providerHealth = make(map[string]providerHostHealth)
 	}
 	state := s.providerHealth[host]
-	if state.samples <= 1 {
+	if state.samples == 0 {
 		state.reliability = 0.20
 	} else {
 		state.reliability = clampFloat(0.55*state.reliability, 0.05, 1.0)
 	}
-	if state.samples == 0 {
-		state.samples = 1
-	}
+	state.samples++
+	state.consecutiveFailures++
 	s.providerHealth[host] = state
 	s.providerHealthMu.Unlock()
 }

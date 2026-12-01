@@ -69,17 +69,22 @@ func (e *Engine) NewED2KWithOptions(rawURI string, opts AddOptions) (string, err
 		if err != nil {
 			return "", err
 		}
+		req.Header.Set("User-Agent", "CloudTorrent/1.0")
 		resp, err := e.externalHTTPClient().Do(req)
 		if err != nil {
 			return "", fmt.Errorf("download server.met: %w", err)
 		}
-		data, rErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		const maxServerMetBytes = 8 << 20
+		data, rErr := io.ReadAll(io.LimitReader(resp.Body, maxServerMetBytes+1))
 		resp.Body.Close()
 		if rErr != nil {
 			return "", fmt.Errorf("read server.met: %w", rErr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return "", fmt.Errorf("download server.met: HTTP %d", resp.StatusCode)
+		}
+		if len(data) > maxServerMetBytes {
+			return "", errors.New("server.met exceeds 8 MiB limit")
 		}
 		servers, err := ed2k.ParseServerMet(data)
 		if err != nil {
@@ -597,10 +602,21 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		serverCursor := 0
 		queryOnce := func() {
-			servers := e.ed2kServersForWorker(engineCancel)
-			if len(servers) == 0 {
+			allServers := e.ed2kServersForWorker(engineCancel)
+			if len(allServers) == 0 {
 				return
+			}
+			const maxServersPerPass = 12
+			servers := allServers
+			if len(allServers) > maxServersPerPass {
+				batch := make([]ed2k.ServerEntry, 0, maxServersPerPass)
+				for i := range maxServersPerPass {
+					batch = append(batch, allServers[(serverCursor+i)%len(allServers)])
+				}
+				serverCursor = (serverCursor + maxServersPerPass) % len(allServers)
+				servers = batch
 			}
 			queries := []ed2k.SourceQuery{{Hash: fileHash, Size: fileSize}}
 			var qwg sync.WaitGroup

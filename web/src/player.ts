@@ -1190,27 +1190,61 @@ export class Player {
   }
 
   async setQuality(height: number): Promise<void> {
-    if (!this.path || this.maxHeight === height && (height > 0 ? this.compatible : !this.compatible)) return;
+    const alreadyOriginal = height === 0 && this.maxHeight === 0 && (!this.compatible || Boolean(this.job?.directVideo));
+    if (!this.path || alreadyOriginal || (height > 0 && this.maxHeight === height && this.compatible)) return;
     this.maxHeight = height;
     this.syncPillGroup($('quality-group'), 'quality', String(height));
-    if (height === 0 && !this.containerAutoRemuxed && $('audio').value === '' && this.rawSourceURL) {
-      const position = this.media.currentTime() || this.pendingResume || 0;
-      const wasPlaying = !this.media.paused();
-      const prevJob = this.job?.id;
-      this.job = null;
-      this.preparing = false;
-      this.compatible = false;
-      $('compatible').setAttribute('aria-pressed', 'false');
-      this.clearMedia(true);
-      this.pendingResume = position;
-      this.autoplayRequested = wasPlaying;
-      void this.release(prevJob);
-      this.media.src(this.sourceType ? { src: this.rawSourceURL, type: this.sourceType } : this.rawSourceURL);
-      this.attachCaptions();
-      this.media.load();
-      this.renderBadges();
-      this.flashHUD(t('Original'));
-      return;
+    if (height === 0 && !this.containerAutoRemuxed && this.rawSourceURL && (!this.videoStream || this.canPlayVideoStreamNatively())) {
+      const selectedVal = $('audio').value;
+      const defaultStream = this.audioStreams.find(stream => stream.default) ?? this.audioStreams[0];
+      const targetStream = selectedVal === ''
+        ? defaultStream
+        : this.audioStreams.find(stream => String(stream.index) === selectedVal);
+      const canUseNativeAudio = selectedVal === '' || (
+        this.supportsNativeContainerAudioSelection() &&
+        Boolean(targetStream?.codec && checkAudioCodecSupport(targetStream.codec))
+      );
+      if (canUseNativeAudio) {
+        let nativeURL = this.rawSourceURL;
+        let nextAudioParam = '';
+        if (selectedVal !== '' && targetStream && targetStream.index !== defaultStream?.index) {
+          try {
+            const parsed = new URL(this.rawSourceURL, location.origin);
+            nextAudioParam = String(targetStream.index);
+            parsed.searchParams.set('audio', nextAudioParam);
+            nativeURL = parsed.href;
+          } catch {
+            nextAudioParam = '';
+          }
+        }
+        const position = this.media.currentTime() || this.pendingResume || 0;
+        const wasPlaying = !this.media.paused() || this.autoplayRequested;
+        const rate = this.media.playbackRate() || 1;
+        const volume = this.media.volume();
+        const muted = this.media.muted();
+        const prevJob = this.job?.id;
+        this.clearNativeAudioSwitchTimer();
+        this.activeNativeAudioParam = nextAudioParam;
+        this.healthCheckAnchorTime = null;
+        this.gpu.resetForSourceChange();
+        this.job = null;
+        this.preparing = false;
+        this.compatible = false;
+        $('compatible').setAttribute('aria-pressed', 'false');
+        this.clearMedia(true);
+        this.pendingResume = position;
+        this.autoplayRequested = wasPlaying;
+        void this.release(prevJob);
+        this.media.src(this.sourceType ? { src: nativeURL, type: this.sourceType } : nativeURL);
+        this.attachCaptions();
+        this.media.load();
+        this.media.playbackRate(rate);
+        this.media.volume(volume);
+        this.media.muted(muted);
+        this.renderBadges();
+        this.flashHUD(t('Original'));
+        return;
+      }
     }
     if (!this.getState().Media?.Available) {
       this.maxHeight = 0;

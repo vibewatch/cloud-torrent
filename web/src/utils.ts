@@ -105,14 +105,14 @@ export function etaLabel(seconds: unknown) {
 }
 export function srtToVtt(text: string) {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  if (normalized.trimStart().startsWith('WEBVTT')) return normalized;
-  const converted = normalized
+  const trimmedStart = normalized.trimStart();
+  const body = trimmedStart.startsWith('WEBVTT') ? trimmedStart : `WEBVTT\n\n${normalized}`;
+  return body
     .split('\n')
     .map(line => line.includes('-->')
       ? line.replace(/\b(\d{1,2}):(\d{2}:\d{2}),(\d{3})\b/g, (_, h: string, ms: string, frac: string) => `${h.padStart(2, '0')}:${ms}.${frac}`)
       : line)
     .join('\n');
-  return `WEBVTT\n\n${converted}`;
 }
 function assTimestampToVtt(raw: string): { vtt: string; ms: number } | null {
   const match = String(raw || '').trim().match(/^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$/);
@@ -217,7 +217,7 @@ function formatAssCueLineToVtt(rawLine: string, state: AssInlineState): string {
 
 export function assToVtt(text: string): string {
   const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  if (clean.trimStart().startsWith('WEBVTT')) return clean;
+  if (clean.trimStart().startsWith('WEBVTT')) return srtToVtt(clean);
   let inEvents = false;
   let startIdx = 1, endIdx = 2, textIdx = 9, fieldCount = 10;
   const cues: { startMs: number; endMs: number; order: number; block: string }[] = [];

@@ -115,6 +115,7 @@ func (e *Engine) NewHTTPWithOptions(rawURL string, opts HTTPAddOptions) (string,
 		name:          guessedName,
 		size:          max(opts.Size, 0),
 		loaded:        loaded,
+		sizeKnown:     loaded && opts.Size > 0,
 		etag:          strongETag(opts.ETag),
 		acceptRanges:  opts.AcceptRanges,
 		probedAt:      timeNowIf(loaded),
@@ -279,6 +280,7 @@ func timeNowIf(cond bool) time.Time {
 
 func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir string, limiter *rate.Limiter, probeOnly bool, engineCancel chan struct{}) error {
 	client := e.externalHTTPClient()
+	disableRanges := false
 
 	for attempt := range 2 {
 		t.ext.mu.Lock()
@@ -319,14 +321,14 @@ func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}
 
 		var err error
-		if acceptRanges && size > httpSegmentSize {
+		if acceptRanges && !disableRanges && size > httpSegmentSize {
 			err = e.downloadHTTPMultiSegment(ctx, client, t, origURI, targetURL, fullPath, size, etag, limiter, engineCancel)
 			if err == nil {
 				log.Printf("[transfer-http] completed multi-range id=%s path=%q size=%d", t.InfoHash[:12], relPath, size)
 				return nil
 			}
 		} else {
-			err = e.downloadHTTPSingleStream(ctx, client, t, origURI, targetURL, fullPath, size, etag, acceptRanges, limiter, engineCancel)
+			err = e.downloadHTTPSingleStream(ctx, client, t, origURI, targetURL, fullPath, size, etag, acceptRanges && !disableRanges, limiter, engineCancel)
 			if err == nil {
 				log.Printf("[transfer-http] completed stream id=%s path=%q", t.InfoHash[:12], relPath)
 				return nil
@@ -336,8 +338,10 @@ func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir st
 		if attempt == 0 && (errors.Is(err, errHTTPRangeReset) || errors.Is(err, errHTTPExpiredFinal)) {
 			t.ext.mu.Lock()
 			if errors.Is(err, errHTTPRangeReset) {
+				disableRanges = true
 				clear(t.ext.completedSegs)
 				t.ext.downloaded = 0
+				t.ext.acceptRanges = false
 				t.ext.etag = ""
 			}
 			t.ext.finalURL = ""
@@ -391,17 +395,17 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	}
 
 	var totalSize int64
+	sizeKnown := false
 	acceptRanges := false
 	if resp.StatusCode == http.StatusPartialContent {
-		if sz, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+		if start, _, sz, ok := parseContentRangeBounds(resp.Header.Get("Content-Range")); ok && start == 0 && sz > 0 {
 			totalSize = sz
+			sizeKnown = true
 			acceptRanges = true
 		}
 	} else if resp.ContentLength >= 0 {
 		totalSize = resp.ContentLength
-		if totalSize > 0 && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes") {
-			acceptRanges = true
-		}
+		sizeKnown = totalSize > 0
 	}
 	if totalSize > MaxHTTPFileSize {
 		return fmt.Errorf("HTTP download size %d exceeds maximum supported limit (%d GiB)", totalSize, MaxHTTPFileSize>>30)
@@ -440,6 +444,7 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	t.ext.path = relPath
 	t.ext.name = relPath
 	t.ext.size = max(totalSize, 0)
+	t.ext.sizeKnown = sizeKnown
 	t.ext.acceptRanges = acceptRanges
 	t.ext.etag = etag
 	t.ext.probedAt = time.Now()
@@ -452,21 +457,39 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	return nil
 }
 
-func parseContentRangeTotal(cr string) (int64, bool) {
-	// Format: bytes 0-0/123456
-	slash := strings.LastIndexByte(cr, '/')
-	if slash < 0 {
-		return 0, false
+func parseContentRangeBounds(cr string) (start, end, total int64, ok bool) {
+	// Format: bytes 0-0/123456 or bytes 100-199/*
+	cr = strings.TrimSpace(cr)
+	if len(cr) < 7 || !strings.EqualFold(cr[:6], "bytes ") {
+		return 0, 0, 0, false
 	}
-	totalStr := strings.TrimSpace(cr[slash+1:])
-	if totalStr == "" || totalStr == "*" {
-		return 0, false
+	spec := strings.TrimSpace(cr[6:])
+	slash := strings.LastIndexByte(spec, '/')
+	if slash <= 0 {
+		return 0, 0, 0, false
 	}
-	sz, err := strconv.ParseInt(totalStr, 10, 64)
-	if err != nil || sz <= 0 || sz > MaxHTTPFileSize {
-		return 0, false
+	rangePart := strings.TrimSpace(spec[:slash])
+	totalStr := strings.TrimSpace(spec[slash+1:])
+	dash := strings.IndexByte(rangePart, '-')
+	if dash <= 0 || dash+1 >= len(rangePart) {
+		return 0, 0, 0, false
 	}
-	return sz, true
+	sVal, err := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
+	if err != nil || sVal < 0 {
+		return 0, 0, 0, false
+	}
+	eVal, err := strconv.ParseInt(strings.TrimSpace(rangePart[dash+1:]), 10, 64)
+	if err != nil || eVal < sVal {
+		return 0, 0, 0, false
+	}
+	if totalStr != "" && totalStr != "*" {
+		sz, tErr := strconv.ParseInt(totalStr, 10, 64)
+		if tErr != nil || sz <= 0 || sz > MaxHTTPFileSize || eVal >= sz {
+			return 0, 0, 0, false
+		}
+		total = sz
+	}
+	return sVal, eVal, total, true
 }
 
 func strongETag(raw string) string {
@@ -647,6 +670,12 @@ func fetchHTTPSegment(ctx context.Context, client *http.Client, origURI, targetU
 	if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("expected HTTP 206 Partial Content for range %d-%d, got %d", start, end-1, resp.StatusCode)
 	}
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		crStart, crEnd, _, ok := parseContentRangeBounds(cr)
+		if !ok || crStart != start || crEnd < end-1 {
+			return errHTTPRangeReset
+		}
+	}
 	offset := start
 	expected := end - start
 	var received int64
@@ -727,6 +756,14 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 		if resp.ContentLength >= 0 {
 			knownSize = resp.ContentLength
 		}
+	} else if resumeOffset > 0 {
+		crStart, _, crTotal, ok := parseContentRangeBounds(resp.Header.Get("Content-Range"))
+		if !ok || crStart != resumeOffset || (knownSize > 0 && crTotal > 0 && crTotal != knownSize) {
+			return errHTTPRangeReset
+		}
+		if knownSize <= 0 && crTotal > 0 {
+			knownSize = crTotal
+		}
 	}
 	if knownSize > MaxHTTPFileSize {
 		return fmt.Errorf("HTTP download size %d exceeds maximum supported limit (%d GiB)", knownSize, MaxHTTPFileSize>>30)
@@ -751,6 +788,7 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 	t.ext.downloaded = resumeOffset
 	if knownSize > 0 {
 		t.ext.size = knownSize
+		t.ext.sizeKnown = true
 	}
 	t.ext.activePeers = 1
 	t.ext.totalPeers = 1
@@ -800,6 +838,7 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 	}
 	t.ext.mu.Lock()
 	t.ext.size = written
+	t.ext.sizeKnown = true
 	t.ext.downloaded = written
 	t.ext.verified = true
 	t.ext.activePeers = 0

@@ -191,7 +191,11 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			controller := http.NewResponseController(response)
 			_ = controller.SetReadDeadline(time.Now().Add(30 * time.Second))
-			defer controller.SetReadDeadline(time.Time{})
+			defer func() {
+				if response.status < 400 && r.Context().Err() == nil {
+					_ = controller.SetReadDeadline(time.Time{})
+				}
+			}()
 		}
 		next.ServeHTTP(response, r)
 	})

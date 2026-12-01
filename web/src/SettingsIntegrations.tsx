@@ -117,8 +117,20 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
       });
       const result = await resp.json() as { detail?: string };
       setFeedback(prev => ({ ...prev, [key]: { text: result.detail || t('Connection verified.'), error: false } }));
+      if (payload.provider === 'builtin-indexer') {
+        try {
+          const refreshed = await request('/api/integrations', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+          setData(await refreshed.json() as IntegrationsState);
+        } catch { /* keep current view if background refresh fails */ }
+      }
     } catch (err) {
       setFeedback(prev => ({ ...prev, [key]: { text: errorMessage(err), error: true } }));
+      if (payload.provider === 'builtin-indexer') {
+        try {
+          const refreshed = await request('/api/integrations', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+          setData(await refreshed.json() as IntegrationsState);
+        } catch { /* keep current view if background refresh fails */ }
+      }
     } finally {
       setBusyKey('');
     }
@@ -319,7 +331,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice }: Props) {
                 <div className="settings-indexer-title">
                   <strong>{t(item.name)}</strong>
                   {(item.domains || []).map(domain => <span className="badge" key={domain}>{(DOMAIN_LABELS[domain] || (() => domain))()}</span>)}
-                  <span className="status-pill" data-status={item.enabled ? (item.status === 'down' ? 'error' : 'complete') : 'paused'}>
+                  <span className="status-pill" data-status={!item.enabled ? 'paused' : (item.status === 'unavailable' || item.status === 'down') ? 'error' : item.status === 'degraded' ? 'queued' : item.status === 'untested' ? 'waiting' : 'complete'}>
                     {!item.enabled ? t('Disabled') : `${t('Score')} ${item.effectiveScore ?? 100}${item.latencyMs ? ` · ${item.latencyMs}ms` : ''}`}
                   </span>
                 </div>

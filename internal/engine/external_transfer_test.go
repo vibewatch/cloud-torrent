@@ -749,6 +749,159 @@ func TestChunkedHTTPProgressiveStreamAndCrossProtocolIdentityGuard(t *testing.T)
 	}
 }
 
+func TestBogusAcceptRangesFallbackMisrangedResumeAndFixedSizeSeekEnd(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+
+	// 1. Server sends bogus "Accept-Ranges: bytes" on 200 OK while ignoring Range requests (>4 MiB file),
+	// even when pre-seeded with AcceptRanges: true via NewHTTPWithOptions! Must fall back to single-stream cleanly.
+	payload := make([]byte, (4<<20)+131072)
+	for i := range payload {
+		payload[i] = byte((i*17 + 3) % 251)
+	}
+	bogusRangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer bogusRangeSrv.Close()
+
+	bogusID, err := e.NewHTTPWithOptions(bogusRangeSrv.URL+"/BogusRange.mkv", HTTPAddOptions{
+		Filename:      "BogusRange.mkv",
+		Size:          int64(len(payload)),
+		AcceptRanges:  true,
+		MetadataKnown: true,
+	})
+	requireOK(t, err)
+	waitFor(t, "bogus Accept-Ranges fallback completed", func() bool {
+		cur := e.GetTorrents()[bogusID]
+		return cur != nil && cur.Ready && cur.Status == "complete"
+	})
+	gotBogus, err := os.ReadFile(filepath.Join(cfg.DownloadDirectory, "BogusRange.mkv"))
+	requireOK(t, err)
+	if !bytes.Equal(gotBogus, payload) {
+		t.Fatal("bogus Accept-Ranges fallback produced mismatched file content")
+	}
+
+	// 2. Non-Range HTTP stream with known Content-Length must return io.EOF immediately on SeekEnd + Read
+	// while download is still in progress (instead of hanging until full stream completion).
+	sentHead := make(chan struct{})
+	releaseTail := make(chan struct{})
+	fixedTotal := 128 * 1024
+	fixedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", fixedTotal))
+		w.WriteHeader(http.StatusOK)
+		if r.Header.Get("Range") == "bytes=0-0" {
+			return
+		}
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 16*1024))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-sentHead:
+		default:
+			close(sentHead)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-releaseTail:
+			_, _ = w.Write(bytes.Repeat([]byte("Y"), fixedTotal-16*1024))
+		}
+	}))
+	defer fixedSrv.Close()
+	defer close(releaseTail)
+
+	fixedID, err := e.NewHTTP(fixedSrv.URL + "/FixedNoRange.mp4")
+	requireOK(t, err)
+	<-sentHead
+	waitFor(t, "fixed non-range prefix written", func() bool {
+		cur := e.GetTorrents()[fixedID]
+		return cur != nil && cur.Loaded && cur.Downloaded >= 16*1024 && !cur.Ready
+	})
+
+	sr, srMeta, err := e.OpenStreamReader(context.Background(), "FixedNoRange.mp4")
+	requireOK(t, err)
+	defer sr.Close()
+	if srMeta.Size != int64(fixedTotal) {
+		t.Fatalf("expected known stream size %d, got %d", fixedTotal, srMeta.Size)
+	}
+	endPos, err := sr.Seek(0, io.SeekEnd)
+	requireOK(t, err)
+	if endPos != int64(fixedTotal) {
+		t.Fatalf("expected SeekEnd %d, got %d", fixedTotal, endPos)
+	}
+	eofCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 64)
+		_, rErr := sr.Read(buf)
+		eofCh <- rErr
+	}()
+	select {
+	case rErr := <-eofCh:
+		if !errors.Is(rErr, io.EOF) {
+			t.Fatalf("expected immediate io.EOF at SeekEnd on fixed-size stream, got %v", rErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Read at SeekEnd hung on in-progress non-Range HTTP transfer with known Content-Length")
+	}
+
+	// 3. Mis-ranged 206 Partial Content on single-stream resume (Content-Range starting at 0 instead of resumeOffset)
+	// must reset cleanly rather than appending offset-0 bytes onto resumeOffset!
+	smallData := []byte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!!")
+	misrangeCalls := 0
+	misrangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" && misrangeCalls == 0 {
+			misrangeCalls++
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(smallData)-1, len(smallData)))
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(smallData)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(smallData)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(smallData)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(smallData)
+	}))
+	defer misrangeSrv.Close()
+
+	requireOK(t, os.WriteFile(filepath.Join(cfg.DownloadDirectory, "Misrange.bin"), smallData[:16], 0640))
+	e.mut.Lock()
+	misID, _, _, nErr := NormalizeHTTPURL(misrangeSrv.URL + "/Misrange.bin")
+	requireOK(t, nErr)
+	tr, rErr := e.restoreTransferLocked(savedTransfer{
+		InfoHash:     misID,
+		Protocol:     ProtocolHTTP,
+		URI:          misrangeSrv.URL + "/Misrange.bin",
+		Path:         "Misrange.bin",
+		Name:         "Misrange.bin",
+		Size:         int64(len(smallData)),
+		Downloaded:   16,
+		Loaded:       true,
+		AcceptRanges: true,
+		Started:      true,
+		AllFiles:     true,
+	})
+	requireOK(t, rErr)
+	e.ts[misID] = tr
+	e.applyLocked(tr)
+	e.mut.Unlock()
+
+	waitFor(t, "mis-ranged 206 reset and completed cleanly", func() bool {
+		cur := e.GetTorrents()[misID]
+		return cur != nil && cur.Ready && cur.Status == "complete"
+	})
+	gotMis, err := os.ReadFile(filepath.Join(cfg.DownloadDirectory, "Misrange.bin"))
+	requireOK(t, err)
+	if !bytes.Equal(gotMis, smallData) {
+		t.Fatalf("mis-ranged 206 corrupted resumed file: got %q want %q", gotMis, smallData)
+	}
+}
+
+
 
 
 

@@ -59,10 +59,14 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 				continue
 			}
 			activeHash = h
+			name := sf.Name
+			if len(name) > 4096 {
+				name = truncateFilenameUTF8(name, 4096)
+			}
 			var ans bytes.Buffer
 			ans.Write(h[:])
-			_ = binary.Write(&ans, binary.LittleEndian, uint16(len(sf.Name)))
-			ans.WriteString(sf.Name)
+			_ = binary.Write(&ans, binary.LittleEndian, uint16(len(name)))
+			ans.WriteString(name)
 			_ = WritePacket(conn, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
 
 		case proto == ProtoEDonkey && opcode == OpSetReqFileID && len(payload) >= 16:
@@ -86,6 +90,9 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			sf := lookup(h)
 			if sf == nil {
 				_ = WritePacket(conn, ProtoEDonkey, OpFileReqAnsNoFil, h[:])
+				continue
+			}
+			if sf.Size >= PartSize && len(sf.PartHashes) != DataPartCount(sf.Size) {
 				continue
 			}
 			wireHashes := WireHashesFromDataParts(sf.Size, sf.PartHashes)
@@ -118,6 +125,9 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			sx.Write(h[:])
 			var encoded [][]byte
 			for _, src := range sf.Sources {
+				if len(encoded) >= 64 {
+					break
+				}
 				ip4, port, ok := splitIPv4HostPort(src)
 				if !ok {
 					continue

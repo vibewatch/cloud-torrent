@@ -63,6 +63,14 @@ test('SRT conversion preserves caption text and normalizes timestamp punctuation
     'WEBVTT\n\n1\n00:01:02.345 --> 00:01:04.678\nLiteral 12:34:56,789 in dialogue stays untouched\n',
   );
   assert.equal(srtToVtt('WEBVTT\n\n'), 'WEBVTT\n\n');
+  assert.equal(
+    srtToVtt('\r\n  WEBVTT\r\n\r\n1\r\n00:00:01,250 --> 00:00:03,500\r\nMislabeled VTT comma cue\r\n'),
+    'WEBVTT\n\n1\n00:00:01.250 --> 00:00:03.500\nMislabeled VTT comma cue\n',
+  );
+  assert.equal(
+    assToVtt('\n  WEBVTT\n\n00:00:02,100 --> 00:00:04,200\nAlready VTT passed through ASS helper\n'),
+    'WEBVTT\n\n00:00:02.100 --> 00:00:04.200\nAlready VTT passed through ASS helper\n',
+  );
   assert.equal(timeLabel(3723), '1:02:03');
 });
 test('ASS/SSA conversion strips style overrides, sorts out-of-order layers chronologically, and skips zero-length cues', () => {

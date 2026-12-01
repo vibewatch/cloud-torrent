@@ -280,4 +280,64 @@ func TestSearchProbeRecoversCooldownHostAndBackgroundSkipsChronicFailures(t *tes
 	}
 }
 
+func TestMirrorSoftFailuresClearDeadPreferredHostAndTrackerBackoff(t *testing.T) {
+	s := testServer(t)
+	s.ConfigPath = filepath.Join(t.TempDir(), "cloud-torrent.json")
+
+	// 1. First mirror succeeds once, becoming preferredHost.
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "u5m2egbz.529076.xyz" {
+			return searchHTTPResponse(`<html><body><a href="/detail/1">Movie 2024 1080p</a><a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">Magnet</a></body></html>`), nil
+		}
+		return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody, Header: make(http.Header)}, nil
+	})}
+	_, _, _ = s.fetchProviderMirrorHTML(context.Background(), func(host string) string {
+		return "https://" + host + "/search-ubuntu-1.html"
+	}, "ytxwhdnw.529075.xyz", "u5m2egbz.529076.xyz")
+	s.recordProviderOutcome("52bt", 120*time.Millisecond, 1, false, nil)
+	if got := s.providerPreferredHost("52bt"); got != "u5m2egbz.529076.xyz" {
+		t.Fatalf("expected initial preferredHost u5m2egbz.529076.xyz, got %q", got)
+	}
+
+	// 2. Both mirrors return HTTP 403 soft failures across 4 attempts: preferredHost must clear!
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody, Header: make(http.Header)}, nil
+	})}
+	for range 4 {
+		_, _, err := s.fetchProviderMirrorHTML(context.Background(), func(host string) string {
+			return "https://" + host + "/search-ubuntu-1.html"
+		}, "ytxwhdnw.529075.xyz", "u5m2egbz.529076.xyz")
+		if err == nil {
+			t.Fatal("expected soft failure when all mirrors return 403")
+		}
+		s.recordProviderOutcome("52bt", 80*time.Millisecond, 0, true, err)
+	}
+	if got := s.providerPreferredHost("52bt"); got != "" {
+		t.Fatalf("expected dead preferredHost to be cleared after all mirrors fail, got %q", got)
+	}
+
+	// 3. Chronic host cooldown escalates to 6h, and chronic dead tracker probes back off for 6h.
+	if got := providerCooldownForFailures(20); got != 6*time.Hour {
+		t.Fatalf("providerCooldownForFailures(20) = %s, want 6h", got)
+	}
+	nowUTC := time.Now().UTC()
+	s.trackerHealthMu.Lock()
+	s.trackerMetrics = map[string]trackerHealthRecord{
+		"https://dead.tracker.example:443/announce": {
+			URL:                 "https://dead.tracker.example:443/announce",
+			Reliability:         0.05,
+			Samples:             20,
+			ConsecutiveFailures: 12,
+			LastCheckedAt:       nowUTC.Add(-45 * time.Minute).Format(time.RFC3339),
+		},
+	}
+	s.trackerHealthMu.Unlock()
+	if !s.shouldSkipBackgroundTrackerProbe("https://dead.tracker.example:443/announce", nowUTC) {
+		t.Fatal("expected chronic failing tracker checked 45m ago to skip background probe")
+	}
+	if s.shouldSkipBackgroundTrackerProbe("https://dead.tracker.example:443/announce", nowUTC.Add(7*time.Hour)) {
+		t.Fatal("expected chronic failing tracker to be re-probed after 6h window")
+	}
+}
+
 

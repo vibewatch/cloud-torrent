@@ -436,6 +436,9 @@ func ExtractAllLinks(r io.Reader, limit int, filesOnly bool) []*Link {
 			if (ch == ' ' || ch == '\t') && seenNamePipe {
 				break
 			}
+			if seenNamePipe && strings.HasPrefix(lower[end:], "ed2k://") {
+				break
+			}
 			end++
 		}
 		candidate := html.UnescapeString(text[start:end])
