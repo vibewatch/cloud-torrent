@@ -124,7 +124,7 @@ test('video resolution labels classify cropped widescreen, 4:3, and portrait dim
   }
 });
 test('auto subtitle positioning seats captions inside letterbox bars in fullscreen without blocking video', () => {
-  // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar; 2-line caption (~84px + 16px vtt inset)
+  // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar; 2-line caption (~94px)
   // must sit 100% inside the bottom black bar (visual top < 140px) instead of overlapping the active picture.
   const fsCinema = computeAutoSubtitleLayout({
     containerWidth: 1920,
@@ -136,11 +136,23 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
     fontSize: 'normal',
   });
   assert.equal(fsCinema.letterboxBottom, 140);
-  assert.ok(fsCinema.idleBottom >= 8 && fsCinema.idleBottom <= 24, `expected low bar inset, got ${fsCinema.idleBottom}`);
-  assert.ok(fsCinema.idleBottom + Math.round(1080 * 0.015) + 84 < 140, '2-line caption must remain inside 140px black bar');
+  assert.ok(fsCinema.idleBottom >= 14 && fsCinema.idleBottom <= 28, `expected centered bar inset, got ${fsCinema.idleBottom}`);
+  assert.ok(fsCinema.idleBottom + 94 < 140, '2-line caption must remain 100% inside 140px black bar');
   assert.ok(fsCinema.controlsBottom >= 84 && fsCinema.controls2Bottom >= 128);
   assert.ok(fsCinema.topSafeControls >= 76 && fsCinema.topSafe < fsCinema.topSafeControls);
   assert.equal(fsCinema.inlineSafe, 0);
+
+  // 1920x1080 16:9 on 1920x1200 (16:10 monitor) -> 60px bottom black bar utilized cleanly
+  const fs1610 = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1200,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    aspectMode: 'contain',
+    isFullscreen: true,
+  });
+  assert.equal(fs1610.letterboxBottom, 60);
+  assert.ok(fs1610.idleBottom >= 8 && fs1610.idleBottom <= 14, `expected low 16:10 black bar inset, got ${fs1610.idleBottom}`);
 
   // 1920x1080 16:9 in 1920x1080 fullscreen -> cinema lower-edge margin (not floating high up into the picture)
   const fs169 = computeAutoSubtitleLayout({
@@ -152,7 +164,7 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
     isFullscreen: true,
   });
   assert.equal(fs169.letterboxBottom, 0);
-  assert.ok(fs169.idleBottom >= 14 && fs169.idleBottom <= 30, `expected cinema edge margin, got ${fs169.idleBottom}`);
+  assert.ok(fs169.idleBottom >= 18 && fs169.idleBottom <= 36, `expected cinema edge margin, got ${fs169.idleBottom}`);
 
   // Cover crop or zoom removes letterbox bar -> behaves like full-frame video
   assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'cover'), fs169.idleBottom);

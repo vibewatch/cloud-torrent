@@ -1220,11 +1220,43 @@ input.readonly-input:hover { border-color: var(--control-border); }
   top: var(--subtitle-top-safe) !important;
   bottom: calc(var(--subtitle-bottom-idle) + var(--subtitle-lift)) !important;
 }
+#video .vjs-text-track-display > div {
+  inset: 0 !important;
+  margin: 0 !important;
+  padding: 0 var(--space-4) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+  gap: var(--space-1) !important;
+  pointer-events: none;
+}
 #video .vjs-text-track-cue,
 #video.video-js .vjs-text-track-display .vjs-text-track-cue {
+  position: relative !important;
+  inset: auto !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  width: auto !important;
+  max-width: min(92%, 1120px) !important;
+  height: auto !important;
+  font-family: var(--subtitle-font) !important;
+  font-size: var(--text-subtitle);
+  line-height: var(--leading-control);
   background: var(--subtitle-bg-clear) !important;
   background-color: var(--subtitle-bg-clear) !important;
-  height: auto !important;
+}
+#video .vjs-text-track-cue[data-cue-top="1"],
+#video.video-js .vjs-text-track-display .vjs-text-track-cue[data-cue-top="1"] {
+  position: absolute !important;
+  top: 0 !important;
+  right: var(--space-4) !important;
+  bottom: auto !important;
+  left: var(--space-4) !important;
+  max-width: none !important;
+  width: auto !important;
 }
 #video .vjs-text-track-cue > div,
 #video.video-js .vjs-text-track-display .vjs-text-track-cue > div {

@@ -618,13 +618,28 @@ export class Player {
       if (event.target instanceof Node) this.closeControlMenus(event.target);
     });
     const activateControls = (): void => { this.panel.classList.remove('controls-idle'); this.media.userActive(true); };
+    const isKeyboardFocusIn = (container: HTMLElement): boolean => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !container.contains(active)) return false;
+      return active.matches(':focus-visible, input, select, textarea, [contenteditable="true"]');
+    };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
-      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || componentElement(controls).contains(document.activeElement)) {
+      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(componentElement(controls))) {
         this.media.userActive(true); return;
       }
-      if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !this.heading.contains(document.activeElement)) this.panel.classList.add('controls-idle');
+      if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !isKeyboardFocusIn(this.heading)) {
+        this.panel.classList.add('controls-idle');
+      }
     });
+    const ttDisplay = this.media.getChild('TextTrackDisplay') as (Component & { updateDisplay?: () => void }) | undefined;
+    if (ttDisplay?.updateDisplay) {
+      const origUpdateDisplay = ttDisplay.updateDisplay.bind(ttDisplay);
+      ttDisplay.updateDisplay = () => {
+        origUpdateDisplay();
+        this.tagActiveCuePositions();
+      };
+    }
     this.media.on('play', () => {
       if (this.audioGraph && this.audioGraph.ctx.state === 'suspended') {
         void this.audioGraph.ctx.resume().catch(() => {});
@@ -795,6 +810,10 @@ export class Player {
     window.visualViewport?.addEventListener('resize', positionMenus);
     window.visualViewport?.addEventListener('scroll', positionMenus);
     const onFullscreenChange = () => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && root.contains(active) && !active.matches(':focus-visible, input, select, textarea')) {
+        active.blur();
+      }
       this.syncHeadingHost();
       this.positionMenus();
       this.updateSubtitleLayout();
@@ -2493,6 +2512,26 @@ export class Player {
     }).tech?.(true);
     tech?.trigger?.('timeupdate');
     this.media.trigger('texttrackchange');
+    this.tagActiveCuePositions();
+  }
+
+  private tagActiveCuePositions(): void {
+    const tracks = this.media.textTracks() as ReturnType<VideoJSPlayer['textTracks']> & ArrayLike<TextTrack>;
+    for (let i = 0; i < tracks.length; i++) {
+      const track = tracks[i];
+      if (!track || track.mode !== 'showing') continue;
+      const activeCues = track.activeCues;
+      if (!activeCues) continue;
+      for (let j = 0; j < activeCues.length; j++) {
+        const cue = activeCues[j] as TextTrackCue & { line?: number | string; displayState?: HTMLElement };
+        const el = cue?.displayState;
+        if (!(el instanceof HTMLElement)) continue;
+        if (el.style.font) el.style.font = '';
+        const isTop = typeof cue.line === 'number' && Number.isFinite(cue.line) && cue.line >= 0 && cue.line <= 40;
+        if (isTop) el.setAttribute('data-cue-top', '1');
+        else el.removeAttribute('data-cue-top');
+      }
+    }
   }
 
   private applyCueOffsets(): void {

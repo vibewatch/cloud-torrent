@@ -458,28 +458,28 @@ export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): Auto
     letterboxInline = Math.max(0, (cw - renderedW) / 2);
   }
 
-  // Video.js vtt.js reserves ~1.5% internal bottom inset inside .vjs-text-track-display.
-  const vttInset = Math.round(ch * 0.015);
-  const twoLineHeight = Math.round(fontPx * 2.55 + 8);
+  // With paddedOverlay margin neutralized and cues flex-anchored to the bottom edge of
+  // .vjs-text-track-display, idleBottom is the exact visual distance from the stage bottom.
+  const twoLineHeight = Math.round(fontPx * 2.8 + 10);
   const captionStackHeight = opts.hasSecondary ? twoLineHeight + Math.round(secondaryGap * 0.65) : twoLineHeight;
 
   let idleBottom: number;
   if (letterboxBottom >= captionStackHeight + 16) {
-    // Tall letterbox black bar (e.g. 2.39:1 cinema in 16:9 fullscreen): keep captions 100% inside the black bar.
+    // Tall letterbox black bar (e.g. 2.39:1 cinema in 16:9/16:10 fullscreen): center captions cleanly inside the black bar.
     const slack = letterboxBottom - captionStackHeight;
-    const visualBottom = Math.max(12, Math.min(slack - 8, Math.round(slack * 0.42)));
-    idleBottom = Math.max(8, visualBottom - vttInset);
+    idleBottom = Math.max(14, Math.min(slack - 8, Math.round(slack * 0.45)));
   } else if (letterboxBottom >= 34) {
-    // Moderate letterbox bar (e.g. 2.0:1 or windowed cinema): anchor low inside the black bar.
-    idleBottom = Math.max(8, Math.round(letterboxBottom * 0.16));
+    // Moderate letterbox bar (e.g. 2.0:1, 16:9 on 16:10, or windowed cinema): sit flush inside the bottom black bar.
+    idleBottom = Math.max(8, Math.min(18, Math.round(letterboxBottom * 0.18)));
+  } else if (letterboxBottom >= 16) {
+    // Thin letterbox bar (e.g. 1.85:1 flat widescreen): still utilize the bottom bar so captions stay off the main action.
+    idleBottom = 10;
   } else {
-    // Full-frame / cover / zoomed: cinema lower-edge title-safe margin so captions never intrude on lower-third action.
-    const ratio = opts.isFullscreen ? 0.034 : 0.038;
-    const targetVisual = Math.round(renderedH * ratio);
-    const minCss = opts.isFullscreen ? 14 : 12;
-    const maxCss = opts.isFullscreen ? 34 : 26;
-    const tinyBar = Math.round(letterboxBottom * 0.35);
-    idleBottom = Math.round(clamp(targetVisual - vttInset + tinyBar, minCss, maxCss));
+    // Full-frame / cover / zoomed: clean cinema lower-edge margin without intruding on lower-third action.
+    const ratio = opts.isFullscreen ? 0.028 : 0.032;
+    const minCss = opts.isFullscreen ? 18 : 14;
+    const maxCss = opts.isFullscreen ? 36 : 24;
+    idleBottom = Math.round(clamp(renderedH * ratio, minCss, maxCss));
   }
 
   const topSafe = letterboxBottom >= 64 ? Math.max(8, Math.round(letterboxBottom * 0.14)) : 12;
