@@ -114,13 +114,30 @@ export function etaLabel(seconds: unknown) {
 export function srtToVtt(text: string) {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const trimmedStart = normalized.trimStart();
-  const body = trimmedStart.startsWith('WEBVTT') ? trimmedStart : `WEBVTT\n\n${normalized}`;
-  return body
-    .split('\n')
-    .map(line => line.includes('-->')
-      ? line.replace(/\b(\d{1,2}):(\d{2}:\d{2}),(\d{3})\b/g, (_, h: string, ms: string, frac: string) => `${h.padStart(2, '0')}:${ms}.${frac}`)
-      : line)
-    .join('\n');
+  const alreadyVtt = /^WEBVTT(?:\s|$)/.test(trimmedStart);
+  const lines = (alreadyVtt ? trimmedStart : normalized).split('\n');
+  let lastTimingIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes('-->')) {
+      lines[i] = lines[i].replace(
+        /\b(\d{1,3}):(\d{2}:\d{2}),(\d{1,3})\b/g,
+        (_, h: string, ms: string, frac: string) => `${h.padStart(2, '0')}:${ms}.${frac.padEnd(3, '0')}`,
+      );
+      lastTimingIdx = i;
+      continue;
+    }
+    if (!lines[i].trim()) {
+      lastTimingIdx = -1;
+      continue;
+    }
+    if (lastTimingIdx >= 0 && /\{\\/.test(lines[i])) {
+      if (/\{\\an[789]\b/i.test(lines[i]) && !/\bline:/.test(lines[lastTimingIdx])) {
+        lines[lastTimingIdx] = `${lines[lastTimingIdx].trimEnd()} line:8%`;
+      }
+      lines[i] = lines[i].replace(/\{\\[^}]*\}/g, '');
+    }
+  }
+  return alreadyVtt ? lines.join('\n') : `WEBVTT\n\n${lines.join('\n')}`;
 }
 function assTimestampToVtt(raw: string): { vtt: string; ms: number } | null {
   const match = String(raw || '').trim().match(/^(\d+):(\d{2}):(\d{2})[.:](\d{1,3})$/);

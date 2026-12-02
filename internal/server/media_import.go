@@ -55,6 +55,21 @@ func (m *mediaLibraryManager) requestImport(id string) error {
 	return m.requestImportUnit(id, false)
 }
 
+func (m *mediaLibraryManager) canRequestImport(id string) error {
+	item, exists := m.item(id)
+	if !exists {
+		return os.ErrNotExist
+	}
+	if item.ImportRequested {
+		return nil
+	}
+	if isVideoPath(item.Path) && !identifiedVideo(item) {
+		return errors.New("Movie or TV identity is unconfirmed; preview and confirm its title and year or episode before importing.")
+	}
+	plan := mediaImportPlan{Scope: "parent"}
+	return m.prepareImportUnit(id, false, &plan, false, "")
+}
+
 func (m *mediaLibraryManager) requestImportUnit(id string, wholeUnit bool) error {
 	item, exists := m.item(id)
 	if !exists {

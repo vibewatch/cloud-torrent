@@ -7098,7 +7098,7 @@ test('fullscreen player keeps top heading interactive, lifts captions above cont
   await page.locator('#video').focus();
   await page.keyboard.press('f');
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe('video');
-  expect(await page.evaluate(() => document.getElementById('video')?.contains(document.querySelector('.player-heading')))).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.getElementById('video')?.contains(document.querySelector('.player-heading')))).toBe(true);
   const closeHit = await page.locator('#player-close').evaluate(button => {
     const box = button.getBoundingClientRect();
     return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
@@ -9149,5 +9149,115 @@ test('multi-magnet batch submit, non-uploading seeding completion labels, and li
   await page.locator('.main-nav [data-view="discover"]').click();
   await expect(page.locator('#search-providers input[value="custom:custom-new"]')).toBeChecked();
   await expect(page.locator('#search-providers input[value="archive"]')).not.toBeChecked();
+  expect(f.errors).toEqual([]);
+});
+
+test('chunked HTTP unknown-length transfer displays Size unknown and Original/Direct quality preserves ?audio= selection', async ({ page }) => {
+  const wav = wavFixture(120);
+  const state = initialState();
+  state.Torrents = {
+    chunkedHttpInit: {
+      InfoHash: 'chunkedHttpInit',
+      Protocol: 'http',
+      Name: 'Connecting.Stream.mkv',
+      Loaded: true,
+      Started: true,
+      Ready: false,
+      SelectedReady: false,
+      Downloaded: 0,
+      Size: 0,
+      Percent: 0,
+      Status: 'downloading',
+    },
+    chunkedHttp: {
+      InfoHash: 'chunkedHttp',
+      Protocol: 'http',
+      Name: 'Live.Stream.Archive.mkv',
+      Loaded: true,
+      Started: true,
+      Ready: false,
+      SelectedReady: false,
+      Downloaded: 524288,
+      Size: 0,
+      Percent: 0,
+      Status: 'downloading',
+      DownloadRate: 131072,
+    },
+  };
+  state.Downloads = {
+    Children: [{ Name: 'Back.to.the.Past.2025.mkv', Size: 2_164_341_360 }],
+  };
+
+  await page.addInitScript(() => {
+    const origIsTypeSupported = window.MediaSource?.isTypeSupported?.bind(window.MediaSource);
+    if (window.MediaSource) {
+      window.MediaSource.isTypeSupported = mime => {
+        if (/hvc1|hev1/i.test(mime)) return true;
+        return origIsTypeSupported ? origIsTypeSupported(mime) : true;
+      };
+    }
+  });
+
+  const f = await fixture(page, {
+    url: '/?view=library',
+    media: true,
+    state,
+    mediaInfo: route => route.fulfill({
+      json: {
+        format: 'matroska,webm',
+        duration: 6420,
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc', width: 1920, height: 804, pixelFormat: 'yuv420p' },
+          { index: 1, type: 'audio', codec: 'aac', channels: 6, language: 'yue', title: 'Cantonese 5.1', default: true },
+          { index: 2, type: 'audio', codec: 'aac', channels: 6, language: 'cmn', title: 'Mandarin 5.1' },
+        ],
+      },
+    }),
+  });
+  let prepares = 0;
+  await page.route('**/download/**', route => fulfillRange(route, wav, 'video/x-matroska'));
+  await page.route('**/api/media/prepare', route => {
+    prepares++;
+    return route.fulfill({
+      json: { id: 'q720-job', status: 'ready', url: '/download/Back.to.the.Past.2025.mkv' },
+    });
+  });
+  await page.route('**/api/media/jobs/**', route => route.fulfill({ status: 204, body: '' }));
+
+  // 1. Chunked HTTP unknown-size transfers show "Size unknown" at 0 B and downloaded bytes + indeterminate progress while streaming
+  await page.locator('[data-library-scope="downloading"]').click();
+  const initRow = page.locator('#library .library-entry[data-hash="chunkedHttpInit"]');
+  await expect(initRow).toContainText('Size unknown');
+  const httpRow = page.locator('#library .library-entry[data-hash="chunkedHttp"]');
+  await expect(httpRow).toBeVisible();
+  await expect(httpRow).toContainText('Downloading');
+  await expect(httpRow).toContainText('512 KB');
+  await expect(httpRow).not.toContainText('/ 0 B');
+  await expect(httpRow).not.toContainText('100');
+  await expect(httpRow).not.toContainText('Verifying files');
+  expect(await httpRow.locator('progress').evaluate(el => el.hasAttribute('value'))).toBe(false);
+
+  // 2. Switching audio to ?audio=2, stepping quality to 720p, returning to Original / Direct (0),
+  // and then switching back to default audio (1) preserves and clears ?audio=2 cleanly.
+  await page.locator('[data-library-scope="all"]').click();
+  await page.locator('[data-key="Back.to.the.Past.2025.mkv"] .library-file-target').click();
+  await expect(page.locator('#player-audio-option')).toBeVisible();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2);
+
+  await page.getByLabel('Audio track', { exact: true }).selectOption('2');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).toContain('audio=2');
+
+  await page.locator('#player-studio-toggle').click();
+  const studio = page.locator('#player-studio');
+  await expect(studio).toBeVisible();
+  await studio.locator('[data-quality="720"]').click();
+  await expect.poll(() => prepares).toBe(1);
+
+  if (!(await studio.isVisible())) await page.locator('#player-studio-toggle').click();
+  await studio.locator('[data-quality="0"]').click();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).toContain('audio=2');
+
+  await page.getByLabel('Audio track', { exact: true }).selectOption('1');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).not.toContain('audio=');
   expect(f.errors).toEqual([]);
 });

@@ -203,16 +203,32 @@ func (s *Server) invalidateProviderSearchCache(providerIDs ...string) {
 	if len(providerIDs) == 0 {
 		return
 	}
+	clearKnaben := false
 	s.searchCacheMu.Lock()
 	for _, id := range providerIDs {
+		if id == "knaben" {
+			clearKnaben = true
+		}
 		if s.searchCaches != nil {
 			delete(s.searchCaches, id)
-			if id == "acgrip" {
+			switch id {
+			case "acgrip":
 				delete(s.searchCaches, "acg-rip")
+			case "torrentgalaxy":
+				delete(s.searchCaches, "torrentgalaxy-clone")
+			case "torrentscsv":
+				delete(s.searchCaches, "torrents-csv")
+			case "torrentdownloads":
+				delete(s.searchCaches, "torrentdownloads-rss")
+			case "eztv":
+				delete(s.searchCaches, "eztv-imdb")
 			}
 		}
 	}
 	s.searchCacheMu.Unlock()
+	if clearKnaben {
+		s.knabenSearchProvider().clearCache()
+	}
 
 	s.catalogMu.Lock()
 	for _, id := range providerIDs {

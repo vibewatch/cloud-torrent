@@ -220,7 +220,10 @@ export class MovieView {
       return cloneElement(node, { ...props, disabled: node.props.disabled || props.disabled });
     };
     requiredElement('movies-refresh').addEventListener('click', () => { void this.refreshCatalog(); });
-    requiredElement('movies-retry').addEventListener('click', () => { void this.load(true); });
+    requiredElement('movies-retry').addEventListener('click', () => {
+      if (this.watchlistActive) void this.loadWatchlist();
+      else void this.load(true);
+    });
     requiredElement('movies-posters-retry').addEventListener('click', () => {
       this.failedPosters.clear();
       this.render();
@@ -538,8 +541,11 @@ export class MovieView {
         }
       }
       this.watchlistLoaded = true;
-    } catch {
-      // Optional watchlist state does not block release browsing.
+    } catch (error) {
+      console.warn('[watchlist] load failed:', errorMessage(error));
+      if (this.watchlistActive && !this.watchlistLoaded) {
+        this.watchlistError = errorMessage(error);
+      }
     } finally {
       this.watchlistLoading = false;
       if (this.watchlistActive) this.render();
@@ -959,7 +965,9 @@ export class MovieView {
   private renderWatchlist(): void {
     const query = this.filters[this.kind].query.trim().toLowerCase();
     const entries = [...this.watchlist.values()].map(item => {
-      const inFeed = this.feeds[item.kind]?.find(entry => entry.id === item.catalogId || entry.id.startsWith(`${item.catalogId}:`));
+      const matchingFeed = (this.feeds[item.kind] || []).filter(entry => entry.id === item.catalogId || entry.id.startsWith(`${item.catalogId}:`));
+      matchingFeed.sort((a, b) => (Date.parse(b.published) || 0) - (Date.parse(a.published) || 0));
+      const inFeed = matchingFeed[0];
       const baseRelease: Release = inFeed || {
         id: item.catalogId,
         kind: item.kind,
@@ -988,14 +996,14 @@ export class MovieView {
     this.status.hidden = !statusText;
     this.status.setAttribute('role', this.watchlistError ? 'alert' : 'status');
     this.status.classList.toggle('catalog-warning', !!this.watchlistError);
-    requiredElement('movies-retry').hidden = true;
+    requiredElement('movies-retry').hidden = !this.watchlistError;
     requiredElement('movies-posters-feedback').hidden = true;
     requiredElement('movies-cover-credit').hidden = true;
-    requiredElement('movies-empty-reset').hidden = !query;
+    requiredElement('movies-empty-reset').hidden = !query || !!this.watchlistError;
     this.more.hidden = true;
     requiredElement('movie-count').textContent = String(items.length);
     requiredElement('movies-results').textContent = t('{0} tracked titles', items.length);
-    this.empty.hidden = items.length > 0 || (!this.watchlistLoaded && this.watchlistLoading);
+    this.empty.hidden = items.length > 0 || (!this.watchlistLoaded && this.watchlistLoading) || !!this.watchlistError;
     requiredElement('movies-empty-title').textContent = query ? t('No matching watchlist items') : t('Your watchlist is empty');
     requiredElement('movies-empty-description').textContent = query
       ? t('Try another title or clear the search filter.')

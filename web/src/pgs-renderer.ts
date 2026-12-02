@@ -380,6 +380,7 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
 
   let activePcs: ActivePcsDraft | null = null;
   let openCue: PgsCue | null = null;
+  let cueSeq = 0;
   let offset = 0;
 
   while (offset + 13 <= bytes.byteLength) {
@@ -502,11 +503,33 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
       const pcs = activePcs;
       activePcs = null;
       if (pcs.paletteUpdateOnly && pcs.refs.length === 0 && openCue) {
-        const updatedPal = palettes.get(pcs.paletteId);
-        if (updatedPal) {
-          const palSnapshot = new Uint32Array(updatedPal);
-          for (const item of openCue.items) {
-            item.palette = palSnapshot;
+        const prevCue = openCue;
+        if (pcs.pts > prevCue.start + 0.02) {
+          prevCue.end = pcs.pts;
+          openCue = null;
+          const updatedPal = palettes.get(pcs.paletteId);
+          const hasVisibleAlpha = Boolean(updatedPal && updatedPal.some((rgba) => (rgba >>> 24) > 0));
+          if (updatedPal && hasVisibleAlpha) {
+            const palSnapshot = new Uint32Array(updatedPal);
+            const nextItems = prevCue.items.map((item) => ({ ...item, palette: palSnapshot }));
+            const nextCue: PgsCue = {
+              id: `${++cueSeq}:${Math.round(pcs.pts * 1000)}:${pcs.paletteId}:${nextItems.length}:${nextItems[0].x}:${nextItems[0].y}:${nextItems[0].object.rle.byteLength}`,
+              start: pcs.pts,
+              end: pcs.pts + 5.5,
+              screenWidth: prevCue.screenWidth,
+              screenHeight: prevCue.screenHeight,
+              items: nextItems,
+            };
+            cues.push(nextCue);
+            openCue = nextCue;
+          }
+        } else {
+          const updatedPal = palettes.get(pcs.paletteId);
+          if (updatedPal) {
+            const palSnapshot = new Uint32Array(updatedPal);
+            for (const item of prevCue.items) {
+              item.palette = palSnapshot;
+            }
           }
         }
         offset = bodyEnd;
@@ -534,7 +557,7 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
         }
         if (items.length > 0) {
           const cue: PgsCue = {
-            id: `${Math.round(pcs.pts * 1000)}:${pcs.paletteId}:${items.length}:${items[0].x}:${items[0].y}:${items[0].object.rle.byteLength}`,
+            id: `${++cueSeq}:${Math.round(pcs.pts * 1000)}:${pcs.paletteId}:${items.length}:${items[0].x}:${items[0].y}:${items[0].object.rle.byteLength}`,
             start: pcs.pts,
             end: pcs.pts + 5.5,
             screenWidth: pcs.screenWidth,

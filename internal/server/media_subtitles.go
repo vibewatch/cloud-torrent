@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -212,6 +213,69 @@ func (m *mediaManager) writeCachedSubtitleFormat(fileCacheKey string, index int,
 	}
 	if err := os.Rename(tmpName, target); err != nil {
 		_ = os.Remove(tmpName)
+		return
+	}
+	pruneSubtitleCacheDir(m.subDir, maxSubtitleCacheBytes, false)
+}
+
+const (
+	maxSubtitleCacheBytes = 512 << 20
+	staleSubtitleTempAge  = 30 * time.Minute
+)
+
+func pruneSubtitleCacheDir(subDir string, maxBytes int64, startup bool) {
+	if strings.TrimSpace(subDir) == "" || maxBytes <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(subDir)
+	if err != nil {
+		return
+	}
+	type cachedFile struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	now := time.Now()
+	var files []cachedFile
+	var total int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		fullPath := filepath.Join(subDir, name)
+		isTemp := strings.HasPrefix(name, "warm-") || strings.HasPrefix(name, "sub-") && strings.HasSuffix(name, ".tmp")
+		if isTemp {
+			if startup {
+				_ = os.Remove(fullPath)
+				continue
+			}
+			if info, statErr := entry.Info(); statErr == nil && now.Sub(info.ModTime()) > staleSubtitleTempAge {
+				_ = os.Remove(fullPath)
+			}
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		total += info.Size()
+		files = append(files, cachedFile{path: fullPath, size: info.Size(), modTime: info.ModTime()})
+	}
+	if total <= maxBytes {
+		return
+	}
+	slices.SortFunc(files, func(a, b cachedFile) int {
+		return a.modTime.Compare(b.modTime)
+	})
+	for _, f := range files {
+		if total <= maxBytes {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			total -= f.size
+		}
 	}
 }
 
@@ -674,6 +738,7 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 				cleanupTmp()
 				return false
 			}
+			renamed := 0
 			for _, o := range outs {
 				lim := int64(maxSubtitleBytes)
 				if o.isPGS {
@@ -704,7 +769,12 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 				finalPath := m.subtitleCachePathForFormat(fileCacheKey, o.idx, o.isPGS)
 				if finalPath == "" || os.Rename(o.path, finalPath) != nil {
 					_ = os.Remove(o.path)
+				} else {
+					renamed++
 				}
+			}
+			if renamed > 0 {
+				pruneSubtitleCacheDir(m.subDir, maxSubtitleCacheBytes, false)
 			}
 			return true
 		}

@@ -93,6 +93,13 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
       });
       const updated = await resp.json() as IntegrationsState;
       setData(updated);
+      if ('indexerOverrides' in payload) {
+        const mirrors: Record<string, string> = {};
+        for (const item of updated.builtinIndexers || []) {
+          mirrors[item.id] = item.mirrorHost || '';
+        }
+        setMirrorDrafts(mirrors);
+      }
       if ('indexerOverrides' in payload || 'upsertCustomIndexer' in payload || 'deleteCustomIndexerId' in payload) {
         onIndexersChanged?.();
       }

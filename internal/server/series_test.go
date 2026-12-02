@@ -389,4 +389,39 @@ func TestSeriesIncrementalRefreshStopsEarlyAndHandlesPaginationCeiling(t *testin
 		t.Fatalf("expected warm incremental refresh to stop at [1 2 3], got pages=%v cursor=%d count=%d err=%v",
 			warmPages, s.seriesNextPage, len(warmItems), err)
 	}
+
+	// 3. Stalled deep cursor (e.g. seriesNextPage: 255 from pre-ceiling snapshot) self-heals to 1 on loadReleaseCatalog
+	// and scanRecentSeries never crawls past maxEZTVSeriesPages (100).
+	s.seriesNextPage = 255
+	if err := s.saveReleaseCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.loadReleaseCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if s.seriesNextPage != 1 {
+		t.Fatalf("expected out-of-range seriesNextPage=255 to normalize to 1 on loadReleaseCatalog, got %d", s.seriesNextPage)
+	}
+
+	var maxSeenPage int
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "v3-cinemeta.strem.io" {
+			return searchHTTPResponse(`{"meta":{"name":"Ceiling Show","year":"2025"}}`), nil
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page > maxSeenPage {
+			maxSeenPage = page
+		}
+		if page > maxEZTVSeriesPages {
+			t.Fatalf("scanRecentSeries exceeded maxEZTVSeriesPages (%d): requested page %d", maxEZTVSeriesPages, page)
+		}
+		return searchHTTPResponse(fmt.Sprintf(`{"page":%d,"torrents":[{"hash":"%040x","imdb_id":"11280740",
+			"season":"3","episode":"%d","title":"Ceiling Show","date_released_unix":%d}]}`,
+			page, 500+page, page, now.Add(-time.Duration(page)*time.Minute).Unix())), nil
+	})}
+	collected, nextCursor, err := s.scanRecentSeries(t.Context(), now, 99, now.Add(-time.Hour))
+	if err != nil || maxSeenPage != maxEZTVSeriesPages || nextCursor != 1 || len(collected) == 0 {
+		t.Fatalf("expected scanRecentSeries to cap at page %d and reset cursor to 1, got maxPage=%d next=%d items=%d err=%v",
+			maxEZTVSeriesPages, maxSeenPage, nextCursor, len(collected), err)
+	}
 }

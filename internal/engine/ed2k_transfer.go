@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	ed2kMaxPeerWorkers = 6
+	ed2kMaxPeerWorkers    = 6
+	ed2kMaxWebSeedWorkers = 4
+	ed2kMaxKnownSources   = 512
 )
 
 // ImportED2KServerMet parses and saves binary server.met entries into the engine.
@@ -205,6 +207,9 @@ func mergeUniqueStrings(existing, incoming []string) []string {
 		seen[s] = true
 	}
 	for _, s := range incoming {
+		if len(existing) >= ed2kMaxKnownSources {
+			break
+		}
 		if s != "" && !seen[s] {
 			seen[s] = true
 			existing = append(existing, s)
@@ -681,9 +686,20 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	}()
 
 	// 2. HTTP WebSeed workers (|s=http(s)://...|) downloading 9.28 MiB parts in parallel and verifying MD4!
-	for _, wsURL := range webSeeds {
+	// Cap concurrent WebSeed workers and rotate across mirrors so dead mirrors fail over cleanly.
+	var wsMu sync.Mutex
+	wsCursor := 0
+	nextWebSeed := func() string {
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		u := webSeeds[wsCursor%len(webSeeds)]
+		wsCursor = (wsCursor + 1) % len(webSeeds)
+		return u
+	}
+	wsWorkers := min(len(webSeeds), ed2kMaxWebSeedWorkers)
+	for range wsWorkers {
 		wg.Add(1)
-		go func(seedURL string) {
+		go func() {
 			defer wg.Done()
 			buf := make([]byte, 64*1024)
 			for swarmCtx.Err() == nil {
@@ -698,6 +714,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 						continue
 					}
 				}
+				seedURL := nextWebSeed()
 				t.ext.mu.Lock()
 				t.ext.activePeers++
 				t.ext.mu.Unlock()
@@ -716,14 +733,18 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 
 				finalizePart(partIdx, claimID, err == nil)
 				if err != nil && swarmCtx.Err() == nil {
+					backoff := 2 * time.Second
+					if len(webSeeds) > 1 {
+						backoff = 200 * time.Millisecond
+					}
 					select {
 					case <-swarmCtx.Done():
 						return
-					case <-time.After(2 * time.Second):
+					case <-time.After(backoff):
 					}
 				}
 			}
-		}(wsURL)
+		}()
 	}
 
 	// 3. eD2K TCP Peer workers

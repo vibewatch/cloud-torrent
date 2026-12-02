@@ -88,6 +88,34 @@ function canonicalBTIH(value: string): string {
   return hex;
 }
 
+function sha1HexASCII(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const totalLen = ((bytes.length + 9 + 63) >> 6) << 6;
+  const padded = new Uint8Array(totalLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(totalLen - 4, bitLen >>> 0, false);
+  let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+  const rotl = (x: number, n: number) => ((x << n) | (x >>> (32 - n))) >>> 0;
+  for (let offset = 0; offset < totalLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 80; i++) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    let a = h0, b = h1, c = h2, d = h3, e = h4;
+    for (let i = 0; i < 80; i++) {
+      const f = i < 20 ? ((b & c) | (~b & d)) : i < 40 ? (b ^ c ^ d) : i < 60 ? ((b & c) | (b & d) | (c & d)) : (b ^ c ^ d);
+      const k = i < 20 ? 0x5a827999 : i < 40 ? 0x6ed9eba1 : i < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+      const temp = (rotl(a, 5) + (f >>> 0) + e + k + w[i]) >>> 0;
+      e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4].map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
 function searchResultKeys(result: SearchResult): string[] {
   const keys: string[] = [];
   if (typeof result.magnet === 'string' && /^magnet:\?/i.test(result.magnet)) {
@@ -122,9 +150,14 @@ export function sourceTransferHashes(source: string, torrents: Record<string, To
   }
   const ed2kMatch = source.match(/^ed2k:\/\/\|file\|([^|]+)\|(\d+)\|([0-9a-f]{32})\|/i);
   if (ed2kMatch) {
-    const expectedHash = `ed2k-${ed2kMatch[3].toLowerCase()}`;
-    const byHash = Object.entries(torrents).filter(([key, torrent]) =>
-      (torrent.InfoHash || key).toLowerCase() === expectedHash).map(([hash]) => hash);
+    const md4Hex = ed2kMatch[3].toLowerCase();
+    const sizeStr = String(Number(ed2kMatch[2]));
+    const canonicalID = sha1HexASCII(`ed2k-file\0${md4Hex}\0${sizeStr}`);
+    const legacyHash = `ed2k-${md4Hex}`;
+    const byHash = Object.entries(torrents).filter(([key, torrent]) => {
+      const id = (torrent.InfoHash || key).toLowerCase();
+      return id === canonicalID || id === legacyHash;
+    }).map(([hash]) => hash);
     if (byHash.length) return byHash;
     let expectedName = ed2kMatch[1];
     try { expectedName = decodeURIComponent(expectedName); } catch { /* keep raw */ }
@@ -136,7 +169,12 @@ export function sourceTransferHashes(source: string, torrents: Record<string, To
   }
   if (/^https?:\/\//i.test(source)) {
     try {
-      const parsed = new URL(source);
+      const parsed = new URL(source.trim());
+      parsed.hash = '';
+      const canonicalHTTPID = sha1HexASCII(`http-file\0${parsed.toString()}`);
+      const byHTTPID = Object.entries(torrents).filter(([key, torrent]) =>
+        (torrent.InfoHash || key).toLowerCase() === canonicalHTTPID).map(([hash]) => hash);
+      if (byHTTPID.length) return byHTTPID;
       const rawLeaf = parsed.pathname.split('/').filter(Boolean).pop() || '';
       const decodedLeaf = decodeURIComponent(rawLeaf);
       if (decodedLeaf && !/\.torrent$/i.test(decodedLeaf)) {

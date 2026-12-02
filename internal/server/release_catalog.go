@@ -69,7 +69,7 @@ func (s *Server) loadReleaseCatalog() error {
 	s.moviesMu.Lock()
 	s.movies, s.series = movies, series
 	s.moviesUpdated, s.seriesUpdated = snapshot.MoviesUpdated, snapshot.SeriesUpdated
-	s.seriesNextPage = max(snapshot.SeriesNextPage, 1)
+	s.seriesNextPage = normalizeSeriesNextPage(snapshot.SeriesNextPage)
 	s.moviesMu.Unlock()
 	return nil
 }

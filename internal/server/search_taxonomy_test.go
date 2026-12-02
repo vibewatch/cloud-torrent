@@ -91,7 +91,7 @@ func unlimitedTaxonomyServer(transport roundTripFunc) *Server {
 	s.knabenOnce.Do(func() {
 		s.knaben = &knabenProvider{
 			limiter: rate.NewLimiter(rate.Inf, 1), cache: make(map[string]knabenCacheEntry),
-			inflight: make(map[string]*knabenCall), acquire: s.acquireProviderSlot, release: s.releaseProviderSlot,
+			inflight: make(map[string]*knabenCall), acquireRequest: s.acquireProviderRequest,
 		}
 	})
 	return s

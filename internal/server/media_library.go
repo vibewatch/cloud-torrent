@@ -126,14 +126,15 @@ type mediaLibraryManager struct {
 	queued         map[string]struct{}
 	jobs           map[string]*previewJob
 	archiveJobs    map[string]*previewJob
-	discoveryWake    chan struct{}
-	reconcileWake    chan struct{}
-	metadataWake     chan struct{}
-	metadataAttempts map[string]metadataAttempt
-	discoveryError   string
-	archiveError     string
-	reviewRevision   uint64
-	reconcileDirty   bool
+	discoveryWake      chan struct{}
+	reconcileWake      chan struct{}
+	metadataWake       chan struct{}
+	metadataAttempts   map[string]metadataAttempt
+	autoImportAttempts map[string]time.Time
+	discoveryError     string
+	archiveError       string
+	reviewRevision     uint64
+	reconcileDirty     bool
 }
 
 func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
@@ -143,11 +144,12 @@ func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
 		previewRoot:  filepath.Join(directory, mediaPreviewDirectory),
 		acquisitions: make(map[string]mediaAcquisition), items: make(map[string]mediaLibraryItem),
 		queue: make(chan string, 128), queued: make(map[string]struct{}), jobs: make(map[string]*previewJob),
-		archiveJobs:      make(map[string]*previewJob),
-		discoveryWake:    make(chan struct{}, 1),
-		reconcileWake:    make(chan struct{}, 1),
-		metadataWake:     make(chan struct{}, 1),
-		metadataAttempts: make(map[string]metadataAttempt),
+		archiveJobs:        make(map[string]*previewJob),
+		discoveryWake:      make(chan struct{}, 1),
+		reconcileWake:      make(chan struct{}, 1),
+		metadataWake:       make(chan struct{}, 1),
+		metadataAttempts:   make(map[string]metadataAttempt),
+		autoImportAttempts: make(map[string]time.Time),
 	}
 	if err := os.MkdirAll(manager.previewRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create media preview directory: %w", err)
@@ -1225,14 +1227,17 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 		}
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := time.Now().UTC()
+	var deletedPaths []string
 	for _, itemID := range ids {
 		candidate := m.items[itemID]
 		if err == nil {
 			candidate.DeleteState = "deleted"
 			candidate.ContentState = "deleted"
 			candidate.PreviewState = "deleted"
+			if candidate.DownloadDirectory == m.server.engine.Config().DownloadDirectory && candidate.Path != "" {
+				deletedPaths = append(deletedPaths, candidate.Path)
+			}
 			if cleanupErr := os.RemoveAll(filepath.Join(m.previewRoot, itemID)); cleanupErr != nil {
 				log.Printf("Delete media previews for %s: %v", itemID, cleanupErr)
 			}
@@ -1250,6 +1255,10 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 		if saveErr := m.saveLocked(); saveErr != nil {
 			err = errors.Join(err, saveErr)
 		}
+	}
+	m.mu.Unlock()
+	if err == nil && len(ids) != 0 {
+		m.server.removeWatchHistoryDeleted(ids, deletedPaths)
 	}
 	return pending, err
 }

@@ -24,12 +24,13 @@ const (
 )
 
 type knabenProvider struct {
-	limiter  *rate.Limiter
-	mu       sync.Mutex
-	cache    map[string]knabenCacheEntry
-	inflight map[string]*knabenCall
-	acquire  func(context.Context) error
-	release  func()
+	limiter        *rate.Limiter
+	mu             sync.Mutex
+	cache          map[string]knabenCacheEntry
+	inflight       map[string]*knabenCall
+	acquireRequest func(context.Context) (func(), error)
+	acquire        func(context.Context) error
+	release        func()
 }
 
 type knabenCacheEntry struct {
@@ -45,17 +46,29 @@ type knabenCall struct {
 	err     error
 }
 
-func (s *Server) searchKnaben(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+func (s *Server) knabenSearchProvider() *knabenProvider {
 	s.knabenOnce.Do(func() {
 		s.knaben = &knabenProvider{
-			limiter:  rate.NewLimiter(rate.Every(2*time.Second), 1),
-			cache:    make(map[string]knabenCacheEntry),
-			inflight: make(map[string]*knabenCall),
-			acquire:  s.acquireProviderSlot,
-			release:  s.releaseProviderSlot,
+			limiter:        rate.NewLimiter(rate.Every(2*time.Second), 1),
+			cache:          make(map[string]knabenCacheEntry),
+			inflight:       make(map[string]*knabenCall),
+			acquireRequest: s.acquireProviderRequest,
 		}
 	})
-	return s.knaben.search(ctx, s.remote, query, page)
+	return s.knaben
+}
+
+func (s *Server) searchKnaben(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
+	return s.knabenSearchProvider().search(ctx, s.remote, query, page)
+}
+
+func (provider *knabenProvider) clearCache() {
+	if provider == nil {
+		return
+	}
+	provider.mu.Lock()
+	clear(provider.cache)
+	provider.mu.Unlock()
 }
 
 func (provider *knabenProvider) search(ctx context.Context, client *http.Client, query string, page int) ([]searchResult, bool, error) {
@@ -120,7 +133,13 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 	if err := provider.limiter.Wait(ctx); err != nil {
 		return nil, false, err
 	}
-	if provider.acquire != nil {
+	if provider.acquireRequest != nil {
+		release, err := provider.acquireRequest(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		defer release()
+	} else if provider.acquire != nil {
 		if err := provider.acquire(ctx); err != nil {
 			return nil, false, err
 		}

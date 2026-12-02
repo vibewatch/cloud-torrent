@@ -34,7 +34,7 @@ export const TransferFileRow = memo(function TransferFileRow({ hash, path, size,
         checked={selected} onChange={event => onSelection(hash, path, event.target.checked)} />
       <span>{path}</span>
     </label> : <span>{path}</span>}
-    <div><span className="muted">{clamp(percent).toFixed(0)}% · {bytes(size)}</span>
+    <div><span className="muted">{!ready && Number(size) <= 0 ? t('Size unknown') : `${clamp(percent).toFixed(0)}% · ${bytes(size)}`}</span>
       {!review && !archiveOnly && !ready && <TransferAction label={started ? t('Stop') : t('Start')} icon={started ? 'pause' : 'resume'} action="file-toggle" hash={hash} path={path} disabled={disabled} />}
       {!review && !archiveOnly && !ready && isMedia(path) && started !== false &&
         <TransferAction label={t('Stream now')} icon="play" action="stream" path={path} primary disabled={playDisabled} />}
@@ -50,18 +50,18 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
     const fileState = fileStates.get(hash), torrentFiles = files(hash, torrent);
     const selection = selections.get(hash) ?? new Set<string>();
     const selectedTarget = Number(torrent.SelectedSize) > 0 && Number(torrent.SelectedSize) < Number(torrent.Size);
-    const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '');
+    const finished = downloadFinished(torrent);
+    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
+    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
+    const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '') || (!finished && Number(targetBytes) <= 0);
     const progress = unknownSize || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : selectedTarget ?
       clamp(Number(torrent.SelectedDownloaded) / Number(torrent.SelectedSize) * 100) : clamp(torrent.Percent);
     const status = torrentStatusCode(torrent, config);
     const archiveOnly = awaitingArchive(torrent);
-    const finished = downloadFinished(torrent);
     const complete = finished || ['complete', 'selected-complete', 'seeding'].includes(status);
     const retryable = !!torrent.Error || torrent.Status === 'error';
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? torrentFiles.length;
     const selectedSize = torrentFiles.reduce((size, file) => size + (selection.has(file.Path) ? Number(file.Size) || 0 : 0), 0);
-    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
-    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
     const isHTTP = torrent.Protocol === 'http';
     const canSeed = canSeedTransfer(torrent, config);
     const protoBadge = protocolBadgeLabel(torrent.Protocol);
@@ -76,7 +76,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
           <div className="row-meta">
             <span className="status-pill" data-status={status}>{torrentStatus(torrent, config)}</span>
             {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
-            <span>{unknownSize ? t('Size unknown') : finished && Number(targetBytes) > 0 ?
+            <span>{unknownSize ? (Number(downloadedBytes) > 0 ? bytes(downloadedBytes) : t('Size unknown')) : finished && Number(targetBytes) > 0 ?
               `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` :
               `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
             {!unknownSize && !finished && <span>{progress.toFixed(1)}%</span>}
@@ -86,7 +86,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
             {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && canSeed)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
             {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
           </div>
-          {!finished && <progress max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
+          {!finished && <progress max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
           {torrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
           {archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error &&
             <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
@@ -110,7 +110,7 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
         {(expanded.has(hash) ? torrentFiles : []).map(file => <TransferFileRow key={file.Path} hash={hash}
           path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
           review={!!torrent.Review} archiveOnly={archiveOnly} selected={selection.has(file.Path)} disabled={busy({ hash })}
-          playDisabled={busy({ action: 'play', path: file.Path })} onSelection={onSelection} />)}
+          playDisabled={busy({ action: 'play', path: file.Path }) || busy({ action: 'stream', path: file.Path })} onSelection={onSelection} />)}
       </details>
     </article>;
   })}</>;

@@ -310,9 +310,11 @@ func parseFileLink(parts []string) (*Link, error) {
 				link.AICHHash = strings.ToUpper(val)
 			}
 		case strings.HasPrefix(lower, "s="):
-			if cleanURL, err := validateHTTPURL(token[2:]); err == nil && !seenSeeds[cleanURL] {
-				seenSeeds[cleanURL] = true
-				link.WebSeeds = append(link.WebSeeds, cleanURL)
+			if len(link.WebSeeds) < 32 {
+				if cleanURL, err := validateHTTPURL(token[2:]); err == nil && !seenSeeds[cleanURL] {
+					seenSeeds[cleanURL] = true
+					link.WebSeeds = append(link.WebSeeds, cleanURL)
+				}
 			}
 		case strings.HasPrefix(lower, "p="):
 			rawHashes := strings.Split(strings.TrimSpace(token[2:]), ":")
@@ -336,6 +338,9 @@ func parseFileLink(parts []string) (*Link, error) {
 		case strings.HasPrefix(lower, "sources,") || strings.HasPrefix(lower, "sources:"):
 			entries := strings.Split(token[8:], ",")
 			for _, entry := range entries {
+				if len(link.Sources) >= 256 {
+					break
+				}
 				addr, aErr := parsePeerAddress(entry)
 				if aErr == nil && !seenSources[addr] {
 					seenSources[addr] = true

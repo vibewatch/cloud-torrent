@@ -147,6 +147,7 @@ func validateCustomIndexerURL(raw, kind string) (string, error) {
 		return "", errors.New("custom indexer URL is required")
 	}
 	sample := strings.ReplaceAll(trimmed, "{q}", "test")
+	sample = strings.ReplaceAll(sample, "{page}", "1")
 	parsed, err := url.Parse(sample)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return "", errors.New("custom indexer URL must be a valid http(s) URL")

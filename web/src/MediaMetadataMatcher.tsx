@@ -42,9 +42,9 @@ export function validMetadataSearchResponse(value: unknown): value is { candidat
 export function cleanReleaseTitleHint(raw: string): string {
   const base = raw.split('/').pop() || raw;
   const stem = base.replace(/\.[^.]+$/, '');
-  const normalized = stem.replace(/^(?:\[[^\]]+\]\s*)+/, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const normalized = stem.replace(/^(?:(?:\[[^\]]+\]|【[^】]+】)\s*)+/, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
   const stripped = normalized
-    .replace(/\s+(?:S\d{1,2}E\d{1,3}|S\d{1,2}|(?:19|20)\d{2}|2160p|1080p|720p|480p|4K|UHD|WEB[- ]?DL|WEBRip|BluRay|BDRip|BRRip|HDRip|DVDRip|HDTV|REMUX|HEVC|H\s?26[45]|x26[45]|AV1|10bit|HDR10\+?|HDR|DV|DoVi|Atmos|TrueHD|DDP?\d(?:\s\d)?|AAC\d?(?:\s\d)?|DTS(?:-HD)?|FLAC)\b.*$/i, '')
+    .replace(/\s+(?:S\d{1,2}E\d{1,3}|S\d{1,2}|(?:19|20)\d{2}(?!\s+(?:19|20)\d{2}\b)|2160p|1080p|720p|480p|4K|UHD|WEB[- ]?DL|WEBRip|BluRay|BDRip|BRRip|HDRip|DVDRip|HDTV|REMUX|HEVC|H\s?26[45]|x26[45]|AV1|10bit|HDR10\+?|HDR|DV|DoVi|Atmos|TrueHD|DDP?\d(?:\s\d)?|AAC\d?(?:\s\d)?|DTS(?:-HD)?|FLAC)\b.*$/i, '')
     .trim();
   return stripped || normalized || stem.trim();
 }
@@ -105,8 +105,14 @@ export function MediaMetadataMatcher({
     setSearching(true);
     setError('');
     try {
-      const params = new URLSearchParams({ q: trimmed, kind: searchKind });
-      const year = item.organization?.year || item.catalog?.year;
+      const explicitYearMatch = !/^tt\d{6,10}$/i.test(trimmed) ? trimmed.match(/^(.+?)\s+\(?((?:19|20)\d{2})\)?$/) : null;
+      const effectiveQuery = explicitYearMatch ? explicitYearMatch[1].trim() : trimmed;
+      const params = new URLSearchParams({ q: effectiveQuery, kind: searchKind });
+      const explicitYear = explicitYearMatch ? Number(explicitYearMatch[2]) : 0;
+      const fallbackYear = (!/^tt\d{6,10}$/i.test(trimmed) && searchKind === initialKind && trimmed === defaultSearchQuery(item))
+        ? (item.organization?.year || item.catalog?.year || 0)
+        : 0;
+      const year = explicitYear || fallbackYear;
       if (year && year >= 1888 && year <= 2200) params.set('year', String(year));
       const response = await request(`/api/media-library/${encodeURIComponent(item.id)}/metadata?${params}`, {
         signal: AbortSignal.any([current.signal, AbortSignal.timeout(22000)]),

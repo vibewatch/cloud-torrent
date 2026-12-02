@@ -145,7 +145,7 @@ test('parsePgsSup parses Blu-ray Display Sets, multi-color palettes, and clear-s
   }
 });
 
-test('parsePgsSup retains active composition across palette-only PCS updates until clear PCS', () => {
+test('parsePgsSup time-slices palette-only PCS fade-in/out updates without mutating earlier cues', () => {
   const pcsShow = new Uint8Array([
     0x07, 0x80, 0x04, 0x38, 0x10, 0x00, 0x01,
     0x80, // Epoch Start
@@ -179,9 +179,21 @@ test('parsePgsSup retains active composition across palette-only PCS updates unt
     0x00, 0x01,
     0x01, 235, 128, 128, 255, // full-alpha white
   ]);
-  // Display Set 3 @ 6.0s: actual clear PCS
-  const pcsClear = new Uint8Array([
+  // Display Set 3 @ 5.5s: palette-only fade-out to alpha = 0
+  const pcsPaletteFadeOut = new Uint8Array([
     0x07, 0x80, 0x04, 0x38, 0x10, 0x00, 0x03,
+    0x00, // Normal
+    0x80, // paletteUpdateOnly = true
+    0x00, // paletteId = 0
+    0x00,
+  ]);
+  const pdsFadeOut = new Uint8Array([
+    0x00, 0x02,
+    0x01, 235, 128, 128, 0, // transparent fade-out
+  ]);
+  // Display Set 4 @ 6.0s: actual clear PCS
+  const pcsClear = new Uint8Array([
+    0x07, 0x80, 0x04, 0x38, 0x10, 0x00, 0x04,
     0x00, 0x00, 0x00, 0x00,
   ]);
 
@@ -193,6 +205,9 @@ test('parsePgsSup retains active composition across palette-only PCS updates unt
     segPacket(3.0, 0x16, pcsPaletteUpdate),
     segPacket(3.0, 0x14, pdsFadeIn),
     segPacket(3.0, 0x80, new Uint8Array(0)),
+    segPacket(5.5, 0x16, pcsPaletteFadeOut),
+    segPacket(5.5, 0x14, pdsFadeOut),
+    segPacket(5.5, 0x80, new Uint8Array(0)),
     segPacket(6.0, 0x16, pcsClear),
     segPacket(6.0, 0x80, new Uint8Array(0)),
   ];
@@ -204,9 +219,13 @@ test('parsePgsSup retains active composition across palette-only PCS updates unt
   }
 
   const cues = parsePgsSup(sup);
-  assert.equal(cues.length, 1);
+  assert.equal(cues.length, 2, 'visible palette slices [1.0, 3.0] and [3.0, 5.5] must emit distinct cues while alpha=0 fade-out ends cleanly');
   assert.equal(cues[0].start, 1.0);
-  assert.equal(cues[0].end, 6.0, 'palette-only PCS must not prematurely terminate cue at 3.0s');
-  const decoded = decodePgsBitmapRgba(cues[0].items[0].object.rle, cues[0].items[0].palette, 2, 1);
-  assert.equal(decoded[3], 255, 'updated palette snapshot must be applied');
+  assert.equal(cues[0].end, 3.0);
+  assert.equal(cues[1].start, 3.0);
+  assert.equal(cues[1].end, 5.5);
+  const decodedInitial = decodePgsBitmapRgba(cues[0].items[0].object.rle, cues[0].items[0].palette, 2, 1);
+  const decodedFull = decodePgsBitmapRgba(cues[1].items[0].object.rle, cues[1].items[0].palette, 2, 1);
+  assert.equal(decodedInitial[3], 128, 'earlier cue must preserve initial half-alpha palette without fade-out corruption');
+  assert.equal(decodedFull[3], 255, 'fade-in cue must apply full-alpha palette without being erased by subsequent fade-out');
 });

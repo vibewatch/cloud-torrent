@@ -727,6 +727,10 @@ func TestChunkedHTTPProgressiveStreamAndCrossProtocolIdentityGuard(t *testing.T)
 		cur := e.GetTorrents()[httpID]
 		return cur != nil && cur.Loaded && cur.Downloaded >= int64(len(chunk1)) && !cur.Ready
 	})
+	midSnap := e.GetTorrents()[httpID]
+	if midSnap.Percent != 0 || midSnap.Status == "checking" {
+		t.Fatalf("expected unknown-length in-progress HTTP stream to report Percent=0 and not Status=checking, got Percent=%v Status=%q", midSnap.Percent, midSnap.Status)
+	}
 
 	reader, _, err := e.OpenStreamReader(context.Background(), "LiveStream.mp4")
 	requireOK(t, err)

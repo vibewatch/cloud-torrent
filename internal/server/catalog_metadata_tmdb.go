@@ -60,7 +60,7 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 		return entry, err
 	}
 	primary, cancel := context.WithTimeout(ctx, 10*time.Second)
-	entry, primaryErr := s.fetchTMDBChineseMetadata(primary, imdb, key)
+	entry, primaryErr := s.fetchTMDBChineseMetadata(primary, imdb, kind, key)
 	cancel()
 	entry.TMDBChecked = true
 	if primaryErr == nil && entry.Metadata.Name != "" && entry.Metadata.Summary != "" &&
@@ -150,7 +150,7 @@ func (s *Server) fetchTMDBMetadataJSON(ctx context.Context, path, key string, qu
 	return nil
 }
 
-func (s *Server) fetchTMDBChineseMetadata(ctx context.Context, imdb, key string) (chineseMetadataEntry, error) {
+func (s *Server) fetchTMDBChineseMetadata(ctx context.Context, imdb, expectedKind, key string) (chineseMetadataEntry, error) {
 	type tmdbResult struct {
 		ID int64 `json:"id"`
 	}
@@ -170,12 +170,17 @@ func (s *Server) fetchTMDBChineseMetadata(ctx context.Context, imdb, key string)
 	if count == 0 {
 		return chineseMetadataEntry{}, nil
 	}
-	if count != 1 {
-		return chineseMetadataEntry{}, errors.New("TMDB returned ambiguous IMDb identities")
-	}
 	kind, candidates := "movie", found.Movies
-	if len(found.Series) > 0 {
+	if count == 1 {
+		if len(found.Series) > 0 {
+			kind, candidates = "tv", found.Series
+		}
+	} else if expectedKind == "series" && len(found.Series) == 1 {
 		kind, candidates = "tv", found.Series
+	} else if expectedKind == "movie" && len(found.Movies) == 1 {
+		kind, candidates = "movie", found.Movies
+	} else {
+		return chineseMetadataEntry{}, errors.New("TMDB returned ambiguous IMDb identities")
 	}
 	id := candidates[0].ID
 	if id <= 0 {

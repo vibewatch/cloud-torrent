@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { episodeLabel, filterReleases, groupSeasons, releaseBadges, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
 import { forgetRemovedSources, sourceTransferHashes } from '../../web/src/search.tsx';
 
@@ -43,6 +44,18 @@ test('sourceTransferHashes tracks BitTorrent, eD2K, and direct HTTP transfers ac
   assert.deepEqual(sourceTransferHashes(httpURL, torrents), [httpHash]);
   assert.deepEqual(sourceTransferHashes(ed2kURI, torrents), [ed2kHash]);
   assert.deepEqual(sourceTransferHashes('https://cdn.example.org/download?id=99', torrents, [httpHash]), [httpHash]);
+
+  // Canonical SHA-1 matching resolves eD2K and HTTP transfers even when display Name differs from URL filename
+  const canonicalEd2kURI = 'ed2k://|file|Original.File.mkv|4096|fedcba9876543210fedcba9876543210|/';
+  const canonicalEd2kHash = createHash('sha1').update('ed2k-file\x00fedcba9876543210fedcba9876543210\x004096').digest('hex');
+  const canonicalHttpURL = 'https://cdn.example.org/dl/98765#frag';
+  const canonicalHttpHash = createHash('sha1').update('http-file\x00https://cdn.example.org/dl/98765').digest('hex');
+  const renamedTorrents = {
+    [canonicalEd2kHash]: { InfoHash: canonicalEd2kHash, Protocol: 'ed2k', Name: 'Renamed Catalog Title', Size: 4096 },
+    [canonicalHttpHash]: { InfoHash: canonicalHttpHash, Protocol: 'http', Name: 'Server-Disposition-Name.mkv', Size: 0 },
+  };
+  assert.deepEqual(sourceTransferHashes(canonicalEd2kURI, renamedTorrents), [canonicalEd2kHash]);
+  assert.deepEqual(sourceTransferHashes(canonicalHttpURL, renamedTorrents), [canonicalHttpHash]);
 
   const added = new Map([[httpURL, sourceTransferHashes(httpURL, torrents)]]);
   // Removing an unrelated transfer must not prematurely unlock an active HTTP download.

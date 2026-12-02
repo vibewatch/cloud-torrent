@@ -78,23 +78,23 @@ export function LibraryTree(props: Props) {
       {(isExpanded ? tFiles : []).map(file => <TransferFileRow key={file.Path} hash={hash}
         path={file.Path} size={file.Size} percent={file.Percent} started={file.Started} ready={fileComplete(file)}
         review={!!torrent.Review} archiveOnly={archiveOnly} selected={selection.has(file.Path)} disabled={busy({ hash })}
-        playDisabled={busy({ action: 'play', path: file.Path })} onSelection={onSelection} />)}
+        playDisabled={busy({ action: 'play', path: file.Path }) || busy({ action: 'stream', path: file.Path })} onSelection={onSelection} />)}
     </details>;
   }
 
   function renderTransferEntry(hash: string, torrent: Torrent) {
     const fileState = fileStates.get(hash), tFiles = getTorrentFiles(hash, torrent);
     const selectedTarget = Number(torrent.SelectedSize) > 0 && Number(torrent.SelectedSize) < Number(torrent.Size);
-    const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '');
+    const finished = downloadFinished(torrent);
+    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
+    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
+    const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '') || (!finished && Number(targetBytes) <= 0);
     const progress = unknownSize || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : selectedTarget ?
       clamp(Number(torrent.SelectedDownloaded) / Number(torrent.SelectedSize) * 100) : clamp(torrent.Percent);
     const status = torrentStatusCode(torrent, config);
     const archiveOnly = awaitingArchive(torrent);
-    const finished = downloadFinished(torrent);
     const complete = finished || ['complete', 'selected-complete', 'seeding'].includes(status);
     const retryable = !!torrent.Error || torrent.Status === 'error';
-    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
-    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
     const isHTTP = torrent.Protocol === 'http';
     const canSeed = canSeedTransfer(torrent, config);
     const protoBadge = protocolBadgeLabel(torrent.Protocol);
@@ -112,7 +112,7 @@ export function LibraryTree(props: Props) {
               {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
             </span>
             <div className="row-meta library-transfer-meta">
-              <span>{unknownSize ? t('Size unknown') : finished && Number(targetBytes) > 0 ?
+              <span>{unknownSize ? (Number(downloadedBytes) > 0 ? bytes(downloadedBytes) : t('Size unknown')) : finished && Number(targetBytes) > 0 ?
                 `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` :
                 `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
               {!unknownSize && !finished && <span>{progress.toFixed(1)}%</span>}
@@ -122,7 +122,7 @@ export function LibraryTree(props: Props) {
               {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && canSeed)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
               {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
             </div>
-            {!finished && <progress className="library-row-progress" max={100} value={progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
+            {!finished && <progress className="library-row-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
             {torrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
             {archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error &&
               <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
@@ -156,11 +156,11 @@ export function LibraryTree(props: Props) {
     const archiveOnly = fusedTorrent ? awaitingArchive(fusedTorrent) : false;
     const retryable = fusedTorrent ? (!!fusedTorrent.Error || fusedTorrent.Status === 'error') : false;
     const selectedTarget = fusedTorrent ? Number(fusedTorrent.SelectedSize) > 0 && Number(fusedTorrent.SelectedSize) < Number(fusedTorrent.Size) : false;
-    const unknownSize = fusedTorrent ? (!fusedTorrent.Loaded || ['metadata', 'review-metadata'].includes(fusedTorrent.Status || '')) : false;
-    const progress = fusedTorrent ? (unknownSize || (fusedTorrent.Status === 'waiting' && !fusedTorrent.SelectedSize) ? 0 : selectedTarget ?
-      clamp(Number(fusedTorrent.SelectedDownloaded) / Number(fusedTorrent.SelectedSize) * 100) : clamp(fusedTorrent.Percent)) : 0;
     const targetBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedSize : fusedTorrent.Size) : undefined;
     const downloadedBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedDownloaded : fusedTorrent.Downloaded) : undefined;
+    const unknownSize = fusedTorrent ? (!fusedTorrent.Loaded || ['metadata', 'review-metadata'].includes(fusedTorrent.Status || '') || (!finished && Number(targetBytes) <= 0)) : false;
+    const progress = fusedTorrent ? (unknownSize || (fusedTorrent.Status === 'waiting' && !fusedTorrent.SelectedSize) ? 0 : selectedTarget ?
+      clamp(Number(fusedTorrent.SelectedDownloaded) / Number(fusedTorrent.SelectedSize) * 100) : clamp(fusedTorrent.Percent)) : 0;
     const fileState = fusedHash ? fileStates.get(fusedHash) : undefined;
     const fusedIsHTTP = fusedTorrent?.Protocol === 'http';
     const fusedCanSeed = canSeedTransfer(fusedTorrent, config);
@@ -207,7 +207,7 @@ export function LibraryTree(props: Props) {
                 <span className="library-transfer-subtitle muted">{fusedTorrent.Name}</span>}
               {fusedTorrent ? <span className="row-meta library-transfer-meta">
                 {!finished ? <>
-                  <span>{unknownSize ? t('Size unknown') : `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''} · ${progress.toFixed(1)}%`}</span>
+                  <span>{unknownSize ? (Number(downloadedBytes) > 0 ? bytes(downloadedBytes) : t('Size unknown')) : `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''} · ${progress.toFixed(1)}%`}</span>
                   {((status === 'downloading') || Number(fusedTorrent.DownloadRate) > 0) && <span>↓ {bytes(fusedTorrent.DownloadRate)}/s</span>}
                   {Number(fusedTorrent.UploadRate) > 0 && <span>↑ {bytes(fusedTorrent.UploadRate)}/s</span>}
                   {!fusedIsHTTP && (fusedTorrent.ActivePeers != null || fusedTorrent.TotalPeers != null) && <span>{t`${fusedTorrent.ActivePeers ?? '—'} / ${fusedTorrent.TotalPeers ?? '—'} peers`}</span>}
@@ -253,7 +253,7 @@ export function LibraryTree(props: Props) {
           </div>
         </div>}
       </div>
-      {fusedTorrent && !finished && <progress className="library-row-progress library-fused-progress" max={100} value={progress} aria-label={t`${fusedTorrent.Name || file.Name} progress`} />}
+      {fusedTorrent && !finished && <progress className="library-row-progress library-fused-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${fusedTorrent.Name || file.Name} progress`} />}
       {fusedTorrent && fusedHash && (fusedTorrent.Error || (archiveOnly && fusedTorrent.ArchiveError && fusedTorrent.ArchiveError !== fusedTorrent.Error)) &&
         <div className="library-fused-errors">
           {fusedTorrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{fusedTorrent.Error}</p>}

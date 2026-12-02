@@ -134,7 +134,7 @@ type mediaSource struct {
 	mu         sync.RWMutex
 	file       *os.File
 	info       os.FileInfo
-	openStream func(context.Context) (io.ReadSeekCloser, string, error)
+	openStream func(context.Context) (io.ReadSeekCloser, string, bool, error)
 	name       string
 	cacheKey   string
 	internal   bool
@@ -226,6 +226,7 @@ func newMediaManagerWithCacheRoot(cacheRoot string) (*mediaManager, error) {
 		if trimmedRoot := strings.TrimSpace(cacheRoot); trimmedRoot != "" {
 			subDir := filepath.Join(trimmedRoot, "subtitles")
 			if mkErr := os.MkdirAll(subDir, 0700); mkErr == nil {
+				pruneSubtitleCacheDir(subDir, maxSubtitleCacheBytes, true)
 				m.subDir = subDir
 			}
 		}
@@ -314,13 +315,20 @@ func (m *mediaManager) serveSource(w http.ResponseWriter, r *http.Request) {
 	defer source.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if source.openStream != nil {
-		streamReader, fileName, err := source.openStream(r.Context())
+		streamReader, fileName, sizeKnown, err := source.openStream(r.Context())
 		if err != nil {
 			http.Error(w, "Media stream unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		defer streamReader.Close()
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		if !sizeKnown {
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = io.Copy(w, streamReader)
+			}
+			return
+		}
 		http.ServeContent(w, r, fileName, time.Time{}, streamReader)
 		return
 	}
@@ -348,7 +356,7 @@ func (m *mediaManager) registerSource(file *os.File, name string, internal bool)
 	return id, nil
 }
 
-func (m *mediaManager) addStreamSource(openFn func(context.Context) (io.ReadSeekCloser, string, error), name string) string {
+func (m *mediaManager) addStreamSource(openFn func(context.Context) (io.ReadSeekCloser, string, bool, error), name string) string {
 	id := randomID()
 	m.mu.Lock()
 	m.sources[id] = &mediaSource{openStream: openFn, name: name}
@@ -1646,6 +1654,71 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	var regularStat os.FileInfo
 	var refName string
 	streamingActive := false
+	if action == "sidecar" {
+		if !s.mediaFileReady(directory, options.Path) {
+			if !options.Stream || options.ItemID != "" {
+				s.opMu.Unlock()
+				http.Error(w, "Wait for the download to complete before playing", http.StatusConflict)
+				return
+			}
+			if _, ok := s.engine.StreamFileInfo(options.Path); !ok {
+				s.opMu.Unlock()
+				http.Error(w, "Wait for torrent metadata before streaming", http.StatusConflict)
+				return
+			}
+		} else {
+			root, err := openDownloadRoot(directory, options.Path)
+			if err != nil {
+				s.opMu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+			file, err := root.Open(options.Path)
+			root.Close()
+			if err != nil {
+				s.opMu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+			stat, err := file.Stat()
+			file.Close()
+			if err != nil || !stat.Mode().IsRegular() {
+				s.opMu.Unlock()
+				http.Error(w, "Not a regular media file", http.StatusBadRequest)
+				return
+			}
+			if expected != nil && !expected.FileModifiedAt.IsZero() &&
+				(stat.Size() != expected.Size || !stat.ModTime().Equal(expected.FileModifiedAt)) {
+				s.opMu.Unlock()
+				http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
+				return
+			}
+		}
+		if !s.mediaFileReady(directory, sidecarFile) {
+			s.opMu.Unlock()
+			http.Error(w, "Wait for the subtitle file to complete before loading", http.StatusConflict)
+			return
+		}
+		s.opMu.Unlock()
+		subStart := time.Now()
+		payload, contentType, subFormat, err := readSidecarSubtitle(directory, options.Path, sidecarFile)
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			log.Printf("[playback] sidecar-error path=%q file=%q err=%v", options.Path, sidecarFile, err)
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		log.Printf("[playback] subtitles path=%q sidecar=%q format=%s bytes=%d elapsed=%s",
+			options.Path, sidecarFile, subFormat, len(payload), time.Since(subStart).Round(time.Millisecond))
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Subtitle-Format", subFormat)
+		w.Write(payload)
+		return
+	}
 	if !s.mediaFileReady(directory, options.Path) {
 		if !options.Stream || options.ItemID != "" {
 			s.opMu.Unlock()
@@ -1659,12 +1732,12 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		}
 		relPath := options.Path
 		refName = s.mediaReference(directory, relPath)
-		source = s.media.addStreamSource(func(reqCtx context.Context) (io.ReadSeekCloser, string, error) {
-			reader, _, err := s.engine.OpenStreamReader(reqCtx, relPath)
+		source = s.media.addStreamSource(func(reqCtx context.Context) (io.ReadSeekCloser, string, bool, error) {
+			reader, meta, err := s.engine.OpenStreamReader(reqCtx, relPath)
 			if err != nil {
-				return nil, "", err
+				return nil, "", false, err
 			}
-			return reader, path.Base(relPath), nil
+			return reader, path.Base(relPath), meta.SizeKnown, nil
 		}, refName)
 		streamingActive = true
 		s.opMu.Unlock()
@@ -1696,28 +1769,6 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 			http.Error(w, "Media file changed; waiting for library discovery", http.StatusConflict)
 			return
 		}
-		if action == "sidecar" {
-			file.Close()
-			s.opMu.Unlock()
-			subStart := time.Now()
-			payload, contentType, subFormat, err := readSidecarSubtitle(directory, options.Path, sidecarFile)
-			if errors.Is(err, os.ErrNotExist) {
-				http.NotFound(w, r)
-				return
-			}
-			if err != nil {
-				log.Printf("[playback] sidecar-error path=%q file=%q err=%v", options.Path, sidecarFile, err)
-				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-				return
-			}
-			log.Printf("[playback] subtitles path=%q sidecar=%q format=%s bytes=%d elapsed=%s",
-				options.Path, sidecarFile, subFormat, len(payload), time.Since(subStart).Round(time.Millisecond))
-			w.Header().Set("Content-Type", contentType)
-			w.Header().Set("Cache-Control", "private, no-store")
-			w.Header().Set("X-Subtitle-Format", subFormat)
-			w.Write(payload)
-			return
-		}
 		regularStat = stat
 		refName = s.mediaReference(directory, options.Path)
 		var addErr error
@@ -1743,6 +1794,16 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 	if action == "info" {
 		if !streamingActive {
 			info.Sidecars = discoverSidecarSubtitles(directory, options.Path)
+		} else {
+			s.opMu.Lock()
+			if s.mediaDirectoryAvailable(directory) {
+				for _, sc := range discoverSidecarSubtitles(directory, options.Path) {
+					if s.mediaFileReady(directory, sc.ID) {
+						info.Sidecars = append(info.Sidecars, sc)
+					}
+				}
+			}
+			s.opMu.Unlock()
 		}
 		info.Streaming = streamingActive
 		info.HardwareEncoder = s.media.detectedHardwareEncoder()
@@ -1865,6 +1926,7 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		options.AllowHEVC = false
 		options.AllowHEVC10 = nil
 		options.AllowAV1 = false
+		options.AllowDolbyVision = false
 	}
 	s.opMu.Lock()
 	if !s.mediaDirectoryAvailable(directory) || r.Context().Err() != nil || !s.media.hasSource(source) {

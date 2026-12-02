@@ -281,19 +281,8 @@ func mergeMovieTorrentPair(primary, secondary movieTorrent) movieTorrent {
 	} else if primary.Magnet == "" {
 		primary.Magnet = secondary.Magnet
 	}
-	if primary.ED2K != "" && secondary.ED2K != "" {
-		if pLink, pErr := parseED2KFileLink(primary.ED2K); pErr == nil {
-			if sLink, sErr := parseED2KFileLink(secondary.ED2K); sErr == nil && pLink.Hash == sLink.Hash {
-				for _, src := range sLink.Sources {
-					if !slices.Contains(pLink.Sources, src) {
-						pLink.Sources = append(pLink.Sources, src)
-					}
-				}
-				primary.ED2K = pLink.String()
-			}
-		}
-	} else if primary.ED2K == "" {
-		primary.ED2K = secondary.ED2K
+	if primary.ED2K != "" || secondary.ED2K != "" {
+		primary.ED2K = mergeED2KFileLinks(primary.ED2K, secondary.ED2K)
 	}
 	if primary.Torrent == "" {
 		primary.Torrent = secondary.Torrent

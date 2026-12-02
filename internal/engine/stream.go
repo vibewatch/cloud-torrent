@@ -25,6 +25,7 @@ var ErrStreamUnavailable = errors.New("file is not available in an active torren
 type StreamFileMeta struct {
 	Path      string
 	Size      int64
+	SizeKnown bool
 	Completed int64
 	Ready     bool
 }
@@ -50,10 +51,12 @@ func (e *Engine) StreamFileInfo(relPath string) (StreamFileMeta, bool) {
 	for _, t := range e.ts {
 		if t.ext != nil {
 			snap := t.ext.snapshot()
-			if snap.loaded && snap.path == relPath && snap.size > 0 {
+			sizeKnown := snap.protocol != ProtocolHTTP || snap.sizeKnown || snap.verified
+			if snap.loaded && snap.path == relPath && (snap.size > 0 || !sizeKnown) {
 				return StreamFileMeta{
 					Path:      relPath,
 					Size:      snap.size,
+					SizeKnown: sizeKnown,
 					Completed: snap.downloaded,
 					Ready:     snap.verified,
 				}, true
@@ -68,6 +71,7 @@ func (e *Engine) StreamFileInfo(relPath string) (StreamFileMeta, bool) {
 				return StreamFileMeta{
 					Path:      relPath,
 					Size:      f.Length(),
+					SizeKnown: true,
 					Completed: f.BytesCompleted(),
 					Ready:     fileReady(t.t, f),
 				}, true
@@ -89,7 +93,8 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 	for _, t := range e.ts {
 		if t.ext != nil {
 			snap := t.ext.snapshot()
-			if !snap.loaded || snap.path != relPath || snap.size <= 0 {
+			sizeKnown := snap.protocol != ProtocolHTTP || snap.sizeKnown || snap.verified
+			if !snap.loaded || snap.path != relPath || (sizeKnown && snap.size <= 0) {
 				continue
 			}
 			if !snap.verified && (!t.Started || t.Review || t.Error != "") {
@@ -109,6 +114,7 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 			meta := StreamFileMeta{
 				Path:      relPath,
 				Size:      snap.size,
+				SizeKnown: sizeKnown,
 				Completed: snap.downloaded,
 				Ready:     snap.verified,
 			}
@@ -125,9 +131,12 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 			if length <= 0 {
 				return nil, StreamFileMeta{}, errors.New("cannot stream an empty file")
 			}
-			// Ensure the torrent is actively downloading if it was queued/stopped
-			// and boost container header + tail index pieces.
-			if !fileReady(t.t, f) {
+			ready := fileReady(t.t, f)
+			if !ready && (!t.Started || t.Review || t.Error != "") {
+				continue
+			}
+			// Boost container header + tail index pieces on active downloads.
+			if !ready {
 				f.Download()
 				begin := f.BeginPieceIndex()
 				end := f.EndPieceIndex()
@@ -150,8 +159,9 @@ func (e *Engine) OpenStreamReader(ctx context.Context, relPath string) (io.ReadS
 			meta := StreamFileMeta{
 				Path:      relPath,
 				Size:      length,
+				SizeKnown: true,
 				Completed: f.BytesCompleted(),
-				Ready:     fileReady(t.t, f),
+				Ready:     ready,
 			}
 			return &torrentStreamReader{Reader: r, cancel: cancel}, meta, nil
 		}

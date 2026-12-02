@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -480,6 +481,7 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 			results <- item
 		}(index)
 	}
+	var fallbackIndices []int
 	for range pending {
 		item := <-results
 		movie := &movies[item.index]
@@ -527,8 +529,17 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 			}
 		}
 		if !movie.Metadata {
-			s.fallbackVerifyReleaseMetadata(ctx, movie, kind)
+			fallbackIndices = append(fallbackIndices, item.index)
 		}
+	}
+	if len(fallbackIndices) > 0 && s.publicMetadataFallback {
+		var wg sync.WaitGroup
+		for _, idx := range fallbackIndices {
+			wg.Go(func() {
+				s.fallbackVerifyReleaseMetadata(ctx, &movies[idx], kind)
+			})
+		}
+		wg.Wait()
 	}
 }
 

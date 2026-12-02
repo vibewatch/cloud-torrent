@@ -50,7 +50,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
 			_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
 
-		case proto == ProtoEDonkey && opcode == OpRequestFileName && len(payload) >= 16:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpRequestFileName && len(payload) >= 16:
 			var h [16]byte
 			copy(h[:], payload[:16])
 			sf := lookup(h)
@@ -69,7 +69,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			ans.WriteString(name)
 			_ = WritePacket(conn, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
 
-		case proto == ProtoEDonkey && opcode == OpSetReqFileID && len(payload) >= 16:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpSetReqFileID && len(payload) >= 16:
 			var h [16]byte
 			copy(h[:], payload[:16])
 			sf := lookup(h)
@@ -84,7 +84,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			_ = binary.Write(&st, binary.LittleEndian, uint16(0))
 			_ = WritePacket(conn, ProtoEDonkey, OpFileStatus, st.Bytes())
 
-		case proto == ProtoEDonkey && opcode == OpHashSetRequest && len(payload) >= 16:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpHashSetRequest && len(payload) >= 16:
 			var h [16]byte
 			copy(h[:], payload[:16])
 			sf := lookup(h)
@@ -145,7 +145,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 				_ = WritePacket(conn, ProtoEMule, OpAnswerSources, sx.Bytes())
 			}
 
-		case proto == ProtoEDonkey && opcode == OpStartUploadReq:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpStartUploadReq:
 			h := activeHash
 			if len(payload) >= 16 {
 				copy(h[:], payload[:16])
@@ -156,7 +156,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 			}
 			_ = WritePacket(conn, ProtoEDonkey, OpAcceptUploadReq, nil)
 
-		case proto == ProtoEDonkey && opcode == OpRequestParts && len(payload) >= 40:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpRequestParts && len(payload) >= 40:
 			var h [16]byte
 			copy(h[:], payload[:16])
 			sf := lookup(h)
@@ -190,7 +190,7 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 				return
 			}
 
-		case proto == ProtoEDonkey && opcode == OpCancelTransfer:
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpCancelTransfer:
 			return
 		}
 	}

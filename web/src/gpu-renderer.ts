@@ -713,10 +713,11 @@ export class VideoGpuRenderer {
   private async tryInitWebGpu(): Promise<boolean> {
     const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
     if (!gpu || typeof gpu.requestAdapter !== 'function') return false;
+    let device: WGpuDevice | null = null;
     try {
       const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (!adapter) return false;
-      const device = await adapter.requestDevice();
+      device = await adapter.requestDevice();
       const canvas = this.mountFreshCanvas();
       const ctx = canvas.getContext('webgpu') as unknown as WGpuCanvasContext | null;
       if (!ctx) {
@@ -744,9 +745,10 @@ export class VideoGpuRenderer {
       });
       const hwMax = Number(device.limits?.maxTextureDimension2D) || 0;
       if (hwMax >= 2048) this.maxTexDim = Math.min(hwMax, 8192);
-      this.webgpu = { device, ctx, module, format, pipeline, sampler, uniformBuffer, uniformData };
-      void device.lost.then(() => {
-        if (this.webgpu?.device === device) {
+      const activeDevice = device;
+      this.webgpu = { device: activeDevice, ctx, module, format, pipeline, sampler, uniformBuffer, uniformData };
+      void activeDevice.lost.then(() => {
+        if (this.webgpu?.device === activeDevice) {
           this.webgpu = null;
           this.webgpuBlocked = true;
           this.hwTier = null;
@@ -755,6 +757,7 @@ export class VideoGpuRenderer {
       });
       return true;
     } catch {
+      device?.destroy();
       return false;
     }
   }

@@ -859,15 +859,61 @@ func validAnnounceURL(raw string) bool {
 	}
 }
 
+func mergeED2KFileLinks(primaryRaw, secondaryRaw string) string {
+	if primaryRaw == "" {
+		return secondaryRaw
+	}
+	if secondaryRaw == "" {
+		return primaryRaw
+	}
+	pLink, pErr := parseED2KFileLink(primaryRaw)
+	sLink, sErr := parseED2KFileLink(secondaryRaw)
+	if pErr != nil || sErr != nil || pLink.Hash != sLink.Hash {
+		return primaryRaw
+	}
+	for _, src := range sLink.Sources {
+		if len(pLink.Sources) >= 256 {
+			break
+		}
+		if !slices.Contains(pLink.Sources, src) {
+			pLink.Sources = append(pLink.Sources, src)
+		}
+	}
+	for _, ws := range sLink.WebSeeds {
+		if len(pLink.WebSeeds) >= 32 {
+			break
+		}
+		if !slices.Contains(pLink.WebSeeds, ws) {
+			pLink.WebSeeds = append(pLink.WebSeeds, ws)
+		}
+	}
+	if len(pLink.PartHashes) == 0 && len(sLink.PartHashes) > 0 {
+		pLink.PartHashes = append([][16]byte(nil), sLink.PartHashes...)
+	}
+	if pLink.AICHHash == "" && sLink.AICHHash != "" {
+		pLink.AICHHash = sLink.AICHHash
+	}
+	return pLink.String()
+}
+
 func mergeDuplicateSearchResult(dst *searchResult, src searchResult) {
+	hadBitTorrent := dst.Magnet != "" || dst.Torrent != ""
 	if dst.Magnet != "" && src.Magnet != "" {
 		dst.Magnet = mergeMagnetTrackers(dst.Magnet, src.Magnet)
+	} else if !hadBitTorrent && src.Magnet != "" {
+		dst.Magnet = src.Magnet
+		if dst.infoHash == "" {
+			dst.infoHash = src.infoHash
+		}
 	}
-	if dst.ED2K == "" && src.ED2K != "" {
-		dst.ED2K = src.ED2K
+	if dst.ED2K != "" || src.ED2K != "" {
+		dst.ED2K = mergeED2KFileLinks(dst.ED2K, src.ED2K)
 		if dst.ed2kHash == "" {
 			dst.ed2kHash = src.ed2kHash
 		}
+	}
+	if dst.Torrent == "" && src.Torrent != "" {
+		dst.Torrent = src.Torrent
 	}
 	if dst.URL == "" && src.URL != "" {
 		dst.URL = src.URL

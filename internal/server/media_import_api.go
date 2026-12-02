@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -18,7 +17,7 @@ func (s *Server) serveMediaImport(w http.ResponseWriter, r *http.Request, id str
 	}
 	if r.Method == http.MethodGet && r.URL.Query().Get("suggest") == "1" {
 		item, exists := s.mediaLibrary.item(id)
-		if !exists {
+		if !exists || item.DeleteState != "active" {
 			http.NotFound(w, r)
 			return
 		}
@@ -57,12 +56,13 @@ func (s *Server) serveMediaImport(w http.ResponseWriter, r *http.Request, id str
 			for _, field := range []struct {
 				tag    string
 				number *int
-			}{{"track", &naming.Track}, {"disc", &naming.Disc}} {
+				maxVal int
+			}{{"track", &naming.Track, 999}, {"disc", &naming.Disc, 99}} {
 				if value := strings.TrimSpace(strings.Split(info.Tags[field.tag], "/")[0]); value != "" {
 					number, err := strconv.Atoi(value)
-					if err != nil || number < 0 || number > 999 {
-						http.Error(w, fmt.Sprintf("Invalid %s tag; enter its number manually", field.tag), http.StatusConflict)
-						return
+					if err != nil || number < 0 || number > field.maxVal {
+						log.Printf("Ignore non-numeric or out-of-range %s tag %q on %s", field.tag, value, item.Path)
+						continue
 					}
 					*field.number = number
 				}

@@ -111,12 +111,22 @@ func (s *Server) seriesFeedMirrors() []string {
 	return []string{"eztvx.to"}
 }
 
+const maxEZTVSeriesPages = 100
+
+func normalizeSeriesNextPage(page int) int {
+	if page <= 1 || page > maxEZTVSeriesPages {
+		return 1
+	}
+	return page
+}
+
 func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int, refreshed time.Time) ([]movieRelease, int, error) {
 	collected := []movieRelease{}
 	cutoff := now.UTC().AddDate(0, -12, 0)
 	seenPages := make(map[[sha256.Size]byte]struct{})
+	resume = normalizeSeriesNextPage(resume)
 	page := 1
-	next := max(resume, 1)
+	next := resume
 	mirrors := s.seriesFeedMirrors()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -159,7 +169,7 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 		if ctx.Err() != nil {
 			return collected, next, ctx.Err()
 		}
-		if allOlder || (response.Page > 0 && response.Page < page) {
+		if allOlder || page >= maxEZTVSeriesPages || (response.Page > 0 && response.Page < page) {
 			return collected, 1, nil
 		}
 		// Refresh new releases first, then resume the historical scan. Revisit
@@ -174,6 +184,9 @@ func (s *Server) scanRecentSeries(ctx context.Context, now time.Time, resume int
 			}
 		} else {
 			page++
+		}
+		if page > maxEZTVSeriesPages {
+			return collected, 1, nil
 		}
 		next = max(next, page)
 	}

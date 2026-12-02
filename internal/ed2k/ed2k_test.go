@@ -762,6 +762,202 @@ func TestQueryServerSourcesUDPPackedAndChunked(t *testing.T) {
 	}
 }
 
+func TestSingleQueryBannerFloodPackedPeerRequestsAndDelayedBitmap(t *testing.T) {
+	var fileHash [16]byte
+	_, _ = rand.Read(fileHash[:])
+
+	// 1. Single-file QueryServerSourcesTCP must read past >4 post-login MOTD/status/ident packets!
+	srvLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srvLn.Close()
+	go func() {
+		conn, aErr := srvLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _, _ = ReadPacket(conn) // OpLoginRequest
+		var idPkt [8]byte
+		binary.LittleEndian.PutUint32(idPkt[0:4], 0x10203040)
+		binary.LittleEndian.PutUint32(idPkt[4:8], SrvCapLargeFiles)
+		_ = WritePacket(conn, ProtoEDonkey, OpIDChange, idPkt[:])
+
+		_, opcode, _, rErr := ReadPacket(conn)
+		if rErr != nil || opcode != OpGetSources {
+			return
+		}
+		// Send 6 post-login banner/status packets BEFORE OpFoundSources!
+		for i := range 6 {
+			msg := fmt.Sprintf("Welcome banner line %d", i)
+			var m bytes.Buffer
+			_ = binary.Write(&m, binary.LittleEndian, uint16(len(msg)))
+			m.WriteString(msg)
+			_ = WritePacket(conn, ProtoEDonkey, OpServerMessage, m.Bytes())
+		}
+		var fs bytes.Buffer
+		fs.Write(fileHash[:])
+		fs.WriteByte(1)
+		fs.Write([]byte{9, 9, 9, 8})
+		_ = binary.Write(&fs, binary.LittleEndian, uint16(4662))
+		_ = WritePacket(conn, ProtoEDonkey, OpFoundSources, fs.Bytes())
+	}()
+
+	localDial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}
+	gotSrc, err := QueryServerSourcesTCP(context.Background(), localDial, srvLn.Addr().String(), NewUserHash(), 4662, []SourceQuery{{Hash: fileHash, Size: 4096}})
+	if err != nil || len(gotSrc[fileHash]) != 1 || gotSrc[fileHash][0] != "9.9.9.8:4662" {
+		t.Fatalf("single-file QueryServerSourcesTCP after server banner flood failed: got=%+v err=%v", gotSrc, err)
+	}
+
+	// 2. ServePeerConn must accept ProtoPacked (0xD4) zlib-framed peer requests (OpSetReqFileID, OpRequestParts).
+	raw := bytes.Repeat([]byte("packed-inbound-req-"), 16)
+	rawHash := MD4Sum(raw)
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go ServePeerConn(s, NewUserHash(), 4662, func(h [16]byte) *SharedFile {
+		if h == rawHash {
+			return &SharedFile{Name: "PackedReq.bin", Size: int64(len(raw)), Hash: rawHash, Reader: bytes.NewReader(raw)}
+		}
+		return nil
+	}, nil)
+
+	writePacked := func(opcode byte, body []byte) {
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		_, _ = zw.Write(body)
+		_ = zw.Close()
+		if wErr := WritePacket(c, ProtoPacked, opcode, z.Bytes()); wErr != nil {
+			t.Fatalf("WritePacket packed 0x%x: %v", opcode, wErr)
+		}
+	}
+	writePacked(OpSetReqFileID, rawHash[:])
+	_, op, _, err := ReadPacket(c)
+	if err != nil || op != OpFileStatus {
+		t.Fatalf("expected OpFileStatus for packed OpSetReqFileID, got op=0x%x err=%v", op, err)
+	}
+	var reqParts bytes.Buffer
+	reqParts.Write(rawHash[:])
+	for i := range 3 {
+		var st uint32
+		if i == 0 {
+			st = 0
+		}
+		_ = binary.Write(&reqParts, binary.LittleEndian, st)
+	}
+	for i := range 3 {
+		var en uint32
+		if i == 0 {
+			en = uint32(len(raw))
+		}
+		_ = binary.Write(&reqParts, binary.LittleEndian, en)
+	}
+	writePacked(OpRequestParts, reqParts.Bytes())
+	_, op, partPkt, err := ReadPacket(c)
+	if err != nil || op != OpSendingPart || len(partPkt) != 24+len(raw) || !bytes.Equal(partPkt[24:], raw) {
+		t.Fatalf("expected OpSendingPart for packed OpRequestParts, got op=0x%x len=%d err=%v", op, len(partPkt), err)
+	}
+
+	// 3. Delayed OP_FILESTATUS (>300ms after OP_REQFILENAMEANS) on a multi-part partial peer must NOT be mistaken for a complete seed!
+	twoPartSize := int64(PartSize + 1024)
+	part1Data := bytes.Repeat([]byte{0x5A}, 1024)
+	var p0Hash, p1Hash [16]byte
+	p1Hash = MD4Sum(part1Data)
+	var rootInput [32]byte
+	copy(rootInput[0:16], p0Hash[:])
+	copy(rootInput[16:32], p1Hash[:])
+	multiHash := MD4Sum(rootInput[:])
+
+	peerLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer peerLn.Close()
+	go func() {
+		conn, aErr := peerLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, opcode, pkt, rErr := ReadPacket(conn)
+			if rErr != nil {
+				return
+			}
+			switch opcode {
+			case OpHello:
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 4662, false))
+			case OpRequestFileName:
+				var ans bytes.Buffer
+				ans.Write(multiHash[:])
+				name := "PartialMulti.mkv"
+				_ = binary.Write(&ans, binary.LittleEndian, uint16(len(name)))
+				ans.WriteString(name)
+				_ = WritePacket(conn, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
+			case OpSetReqFileID:
+				// Simulate 350ms transcontinental RTT before OP_FILESTATUS arrives (only part 1 available: bit 1 = 0x02)!
+				go func() {
+					time.Sleep(350 * time.Millisecond)
+					var st bytes.Buffer
+					st.Write(multiHash[:])
+					_ = binary.Write(&st, binary.LittleEndian, uint16(2))
+					st.WriteByte(0x02) // part 0 = false, part 1 = true
+					_ = WritePacket(conn, ProtoEDonkey, OpFileStatus, st.Bytes())
+				}()
+			case OpHashSetRequest:
+				var hs bytes.Buffer
+				hs.Write(multiHash[:])
+				_ = binary.Write(&hs, binary.LittleEndian, uint16(2))
+				hs.Write(p0Hash[:])
+				hs.Write(p1Hash[:])
+				_ = WritePacket(conn, ProtoEDonkey, OpHashSetAnswer, hs.Bytes())
+			case OpStartUploadReq:
+				_ = WritePacket(conn, ProtoEDonkey, OpAcceptUploadReq, nil)
+			case OpRequestParts:
+				s := binary.LittleEndian.Uint32(pkt[16:20])
+				e := binary.LittleEndian.Uint32(pkt[28:32])
+				var dp bytes.Buffer
+				dp.Write(multiHash[:])
+				_ = binary.Write(&dp, binary.LittleEndian, s)
+				_ = binary.Write(&dp, binary.LittleEndian, e)
+				dp.Write(part1Data)
+				_ = WritePacket(conn, ProtoEDonkey, OpSendingPart, dp.Bytes())
+			case OpCancelTransfer:
+				return
+			}
+		}
+	}()
+
+	var observedBitmap []bool
+	donePart1 := false
+	err = DownloadFromPeer(context.Background(), localDial, peerLn.Addr().String(), NewUserHash(), 4662, PeerCallbacks{
+		FileHash:    multiHash,
+		FileSize:    twoPartSize,
+		NeedHashSet: func() bool { return false },
+		ClaimPart: func(peerBitmap []bool) (int, []BlockRange, bool) {
+			if donePart1 {
+				return 0, nil, false
+			}
+			observedBitmap = append([]bool(nil), peerBitmap...)
+			donePart1 = true
+			return 1, []BlockRange{{Start: PartSize, End: twoPartSize}}, true
+		},
+		ReleasePart: func(partIndex int, completed bool) {},
+		OnBlockData: func(offset int64, data []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("delayed OP_FILESTATUS DownloadFromPeer failed: %v", err)
+	}
+	if len(observedBitmap) != 2 || observedBitmap[0] || !observedBitmap[1] {
+		t.Fatalf("expected partial peer bitmap [false, true] after 350ms RTT, got %+v", observedBitmap)
+	}
+}
+
+
 
 
 

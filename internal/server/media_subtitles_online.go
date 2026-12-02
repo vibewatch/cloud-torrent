@@ -407,13 +407,22 @@ func (s *Server) searchOnlineSubtitles(
 						continue
 					}
 					dlURL := validProviderURL(item.SubDownloadLink, "dl.opensubtitles.org")
+					if dlURL == "" && item.IDSubtitleFile != "" {
+						if _, numErr := strconv.ParseUint(item.IDSubtitleFile, 10, 64); numErr == nil {
+							dlURL = "https://dl.opensubtitles.org/en/download/file/" + item.IDSubtitleFile + ".gz"
+						}
+					}
 					if dlURL == "" {
 						continue
 					}
 					langCode, langLabel, prio := mapOpenSubtitlesLanguage(item.SubLanguageID, item.SubFileName)
 					downloads, _ := strconv.Atoi(item.SubDownloadsCnt)
 					rating, _ := strconv.ParseFloat(item.SubRating, 64)
-					displayName := boundedSearchValue(cmp.Or(strings.TrimSpace(item.SubFileName), strings.TrimSpace(item.MovieReleaseName)), 160)
+					displayName := boundedSearchValue(cmp.Or(
+						strings.TrimSpace(item.SubFileName),
+						strings.TrimSpace(item.MovieReleaseName),
+						strings.TrimSpace(item.MovieName),
+					), 160)
 					token := s.registerSubtitleDownloadToken(dlURL, format, "dl.opensubtitles.org")
 					batch = append(batch, rawHit{
 						result: onlineSubtitleResult{
@@ -589,42 +598,23 @@ func (s *Server) lookupSubtitleDownloadToken(token string) (cachedSubtitleDownlo
 	return entry, true
 }
 
-func (s *Server) searchOpenSubtitlesV1(
+type scoredOpenSubtitlesV1 struct {
+	fileID int64
+	res    onlineSubtitleResult
+	prio   int
+}
+
+func (s *Server) fetchOpenSubtitlesV1Query(
 	ctx context.Context,
 	apiKey string,
-	movieHash string,
-	imdbID string,
-	season int,
-	episode int,
-	queryText string,
-) ([]onlineSubtitleResult, error) {
+	params url.Values,
+	viaHash bool,
+) ([]scoredOpenSubtitlesV1, error) {
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-
-	params := url.Values{}
-	params.Set("languages", "zh-cn,zh-tw,zh-ze,en")
-	params.Set("order_by", "download_count")
-	params.Set("order_direction", "desc")
-	if movieHash != "" {
-		params.Set("moviehash", movieHash)
-	}
-	if imdbDigits := strings.TrimPrefix(strings.ToLower(imdbID), "tt"); imdbDigits != "" {
-		if num, err := strconv.ParseInt(imdbDigits, 10, 64); err == nil && num > 0 {
-			params.Set("imdb_id", strconv.FormatInt(num, 10))
-		}
-	}
-	if season > 0 {
-		params.Set("season_number", strconv.Itoa(season))
-	}
-	if episode > 0 {
-		params.Set("episode_number", strconv.Itoa(episode))
-	}
-	if params.Get("moviehash") == "" && params.Get("imdb_id") == "" && strings.TrimSpace(queryText) != "" {
-		params.Set("query", strings.TrimSpace(queryText))
-	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.opensubtitles.com/api/v1/subtitles?"+params.Encode(), nil)
 	if err != nil {
@@ -650,12 +640,12 @@ func (s *Server) searchOpenSubtitlesV1(
 	var parsed struct {
 		Data []struct {
 			Attributes struct {
-				Language      string  `json:"language"`
-				DownloadCount int     `json:"download_count"`
-				Ratings       float64 `json:"ratings"`
-				MoviehashMatch bool   `json:"moviehash_match"`
-				Release       string  `json:"release"`
-				Files         []struct {
+				Language       string  `json:"language"`
+				DownloadCount  int     `json:"download_count"`
+				Ratings        float64 `json:"ratings"`
+				MoviehashMatch bool    `json:"moviehash_match"`
+				Release        string  `json:"release"`
+				Files          []struct {
 					FileID   int64  `json:"file_id"`
 					FileName string `json:"file_name"`
 				} `json:"files"`
@@ -666,11 +656,7 @@ func (s *Server) searchOpenSubtitlesV1(
 		return nil, errors.New("invalid OpenSubtitles REST v1 payload")
 	}
 
-	type scored struct {
-		res  onlineSubtitleResult
-		prio int
-	}
-	var list []scored
+	var list []scoredOpenSubtitlesV1
 	for _, item := range parsed.Data {
 		attr := item.Attributes
 		if len(attr.Files) == 0 || attr.Files[0].FileID <= 0 {
@@ -696,12 +682,14 @@ func (s *Server) searchOpenSubtitlesV1(
 		default:
 			langCode, langLabel, prio = langLower, strings.ToUpper(langLower), 20
 		}
-		if attr.MoviehashMatch {
+		hashMatched := viaHash || attr.MoviehashMatch
+		if hashMatched {
 			prio -= 5
 		}
 		display := boundedSearchValue(cmp.Or(fileName, strings.TrimSpace(attr.Release), "Subtitle"), 160)
 		token := s.registerSubtitleDownloadToken("osv1:"+strconv.FormatInt(fileID, 10), format, "api.opensubtitles.com")
-		list = append(list, scored{
+		list = append(list, scoredOpenSubtitlesV1{
+			fileID: fileID,
 			res: onlineSubtitleResult{
 				ID:          token,
 				Name:        display,
@@ -710,13 +698,104 @@ func (s *Server) searchOpenSubtitlesV1(
 				Format:      format,
 				Downloads:   max(attr.DownloadCount, 0),
 				Rating:      attr.Ratings,
-				HashMatched: attr.MoviehashMatch,
+				HashMatched: hashMatched,
 				Provider:    "OpenSubtitles v1",
 			},
 			prio: prio,
 		})
 	}
-	slices.SortStableFunc(list, func(a, b scored) int {
+	return list, nil
+}
+
+func (s *Server) searchOpenSubtitlesV1(
+	ctx context.Context,
+	apiKey string,
+	movieHash string,
+	imdbID string,
+	season int,
+	episode int,
+	queryText string,
+) ([]onlineSubtitleResult, error) {
+	baseParams := func() url.Values {
+		params := url.Values{}
+		params.Set("languages", "zh-cn,zh-tw,zh-ze,en")
+		params.Set("order_by", "download_count")
+		params.Set("order_direction", "desc")
+		if season > 0 {
+			params.Set("season_number", strconv.Itoa(season))
+		}
+		if episode > 0 {
+			params.Set("episode_number", strconv.Itoa(episode))
+		}
+		return params
+	}
+
+	var imdbNumeric string
+	if imdbDigits := strings.TrimPrefix(strings.ToLower(imdbID), "tt"); imdbDigits != "" {
+		if num, err := strconv.ParseInt(imdbDigits, 10, 64); err == nil && num > 0 {
+			imdbNumeric = strconv.FormatInt(num, 10)
+		}
+	}
+	trimmedQuery := strings.TrimSpace(queryText)
+
+	var list []scoredOpenSubtitlesV1
+	seenFileIDs := make(map[int64]struct{})
+	hasChinese := false
+	var lastErr error
+
+	appendUnique := func(items []scoredOpenSubtitlesV1) {
+		for _, item := range items {
+			if _, exists := seenFileIDs[item.fileID]; exists {
+				continue
+			}
+			seenFileIDs[item.fileID] = struct{}{}
+			if strings.HasPrefix(strings.ToLower(item.res.LangCode), "zh") {
+				hasChinese = true
+			}
+			list = append(list, item)
+		}
+	}
+
+	// Query moviehash separately so local re-encodes with a different hash do not
+	// intersect with imdb_id and return zero results.
+	if movieHash != "" {
+		params := url.Values{}
+		params.Set("languages", "zh-cn,zh-tw,zh-ze,en")
+		params.Set("order_by", "download_count")
+		params.Set("order_direction", "desc")
+		params.Set("moviehash", movieHash)
+		if items, err := s.fetchOpenSubtitlesV1Query(ctx, apiKey, params, true); err != nil {
+			lastErr = err
+		} else {
+			appendUnique(items)
+		}
+	}
+
+	if !hasChinese && imdbNumeric != "" {
+		params := baseParams()
+		params.Set("imdb_id", imdbNumeric)
+		if items, err := s.fetchOpenSubtitlesV1Query(ctx, apiKey, params, false); err != nil {
+			lastErr = err
+		} else {
+			appendUnique(items)
+		}
+	}
+
+	if len(list) == 0 && trimmedQuery != "" {
+		params := baseParams()
+		params.Set("query", trimmedQuery)
+		if items, err := s.fetchOpenSubtitlesV1Query(ctx, apiKey, params, false); err != nil {
+			lastErr = err
+		} else {
+			appendUnique(items)
+		}
+	}
+
+	if len(list) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+
+	slices.SortStableFunc(list, func(a, b scoredOpenSubtitlesV1) int {
 		if a.prio != b.prio {
 			return cmp.Compare(a.prio, b.prio)
 		}

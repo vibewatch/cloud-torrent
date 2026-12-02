@@ -847,7 +847,7 @@ function updateLibraryState(previous: AppState) {
     if (['complete', 'seeding', 'selected-complete'].includes(torrent.Status || '')) return true;
     const size = Number(torrent.SelectedSize) > 0 ? torrent.SelectedSize : torrent.Size;
     const downloaded = Number(torrent.SelectedSize) > 0 ? torrent.SelectedDownloaded : torrent.Downloaded;
-    return !!torrent.Loaded && Number(downloaded) >= Number(size);
+    return !!torrent.Loaded && Number(size) > 0 && Number(downloaded) >= Number(size);
   };
   const before = previous.Torrents || {}, after = state.Torrents || {};
   if (Object.entries(after).some(([hash, torrent]) => torrent.Loaded &&
@@ -1554,7 +1554,7 @@ document.addEventListener('paste', async event => {
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
     (active instanceof HTMLElement && active.isContentEditable)) return;
-  if ($('confirm-dialog').open || !$('settings-dialog').hidden) return;
+  if (($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open || !$('settings-dialog').hidden || !$('player-dialog').hidden) return;
   const pasted = event.clipboardData?.getData('text/plain')?.trim() || '';
   if (!isAutoPasteTransferPayload(pasted)) return;
   event.preventDefault();

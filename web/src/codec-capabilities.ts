@@ -253,10 +253,10 @@ async function probeMediaCapDecode(
   width: number,
   height: number,
   hdr = false,
-): Promise<{ supported: boolean; powerEfficient: boolean }> {
+): Promise<{ supported: boolean; mseSupported: boolean; powerEfficient: boolean }> {
   try {
     if (typeof navigator === 'undefined' || !navigator.mediaCapabilities?.decodingInfo) {
-      return { supported: false, powerEfficient: false };
+      return { supported: false, mseSupported: false, powerEfficient: false };
     }
     const videoConfig: VideoConfiguration = {
       contentType,
@@ -271,15 +271,19 @@ async function probeMediaCapDecode(
       video: videoConfig,
     });
     if (info.supported) {
-      return { supported: true, powerEfficient: Boolean(info.powerEfficient) };
+      return { supported: true, mseSupported: true, powerEfficient: Boolean(info.powerEfficient) };
     }
     const fileInfo = await navigator.mediaCapabilities.decodingInfo({
       type: 'file',
       video: videoConfig,
     });
-    return { supported: Boolean(fileInfo.supported), powerEfficient: Boolean(fileInfo.powerEfficient) };
+    return {
+      supported: Boolean(fileInfo.supported),
+      mseSupported: false,
+      powerEfficient: Boolean(fileInfo.powerEfficient),
+    };
   } catch {
-    return { supported: false, powerEfficient: false };
+    return { supported: false, mseSupported: false, powerEfficient: false };
   }
 }
 
@@ -373,31 +377,31 @@ export async function probeBrowserMediaCapabilities(): Promise<BrowserMediaCapab
       hevc8: {
         supported: base.hevc8.supported || hevc8Mc.supported || hevc8Wc.supported,
         hardwareAccelerated: hevc8Mc.powerEfficient || hevc8Wc.hw,
-        mseSupported: base.hevc8.mseSupported || hevc8Mc.supported,
+        mseSupported: base.hevc8.mseSupported || hevc8Mc.mseSupported,
         webCodecsSupported: hevc8Wc.supported,
       },
       hevc10: {
         supported: base.hevc10.supported || hevc10Mc.supported || hevc10Wc.supported,
         hardwareAccelerated: hevc10Mc.powerEfficient || hevc10Wc.hw,
-        mseSupported: base.hevc10.mseSupported || hevc10Mc.supported,
+        mseSupported: base.hevc10.mseSupported || hevc10Mc.mseSupported,
         webCodecsSupported: hevc10Wc.supported,
       },
       dolbyVision: {
         supported: base.dolbyVision.supported || doviMc.supported || doviWc.supported,
         hardwareAccelerated: doviMc.powerEfficient || doviWc.hw,
-        mseSupported: base.dolbyVision.mseSupported || doviMc.supported,
+        mseSupported: base.dolbyVision.mseSupported || doviMc.mseSupported,
         webCodecsSupported: doviWc.supported,
       },
       av1: {
         supported: base.av1.supported || av1Mc.supported || av1Wc.supported,
         hardwareAccelerated: av1Mc.powerEfficient || av1Wc.hw,
-        mseSupported: base.av1.mseSupported || av1Mc.supported,
+        mseSupported: base.av1.mseSupported || av1Mc.mseSupported,
         webCodecsSupported: av1Wc.supported,
       },
       vp9Hdr: {
         supported: base.vp9Hdr.supported || vp9Mc.supported,
         hardwareAccelerated: vp9Mc.powerEfficient,
-        mseSupported: base.vp9Hdr.mseSupported || vp9Mc.supported,
+        mseSupported: base.vp9Hdr.mseSupported || vp9Mc.mseSupported,
         webCodecsSupported: false,
       },
     };

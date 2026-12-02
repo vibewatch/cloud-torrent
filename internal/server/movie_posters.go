@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-const moviePosterCacheTTL = 30 * 24 * time.Hour
+const (
+	moviePosterCacheTTL = 30 * 24 * time.Hour
+	maxPosterFallbacks  = 512
+)
 
 type moviePosterCacheMeta struct {
 	ContentType string    `json:"contentType"`
@@ -197,6 +200,12 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 	s.posterMu.Lock()
 	if s.posterFallbacks == nil {
 		s.posterFallbacks = make(map[string]moviePosterSource)
+	}
+	if _, exists := s.posterFallbacks[key]; !exists && len(s.posterFallbacks) >= maxPosterFallbacks {
+		for oldKey := range s.posterFallbacks {
+			delete(s.posterFallbacks, oldKey)
+			break
+		}
 	}
 	s.posterFallbacks[key] = fallback
 	s.posterMu.Unlock()

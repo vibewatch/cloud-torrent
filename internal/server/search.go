@@ -280,7 +280,9 @@ func deduplicateSearchResults(results []searchResult) []searchResult {
 			keys = append(keys, "hash:"+hash)
 		}
 		if result.ed2kHash != "" {
-			keys = append(keys, "ed2k:"+result.ed2kHash)
+			keys = append(keys, "ed2k:"+strings.ToLower(result.ed2kHash))
+		} else if parsed, err := parseED2KFileLink(result.ED2K); err == nil {
+			keys = append(keys, "ed2k:"+parsed.TransferID())
 		} else if ed2kURI := validED2KLink(result.ED2K); ed2kURI != "" {
 			keys = append(keys, "ed2k:"+ed2kURI)
 		}
@@ -329,7 +331,10 @@ func searchResultKey(result searchResult) string {
 		return "hash:" + hash
 	}
 	if result.ed2kHash != "" {
-		return "ed2k:" + result.ed2kHash
+		return "ed2k:" + strings.ToLower(result.ed2kHash)
+	}
+	if parsed, err := parseED2KFileLink(result.ED2K); err == nil {
+		return "ed2k:" + parsed.TransferID()
 	}
 	if ed2kURI := validED2KLink(result.ED2K); ed2kURI != "" {
 		return "ed2k:" + ed2kURI

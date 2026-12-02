@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { bytes, canSeedTransfer, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
 import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
-import { getBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
+import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
 
 const fileReady = (path, torrents, fallback = true) => fileReadiness(torrents).get(path) ?? fallback;
 
@@ -238,9 +238,43 @@ test('canSeedTransfer, isDirectHTTPSourceUrl, and cleanReleaseTitleHint handle p
   assert.equal(isDirectHTTPSourceUrl('https://tracker.example.org/torrents/12345'), false);
 
   assert.equal(cleanReleaseTitleHint('[SubGroup] Back.to.the.Past.2025.S01E03.2160p.WEB-DL.H265.AAC-Group.mkv'), 'Back to the Past');
+  assert.equal(cleanReleaseTitleHint('【高清首发】Back.to.the.Past.2025.1080p.WEB-DL.mkv'), 'Back to the Past');
+  assert.equal(cleanReleaseTitleHint('Blade.Runner.2049.2017.2160p.UHD.BluRay.x265.mkv'), 'Blade Runner 2049');
   assert.equal(cleanReleaseTitleHint('1917.2019.1080p.BluRay.x265.mkv'), '1917');
   assert.equal(cleanReleaseTitleHint('2012.2009.UHD.BluRay.REMUX.HEVC.mkv'), '2012');
   assert.equal(cleanReleaseTitleHint('Dune.Part.Two.2024.IMAX.2160p.DV.HDR10.mkv'), 'Dune Part Two');
+
+  assert.equal(
+    srtToVtt('1\n0:00:01,5 --> 0:00:03,25\n{\\an8}{\\fad(150,150)}Top notice\n'),
+    'WEBVTT\n\n1\n00:00:01.500 --> 00:00:03.250 line:8%\nTop notice\n',
+  );
+});
+
+test('probeBrowserMediaCapabilities keeps mseSupported false when only file decodingInfo succeeds', async () => {
+  const prevNav = globalThis.navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaCapabilities: {
+        async decodingInfo(cfg) {
+          if (cfg.type === 'media-source') return { supported: false, powerEfficient: false };
+          return { supported: true, powerEfficient: true };
+        },
+      },
+    },
+  });
+  try {
+    const probed = await probeBrowserMediaCapabilities();
+    assert.equal(probed.probed, true);
+    assert.equal(probed.hevc8.supported, true);
+    assert.equal(probed.hevc8.hardwareAccelerated, true);
+    assert.equal(probed.hevc8.mseSupported, false);
+    assert.equal(probed.hevc10.mseSupported, false);
+    assert.equal(probed.dolbyVision.mseSupported, false);
+    assert.equal(probed.av1.mseSupported, false);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
 });
 
 

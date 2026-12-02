@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -121,6 +122,48 @@ func (s *Server) listWatchHistory() []watchHistoryItem {
 		return cmp.Compare(b.UpdatedAt, a.UpdatedAt)
 	})
 	return filtered
+}
+
+func (s *Server) removeWatchHistoryDeleted(itemIDs []string, deletedPaths []string) {
+	if len(itemIDs) == 0 && len(deletedPaths) == 0 {
+		return
+	}
+	s.watchHistoryMu.Lock()
+	defer s.watchHistoryMu.Unlock()
+	s.ensureWatchHistoryLoadedLocked()
+	if len(s.watchHistory) == 0 {
+		return
+	}
+	itemSet := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		if id != "" {
+			itemSet[id] = struct{}{}
+		}
+	}
+	changed := false
+	for k, it := range s.watchHistory {
+		if it.ItemID != "" {
+			if _, ok := itemSet[it.ItemID]; ok {
+				delete(s.watchHistory, k)
+				changed = true
+				continue
+			}
+		}
+		if it.Path != "" {
+			for _, del := range deletedPaths {
+				if del != "" && overlapsPath(it.Path, del) {
+					delete(s.watchHistory, k)
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if changed {
+		if err := s.saveWatchHistoryLocked(); err != nil {
+			log.Printf("Save watch history after deletion: %v", err)
+		}
+	}
 }
 
 func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +377,7 @@ func (s *Server) serveMediaPlaylistM3U(w http.ResponseWriter, r *http.Request, t
 		b.WriteByte('\n')
 		b.WriteString(base)
 		b.WriteString("/api/media-library/")
-		b.WriteString(it.ID)
+		b.WriteString(url.PathEscape(it.ID))
 		b.WriteString("/content\n")
 	}
 
@@ -348,6 +391,35 @@ func (s *Server) serveMediaPlaylistM3U(w http.ResponseWriter, r *http.Request, t
 	}
 }
 
+const (
+	autoImportRetryCooldown = 15 * time.Minute
+	maxAutoImportAttempts   = 512
+)
+
+func autoImportAttemptKey(item mediaLibraryItem) string {
+	return fmt.Sprintf("%s:%d", item.ID, item.UpdatedAt.UnixNano())
+}
+
+func (m *mediaLibraryManager) recordAutoImportSkip(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.autoImportAttempts == nil {
+		m.autoImportAttempts = make(map[string]time.Time)
+	}
+	now := time.Now().UTC()
+	if len(m.autoImportAttempts) >= maxAutoImportAttempts {
+		for k, until := range m.autoImportAttempts {
+			if !now.Before(until) {
+				delete(m.autoImportAttempts, k)
+			}
+		}
+		if len(m.autoImportAttempts) >= maxAutoImportAttempts {
+			clear(m.autoImportAttempts)
+		}
+	}
+	m.autoImportAttempts[key] = now.Add(autoImportRetryCooldown)
+}
+
 // autoImportVerifiedCatalogItems optionally organizes verified catalog/watchlist
 // downloads into the default media root using the shared canonical naming planner,
 // and optionally saves a matching Chinese sidecar subtitle next to the video.
@@ -359,8 +431,13 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 	if cfg.DownloadDirectory == "" || !slices.Contains(cfg.MediaRoots(), cfg.DefaultMediaDirectory) {
 		return
 	}
+	type autoImportCandidate struct {
+		id  string
+		key string
+	}
+	now := time.Now().UTC()
 	m.mu.Lock()
-	var candidateIDs []string
+	var candidates []autoImportCandidate
 	pendingCleanup := false
 	for id, item := range m.items {
 		if item.DeleteState != "active" || (item.AcquisitionID == "" && item.Origin != "catalog") {
@@ -379,22 +456,32 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 		if m.importBlocked(item) {
 			continue
 		}
-		candidateIDs = append(candidateIDs, id)
+		key := autoImportAttemptKey(item)
+		if until, skipped := m.autoImportAttempts[key]; skipped && now.Before(until) {
+			continue
+		}
+		candidates = append(candidates, autoImportCandidate{id: id, key: key})
 	}
 	m.mu.Unlock()
 
 	importedAny := false
-	for _, id := range candidateIDs {
+	for _, cand := range candidates {
 		if ctx.Err() != nil {
 			return
 		}
+		if err := m.canRequestImport(cand.id); err != nil {
+			m.recordAutoImportSkip(cand.key)
+			log.Printf("Auto-import catalog item %s skipped: %v", cand.id, err)
+			continue
+		}
 		if m.server.autoFetchChineseSubsEnabled() {
-			if item, ok := m.item(id); ok {
+			if item, ok := m.item(cand.id); ok {
 				m.server.tryAutoSaveChineseSidecar(ctx, item)
 			}
 		}
-		if err := m.requestImport(id); err != nil {
-			log.Printf("Auto-import catalog item %s skipped: %v", id, err)
+		if err := m.requestImport(cand.id); err != nil {
+			m.recordAutoImportSkip(cand.key)
+			log.Printf("Auto-import catalog item %s skipped: %v", cand.id, err)
 			continue
 		}
 		importedAny = true

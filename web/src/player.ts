@@ -766,6 +766,9 @@ export class Player {
         this.status(t`Compatible playback could not continue (${detail}). Retry conversion or download the original.`, 'warning');
         return;
       }
+      if (!this.compatible && this.activeNativeAudioParam) {
+        this.containerAutoRemuxed = true;
+      }
       if (this.getState().Media?.Available) void this.prepare('auto');
       else this.status(t`Your browser cannot play this file. ${missingTools()}`, 'warning');
     });
@@ -964,8 +967,14 @@ export class Player {
         this.flashHUD(nextMuted ? t('Muted') : t('Unmuted'));
         return;
       }
-      if (key === 'f') return this.media.isFullscreen() ? this.media.exitFullscreen() : this.media.requestFullscreen();
-      if (key === 'escape') return this.media.isFullscreen() ? this.media.exitFullscreen() : this.close();
+      if (key === 'f') {
+        const res = this.media.isFullscreen() ? this.media.exitFullscreen() : this.media.requestFullscreen();
+        return Promise.resolve(res).finally(() => { this.syncHeadingHost(); this.positionMenus(); });
+      }
+      if (key === 'escape') {
+        if (!this.media.isFullscreen()) { this.close(); return; }
+        return Promise.resolve(this.media.exitFullscreen()).finally(() => { this.syncHeadingHost(); this.positionMenus(); });
+      }
       if (key === '<' || key === '>') {
         this.stepPlaybackRate(key === '>' ? 0.25 : -0.25);
         return;
@@ -1197,16 +1206,16 @@ export class Player {
     if (!this.path || alreadyOriginal || (height > 0 && this.maxHeight === height && this.compatible)) return;
     this.maxHeight = height;
     this.syncPillGroup($('quality-group'), 'quality', String(height));
-    if (height === 0 && !this.containerAutoRemuxed && this.rawSourceURL && (!this.videoStream || this.canPlayVideoStreamNatively())) {
+    if (height === 0 && !this.containerAutoRemuxed && this.rawSourceURL
+      && !(this.streamMode && !this.canSeek())
+      && (!this.videoStream || this.canPlayVideoStreamNatively())) {
       const selectedVal = $('audio').value;
       const defaultStream = this.audioStreams.find(stream => stream.default) ?? this.audioStreams[0];
       const targetStream = selectedVal === ''
         ? defaultStream
         : this.audioStreams.find(stream => String(stream.index) === selectedVal);
-      const canUseNativeAudio = selectedVal === '' || (
-        this.supportsNativeContainerAudioSelection() &&
-        Boolean(targetStream?.codec && checkAudioCodecSupport(targetStream.codec))
-      );
+      const canUseNativeAudio = (!targetStream?.codec || checkAudioCodecSupport(targetStream.codec))
+        && (selectedVal === '' || this.supportsNativeContainerAudioSelection());
       if (canUseNativeAudio) {
         let nativeURL = this.rawSourceURL;
         let nextAudioParam = '';
@@ -1227,7 +1236,6 @@ export class Player {
         const muted = this.media.muted();
         const prevJob = this.job?.id;
         this.clearNativeAudioSwitchTimer();
-        this.activeNativeAudioParam = nextAudioParam;
         this.healthCheckAnchorTime = null;
         this.gpu.resetForSourceChange();
         this.job = null;
@@ -1235,6 +1243,7 @@ export class Player {
         this.compatible = false;
         $('compatible').setAttribute('aria-pressed', 'false');
         this.clearMedia(true);
+        this.activeNativeAudioParam = nextAudioParam;
         this.pendingResume = position;
         this.autoplayRequested = wasPlaying;
         void this.release(prevJob);
@@ -1955,8 +1964,12 @@ export class Player {
     if (this.compatible) {
       const packaged = this.job?.audioTracks;
       if (!packaged || packaged.length < 2) return false;
+      const defaultPackaged = (
+        this.audioStreams.find(stream => stream.default && packaged.includes(stream.index))
+        ?? this.audioStreams.find(stream => packaged.includes(stream.index))
+      )?.index ?? packaged[0];
       const targetStreamIndex = selectedVal === ''
-        ? (this.audioStreams[0]?.index ?? packaged[0])
+        ? defaultPackaged
         : Number(selectedVal);
       const ordinal = packaged.indexOf(targetStreamIndex);
       if (ordinal < 0) return false;
@@ -1997,8 +2010,9 @@ export class Player {
       ? el.audioTracks
       : vjsTracks && vjsTracks.length >= 2 ? vjsTracks : undefined;
     if (!nativeTracks || nativeTracks.length < 2) return false;
+    const defaultOrdinal = Math.max(0, this.audioStreams.findIndex(stream => stream.default));
     const ordinal = selectedVal === ''
-      ? 0
+      ? defaultOrdinal
       : this.audioStreams.findIndex(stream => String(stream.index) === selectedVal);
     if (ordinal < 0 || ordinal >= nativeTracks.length) return false;
     const targetStream = this.audioStreams[ordinal];
@@ -2043,6 +2057,7 @@ export class Player {
 
   private trySwitchNativeContainerAudioTrack(notify = true): boolean {
     if (this.compatible || this.preparing || this.containerAutoRemuxed || !this.rawSourceURL || this.panel.classList.contains('audio-only')
+      || (this.streamMode && !this.canSeek())
       || this.audioStreams.length < 2 || Boolean(this.media.error()) || this.maxHeight > 0) {
       return false;
     }
@@ -3642,6 +3657,7 @@ export class Player {
     this.healthCheckAnchorTime = null;
     this.decodedFrame = null;
     this.gpu.resetForSourceChange();
+    if (!preserveCaptions) this.ambilight.stop();
     const preferences = { volume: this.media.volume(), muted: this.media.muted(), rate: this.media.playbackRate() };
     this.media.pause(); this.clearCaptions(!preserveCaptions); this.media.reset();
     this.media.playbackRates(this.playbackRates);
@@ -3684,6 +3700,7 @@ export class Player {
     this.onlineSubtitleResults = [];
     this.onlineSubtitlesSearched = false;
     this.onlineSubtitleLoading = '';
+    this.lastNonEmptySubtitle = '';
     this.initialSubtitleKey = '';
     this.initialAudioTrack = '';
     this.transientConversionStatus = false;
@@ -3909,7 +3926,8 @@ export class Player {
     this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload: Preparation = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
-    if (!this.panel.classList.contains('audio-only') && this.audioStreams.length >= 2) {
+    if (!this.panel.classList.contains('audio-only')
+      && (this.audioStreams.length >= 2 || Boolean(this.probeController && !this.probedFormat))) {
       payload.multiAudio = true;
     }
     const caps = getBrowserMediaCapabilities();

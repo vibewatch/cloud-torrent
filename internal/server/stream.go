@@ -91,6 +91,15 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, no-store")
+	if !meta.SizeKnown {
+		// Unknown-length chunked HTTP transfers grow progressively until upstream EOF;
+		// http.ServeContent would lock Content-Length/Content-Range to partial bytes on disk.
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, reader)
+		}
+		return
+	}
 	var streamContent io.ReadSeeker = reader
 	relSum := sha256.Sum256([]byte(rel))
 	relTag := hex.EncodeToString(relSum[:6])

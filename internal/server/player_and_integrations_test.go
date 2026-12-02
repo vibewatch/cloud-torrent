@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,7 +13,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.T) {
@@ -476,5 +481,266 @@ func TestPlaylistM3UHostSanitizationHeadAndSeriesAutoSidecarIMDb(t *testing.T) {
 		t.Fatalf("expected Chinese sidecar SRT to be saved on disk, err=%v content=%q", err, string(sidecarBytes))
 	}
 }
+
+func TestAutoImportCollisionBackoffAndWatchHistoryDeleteCleanup(t *testing.T) {
+	s, m := testMediaLibrary(t)
+	libraryDir := t.TempDir()
+	configureMediaStorage(t, s, libraryDir)
+	dlDir := s.engine.Config().DownloadDirectory
+
+	// 1. Deleting a file in Downloads removes matching path-keyed watch history while preserving unrelated entries.
+	if err := os.MkdirAll(filepath.Join(dlDir, "StagedFolder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dlDir, "StagedFolder", "Episode1.mkv"), []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []watchHistoryItem{
+		{Path: "StagedFolder/Episode1.mkv", Title: "Episode 1", Position: 65, Duration: 1200},
+		{Path: "OtherFolder/KeepMe.mkv", Title: "Keep Me", Position: 90, Duration: 1800},
+	} {
+		payload, _ := json.Marshal(entry)
+		rec := httptest.NewRecorder()
+		s.serveWatchHistory(rec, httptest.NewRequest(http.MethodPost, "/api/watch-history", bytes.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save watch history failed: %d", rec.Code)
+		}
+	}
+	s.opMu.Lock()
+	_, delErr := s.deleteDownload("StagedFolder", true)
+	s.opMu.Unlock()
+	if delErr != nil {
+		t.Fatalf("deleteDownload failed: %v", delErr)
+	}
+	remaining := s.listWatchHistory()
+	if len(remaining) != 1 || remaining[0].Path != "OtherFolder/KeepMe.mkv" {
+		t.Fatalf("expected deleted folder entry removed and unrelated entry kept, got %+v", remaining)
+	}
+
+	// 2. ?suggest=1 returns 404 when item is in "deleting" state.
+	writeExistingVideo(t, s, "Deleting.2025.1080p.mp4")
+	deletingItem := discoverMedia(t, m)[0]
+	m.mu.Lock()
+	copyItem := m.items[deletingItem.ID]
+	copyItem.DeleteState = "deleting"
+	m.items[deletingItem.ID] = copyItem
+	m.mu.Unlock()
+	if rec := request(s, http.MethodGet, "/api/media-library/"+deletingItem.ID+"/import?suggest=1", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for deleting item suggest=1, got %d", rec.Code)
+	}
+
+	// 3. Auto-import destination collision preflight skips outbound OpenSubtitles calls and backs off cleanly.
+	var outboundHits atomic.Int32
+	origRemote := s.remote
+	s.remote = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			outboundHits.Add(1)
+			return nil, context.DeadlineExceeded
+		}),
+	}
+	defer func() { s.remote = origRemote }()
+
+	s.integrationsMu.Lock()
+	s.integrations.AutoImportCatalog = true
+	s.integrations.AutoFetchChineseSubs = true
+	s.integrationsLoaded = true
+	s.integrationsMu.Unlock()
+
+	if err := os.WriteFile(filepath.Join(dlDir, "Dune.Part.Two.2024.1080p.WEB-DL.x264.mp4"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflictTarget := filepath.Join(libraryDir, "Movies", "Dune Part Two (2024)", "Dune.Part.Two.2024.1080p.WEB-DL.x264.mp4")
+	if err := os.MkdirAll(filepath.Dir(conflictTarget), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conflictTarget, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range discoverMedia(t, m) {
+		if strings.Contains(it.FileName, "Dune.Part.Two") {
+			m.mu.Lock()
+			updated := m.items[it.ID]
+			updated.Origin = "catalog"
+			updated.ContentState = "ready"
+			updated.Catalog = movieRelease{ID: "tt15239678", Name: "Dune Part Two", Kind: "movie", Year: 2024}
+			updated.UpdatedAt = time.Now().UTC()
+			m.items[it.ID] = updated
+			m.mu.Unlock()
+		}
+	}
+
+	m.autoImportVerifiedCatalogItems(context.Background())
+	if outboundHits.Load() != 0 {
+		t.Fatalf("expected 0 outbound OpenSubtitles requests when destination collides, got %d", outboundHits.Load())
+	}
+	m.mu.Lock()
+	backoffCount := len(m.autoImportAttempts)
+	m.mu.Unlock()
+	if backoffCount != 1 {
+		t.Fatalf("expected 1 autoImportAttempts backoff entry recorded, got %d", backoffCount)
+	}
+}
+
+func TestSubtitleCachePruneOpenSubtitlesV1FallbackAndStreamingSidecar(t *testing.T) {
+	// 1. Subtitle cache pruning removes startup temps, keeps active fresh temps, and evicts oldest cache files.
+	subDir := t.TempDir()
+	now := time.Now()
+	writeFileWithMtime := func(name string, size int, mtime time.Time) {
+		t.Helper()
+		p := filepath.Join(subDir, name)
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFileWithMtime("warm-leftover.vtt", 64, now)
+	writeFileWithMtime("sub-leftover.tmp", 64, now)
+	writeFileWithMtime("oldest.vtt", 600, now.Add(-3*time.Hour))
+	writeFileWithMtime("middle.vtt", 600, now.Add(-2*time.Hour))
+	writeFileWithMtime("newest.vtt", 600, now.Add(-1*time.Hour))
+
+	pruneSubtitleCacheDir(subDir, 1300, true)
+	for _, removed := range []string{"warm-leftover.vtt", "sub-leftover.tmp", "oldest.vtt"} {
+		if _, err := os.Stat(filepath.Join(subDir, removed)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be pruned, stat err=%v", removed, err)
+		}
+	}
+	for _, kept := range []string{"middle.vtt", "newest.vtt"} {
+		if _, err := os.Stat(filepath.Join(subDir, kept)); err != nil {
+			t.Fatalf("expected %s to be retained, stat err=%v", kept, err)
+		}
+	}
+
+	writeFileWithMtime("warm-active.vtt", 64, now)
+	writeFileWithMtime("warm-stale.vtt", 64, now.Add(-45*time.Minute))
+	pruneSubtitleCacheDir(subDir, 2000, false)
+	if _, err := os.Stat(filepath.Join(subDir, "warm-active.vtt")); err != nil {
+		t.Fatalf("expected fresh active temp file to remain untouched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(subDir, "warm-stale.vtt")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale temp file to be pruned, stat err=%v", err)
+	}
+
+	// 2. OpenSubtitles v1 queries moviehash separately from imdb_id so unknown local re-encodes still find Chinese subs.
+	s := testServer(t)
+	var v1Queries []string
+	origRemote := s.remote
+	s.remote = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			v1Queries = append(v1Queries, req.URL.RawQuery)
+			body := `{"data":[]}`
+			if req.URL.Query().Get("moviehash") == "" && req.URL.Query().Get("imdb_id") == "15239678" {
+				body = `{"data":[{"attributes":{"language":"zh-cn","download_count":880,"ratings":9.2,"moviehash_match":false,"release":"Dune.Part.Two.2024","files":[{"file_id":424242,"file_name":"Dune.Part.Two.2024.chs.srt"}]}}]}`
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	defer func() { s.remote = origRemote }()
+
+	results, err := s.searchOpenSubtitlesV1(context.Background(), "test-key", "deadbeef01234567", "tt15239678", 0, 0, "Dune Part Two")
+	if err != nil {
+		t.Fatalf("searchOpenSubtitlesV1: %v", err)
+	}
+	if len(v1Queries) != 2 {
+		t.Fatalf("expected 2 separated v1 queries (moviehash then imdb_id), got %d: %v", len(v1Queries), v1Queries)
+	}
+	if len(results) != 1 || results[0].LangCode != "zh-CN" || results[0].Provider != "OpenSubtitles v1" {
+		t.Fatalf("unexpected v1 fallback results: %+v", results)
+	}
+
+	// 3. GET /api/media/sidecar with streamMode=1 serves ready sidecars during active HTTP download without starting HLS jobs.
+	sStream := testServer(t)
+	sStream.setNetworkDialer(loopbackOnlyDialer)
+	sentHead := make(chan struct{})
+	slowVideoDone := make(chan struct{})
+	videoUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/x-matroska")
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("V"), 4096))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-sentHead:
+		default:
+			close(sentHead)
+		}
+		<-slowVideoDone
+	}))
+	defer func() {
+		close(slowVideoDone)
+		videoUpstream.Close()
+	}()
+
+	dlDir := sStream.engine.Config().DownloadDirectory
+	if err := os.WriteFile(filepath.Join(dlDir, "stream_movie.zh.srt"), []byte("1\n00:00:00,000 --> 00:00:02,000\n流媒体中文字幕\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := sStream.engine.NewHTTPWithOptions(videoUpstream.URL+"/stream_movie.mkv", engine.HTTPAddOptions{
+		Filename:      "stream_movie.mkv",
+		Size:          1048576,
+		ContentType:   "video/x-matroska",
+		MetadataKnown: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPWithOptions: %v", err)
+	}
+	if err := sStream.engine.StartTorrent(id); err != nil {
+		t.Fatalf("StartTorrent: %v", err)
+	}
+	defer func() { _ = sStream.engine.DeleteTorrent(id) }()
+
+	<-sentHead
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := sStream.engine.StreamFileInfo("stream_movie.mkv"); ok {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	rec := request(sStream, http.MethodGet, "/api/media/sidecar?path=stream_movie.mkv&file=stream_movie.zh.srt&streamMode=1", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "流媒体中文字幕") {
+		t.Fatalf("expected 200 WebVTT sidecar during active stream, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if sStream.media != nil {
+		sStream.media.mu.Lock()
+		jobs := len(sStream.media.jobs)
+		sStream.media.mu.Unlock()
+		if jobs != 0 {
+			t.Fatalf("sidecar request unexpectedly started %d media transcode jobs", jobs)
+		}
+	}
+}
+
+func FuzzMediaBinaryAndSubtitleParsers(f *testing.F) {
+	f.Add([]byte("1\n00:00:01,000 --> 00:00:03,500\nHello <i>world</i>\n"), 1)
+	f.Add([]byte("[Script Info]\nPlayResY: 1080\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\pos(960,50)}Top cue\\NLine 2\n"), 2)
+	f.Add([]byte{'P', 'G', 0, 0, 1, 0, 0, 0, 0, 0, 0x80, 0, 0}, 0)
+	f.Add([]byte{0x00, 0x00, 0x00, 0x18, 'm', 'o', 'o', 'v', 0x00, 0x00, 0x00, 0x10, 't', 'r', 'a', 'k', 0x00, 0x00, 0x00, 0x08, 't', 'k', 'h', 'd'}, 1)
+
+	f.Fuzz(func(t *testing.T, data []byte, targetTrack int) {
+		if len(data) > 64<<10 {
+			return
+		}
+		_, _ = reorderMatroskaTracksPayload(data, targetTrack)
+		_, _ = reorderMP4MoovPayload(data, targetTrack)
+		_, _ = convertSubtitleToWebVTT(data, "srt")
+		_, _ = convertSubtitleToWebVTT(data, "ass")
+		_ = decodeSubtitlePacketText("mov_text", data)
+		_ = decodeSubtitlePacketText("ass", data)
+		_ = validPGSPayload(data)
+		_ = inferFMP4VideoCodec(data)
+	})
+}
+
+
+
 
 

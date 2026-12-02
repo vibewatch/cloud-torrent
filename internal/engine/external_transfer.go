@@ -98,6 +98,7 @@ type externalSnapshot struct {
 	sessionUp     int64
 	verified      bool
 	loaded        bool
+	sizeKnown     bool
 	acceptRanges  bool
 	completedSegs int
 	activePeers   int
@@ -117,6 +118,7 @@ func (ext *externalTransfer) snapshot() externalSnapshot {
 		sessionUp:     ext.sessionUp,
 		verified:      ext.verified,
 		loaded:        ext.loaded,
+		sizeKnown:     ext.sizeKnown,
 		acceptRanges:  ext.acceptRanges,
 		completedSegs: len(ext.completedSegs),
 		activePeers:   ext.activePeers,
@@ -251,6 +253,7 @@ func (t *Torrent) updateFromExternal() {
 	t.Name = snap.name
 	t.Loaded = snap.loaded
 	t.metadataReady = snap.loaded
+	t.sizeUnknown = snap.protocol == ProtocolHTTP && !snap.sizeKnown && !snap.verified
 	t.Size = snap.size
 	t.Downloaded = snap.downloaded
 	t.verified = snap.loaded && snap.verified
@@ -258,6 +261,7 @@ func (t *Torrent) updateFromExternal() {
 	t.TotalPeers = snap.totalPeers
 	t.Uploaded = addUploaded(t.uploadedBase, snap.sessionUp)
 	t.sampleRates(time.Now(), snap.sessionDown, snap.sessionUp)
+
 	if !t.Loaded || snap.path == "" {
 		t.RootPath = ""
 		t.FileCount = 0
@@ -286,6 +290,10 @@ func (t *Torrent) updateFromExternal() {
 		completed = 1
 	}
 	selected := t.allFiles || t.selected[snap.path]
+	pct := float32(0)
+	if !t.sizeUnknown {
+		pct = percent(snap.downloaded, snap.size)
+	}
 	file := &File{
 		Path:       snap.path,
 		Size:       snap.size,
@@ -294,7 +302,7 @@ func (t *Torrent) updateFromExternal() {
 		Downloaded: snap.downloaded,
 		Selected:   selected,
 		Started:    t.Started && selected,
-		Percent:    percent(snap.downloaded, snap.size),
+		Percent:    pct,
 		Ready:      t.verified,
 	}
 	if len(t.Files) != 1 {
@@ -302,7 +310,7 @@ func (t *Torrent) updateFromExternal() {
 	} else {
 		*t.Files[0] = *file
 	}
-	t.Percent = percent(t.Downloaded, t.Size)
+	t.Percent = pct
 }
 
 func (e *Engine) applyExternalLocked(t *Torrent) {

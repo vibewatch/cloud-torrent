@@ -420,6 +420,7 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 					log.Printf("Remove torrents after direct delete of %s: %v", name, cleanupErr)
 				}
 				_ = s.engine.ClearIncomplete(name)
+				s.removeWatchHistoryDeleted(nil, []string{name})
 				return false, nil
 			} else {
 				return false, fmt.Errorf("quarantine download: %v; direct delete: %w", err, removeErr)
@@ -433,12 +434,14 @@ func (s *Server) deleteDownload(name string, removeTorrents bool) (bool, error) 
 	if err := root.RemoveAll(deleteName); err != nil {
 		if removeTorrents {
 			_ = s.engine.ClearIncomplete(name)
+			s.removeWatchHistoryDeleted(nil, []string{name})
 			s.scheduleQuarantineCleanup(s.engine.Config().DownloadDirectory)
 			return true, nil
 		}
 		return false, fmt.Errorf("delete download: %w", err)
 	}
 	_ = s.engine.ClearIncomplete(name)
+	s.removeWatchHistoryDeleted(nil, []string{name})
 	return false, nil
 }
 
@@ -561,6 +564,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if info.IsDir() {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name() + ".zip"}))
 		if r.Method == http.MethodHead {

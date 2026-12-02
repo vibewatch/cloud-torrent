@@ -716,6 +716,143 @@ func TestRFC5987FilenameBatchURLCapAndRouteTemplates(t *testing.T) {
 	if torrents["1111111111111111111111111111111111111111"] == nil || torrents["2222222222222222222222222222222222222222"] == nil {
 		t.Fatalf("expected both batch magnets to be registered, got %+v", torrents)
 	}
+
+	// 4. GET /api/stream/<file> with Range: bytes=0- on an active unknown-length chunked HTTP download
+	// must progressively stream all chunks (200 OK) rather than truncating at chunk 1 via http.ServeContent!
+	sStream := testServer(t)
+	sStream.setNetworkDialer(loopbackOnlyDialer)
+	chunk1 := bytes.Repeat([]byte("M"), 24*1024)
+	chunk2 := bytes.Repeat([]byte("N"), 24*1024)
+	sentChunk1 := make(chan struct{})
+	releaseChunk2 := make(chan struct{})
+	chunkTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk1)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-sentChunk1:
+		default:
+			close(sentChunk1)
+		}
+		<-releaseChunk2
+		_, _ = w.Write(chunk2)
+	}))
+	defer chunkTS.Close()
+
+	streamID, err := sStream.engine.NewHTTPWithOptions(chunkTS.URL+"/ChunkedStream.mp4", engine.HTTPAddOptions{
+		Filename:      "ChunkedStream.mp4",
+		ContentType:   "video/mp4",
+		MetadataKnown: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sStream.engine.StartTorrent(streamID); err != nil {
+		t.Fatal(err)
+	}
+	<-sentChunk1
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if info, ok := sStream.engine.StreamFileInfo("ChunkedStream.mp4"); ok && info.Completed >= int64(len(chunk1)) && !info.SizeKnown {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for chunk 1 on ChunkedStream.mp4")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		close(releaseChunk2)
+	}()
+	req := httptest.NewRequest(http.MethodGet, "/api/stream/ChunkedStream.mp4", nil)
+	req.Header.Set("Range", "bytes=0-")
+	rec := httptest.NewRecorder()
+	sStream.handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK progressive stream for unknown-length chunked HTTP download, got %d", rec.Code)
+	}
+	if rec.Body.Len() != len(chunk1)+len(chunk2) {
+		t.Fatalf("expected full progressive stream of %d bytes, got %d (truncated at chunk 1!)", len(chunk1)+len(chunk2), rec.Body.Len())
+	}
+}
+
+func TestSearchCacheInvalidationKnabenCapacityAndMultiProtocolMerge(t *testing.T) {
+	// 1. Custom indexer URL validation expands both {q} and {page}.
+	if _, err := validateCustomIndexerURL("https://indexer.example.org/page/{page}?q={q}", "html"); err != nil {
+		t.Fatalf("expected {page} template to validate cleanly, got %v", err)
+	}
+
+	// 2. invalidateProviderSearchCache clears aliased cache keys and Knaben's dedicated cache.
+	s := testServer(t)
+	s.searchCaches = map[string]*providerSearchCache{
+		"torrentgalaxy-clone":  {entries: map[string]providerSearchCacheEntry{"q": {}}},
+		"torrents-csv":         {entries: map[string]providerSearchCacheEntry{"q": {}}},
+		"torrentdownloads-rss": {entries: map[string]providerSearchCacheEntry{"q": {}}},
+		"eztv-imdb":            {entries: map[string]providerSearchCacheEntry{"q": {}}},
+		"acg-rip":              {entries: map[string]providerSearchCacheEntry{"q": {}}},
+	}
+	kp := s.knabenSearchProvider()
+	kp.mu.Lock()
+	kp.cache["dune\x001"] = knabenCacheEntry{expires: time.Now().Add(time.Minute)}
+	kp.mu.Unlock()
+	s.invalidateProviderSearchCache("torrentgalaxy", "torrentscsv", "torrentdownloads", "eztv", "acgrip", "knaben")
+	if len(s.searchCaches) != 0 {
+		t.Fatalf("expected aliased provider search caches to be invalidated, remaining=%v", s.searchCaches)
+	}
+	kp.mu.Lock()
+	knabenRemaining := len(kp.cache)
+	kp.mu.Unlock()
+	if knabenRemaining != 0 {
+		t.Fatalf("expected Knaben search cache to be invalidated, remaining=%d", knabenRemaining)
+	}
+
+	// 3. searchKnaben honors maxCatalogProviderRequests (6 of 12) when marked as a catalog background request.
+	sCap := unlimitedTaxonomyServer(func(r *http.Request) (*http.Response, error) {
+		return searchHTTPResponse(`{"hits":[],"total":{"value":0}}`), nil
+	})
+	catalogCtx := context.WithValue(t.Context(), catalogProviderRequest{}, true)
+	var releases []func()
+	for range maxCatalogProviderRequests {
+		rel, err := sCap.acquireProviderRequest(catalogCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, rel)
+	}
+	defer func() {
+		for _, rel := range releases {
+			rel()
+		}
+	}()
+	shortCatalogCtx, cancel := context.WithTimeout(catalogCtx, 80*time.Millisecond)
+	defer cancel()
+	if _, _, err := sCap.searchKnaben(shortCatalogCtx, "dune", 1); err == nil {
+		t.Fatal("expected catalog-scoped searchKnaben to block when all 6 catalog provider slots are occupied")
+	}
+
+	// 4. Multi-protocol deduplicateSearchResults merges Magnet, Torrent, and ED2K Sources + WebSeeds + AICHHash.
+	ed2kFirst := "ed2k://|file|Arrival.2016.1080p.mkv|29696|3620ED486009EDDF8F16C1F65A7817AB|s=https://cdn1.example.org/Arrival.mkv|/|sources,198.51.100.10:4662|/"
+	ed2kSecond := "ed2k://|file|Arrival.2016.1080p.mkv|29696|3620ED486009EDDF8F16C1F65A7817AB|h=QWERTYUIOPASDFGHJKLZXCVBNM123456|s=https://cdn2.example.org/Arrival.mkv|/|sources,198.51.100.20:4662|/"
+	magnetURI := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Arrival.2016.1080p.mkv"
+	merged := deduplicateSearchResults([]searchResult{
+		{Name: "Arrival.2016.1080p.mkv", ED2K: ed2kFirst},
+		{Name: "Arrival.2016.1080p.mkv", ED2K: ed2kSecond, Magnet: magnetURI, Torrent: "https://mirror.example.org/Arrival.torrent"},
+	})
+	if len(merged) != 1 {
+		t.Fatalf("expected ED2K + Magnet+ED2K results with identical MD4/size to deduplicate, got %d", len(merged))
+	}
+	if merged[0].Magnet != magnetURI || merged[0].Torrent != "https://mirror.example.org/Arrival.torrent" ||
+		!strings.Contains(merged[0].ED2K, "198.51.100.10:4662") ||
+		!strings.Contains(merged[0].ED2K, "198.51.100.20:4662") ||
+		!strings.Contains(merged[0].ED2K, "cdn1.example.org") ||
+		!strings.Contains(merged[0].ED2K, "cdn2.example.org") ||
+		!strings.Contains(merged[0].ED2K, "|h=QWERTYUIOPASDFGHJKLZXCVBNM123456|") {
+		t.Fatalf("expected multi-protocol duplicate merge to preserve Magnet, Torrent, WebSeeds, Sources, and AICH, got %+v", merged[0])
+	}
 }
 
 

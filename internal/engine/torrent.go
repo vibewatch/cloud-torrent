@@ -52,6 +52,7 @@ type Torrent struct {
 	magnet             string
 	verified           bool
 	metadataReady      bool
+	sizeUnknown        bool
 	metadataErr        error
 }
 
@@ -154,6 +155,7 @@ func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 		return
 	}
 	t.Size = source.Length()
+	t.sizeUnknown = false
 	t.verified = t.metadataReady && source.Complete().Bool()
 	files := source.Files()
 	t.FileCount = len(files)
@@ -280,15 +282,17 @@ func (t *Torrent) updateDiagnostics(config Config) {
 	case selectedFiles > 0 && selectedReady:
 		t.Status = "selected-complete"
 		t.ETASeconds = 0
-	case selectedFiles > 0 && t.SelectedDownloaded >= t.SelectedSize:
+	case selectedFiles > 0 && !t.sizeUnknown && t.SelectedDownloaded >= t.SelectedSize:
 		t.Status = "checking"
 	default:
 		t.Status = "waiting"
 		if t.DownloadRate > 0 {
 			t.Status = "downloading"
-			seconds := math.Ceil(float64(t.SelectedSize-t.SelectedDownloaded) / float64(t.DownloadRate))
-			if seconds > 0 && seconds < float64(math.MaxInt64) {
-				t.ETASeconds = int64(seconds)
+			if !t.sizeUnknown && t.SelectedSize > t.SelectedDownloaded {
+				seconds := math.Ceil(float64(t.SelectedSize-t.SelectedDownloaded) / float64(t.DownloadRate))
+				if seconds > 0 && seconds < float64(math.MaxInt64) {
+					t.ETASeconds = int64(seconds)
+				}
 			}
 		}
 	}

@@ -152,6 +152,7 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		return nil, errors.New("ed2k server did not complete login handshake")
 	}
 
+	pending := make(map[[16]byte]bool, len(queries))
 	for _, q := range queries {
 		var req bytes.Buffer
 		req.Write(q.Hash[:])
@@ -167,11 +168,20 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		if err := WritePacket(conn, ProtoEDonkey, OpGetSources, req.Bytes()); err != nil {
 			return nil, err
 		}
+		pending[q.Hash] = true
+	}
+	if len(pending) == 0 {
+		return nil, nil
 	}
 
 	found := make(map[[16]byte][]string)
-	_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
-	for range len(queries) * 4 {
+	readDeadline := time.Now().Add(2500 * time.Millisecond)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
+		readDeadline = deadline
+	}
+	_ = conn.SetReadDeadline(readDeadline)
+	maxPackets := max(32, len(pending)*8)
+	for range maxPackets {
 		_, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
 			break
@@ -182,6 +192,11 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		hash, peers := parseFoundSourcesPayload(payload, opcode == OpFoundSourcesObf)
 		if len(peers) > 0 {
 			found[hash] = appendUniqueAddrs(found[hash], peers)
+		}
+		delete(pending, hash)
+		if len(pending) == 0 {
+			// Allow a brief tail window for an optional companion OP_FOUNDSOURCES_OBF packet.
+			_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(120*time.Millisecond)))
 		}
 	}
 	return found, nil
@@ -637,9 +652,17 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 	// Note: ReadPacket inflates ProtoPacked (0xD4) into ProtoEMule (0xC5), so non-colliding
 	// standard opcodes (0x50, 0x52, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
 	gotFileAck := false
-	for range 12 {
+	handshakeDeadline := time.Now().Add(15 * time.Second)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(handshakeDeadline) {
+		handshakeDeadline = deadline
+	}
+	for range 16 {
 		if gotFileAck {
-			_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+			wait := 250 * time.Millisecond
+			if totalParts > 1 {
+				wait = 1200 * time.Millisecond
+			}
+			_ = conn.SetReadDeadline(minTime(handshakeDeadline, time.Now().Add(wait)))
 		}
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
@@ -658,11 +681,7 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			continue
 		}
 		if proto == ProtoEMule && opcode == OpEMuleInfo {
-			var reply bytes.Buffer
-			reply.WriteByte(0x50)
-			reply.WriteByte(0x01)
-			_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
-			_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+			writeEMuleInfoAnswer(conn)
 			continue
 		}
 		if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
@@ -679,22 +698,9 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 				gotFileAck = true
 			}
 		}
-		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus && len(payload) >= 18 {
-			var h [16]byte
-			copy(h[:], payload[:16])
-			if h == cb.FileHash {
-				partCount := int(binary.LittleEndian.Uint16(payload[16:18]))
-				if partCount > 0 {
-					bm := make([]bool, totalParts)
-					rawBits := payload[18:]
-					for i := range totalParts {
-						byteIdx := i / 8
-						if byteIdx < len(rawBits) && (rawBits[byteIdx]&(1<<uint(i%8))) != 0 {
-							bm[i] = true
-						}
-					}
-					peerBitmap = bm
-				}
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
+			if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
+				peerBitmap = bm
 				gotFileAck = true
 				break
 			}
@@ -710,7 +716,7 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 		if err := WritePacket(conn, ProtoEDonkey, OpHashSetRequest, cb.FileHash[:]); err != nil {
 			return err
 		}
-		for range 12 {
+		for range 16 {
 			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
 				return err
@@ -718,6 +724,16 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
 				if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
 					return errors.New("peer does not share requested ed2k file")
+				}
+				continue
+			}
+			if proto == ProtoEMule && opcode == OpEMuleInfo {
+				writeEMuleInfoAnswer(conn)
+				continue
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
+				if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
+					peerBitmap = bm
 				}
 				continue
 			}
@@ -775,6 +791,16 @@ func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userH
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
 			return err
+		}
+		if proto == ProtoEMule && opcode == OpEMuleInfo {
+			writeEMuleInfoAnswer(conn)
+			continue
+		}
+		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
+			if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
+				peerBitmap = bm
+			}
+			continue
 		}
 		if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
 			h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
@@ -1091,6 +1117,38 @@ func sendRequestParts(conn net.Conn, fileHash [16]byte, batch []BlockRange) erro
 		_ = binary.Write(&buf, binary.LittleEndian, e)
 	}
 	return WritePacket(conn, ProtoEDonkey, OpRequestParts, buf.Bytes())
+}
+
+func writeEMuleInfoAnswer(conn net.Conn) {
+	var reply bytes.Buffer
+	reply.WriteByte(0x50)
+	reply.WriteByte(0x01)
+	_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
+	_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+}
+
+func parsePeerFileStatus(payload []byte, fileHash [16]byte, totalParts int) ([]bool, bool) {
+	if len(payload) < 18 {
+		return nil, false
+	}
+	var h [16]byte
+	copy(h[:], payload[:16])
+	if h != fileHash {
+		return nil, false
+	}
+	partCount := int(binary.LittleEndian.Uint16(payload[16:18]))
+	if partCount == 0 {
+		return nil, true
+	}
+	bm := make([]bool, totalParts)
+	rawBits := payload[18:]
+	for i := range totalParts {
+		byteIdx := i / 8
+		if byteIdx < len(rawBits) && (rawBits[byteIdx]&(1<<uint(i%8))) != 0 {
+			bm[i] = true
+		}
+	}
+	return bm, true
 }
 
 func minTime(a, b time.Time) time.Time {
