@@ -4,6 +4,14 @@ A self-hosted torrent client and media library. Add downloads from your browser,
 manage transfers on your server, and play your media without downloading it to
 every device.
 
+## Documentation
+
+- **[End-User Guide](docs/USER_GUIDE.md)** — Quick start, discovering Movies & TV, multi-protocol downloads (`magnet:`, `ed2k://`, HTTP/HTTPS), organizing your Media Library, Cinema Player controls, audio/subtitle switching, shortcuts, and FAQ.
+- **[用户使用指南（简体中文）](docs/USER_GUIDE.zh-CN.md)** — 面向日常用户的完整中文使用说明（影视发现、追剧关注、磁力/电驴/直链下载、入库整理、4K 多音轨与中文字幕播放）。
+- **[Product & UX Design Document](docs/DESIGN.md)** — Design principles, 4-stage lifecycle navigation, semantic visual tokens, calm error-handling policy, and subsystem UX contracts.
+- **[System & Technical Architecture](docs/ARCHITECTURE.md)** — Component topology, BitTorrent/eD2K/HTTP engines, concurrency budgets, virtual EBML/MP4 audio remuxing, WebGPU/WebGL2 & Web Audio pipelines, WebAssembly PGS subtitles, storage layout, security, and testing pyramid.
+- **[Contributing Guide](CONTRIBUTING.md)** — Local development workflow, UI invariants, and regression test commands.
+
 ## Features
 
 - Compact, responsive interface with live transfer progress and server statistics.
@@ -1340,8 +1348,11 @@ browsing does not hold that lock while checking every title's artwork.
 
 ```text
 cmd/cloud-torrent/   CLI entrypoint and CLI tests
-internal/engine/    Torrent lifecycle, state, and transfer logic
-internal/server/    HTTP handlers, library, health, and media services
+docs/              End-user guides (EN/zh-CN), UX design, and system architecture docs
+internal/ed2k/      Pure-Go eDonkey2000 / eMule client, peer server, and MD4 verification
+internal/engine/    Unified BitTorrent, eD2K, and HTTP transfer lifecycle and scheduler
+internal/netpolicy/ Outbound SSRF and public-IP dial policy
+internal/server/    HTTP handlers, discovery, search, library, health, and media services
 web/               Go asset embedding
   src/             React components and strict TypeScript controllers/helpers
   public/          Local static inputs and dependency licenses
