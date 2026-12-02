@@ -1213,6 +1213,7 @@ input.readonly-input:hover { border-color: var(--control-border); }
 #video .vjs-text-track-cue,
 #video.video-js .vjs-text-track-display .vjs-text-track-cue {
   background: var(--subtitle-bg-clear) !important;
+  background-color: var(--subtitle-bg-clear) !important;
   height: auto !important;
 }
 #video .vjs-text-track-cue > div,
@@ -1221,18 +1222,27 @@ input.readonly-input:hover { border-color: var(--control-border); }
   border-radius: var(--radius-small);
   color: var(--subtitle-fg) !important;
   background: var(--subtitle-bg) !important;
+  background-color: var(--subtitle-bg) !important;
   font-family: var(--subtitle-font) !important;
   font-size: var(--text-subtitle);
   font-weight: var(--weight-label);
   line-height: var(--leading-control);
   text-shadow: var(--subtitle-shadow);
 }
+#video .vjs-text-track-cue > div *,
+#video.video-js .vjs-text-track-display .vjs-text-track-cue > div * {
+  background: transparent !important;
+  background-color: transparent !important;
+}
 #video video::cue {
   color: var(--subtitle-fg);
-  background: var(--subtitle-bg);
+  background: transparent;
+  background-color: transparent;
   font-family: var(--subtitle-font);
   text-shadow: var(--subtitle-shadow);
 }
+#video[data-sub-bg="dim"] video::cue { background-color: var(--subtitle-bg-dim); }
+#video[data-sub-bg="solid"] video::cue { background-color: var(--subtitle-bg-solid); }
 #video .vjs-menu-button-popup .vjs-menu .vjs-menu-content {
   position: fixed;
   inset: auto;

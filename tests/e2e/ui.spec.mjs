@@ -7111,6 +7111,52 @@ test('fullscreen player keeps top heading interactive, lifts captions above cont
   expect(f.errors).toEqual([]);
 });
 
+test('subtitles force transparent emulated cues, migrate legacy dim storage, and pick language-aware fonts', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('seeded-legacy-sub-style')) {
+      localStorage.setItem('cloud-torrent:subtitle-style', JSON.stringify({ size: 'large', lift: 0, bg: 'dim' }));
+      sessionStorage.setItem('seeded-legacy-sub-style', '1');
+    }
+  });
+  const f = await keyboardPlayer(page, { media: true });
+  const migrated = await page.evaluate(() => JSON.parse(localStorage.getItem('cloud-torrent:subtitle-style') || '{}'));
+  expect(migrated).toEqual({ size: 'large', lift: 'auto', bg: 'outline', v: 2 });
+  expect(await page.evaluate(() => videojs.getPlayer('video').tech(true).featuresNativeTextTracks)).toBe(false);
+
+  await page.locator('#player-caption-upload').setInputFiles({
+    name: 'movie.zh.vtt',
+    mimeType: 'text/vtt',
+    buffer: Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:30.000\n<i>中文透明背景测试</i>\n'),
+  });
+  const cueBox = page.locator('#video .vjs-text-track-cue > div').first();
+  await expect(cueBox).toContainText('中文透明背景测试');
+  const styles = await cueBox.evaluate(el => {
+    const cs = getComputedStyle(el);
+    const inner = el.querySelector('i');
+    return {
+      bg: cs.backgroundColor,
+      innerBg: inner ? getComputedStyle(inner).backgroundColor : null,
+      fontFamily: cs.fontFamily,
+      fontSize: parseFloat(cs.fontSize),
+    };
+  });
+  expect(styles.bg).toBe('rgba(0, 0, 0, 0)');
+  expect(styles.innerBg).toBe('rgba(0, 0, 0, 0)');
+  expect(styles.fontFamily).toContain('Noto Sans SC Variable');
+  expect(styles.fontSize).toBeGreaterThanOrEqual(24);
+
+  // Explicit user selection of Semi-dark persists with schema v2.
+  await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-studio-tab-subtitles').click();
+  await page.locator('#player-sub-bg-group button[data-sub-bg="dim"]').click();
+  await expect.poll(() => cueBox.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cloud-torrent:subtitle-style') || '{}'))).toEqual({
+    size: 'large', lift: 'auto', bg: 'dim', v: 2,
+  });
+  expect(f.errors).toEqual([]);
+});
+
 test('media library multi-episode group supports previous, next, seamless member switching, and landscape mobile clearance', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const items = [

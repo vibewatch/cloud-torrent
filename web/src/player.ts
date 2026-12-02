@@ -159,9 +159,8 @@ interface PlayerElements {
 }
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = (): string => t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
-const convertingStatus = (): string => t('Converting… You can seek within the ready portion.');
-const remuxingStatus = (): string => t('Preparing audio… Ready segments are seekable.');
 const SUBTITLE_STYLE_KEY = 'cloud-torrent:subtitle-style';
+const SUBTITLE_STYLE_VERSION = 2;
 const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
 const ASPECT_MODES: AspectMode[] = ['contain', 'cover', '16:9', '21:9', '4:3'];
@@ -390,6 +389,10 @@ export class Player {
     this.media = videojs(this.video, {
       language: language(),
       controls: true, fluid: true, responsive: true, liveui: true,
+      // Always render subtitles via Video.js TextTrackDisplay (including Safari/WebKit)
+      // so transparent cinema outline, responsive font size, auto positioning, and language fonts apply everywhere.
+      html5: { nativeTextTracks: false },
+      textTrackSettings: false,
       // Keep platform/VHS defaults; report errors without hiding recovery settings.
       errorDisplay: false, enableSmoothSeeking: true, preload: 'metadata',
       // EVENT playlists are seekable before they reach Video.js's 20-second live threshold.
@@ -2502,21 +2505,30 @@ export class Player {
     const raw = this.storage(() => localStorage.getItem(SUBTITLE_STYLE_KEY));
     if (!raw) return;
     try {
-      const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
+      const parsed = JSON.parse(raw) as Partial<SubtitleStyle> & { v?: number };
       if (parsed.size && ['small', 'normal', 'large', 'xlarge'].includes(parsed.size)) this.subtitleStyle.size = parsed.size;
-      if (parsed.lift === 'auto' || (typeof parsed.lift === 'number' && [0, 36, 76].includes(parsed.lift))) this.subtitleStyle.lift = parsed.lift;
-      if (parsed.bg && ['dim', 'outline', 'solid', 'yellow'].includes(parsed.bg)) this.subtitleStyle.bg = parsed.bg;
+      const legacy = parsed.v !== SUBTITLE_STYLE_VERSION;
+      if (parsed.lift === 'auto' || (typeof parsed.lift === 'number' && [0, 36, 76].includes(parsed.lift))) {
+        this.subtitleStyle.lift = legacy && parsed.lift === 0 ? 'auto' : parsed.lift;
+      }
+      if (parsed.bg && ['dim', 'outline', 'solid', 'yellow'].includes(parsed.bg)) {
+        this.subtitleStyle.bg = legacy && parsed.bg === 'dim' ? 'outline' : parsed.bg;
+      }
+      if (legacy) {
+        this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify({ ...this.subtitleStyle, v: SUBTITLE_STYLE_VERSION })));
+      }
     } catch { /* ignore invalid json */ }
   }
 
   private saveAndApplySubtitleStyle(): void {
-    this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify(this.subtitleStyle)));
+    this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify({ ...this.subtitleStyle, v: SUBTITLE_STYLE_VERSION })));
     this.applySubtitleStyle();
   }
 
   private applySubtitleStyle(): void {
     const root = componentElement(this.media);
     const transparentBg = this.subtitleStyle.bg === 'outline' || this.subtitleStyle.bg === 'yellow';
+    root.dataset.subBg = this.subtitleStyle.bg;
     root.style.setProperty('--text-subtitle', `var(--subtitle-size-${this.subtitleStyle.size})`);
     root.style.setProperty('--subtitle-lift', this.subtitleStyle.lift === 'auto' ? '0px' : `${this.subtitleStyle.lift}px`);
     root.style.setProperty('--subtitle-fg', this.subtitleStyle.bg === 'yellow' ? 'var(--subtitle-yellow)' : 'var(--subtitle-color)');
@@ -4043,7 +4055,7 @@ export class Player {
     }
     if (job.status === 'complete') {
       $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
-      if (this.transientConversionStatus || $('status').textContent === convertingStatus() || $('status').textContent === remuxingStatus()) {
+      if (this.transientConversionStatus) {
         this.status('');
       }
       return;
@@ -4078,11 +4090,9 @@ export class Player {
       resolved = new URL(url, location.origin);
       if (resolved.origin !== location.origin || !resolved.pathname.startsWith('/media/')) throw new Error();
     } catch { this.status(t('The server returned an invalid playback URL. Download the original instead.'), 'warning'); return; }
-    if (this.job?.status === 'complete') {
-      this.status('');
-    } else {
-      this.status(this.job?.directVideo ? remuxingStatus() : convertingStatus(), 'info', true);
-    }
+    // Clear pre-playback preparation text once media is ready; background remux/transcode
+    // progress stays in server logs so viewers see a clean player unless intervention is needed.
+    this.status('');
     this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
     this.attachCaptions(); this.media.load();
   }
