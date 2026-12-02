@@ -379,6 +379,126 @@ export function videoResolutionLabel(width?: number, height?: number): string {
   return '';
 }
 
+export type SubtitleSizePreset = 'small' | 'normal' | 'large' | 'xlarge';
+
+export interface AutoSubtitleLayoutOptions {
+  containerWidth: number;
+  containerHeight: number;
+  videoWidth: number;
+  videoHeight: number;
+  aspectMode?: string;
+  zoomLevel?: number;
+  isFullscreen?: boolean;
+  fontSize?: SubtitleSizePreset;
+  hasSecondary?: boolean;
+  controlBarHeight?: number;
+  headingHeight?: number;
+}
+
+export interface AutoSubtitleLayout {
+  idleBottom: number;
+  controlsBottom: number;
+  controls2Bottom: number;
+  topSafe: number;
+  topSafeControls: number;
+  inlineSafe: number;
+  secondaryGap: number;
+  letterboxBottom: number;
+  letterboxInline: number;
+}
+
+function estimateSubtitleFontPx(containerWidth: number, fontSize: SubtitleSizePreset = 'normal'): number {
+  const cw = Math.max(320, Number(containerWidth) || 0);
+  if (fontSize === 'small') return clamp(cw * 0.018, 16, 22);
+  if (fontSize === 'large') return clamp(cw * 0.0295, 24, 38);
+  if (fontSize === 'xlarge') return clamp(cw * 0.036, 30, 48);
+  return clamp(cw * 0.0235, 20, 30);
+}
+
+export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): AutoSubtitleLayout {
+  const cw = Number(opts.containerWidth) || 0;
+  const ch = Number(opts.containerHeight) || 0;
+  const fontSize = opts.fontSize || 'normal';
+  const ctrlBase = Math.max(76, Math.round((opts.controlBarHeight || 56) + 28));
+  const headingClear = Math.max(64, Math.round((opts.headingHeight || 64) + 12));
+  const fontPx = estimateSubtitleFontPx(cw || 1280, fontSize);
+  const secondaryGap = Math.round(fontPx * 1.75 + 10);
+
+  if (cw <= 0 || ch <= 0) {
+    return {
+      idleBottom: 20,
+      controlsBottom: ctrlBase,
+      controls2Bottom: ctrlBase + 44,
+      topSafe: 12,
+      topSafeControls: headingClear,
+      inlineSafe: 0,
+      secondaryGap,
+      letterboxBottom: 0,
+      letterboxInline: 0,
+    };
+  }
+
+  const aspectMode = opts.aspectMode || 'contain';
+  let vw = Number(opts.videoWidth) || 0;
+  let vh = Number(opts.videoHeight) || 0;
+  if (aspectMode === '16:9') { vw = 16; vh = 9; }
+  else if (aspectMode === '21:9') { vw = 21; vh = 9; }
+  else if (aspectMode === '4:3') { vw = 4; vh = 3; }
+
+  const zoom = Math.max(1, Number(opts.zoomLevel) || 1);
+  let renderedW = cw;
+  let renderedH = ch;
+  let letterboxBottom = 0;
+  let letterboxInline = 0;
+  if (aspectMode !== 'cover' && vw > 0 && vh > 0) {
+    const scale = Math.min(cw / vw, ch / vh) * zoom;
+    renderedW = Math.min(cw, vw * scale);
+    renderedH = Math.min(ch, vh * scale);
+    letterboxBottom = Math.max(0, (ch - renderedH) / 2);
+    letterboxInline = Math.max(0, (cw - renderedW) / 2);
+  }
+
+  // Video.js vtt.js reserves ~1.5% internal bottom inset inside .vjs-text-track-display.
+  const vttInset = Math.round(ch * 0.015);
+  const twoLineHeight = Math.round(fontPx * 2.55 + 8);
+  const captionStackHeight = opts.hasSecondary ? twoLineHeight + Math.round(secondaryGap * 0.65) : twoLineHeight;
+
+  let idleBottom: number;
+  if (letterboxBottom >= captionStackHeight + 16) {
+    // Tall letterbox black bar (e.g. 2.39:1 cinema in 16:9 fullscreen): keep captions 100% inside the black bar.
+    const slack = letterboxBottom - captionStackHeight;
+    const visualBottom = Math.max(12, Math.min(slack - 8, Math.round(slack * 0.42)));
+    idleBottom = Math.max(8, visualBottom - vttInset);
+  } else if (letterboxBottom >= 34) {
+    // Moderate letterbox bar (e.g. 2.0:1 or windowed cinema): anchor low inside the black bar.
+    idleBottom = Math.max(8, Math.round(letterboxBottom * 0.16));
+  } else {
+    // Full-frame / cover / zoomed: cinema lower-edge title-safe margin so captions never intrude on lower-third action.
+    const ratio = opts.isFullscreen ? 0.034 : 0.038;
+    const targetVisual = Math.round(renderedH * ratio);
+    const minCss = opts.isFullscreen ? 14 : 12;
+    const maxCss = opts.isFullscreen ? 34 : 26;
+    const tinyBar = Math.round(letterboxBottom * 0.35);
+    idleBottom = Math.round(clamp(targetVisual - vttInset + tinyBar, minCss, maxCss));
+  }
+
+  const topSafe = letterboxBottom >= 64 ? Math.max(8, Math.round(letterboxBottom * 0.14)) : 12;
+  const topSafeControls = Math.max(topSafe, headingClear);
+  const inlineSafe = letterboxInline >= 40 ? Math.min(Math.round(cw * 0.28), Math.max(0, Math.round(letterboxInline - 16))) : 0;
+
+  return {
+    idleBottom,
+    controlsBottom: Math.max(ctrlBase, idleBottom),
+    controls2Bottom: Math.max(ctrlBase + 44, idleBottom),
+    topSafe,
+    topSafeControls,
+    inlineSafe,
+    secondaryGap,
+    letterboxBottom: Math.round(letterboxBottom),
+    letterboxInline: Math.round(letterboxInline),
+  };
+}
+
 export function computeAutoSubtitleBottom(
   containerWidth: number,
   containerHeight: number,
@@ -386,28 +506,21 @@ export function computeAutoSubtitleBottom(
   videoHeight: number,
   aspectMode = 'contain',
 ): number {
-  const cw = Number(containerWidth) || 0;
-  const ch = Number(containerHeight) || 0;
-  if (cw <= 0 || ch <= 0) return 28;
-  let vw = Number(videoWidth) || 0;
-  let vh = Number(videoHeight) || 0;
-  if (aspectMode === '16:9') { vw = 16; vh = 9; }
-  else if (aspectMode === '21:9') { vw = 21; vh = 9; }
-  else if (aspectMode === '4:3') { vw = 4; vh = 3; }
+  return computeAutoSubtitleLayout({
+    containerWidth,
+    containerHeight,
+    videoWidth,
+    videoHeight,
+    aspectMode,
+    isFullscreen: containerHeight >= 900,
+  }).idleBottom;
+}
 
-  let letterboxBottom = 0;
-  let renderedH = ch;
-  if (aspectMode !== 'cover' && vw > 0 && vh > 0) {
-    const scale = Math.min(cw / vw, ch / vh);
-    renderedH = vh * scale;
-    letterboxBottom = Math.max(0, (ch - renderedH) / 2);
-  }
-  if (letterboxBottom >= 48) {
-    const marginBelowPicture = Math.min(54, Math.max(24, Math.round(letterboxBottom * 0.42)));
-    return Math.round(Math.max(20, letterboxBottom - marginBelowPicture));
-  }
-  const titleSafe = Math.round(Math.max(24, Math.min(68, renderedH * 0.055)));
-  return Math.round(letterboxBottom + titleSafe);
+export function subtitleTrackSortWeight(stream: { language?: string; title?: string; codec?: string; forced?: boolean }): number {
+  const lang = subtitleLanguagePriority(`${stream.language || ''} ${stream.title || ''}`);
+  const isForced = Boolean(stream.forced) || /\bforced\b/i.test(stream.title || '');
+  const isBitmap = (stream.codec || '').toLowerCase() === 'hdmv_pgs_subtitle';
+  return lang * 10 + (isForced ? 4 : 0) + (isBitmap ? 1 : 0);
 }
 
 export type SubtitleFontToken = 'latin' | 'zh-hans' | 'zh-hant' | 'ja' | 'ko' | 'ar' | 'he' | 'th' | 'hi';

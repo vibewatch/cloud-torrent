@@ -108,10 +108,13 @@
   --subtitle-size-xlarge: clamp(1.875rem, 3.6vw, 3rem);
   --text-subtitle: var(--subtitle-size-normal);
   --text-subtitle-secondary: clamp(1rem, 1.85vw, 1.4375rem);
-  --subtitle-bottom-idle: 28px;
+  --subtitle-bottom-idle: 24px;
   --subtitle-bottom-controls: 84px;
   --subtitle-bottom-controls-2: 128px;
-  --subtitle-secondary-gap: 56px;
+  --subtitle-top-safe: 12px;
+  --subtitle-top-safe-controls: 76px;
+  --subtitle-inline-safe: 0px;
+  --subtitle-secondary-gap: 58px;
   --subtitle-lift: 0px;
   --font-subtitle-latin: "Mona Sans", "SF Pro Display", "Helvetica Neue", "Segoe UI", "Roboto", "Noto Sans SC Variable", sans-serif;
   --font-subtitle-zh-hans: "Noto Sans SC Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", sans-serif;

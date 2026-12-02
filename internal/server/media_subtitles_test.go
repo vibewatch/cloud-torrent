@@ -287,4 +287,61 @@ func TestPGSSubtitleArgsSidecarsInlineASSTagsAndDiagnosticEndpoint(t *testing.T)
 	}
 }
 
+func TestMediaSubtitleClockedWindowSparseTrack(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	if got := subtitleClockMap(mediaInfo{Streams: []mediaStream{{Type: "video"}, {Type: "audio"}}}); got != "0:a:0" {
+		t.Fatalf("expected 0:a:0 when audio present, got %q", got)
+	}
+	if got := subtitleClockMap(mediaInfo{Streams: []mediaStream{{Type: "video"}}}); got != "0:v:0" {
+		t.Fatalf("expected 0:v:0 when only video present, got %q", got)
+	}
+	if got := subtitleClockMap(mediaInfo{Streams: []mediaStream{{Type: "subtitle"}}}); got != "" {
+		t.Fatalf("expected empty clock map with no audio/video, got %q", got)
+	}
+
+	s := testServer(t)
+	manager, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.close()
+	s.media = manager
+	dir := s.engine.Config().DownloadDirectory
+	srtPath := dir + "/sparse.srt"
+	mkvPath := dir + "/sparse.mkv"
+	// Sparse forced-like subtitle track: one cue near start, long empty gap afterward.
+	if err := os.WriteFile(srtPath, []byte("1\n00:00:00,400 --> 00:00:01,200\nForced Sign\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=64x64:d=8:r=10",
+		"-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=8",
+		"-i", srtPath,
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "srt",
+		"-y", mkvPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg sparse fixture: %v: %s", err, out)
+	}
+
+	// Windowed request at t=0 returns the early cue via the clocked extractor.
+	w0 := request(s, "GET", "/api/media/subtitles?path=sparse.mkv&stream=2&at=0", "")
+	if w0.Code != 200 || !strings.Contains(w0.Body.String(), "Forced Sign") {
+		t.Fatalf("expected sparse cue at t=0, got %d %q", w0.Code, w0.Body.String())
+	}
+
+	// Windowed request inside the empty gap (at=5s) returns valid empty WEBVTT cleanly without stalling.
+	wGap := request(s, "GET", "/api/media/subtitles?path=sparse.mkv&stream=2&at=5", "")
+	if wGap.Code != 200 || !strings.HasPrefix(wGap.Body.String(), "WEBVTT") {
+		t.Fatalf("expected clean empty WEBVTT in sparse gap, got %d %q", wGap.Code, wGap.Body.String())
+	}
+}
+
+
 

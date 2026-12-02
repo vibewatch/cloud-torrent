@@ -5,7 +5,7 @@ import type VideoJSButton from 'video.js/dist/types/button';
 import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
 import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
-import { assToVtt, computeAutoSubtitleBottom, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, timeLabel, videoResolutionLabel } from './utils.js';
+import { assToVtt, computeAutoSubtitleLayout, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -794,13 +794,28 @@ export class Player {
     document.addEventListener('scroll', positionMenus, { capture: true, passive: true });
     window.visualViewport?.addEventListener('resize', positionMenus);
     window.visualViewport?.addEventListener('scroll', positionMenus);
-    document.addEventListener('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); this.gpu.notifyVideoEvent(); });
-    this.media.on('fullscreenchange', () => { this.syncHeadingHost(); this.positionMenus(); this.gpu.notifyVideoEvent(); });
-    this.menuResizeObserver = new ResizeObserver(positionMenus);
+    const onFullscreenChange = () => {
+      this.syncHeadingHost();
+      this.positionMenus();
+      this.updateSubtitleLayout();
+      this.updateBitmapCaptions();
+      this.gpu.notifyVideoEvent();
+      requestAnimationFrame(() => {
+        this.updateSubtitleLayout();
+        this.updateBitmapCaptions();
+      });
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    this.media.on('fullscreenchange', onFullscreenChange);
+    this.menuResizeObserver = new ResizeObserver(() => {
+      positionMenus();
+      this.updateSubtitleLayout();
+    });
     this.menuResizeObserver.observe(root);
     this.media.on('playerresize', () => {
       positionMenus();
       if (this.rotation === 90 || this.rotation === 270) this.applyVideoVisuals();
+      this.updateSubtitleLayout();
       this.updateBitmapCaptions();
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
@@ -1475,6 +1490,7 @@ export class Player {
       btn.setAttribute('aria-pressed', String(match));
     }
     this.applyVideoVisuals();
+    this.updateSubtitleLayout();
     if (notify) this.flashHUD(t('Zoom {0}%', Math.round(zoom * 100)));
   }
 
@@ -2548,12 +2564,6 @@ export class Player {
 
   private updateSubtitleLayout(): void {
     const root = componentElement(this.media);
-    if (this.subtitleStyle.lift !== 'auto') {
-      root.style.setProperty('--subtitle-bottom-idle', '24px');
-      root.style.setProperty('--subtitle-bottom-controls', '80px');
-      root.style.setProperty('--subtitle-bottom-controls-2', '124px');
-      return;
-    }
     const rect = root.getBoundingClientRect();
     const cw = rect.width || root.clientWidth || 0;
     const ch = rect.height || root.clientHeight || 0;
@@ -2561,10 +2571,36 @@ export class Player {
     const vw = el.videoWidth || this.videoStream?.width || 0;
     const vh = el.videoHeight || this.videoStream?.height || 0;
     const quarterTurn = this.rotation === 90 || this.rotation === 270;
-    const idleBottom = computeAutoSubtitleBottom(cw, ch, quarterTurn ? vh : vw, quarterTurn ? vw : vh, this.aspectMode);
-    root.style.setProperty('--subtitle-bottom-idle', `${idleBottom}px`);
-    root.style.setProperty('--subtitle-bottom-controls', `${Math.max(84, idleBottom)}px`);
-    root.style.setProperty('--subtitle-bottom-controls-2', `${Math.max(128, idleBottom)}px`);
+    const isFullscreen = document.fullscreenElement === root || this.media.isFullscreen();
+    const controlBarEl = root.querySelector<HTMLElement>('.vjs-control-bar');
+    const controlBarHeight = controlBarEl?.offsetHeight || 56;
+    const headingHeight = this.heading.offsetHeight || 64;
+    const layout = computeAutoSubtitleLayout({
+      containerWidth: cw,
+      containerHeight: ch,
+      videoWidth: quarterTurn ? vh : vw,
+      videoHeight: quarterTurn ? vw : vh,
+      aspectMode: this.aspectMode,
+      zoomLevel: this.zoomLevel,
+      isFullscreen,
+      fontSize: this.subtitleStyle.size,
+      hasSecondary: Boolean(this.secondarySubtitle && this.secondaryCues.length),
+      controlBarHeight,
+      headingHeight,
+    });
+    root.style.setProperty('--subtitle-top-safe', `${layout.topSafe}px`);
+    root.style.setProperty('--subtitle-top-safe-controls', `${layout.topSafeControls}px`);
+    root.style.setProperty('--subtitle-inline-safe', `${layout.inlineSafe}px`);
+    root.style.setProperty('--subtitle-secondary-gap', `${layout.secondaryGap}px`);
+    if (this.subtitleStyle.lift !== 'auto') {
+      root.style.setProperty('--subtitle-bottom-idle', '20px');
+      root.style.setProperty('--subtitle-bottom-controls', `${Math.max(80, layout.controlsBottom)}px`);
+      root.style.setProperty('--subtitle-bottom-controls-2', `${Math.max(124, layout.controls2Bottom)}px`);
+      return;
+    }
+    root.style.setProperty('--subtitle-bottom-idle', `${layout.idleBottom}px`);
+    root.style.setProperty('--subtitle-bottom-controls', `${layout.controlsBottom}px`);
+    root.style.setProperty('--subtitle-bottom-controls-2', `${layout.controls2Bottom}px`);
   }
 
   private subtitleTrackMeta(value: string, cues: ParsedCue[]): { language?: string; label?: string; sampleText?: string } {
@@ -3222,7 +3258,7 @@ export class Player {
     const supportedStreams = this.subtitleStreams
       .filter(stream => stream.browserCaptions !== false)
       .slice()
-      .sort((a, b) => subtitleLanguagePriority(`${a.language || ''} ${a.title || ''}`) - subtitleLanguagePriority(`${b.language || ''} ${b.title || ''}`) || a.index - b.index);
+      .sort((a, b) => subtitleTrackSortWeight(a) - subtitleTrackSortWeight(b) || a.index - b.index);
     const unsupportedStreams = this.subtitleStreams.filter(stream => stream.browserCaptions === false);
     const sortedSidecars = this.sidecarSubtitles
       .slice()
@@ -3579,6 +3615,7 @@ export class Player {
       this.secondaryCues = [];
       this.syncSubtitles();
       this.updateSubtitleTypography();
+      this.updateSubtitleLayout();
       this.updateSecondaryCaptions();
       if (persist) this.saveTrackPref();
       return;
@@ -3589,6 +3626,7 @@ export class Player {
       this.secondaryCues = parseWebVttCues(cached);
       this.syncSubtitles();
       this.updateSubtitleTypography();
+      this.updateSubtitleLayout();
       this.updateSecondaryCaptions();
       this.refreshSubtitleWindowsForPosition();
       if (persist) this.saveTrackPref();
@@ -3617,6 +3655,7 @@ export class Player {
       }
       this.secondaryCues = parseWebVttCues(text);
       this.updateSubtitleTypography();
+      this.updateSubtitleLayout();
       this.updateSecondaryCaptions();
       if (persist) this.saveTrackPref();
     } catch (error) {

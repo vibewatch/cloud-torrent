@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
+import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, computeAutoSubtitleLayout, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
 import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
@@ -123,17 +123,79 @@ test('video resolution labels classify cropped widescreen, 4:3, and portrait dim
     assert.equal(videoResolutionLabel(w, h), expected, `${w}x${h}`);
   }
 });
-test('auto subtitle positioning seats subtitles in letterbox bars or 5.5% cinema title-safe zone', () => {
-  // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar, seats cleanly inside bar at 86px
-  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'contain'), 86);
-  // 1920x1080 16:9 in 1920x1080 fullscreen -> no letterbox bar, 5.5% title-safe margin (59px)
-  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 1080, 'contain'), 59);
-  // Cover crop removes letterbox bars -> falls back to 5.5% title-safe margin
-  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'cover'), 59);
-  // Windowed 960x540 playing 1920x800 -> 70px letterbox bar -> seated inside bar
-  assert.equal(computeAutoSubtitleBottom(960, 540, 1920, 800, 'contain'), 41);
-  // Windowed 960x540 playing 16:9 -> 5.5% title-safe (30px)
-  assert.equal(computeAutoSubtitleBottom(960, 540, 1920, 1080, 'contain'), 30);
+test('auto subtitle positioning seats captions inside letterbox bars in fullscreen without blocking video', () => {
+  // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar; 2-line caption (~84px + 16px vtt inset)
+  // must sit 100% inside the bottom black bar (visual top < 140px) instead of overlapping the active picture.
+  const fsCinema = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1920,
+    videoHeight: 800,
+    aspectMode: 'contain',
+    isFullscreen: true,
+    fontSize: 'normal',
+  });
+  assert.equal(fsCinema.letterboxBottom, 140);
+  assert.ok(fsCinema.idleBottom >= 8 && fsCinema.idleBottom <= 24, `expected low bar inset, got ${fsCinema.idleBottom}`);
+  assert.ok(fsCinema.idleBottom + Math.round(1080 * 0.015) + 84 < 140, '2-line caption must remain inside 140px black bar');
+  assert.ok(fsCinema.controlsBottom >= 84 && fsCinema.controls2Bottom >= 128);
+  assert.ok(fsCinema.topSafeControls >= 76 && fsCinema.topSafe < fsCinema.topSafeControls);
+  assert.equal(fsCinema.inlineSafe, 0);
+
+  // 1920x1080 16:9 in 1920x1080 fullscreen -> cinema lower-edge margin (not floating high up into the picture)
+  const fs169 = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    aspectMode: 'contain',
+    isFullscreen: true,
+  });
+  assert.equal(fs169.letterboxBottom, 0);
+  assert.ok(fs169.idleBottom >= 14 && fs169.idleBottom <= 30, `expected cinema edge margin, got ${fs169.idleBottom}`);
+
+  // Cover crop or zoom removes letterbox bar -> behaves like full-frame video
+  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'cover'), fs169.idleBottom);
+  const zoomed = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1920,
+    videoHeight: 800,
+    aspectMode: 'contain',
+    zoomLevel: 1.5,
+    isFullscreen: true,
+  });
+  assert.equal(zoomed.letterboxBottom, 0);
+  assert.equal(zoomed.idleBottom, fs169.idleBottom);
+
+  // 4:3 pillarboxed in 1920x1080 fullscreen -> computes inline safe margins under the active picture
+  const pillar = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1440,
+    videoHeight: 1080,
+    aspectMode: 'contain',
+    isFullscreen: true,
+  });
+  assert.equal(pillar.letterboxInline, 240);
+  assert.equal(pillar.inlineSafe, 224);
+
+  // Secondary subtitle gap scales monotonically with subtitle size preset
+  const smallGap = computeAutoSubtitleLayout({ containerWidth: 1920, containerHeight: 1080, videoWidth: 1920, videoHeight: 1080, fontSize: 'small' }).secondaryGap;
+  const xlargeGap = computeAutoSubtitleLayout({ containerWidth: 1920, containerHeight: 1080, videoWidth: 1920, videoHeight: 1080, fontSize: 'xlarge' }).secondaryGap;
+  assert.ok(xlargeGap > smallGap + 30, `expected xlarge secondaryGap (${xlargeGap}) > small (${smallGap})`);
+
+  // Windowed 960x540 playing 1920x800 hugs the 70px black bar cleanly
+  const winCinema = computeAutoSubtitleBottom(960, 540, 1920, 800, 'contain');
+  assert.ok(winCinema >= 8 && winCinema <= 16, `expected low windowed cinema bar inset, got ${winCinema}`);
+});
+test('subtitleTrackSortWeight prioritizes full text tracks ahead of forced and bitmap PGS tracks in same language', () => {
+  const fullEn = subtitleTrackSortWeight({ language: 'eng', title: 'English', codec: 'subrip' });
+  const pgsEn = subtitleTrackSortWeight({ language: 'eng', title: 'English BD-PGS', codec: 'hdmv_pgs_subtitle' });
+  const forcedEn = subtitleTrackSortWeight({ language: 'eng', title: 'English (forced)', codec: 'subrip', forced: true });
+  const fullZh = subtitleTrackSortWeight({ language: 'chi', title: '简体中文', codec: 'subrip' });
+  assert.ok(fullZh < fullEn);
+  assert.ok(fullEn < pgsEn && pgsEn < forcedEn);
 });
 test('subtitle font profile selects optimal language font from metadata and Unicode cue text', () => {
   assert.deepEqual(subtitleFontProfile('chs', '简体中文'), { token: 'zh-hans', lang: 'zh-CN' });

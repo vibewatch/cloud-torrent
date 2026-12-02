@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPgsWasmBinary,
+  computePgsStageRect,
   decodePgsBitmapRgba,
   decodePgsRleFallback,
   isPgsWasmActive,
@@ -229,3 +230,19 @@ test('parsePgsSup time-slices palette-only PCS fade-in/out updates without mutat
   assert.equal(decodedInitial[3], 128, 'earlier cue must preserve initial half-alpha palette without fade-out corruption');
   assert.equal(decodedFull[3], 255, 'fade-in cue must apply full-alpha palette without being erased by subsequent fade-out');
 });
+
+test('computePgsStageRect preserves 1:1 Blu-ray PGS glyph proportions on cropped 2.39:1 widescreen encodes', () => {
+  // Cropped 1920x800 Blu-ray encode with full 1920x1080 PGS subtitle plane on 1920x1080 fullscreen stage:
+  // must scale uniformly (sx === sy === 1) so glyphs are never vertically squashed and bottom captions sit in the black bar.
+  const rect = computePgsStageRect(1920, 1080, 1920, 800, 1920, 1080);
+  assert.equal(rect.sx, 1);
+  assert.equal(rect.sy, 1);
+  assert.equal(rect.rectY, 0);
+  assert.equal(rect.rectH, 1080);
+
+  // Standard 16:9 1920x1080 video with 1920x1080 PGS on 1920x1080 stage -> exact match
+  const full = computePgsStageRect(1920, 1080, 1920, 1080, 1920, 1080);
+  assert.equal(full.sx, 1);
+  assert.equal(full.sy, 1);
+});
+

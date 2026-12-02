@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -357,7 +360,24 @@ func (m *mediaManager) pgsSubtitles(ctx context.Context, source string, args []s
 	return output.data, nil
 }
 
-func (m *mediaManager) pgsSubtitlesWindow(ctx context.Context, source string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+func subtitleClockMap(info mediaInfo) string {
+	for _, s := range info.Streams {
+		if s.Type == "audio" {
+			return "0:a:0"
+		}
+	}
+	for _, s := range info.Streams {
+		if s.Type == "video" {
+			return "0:v:0"
+		}
+	}
+	return ""
+}
+
+// extractSubtitleWindowClocked extracts a [winStart, winEnd] subtitle slice using a continuous
+// audio/video clock stream copied to null. Sparse/forced tracks with long empty gaps otherwise cause
+// ffmpeg -to / ffprobe -read_intervals to scan gigabytes waiting for a subtitle packet past winEnd.
+func (m *mediaManager) extractSubtitleWindowClocked(ctx context.Context, source, clockMap string, streamIndex int, atSec float64, isPGS bool) ([]byte, float64, float64, error) {
 	release, err := m.acquireSubtitleSlot(ctx)
 	if err != nil {
 		return nil, 0, 0, err
@@ -369,29 +389,105 @@ func (m *mediaManager) pgsSubtitlesWindow(ctx context.Context, source string, st
 	winStart := max(0.0, math.Floor(atSec-subtitleWindowLookbehind))
 	winDur := subtitleWindowDuration + subtitleWindowLookbehind
 	winEnd := winStart + winDur
+	subCodec, subFormat, maxBytes := "webvtt", "webvtt", maxSubtitleBytes
+	if isPGS {
+		subCodec, subFormat, maxBytes = "copy", "sup", maxBitmapSubtitleBytes
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, m.ffmpeg,
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "268435456",
 		"-protocol_whitelist", "http,tcp,pipe", "-format_whitelist", inputFormats,
 		"-ss", fmt.Sprintf("%.3f", winStart),
-		"-to", fmt.Sprintf("%.3f", winEnd),
-		"-i", m.baseURL+"/"+source,
-		"-copyts",
-		"-map", "0:"+strconv.Itoa(streamIndex),
-		"-vn", "-an", "-dn", "-c:s", "copy", "-f", "sup", "pipe:1",
-	)
-	cmd.WaitDelay = 3 * time.Second
-	output := &subtitleBuffer{limit: maxBitmapSubtitleBytes}
-	stderr := &limitedBuffer{limit: 16 << 10}
-	cmd.Stdout, cmd.Stderr = output, stderr
-	if err := cmd.Run(); err != nil {
-		return nil, 0, 0, fmt.Errorf("windowed PGS subtitle extraction failed: %w (%s)", err, bytes.TrimSpace(stderr.data))
 	}
-	if len(output.data) > 0 && !validPGSPayload(output.data) {
-		return nil, 0, 0, errors.New("windowed PGS extraction returned invalid SUP payload")
+	if clockMap == "" {
+		args = append(args, "-to", fmt.Sprintf("%.3f", winEnd))
+	}
+	args = append(args, "-i", m.baseURL+"/"+source, "-copyts")
+	if clockMap != "" {
+		args = append(args, "-map", clockMap, "-c", "copy", "-f", "null", "-")
+	}
+	args = append(args,
+		"-map", "0:"+strconv.Itoa(streamIndex),
+		"-c:s", subCodec,
+		"-flush_packets", "1",
+		"-f", subFormat, "pipe:1",
+	)
+	if clockMap != "" {
+		args = append(args, "-progress", "pipe:2")
+	}
+
+	cmd := exec.CommandContext(ctx, m.ffmpeg, args...)
+	cmd.WaitDelay = 3 * time.Second
+	output := &subtitleBuffer{limit: maxBytes}
+	cmd.Stdout = output
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, 0, 0, err
+	}
+
+	var stoppedByClock atomic.Bool
+	var errLines limitedBuffer
+	errLines.limit = 8 << 10
+	stopUS := int64((winEnd + 5.0) * 1_000_000)
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(scanDone)
+		scanner := bufio.NewScanner(stderrPipe)
+		scanner.Buffer(make([]byte, 4096), 64*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "out_time_us=") {
+				if us, parseErr := strconv.ParseInt(strings.TrimSpace(line[len("out_time_us="):]), 10, 64); parseErr == nil && us >= stopUS {
+					if stoppedByClock.CompareAndSwap(false, true) && cmd.Process != nil {
+						if sigErr := cmd.Process.Signal(syscall.SIGTERM); sigErr != nil {
+							_ = cmd.Process.Kill()
+						}
+					}
+				}
+				continue
+			}
+			if strings.Contains(line, "=") && !strings.Contains(line, " ") {
+				continue
+			}
+			_, _ = errLines.Write([]byte(line + "\n"))
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	<-scanDone
+	if waitErr != nil && !stoppedByClock.Load() {
+		kind := "windowed subtitle"
+		if isPGS {
+			kind = "windowed PGS subtitle"
+		}
+		return nil, 0, 0, fmt.Errorf("%s extraction failed: %w (%s)", kind, waitErr, bytes.TrimSpace(errLines.data))
+	}
+	if isPGS {
+		if len(output.data) > 0 && !validPGSPayload(output.data) {
+			return nil, 0, 0, errors.New("windowed PGS extraction returned invalid SUP payload")
+		}
+		return output.data, winStart, winEnd, nil
+	}
+	if len(output.data) == 0 {
+		return []byte("WEBVTT\n\n"), winStart, winEnd, nil
+	}
+	if !bytes.HasPrefix(output.data, []byte("WEBVTT")) {
+		return nil, 0, 0, errors.New("windowed subtitle extraction returned invalid WebVTT")
 	}
 	return output.data, winStart, winEnd, nil
+}
+
+func (m *mediaManager) pgsSubtitlesWindow(ctx context.Context, source string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+	return m.pgsSubtitlesWindowWithClock(ctx, source, "", streamIndex, atSec)
+}
+
+func (m *mediaManager) pgsSubtitlesWindowWithClock(ctx context.Context, source, clockMap string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+	return m.extractSubtitleWindowClocked(ctx, source, clockMap, streamIndex, atSec, true)
 }
 
 func parseFFprobeDataDump(dump string) []byte {
@@ -529,6 +625,13 @@ func buildWebVTTFromPackets(codec string, packets []ffprobeSubtitlePacket) ([]by
 		}
 	}
 	return out.data, nil
+}
+
+func (m *mediaManager) subtitlesWindowWithClock(ctx context.Context, source, clockMap, codec string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
+	if clockMap != "" {
+		return m.extractSubtitleWindowClocked(ctx, source, clockMap, streamIndex, atSec, false)
+	}
+	return m.subtitlesWindow(ctx, source, codec, streamIndex, atSec)
 }
 
 func (m *mediaManager) subtitlesWindow(ctx context.Context, source string, codec string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {

@@ -1904,10 +1904,11 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 					var windowData []byte
 					var winStart, winEnd float64
 					var winErr error
+					clockMap := subtitleClockMap(info)
 					if isPGS {
-						windowData, winStart, winEnd, winErr = s.media.pgsSubtitlesWindow(r.Context(), source, *options.Subtitle, atSec)
+						windowData, winStart, winEnd, winErr = s.media.pgsSubtitlesWindowWithClock(r.Context(), source, clockMap, *options.Subtitle, atSec)
 					} else {
-						windowData, winStart, winEnd, winErr = s.media.subtitlesWindow(r.Context(), source, selected.Codec, *options.Subtitle, atSec)
+						windowData, winStart, winEnd, winErr = s.media.subtitlesWindowWithClock(r.Context(), source, clockMap, selected.Codec, *options.Subtitle, atSec)
 					}
 					if winErr == nil {
 						log.Printf("[playback] subtitles path=%q stream=%d codec=%s format=%s delivery=window(%.0f-%.0fs) bytes=%d elapsed=%s",

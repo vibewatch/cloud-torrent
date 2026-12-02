@@ -581,6 +581,40 @@ export function parsePgsSup(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
   return cues;
 }
 
+export function computePgsStageRect(
+  stageW: number,
+  stageH: number,
+  videoW: number,
+  videoH: number,
+  screenW: number,
+  screenH: number,
+): { rectX: number; rectY: number; rectW: number; rectH: number; sx: number; sy: number } {
+  const safeScreenW = Math.max(1, screenW || 1920);
+  const safeScreenH = Math.max(1, screenH || 1080);
+  const pgsAspect = safeScreenW / safeScreenH;
+  const stageAspect = stageW / stageH;
+  const hasVideoDims = videoW > 0 && videoH > 0;
+  const vidAspect = hasVideoDims ? videoW / videoH : pgsAspect;
+
+  // Cropped Blu-ray encodes (e.g. 1920x800 2.39:1) still carry full 1920x1080 PGS planes.
+  // Scaling the PGS plane uniformly onto the stage preserves glyph proportions and lets bottom
+  // captions land naturally inside the fullscreen letterbox bar instead of squashing into the picture.
+  const isCroppedLetterboxPgs = hasVideoDims && safeScreenH > videoH && Math.abs(pgsAspect - vidAspect) > 0.08;
+  const targetAspect = isCroppedLetterboxPgs ? pgsAspect : vidAspect;
+  let rectW = stageW;
+  let rectH = stageH;
+  let rectX = 0;
+  let rectY = 0;
+  if (targetAspect > stageAspect) {
+    rectH = stageW / targetAspect;
+    rectY = (stageH - rectH) * 0.5;
+  } else {
+    rectW = stageH * targetAspect;
+    rectX = (stageW - rectW) * 0.5;
+  }
+  return { rectX, rectY, rectW, rectH, sx: rectW / safeScreenW, sy: rectH / safeScreenH };
+}
+
 export class PgsOverlayRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -744,26 +778,14 @@ export class PgsOverlayRenderer {
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = "high";
 
-    // Fit PGS screen space onto actual rendered video rectangle (preserving letterbox/pillarbox)
-    const vidAspect =
-      video.videoWidth > 0 && video.videoHeight > 0
-        ? video.videoWidth / video.videoHeight
-        : cue.screenWidth / cue.screenHeight;
-    const stageAspect = targetW / targetH;
-    let rectW = targetW;
-    let rectH = targetH;
-    let rectX = 0;
-    let rectY = 0;
-    if (vidAspect > stageAspect) {
-      rectH = targetW / vidAspect;
-      rectY = (targetH - rectH) * 0.5;
-    } else {
-      rectW = targetH * vidAspect;
-      rectX = (targetW - rectW) * 0.5;
-    }
-
-    const sx = rectW / cue.screenWidth;
-    const sy = rectH / cue.screenHeight;
+    const { rectX, rectY, sx, sy } = computePgsStageRect(
+      targetW,
+      targetH,
+      video.videoWidth,
+      video.videoHeight,
+      cue.screenWidth,
+      cue.screenHeight,
+    );
     const surfaces = this.getDecodedSurfaces(cue);
     for (let i = 0; i < cue.items.length && i < surfaces.length; i += 1) {
       const item = cue.items[i];
