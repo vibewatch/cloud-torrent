@@ -404,7 +404,8 @@ export function AppShell() {
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Vertical position")}</span>
               <div id="player-sub-lift-group" className="player-pill-group" role="group" aria-label={t("Vertical position")}>
-                <button type="button" className="small active" data-sub-lift="0" aria-pressed="true">{t("Bottom")}</button>
+                <button type="button" className="small active" data-sub-lift="auto" aria-pressed="true">{t("Auto")}</button>
+                <button type="button" className="small" data-sub-lift="0" aria-pressed="false">{t("Bottom")}</button>
                 <button type="button" className="small" data-sub-lift="36" aria-pressed="false">{t("Raised")}</button>
                 <button type="button" className="small" data-sub-lift="76" aria-pressed="false">{t("High")}</button>
               </div>
@@ -412,10 +413,10 @@ export function AppShell() {
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Subtitle style")}</span>
               <div id="player-sub-bg-group" className="player-pill-group" role="group" aria-label={t("Subtitle style")}>
-                <button type="button" className="small active" data-sub-bg="dim" aria-pressed="true">{t("Dim box")}</button>
-                <button type="button" className="small" data-sub-bg="outline" aria-pressed="false">{t("Cinema outline")}</button>
-                <button type="button" className="small" data-sub-bg="solid" aria-pressed="false">{t("Solid box")}</button>
+                <button type="button" className="small active" data-sub-bg="outline" aria-pressed="true">{t("Cinema outline")}</button>
                 <button type="button" className="small" data-sub-bg="yellow" aria-pressed="false">{t("Classic yellow")}</button>
+                <button type="button" className="small" data-sub-bg="dim" aria-pressed="false">{t("Dim box")}</button>
+                <button type="button" className="small" data-sub-bg="solid" aria-pressed="false">{t("Solid box")}</button>
               </div>
             </div>
             <div id="player-cue-browser" className="player-studio-group" hidden>

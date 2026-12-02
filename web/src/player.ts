@@ -5,7 +5,7 @@ import type VideoJSButton from 'video.js/dist/types/button';
 import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
 import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
 import { t, language } from './i18n.js';
-import { assToVtt, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleLanguagePriority, timeLabel } from './utils.js';
+import { assToVtt, computeAutoSubtitleBottom, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, timeLabel, videoResolutionLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -23,7 +23,7 @@ type EndMode = 'next' | 'loop' | 'pause';
 type SleepChoice = '0' | '15' | '30' | '60' | 'end';
 interface SubtitleStyle {
   size: 'small' | 'normal' | 'large' | 'xlarge';
-  lift: number;
+  lift: 'auto' | number;
   bg: 'dim' | 'outline' | 'solid' | 'yellow';
 }
 type ParsedCue = ParsedVttCue;
@@ -285,7 +285,7 @@ export class Player {
   secondaryCues: ParsedCue[] = [];
   lastHighlightedCueIdx = -1;
   cueBaseTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
-  subtitleStyle: SubtitleStyle = { size: 'normal', lift: 0, bg: 'dim' };
+  subtitleStyle: SubtitleStyle = { size: 'normal', lift: 'auto', bg: 'outline' };
   videoStream: MediaStream | undefined;
   audioStreams: MediaStream[] = [];
   chapters: MediaChapter[] = [];
@@ -530,7 +530,7 @@ export class Player {
       }
       const liftBtn = target.closest<HTMLButtonElement>('[data-sub-lift]');
       if (liftBtn?.dataset.subLift != null) {
-        this.subtitleStyle.lift = Number(liftBtn.dataset.subLift) || 0;
+        this.subtitleStyle.lift = liftBtn.dataset.subLift === 'auto' ? 'auto' : (Number(liftBtn.dataset.subLift) || 0);
         this.saveAndApplySubtitleStyle(); return;
       }
       const bgBtn = target.closest<HTMLButtonElement>('[data-sub-bg]');
@@ -684,6 +684,7 @@ export class Player {
         this.applyAudioDSP();
         this.applyResume();
         this.renderBadges();
+        this.updateSubtitleLayout();
         this.renderChapterTicks();
         this.updateLoopBar();
         this.gpu.notifyVideoEvent();
@@ -858,6 +859,7 @@ export class Player {
       (audioOnly ? 240 : 356) + (visibleTools + transportButtons + (audioOnly ? 0 : 1)) * 44;
     root.dataset.controlLayout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 720 ? 'compact' : 'wide';
     root.dataset.controlRows = root.clientWidth < minSingleRowWidth ? '2' : '1';
+    this.updateSubtitleLayout();
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {
       const menu = control.querySelector<HTMLElement>('.vjs-menu-content');
       if (!menu) continue;
@@ -1130,10 +1132,14 @@ export class Player {
     const el = this.techVideo;
     const width = this.videoStream?.width || el.videoWidth || 0;
     const height = this.videoStream?.height || el.videoHeight || 0;
-    if (width >= 3600 || height >= 2000) items.push({ text: '4K' });
-    else if (height >= 1400) items.push({ text: '1440p' });
-    else if (height >= 1000) items.push({ text: '1080p' });
-    else if (height >= 700) items.push({ text: '720p' });
+    const downscaled = this.compatible && !this.job?.directVideo && this.maxHeight > 0;
+    const resLabel = downscaled
+      ? videoResolutionLabel(
+          !this.preparing && el.videoWidth ? el.videoWidth : 0,
+          !this.preparing && el.videoHeight ? el.videoHeight : (height > 0 ? Math.min(height, this.maxHeight) : this.maxHeight),
+        )
+      : videoResolutionLabel(width, height);
+    if (resLabel) items.push({ text: resLabel });
     if (this.videoStream?.hdr) items.push({ text: this.videoStream.hdr, tone: 'hdr' });
     else if (this.decodedFrame?.isHdr) items.push({ text: 'HDR', tone: 'hdr' });
     const selectedAudioIdx = $('audio').value !== '' ? Number($('audio').value) : undefined;
@@ -1274,6 +1280,7 @@ export class Player {
     if (mode === 'contain') delete root.dataset.aspect;
     else root.dataset.aspect = mode;
     this.syncPillGroup($('aspect-group'), 'aspect', mode);
+    this.updateSubtitleLayout();
     if (notify) {
       const labels: Record<AspectMode, string> = {
         contain: t('Aspect: Fit'),
@@ -1445,6 +1452,7 @@ export class Player {
     this.rotation = (this.rotation + 90) % 360;
     $('rotate').classList.toggle('active', this.rotation !== 0);
     this.applyVideoVisuals();
+    this.updateSubtitleLayout();
     if (notify) this.flashHUD(t('Rotate {0}°', this.rotation));
   }
 
@@ -2496,7 +2504,7 @@ export class Player {
     try {
       const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
       if (parsed.size && ['small', 'normal', 'large', 'xlarge'].includes(parsed.size)) this.subtitleStyle.size = parsed.size;
-      if (typeof parsed.lift === 'number' && [0, 36, 76].includes(parsed.lift)) this.subtitleStyle.lift = parsed.lift;
+      if (parsed.lift === 'auto' || (typeof parsed.lift === 'number' && [0, 36, 76].includes(parsed.lift))) this.subtitleStyle.lift = parsed.lift;
       if (parsed.bg && ['dim', 'outline', 'solid', 'yellow'].includes(parsed.bg)) this.subtitleStyle.bg = parsed.bg;
     } catch { /* ignore invalid json */ }
   }
@@ -2508,19 +2516,68 @@ export class Player {
 
   private applySubtitleStyle(): void {
     const root = componentElement(this.media);
+    const transparentBg = this.subtitleStyle.bg === 'outline' || this.subtitleStyle.bg === 'yellow';
     root.style.setProperty('--text-subtitle', `var(--subtitle-size-${this.subtitleStyle.size})`);
-    root.style.setProperty('--subtitle-lift', `${this.subtitleStyle.lift}px`);
+    root.style.setProperty('--subtitle-lift', this.subtitleStyle.lift === 'auto' ? '0px' : `${this.subtitleStyle.lift}px`);
     root.style.setProperty('--subtitle-fg', this.subtitleStyle.bg === 'yellow' ? 'var(--subtitle-yellow)' : 'var(--subtitle-color)');
     root.style.setProperty('--subtitle-bg',
-      this.subtitleStyle.bg === 'outline' ? 'var(--subtitle-bg-clear)' :
+      transparentBg ? 'var(--subtitle-bg-clear)' :
       this.subtitleStyle.bg === 'solid' ? 'var(--subtitle-bg-solid)' : 'var(--subtitle-bg-dim)');
     root.style.setProperty('--subtitle-shadow',
-      this.subtitleStyle.bg === 'outline' ? 'var(--shadow-subtitle-outline)' : 'var(--shadow-text)');
+      transparentBg ? 'var(--shadow-subtitle-outline)' : 'var(--shadow-text)');
+    this.updateSubtitleLayout();
+    this.updateSubtitleTypography();
     this.pgs.setScale(this.subtitleStyle.size);
     this.updateBitmapCaptions();
     this.syncPillGroup($('sub-size-group'), 'subSize', this.subtitleStyle.size);
     this.syncPillGroup($('sub-lift-group'), 'subLift', String(this.subtitleStyle.lift));
     this.syncPillGroup($('sub-bg-group'), 'subBg', this.subtitleStyle.bg);
+  }
+
+  private updateSubtitleLayout(): void {
+    const root = componentElement(this.media);
+    if (this.subtitleStyle.lift !== 'auto') {
+      root.style.setProperty('--subtitle-bottom-idle', '24px');
+      root.style.setProperty('--subtitle-bottom-controls', '80px');
+      root.style.setProperty('--subtitle-bottom-controls-2', '124px');
+      return;
+    }
+    const rect = root.getBoundingClientRect();
+    const cw = rect.width || root.clientWidth || 0;
+    const ch = rect.height || root.clientHeight || 0;
+    const el = this.techVideo;
+    const vw = el.videoWidth || this.videoStream?.width || 0;
+    const vh = el.videoHeight || this.videoStream?.height || 0;
+    const quarterTurn = this.rotation === 90 || this.rotation === 270;
+    const idleBottom = computeAutoSubtitleBottom(cw, ch, quarterTurn ? vh : vw, quarterTurn ? vw : vh, this.aspectMode);
+    root.style.setProperty('--subtitle-bottom-idle', `${idleBottom}px`);
+    root.style.setProperty('--subtitle-bottom-controls', `${Math.max(84, idleBottom)}px`);
+    root.style.setProperty('--subtitle-bottom-controls-2', `${Math.max(128, idleBottom)}px`);
+  }
+
+  private subtitleTrackMeta(value: string, cues: ParsedCue[]): { language?: string; label?: string; sampleText?: string } {
+    if (!value) return {};
+    const stream = this.subtitleStreams.find(s => String(s.index) === value);
+    const sidecar = value.startsWith('sidecar:') ? this.sidecarSubtitles.find(item => `sidecar:${item.id}` === value) : undefined;
+    const caption = this.captionTracks.find(item => item.value === value);
+    const language = stream?.language || sidecar?.language || '';
+    const label = stream ? `${stream.title || ''} ${stream.language || ''}` : (sidecar?.label || caption?.label || this.localPgsLabels.get(value) || '');
+    const sampleText = cues.slice(0, 12).map(c => c.text).join(' ');
+    return { language, label, sampleText };
+  }
+
+  private updateSubtitleTypography(): void {
+    const root = componentElement(this.media);
+    const primaryMeta = this.subtitleTrackMeta(this.selectedSubtitle, this.primaryCues);
+    const primary = subtitleFontProfile(primaryMeta.language, primaryMeta.label, primaryMeta.sampleText);
+    root.style.setProperty('--subtitle-font', `var(--font-subtitle-${primary.token})`);
+    const trackDisplay = root.querySelector<HTMLElement>('.vjs-text-track-display');
+    if (trackDisplay) trackDisplay.lang = primary.lang;
+
+    const secondaryMeta = this.subtitleTrackMeta(this.secondarySubtitle, this.secondaryCues);
+    const secondary = subtitleFontProfile(secondaryMeta.language, secondaryMeta.label, secondaryMeta.sampleText);
+    root.style.setProperty('--subtitle-secondary-font', `var(--font-subtitle-${secondary.token})`);
+    $('secondary-captions').lang = secondary.lang;
   }
 
   private syncPillGroup(container: HTMLElement, dataKey: string, activeVal: string): void {
@@ -3454,6 +3511,7 @@ export class Player {
   private syncPrimaryCuesFromSelected(): void {
     const vtt = this.selectedSubtitle ? this.captionTexts.get(this.selectedSubtitle) : undefined;
     this.primaryCues = vtt ? parseWebVttCues(vtt) : [];
+    this.updateSubtitleTypography();
     this.renderCueBrowser();
   }
 
@@ -3508,6 +3566,7 @@ export class Player {
       this.secondarySubtitle = '';
       this.secondaryCues = [];
       this.syncSubtitles();
+      this.updateSubtitleTypography();
       this.updateSecondaryCaptions();
       if (persist) this.saveTrackPref();
       return;
@@ -3517,6 +3576,7 @@ export class Player {
     if (cached) {
       this.secondaryCues = parseWebVttCues(cached);
       this.syncSubtitles();
+      this.updateSubtitleTypography();
       this.updateSecondaryCaptions();
       this.refreshSubtitleWindowsForPosition();
       if (persist) this.saveTrackPref();
@@ -3544,12 +3604,14 @@ export class Player {
         this.partialSubtitles.delete(value);
       }
       this.secondaryCues = parseWebVttCues(text);
+      this.updateSubtitleTypography();
       this.updateSecondaryCaptions();
       if (persist) this.saveTrackPref();
     } catch (error) {
       if (controller.signal.aborted) return;
       this.secondarySubtitle = '';
       this.secondaryCues = [];
+      this.updateSubtitleTypography();
       this.updateSecondaryCaptions();
       this.status(t`Subtitles could not be loaded: ${errorMessage(error)}. Video playback has not changed.`, 'warning');
     } finally {

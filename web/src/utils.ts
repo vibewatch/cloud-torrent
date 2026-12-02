@@ -352,6 +352,126 @@ export function mediaStreamLabel(stream: MediaStream) {
   const forced = stream.forced && !/forced|强制/i.test(name) ? t('Forced') : '';
   return [name, codecLabel, channels, forced].filter(Boolean).join(' · ');
 }
+export function videoResolutionLabel(width?: number, height?: number): string {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 && h <= 0) return '';
+  if (w > 0 && h > 0) {
+    const longEdge = Math.max(w, h);
+    const shortEdge = Math.min(w, h);
+    if (longEdge >= 3600 || shortEdge >= 2000) return '4K';
+    if (longEdge >= 2400 || shortEdge >= 1400) return '1440p';
+    if (longEdge >= 1800 || shortEdge >= 1000) return '1080p';
+    if (longEdge >= 1200 || shortEdge >= 700) return '720p';
+    return '';
+  }
+  if (w > 0) {
+    if (w >= 3600) return '4K';
+    if (w >= 2400) return '1440p';
+    if (w >= 1800) return '1080p';
+    if (w >= 1200) return '720p';
+    return '';
+  }
+  if (h >= 2000) return '4K';
+  if (h >= 1400) return '1440p';
+  if (h >= 1000) return '1080p';
+  if (h >= 700) return '720p';
+  return '';
+}
+
+export function computeAutoSubtitleBottom(
+  containerWidth: number,
+  containerHeight: number,
+  videoWidth: number,
+  videoHeight: number,
+  aspectMode = 'contain',
+): number {
+  const cw = Number(containerWidth) || 0;
+  const ch = Number(containerHeight) || 0;
+  if (cw <= 0 || ch <= 0) return 28;
+  let vw = Number(videoWidth) || 0;
+  let vh = Number(videoHeight) || 0;
+  if (aspectMode === '16:9') { vw = 16; vh = 9; }
+  else if (aspectMode === '21:9') { vw = 21; vh = 9; }
+  else if (aspectMode === '4:3') { vw = 4; vh = 3; }
+
+  let letterboxBottom = 0;
+  let renderedH = ch;
+  if (aspectMode !== 'cover' && vw > 0 && vh > 0) {
+    const scale = Math.min(cw / vw, ch / vh);
+    renderedH = vh * scale;
+    letterboxBottom = Math.max(0, (ch - renderedH) / 2);
+  }
+  if (letterboxBottom >= 48) {
+    const marginBelowPicture = Math.min(54, Math.max(24, Math.round(letterboxBottom * 0.42)));
+    return Math.round(Math.max(20, letterboxBottom - marginBelowPicture));
+  }
+  const titleSafe = Math.round(Math.max(24, Math.min(68, renderedH * 0.055)));
+  return Math.round(letterboxBottom + titleSafe);
+}
+
+export type SubtitleFontToken = 'latin' | 'zh-hans' | 'zh-hant' | 'ja' | 'ko' | 'ar' | 'he' | 'th' | 'hi';
+
+const TRADITIONAL_CHINESE_CHARS = /[這們為說來時個國會沒對過還點給讓從開關體學見話請謝問經現實動進種無機發電頭車門長間題網書畫聽]/;
+const SIMPLIFIED_CHINESE_CHARS = /[这们为说来时个国会没对过还点给让从开关体学见话请谢问经现实动进种无机发电头车门长间题网书画听]/;
+
+export function subtitleFontProfile(
+  language?: string,
+  label?: string,
+  sampleText?: string,
+): { token: SubtitleFontToken; lang: string } {
+  const rawLang = (language || '').trim().toLowerCase().replace(/_/g, '-');
+  const combined = `${rawLang} ${(label || '').trim().toLowerCase()}`;
+  const sample = (sampleText || '').slice(0, 600);
+
+  if (/\b(zh-hant|zh-tw|zh-hk|zh-mo|cht|big5)\b|繁[體体]|正[體体]|traditional|cantonese|粵|粤/.test(combined)) {
+    return { token: 'zh-hant', lang: 'zh-TW' };
+  }
+  if (/\b(zh-hans|zh-cn|zh-sg|chs|gb|gbk|gb18030)\b|简[体體]|simplified/.test(combined)) {
+    return { token: 'zh-hans', lang: 'zh-CN' };
+  }
+  if (/\b(ja|jpn|jp|japanese)\b|日[语語文]/.test(combined)) {
+    return { token: 'ja', lang: 'ja' };
+  }
+  if (/\b(ko|kor|kr|korean)\b|[韩韓][语語文]|한국어/.test(combined)) {
+    return { token: 'ko', lang: 'ko' };
+  }
+  if (/\b(ar|ara|fa|per|fas|ur|urd|arabic|persian|urdu)\b/.test(combined)) {
+    return { token: 'ar', lang: rawLang.startsWith('fa') ? 'fa' : rawLang.startsWith('ur') ? 'ur' : 'ar' };
+  }
+  if (/\b(he|heb|iw|hebrew)\b/.test(combined)) {
+    return { token: 'he', lang: 'he' };
+  }
+  if (/\b(th|tha|thai)\b/.test(combined)) {
+    return { token: 'th', lang: 'th' };
+  }
+  if (/\b(hi|hin|mr|mar|ne|nep|hindi)\b/.test(combined)) {
+    return { token: 'hi', lang: 'hi' };
+  }
+  if (/\b(zh|chi|zho|chinese)\b|中[文语語]|国[语語]|國[語语]|华[语語]|華[語语]|双[语語]|雙[語语]/.test(combined)) {
+    if (sample && TRADITIONAL_CHINESE_CHARS.test(sample) && !SIMPLIFIED_CHINESE_CHARS.test(sample)) {
+      return { token: 'zh-hant', lang: 'zh-TW' };
+    }
+    return { token: 'zh-hans', lang: 'zh-CN' };
+  }
+
+  // Fallback to Unicode script detection on cue text when metadata is missing or generic ("und").
+  if (sample) {
+    if (/[\u3040-\u30FF]/.test(sample)) return { token: 'ja', lang: 'ja' };
+    if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(sample)) return { token: 'ko', lang: 'ko' };
+    if (/[\u0600-\u06FF]/.test(sample)) return { token: 'ar', lang: 'ar' };
+    if (/[\u0590-\u05FF]/.test(sample)) return { token: 'he', lang: 'he' };
+    if (/[\u0E00-\u0E7F]/.test(sample)) return { token: 'th', lang: 'th' };
+    if (/[\u0900-\u097F]/.test(sample)) return { token: 'hi', lang: 'hi' };
+    if (/[\u4E00-\u9FFF]/.test(sample)) {
+      if (TRADITIONAL_CHINESE_CHARS.test(sample) && !SIMPLIFIED_CHINESE_CHARS.test(sample)) {
+        return { token: 'zh-hant', lang: 'zh-TW' };
+      }
+      return { token: 'zh-hans', lang: 'zh-CN' };
+    }
+  }
+  return { token: 'latin', lang: rawLang && rawLang !== 'und' ? rawLang : 'en' };
+}
 export class RequestError extends Error {
   constructor(message: string, public status: number, public requestID = '', public data?: unknown) {
     super(requestID ? `${message} (${t`Reference: ${requestID}`})` : message);

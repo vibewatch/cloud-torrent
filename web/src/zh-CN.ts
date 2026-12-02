@@ -1122,6 +1122,7 @@ export default {
   'Large': '大',
   'Extra large': '超大',
   'Vertical position': '字幕垂直位置',
+  'Auto': '自动',
   'Bottom': '底部',
   'Raised': '抬高',
   'High': '高位',

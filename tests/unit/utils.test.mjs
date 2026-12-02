@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, canSeedTransfer, clamp, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel } from '../../web/src/utils.ts';
+import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
 import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
@@ -97,6 +97,53 @@ test('media stream labels replace technical language and codec codes and show ch
   } finally {
     Intl.DisplayNames = displayNames;
   }
+});
+test('video resolution labels classify cropped widescreen, 4:3, and portrait dimensions accurately', () => {
+  for (const [w, h, expected] of [
+    [3840, 2160, '4K'],
+    [3840, 1600, '4K'],
+    [2160, 3840, '4K'],
+    [2560, 1440, '1440p'],
+    [2560, 1080, '1440p'],
+    [1920, 1080, '1080p'],
+    [1920, 800, '1080p'],
+    [1920, 804, '1080p'],
+    [1440, 1080, '1080p'],
+    [1080, 1920, '1080p'],
+    [1280, 720, '720p'],
+    [1280, 536, '720p'],
+    [960, 720, '720p'],
+    [720, 1280, '720p'],
+    [854, 480, ''],
+    [0, 1080, '1080p'],
+    [0, 720, '720p'],
+    [0, 480, ''],
+    [0, 0, ''],
+  ]) {
+    assert.equal(videoResolutionLabel(w, h), expected, `${w}x${h}`);
+  }
+});
+test('auto subtitle positioning seats subtitles in letterbox bars or 5.5% cinema title-safe zone', () => {
+  // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar, seats cleanly inside bar at 86px
+  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'contain'), 86);
+  // 1920x1080 16:9 in 1920x1080 fullscreen -> no letterbox bar, 5.5% title-safe margin (59px)
+  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 1080, 'contain'), 59);
+  // Cover crop removes letterbox bars -> falls back to 5.5% title-safe margin
+  assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'cover'), 59);
+  // Windowed 960x540 playing 1920x800 -> 70px letterbox bar -> seated inside bar
+  assert.equal(computeAutoSubtitleBottom(960, 540, 1920, 800, 'contain'), 41);
+  // Windowed 960x540 playing 16:9 -> 5.5% title-safe (30px)
+  assert.equal(computeAutoSubtitleBottom(960, 540, 1920, 1080, 'contain'), 30);
+});
+test('subtitle font profile selects optimal language font from metadata and Unicode cue text', () => {
+  assert.deepEqual(subtitleFontProfile('chs', '简体中文'), { token: 'zh-hans', lang: 'zh-CN' });
+  assert.deepEqual(subtitleFontProfile('zh-TW', '繁體中文'), { token: 'zh-hant', lang: 'zh-TW' });
+  assert.deepEqual(subtitleFontProfile('zho', '', '我们今天去电影院看这个片子'), { token: 'zh-hans', lang: 'zh-CN' });
+  assert.deepEqual(subtitleFontProfile('zho', '', '我們今天去電影院看這個片子'), { token: 'zh-hant', lang: 'zh-TW' });
+  assert.deepEqual(subtitleFontProfile('und', 'movie.srt', 'こんにちは、世界'), { token: 'ja', lang: 'ja' });
+  assert.deepEqual(subtitleFontProfile('und', 'movie.srt', '안녕하세요 세계'), { token: 'ko', lang: 'ko' });
+  assert.deepEqual(subtitleFontProfile('ara', 'Arabic'), { token: 'ar', lang: 'ar' });
+  assert.deepEqual(subtitleFontProfile('eng', 'English'), { token: 'latin', lang: 'eng' });
 });
 test('library readiness falls back to the page but live verification takes precedence', () => {
   assert.equal(fileReady('a.mp4', {}, false), false);
