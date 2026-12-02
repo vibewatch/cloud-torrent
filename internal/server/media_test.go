@@ -460,6 +460,14 @@ func TestMultiAudioMasterPlaylistAndCodecSynthesis(t *testing.T) {
 	if !strings.Contains(string(patched), `CODECS="`+codec+`,mp4a.40.2"`) {
 		t.Fatalf("master.m3u8 missing synthesized CODECS attribute:\n%s", string(patched))
 	}
+
+	// FFmpeg 4.4 hlsenc emits malformed 3-hex-digit HEVC constraint bytes like hvc1.2.4.L120.B01,
+	// which Chrome MSE rejects; ensureMasterPlaylistCodecs must replace it with the canonical init box codec.
+	brokenFFmpeg4Master := []byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=7650292,RESOLUTION=1920x804,CODECS=\"hvc1.2.4.L120.B01,mp4a.40.2\"\nindex.m3u8\n")
+	fixed := ensureMasterPlaylistCodecs(dir, brokenFFmpeg4Master)
+	if !strings.Contains(string(fixed), `CODECS="`+codec+`,mp4a.40.2"`) || strings.Contains(string(fixed), "B01") {
+		t.Fatalf("expected malformed FFmpeg 4.4 HEVC CODECS to be replaced with %q, got:\n%s", codec, string(fixed))
+	}
 }
 
 func TestMultiAudioMultichannelAACAndYuvj420pZeroCopyArgs(t *testing.T) {

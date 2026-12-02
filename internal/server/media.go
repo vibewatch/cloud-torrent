@@ -55,6 +55,8 @@ type mediaStream struct {
 	Forced          bool    `json:"forced,omitempty"`
 	PixelFormat     string  `json:"-"`
 	ColorTransfer   string  `json:"-"`
+	ColorSpace      string  `json:"-"`
+	ColorPrimaries  string  `json:"-"`
 	DoViCompatID    int     `json:"-"`
 	BrowserCaptions *bool   `json:"browserCaptions,omitempty"`
 }
@@ -70,6 +72,40 @@ func (s mediaStream) isProprietaryDoVi() bool {
 		}
 	}
 	return false
+}
+
+func (s mediaStream) needsHDRTonemap() bool {
+	if s.isProprietaryDoVi() {
+		return false
+	}
+	if s.HDR != "" {
+		return true
+	}
+	tr := strings.ToLower(strings.TrimSpace(s.ColorTransfer))
+	return tr == "smpte2084" || tr == "arib-std-b67"
+}
+
+func hdrTonemapFilter(video *mediaStream, scaleExpr string) string {
+	isMissing := func(v string) bool {
+		v = strings.ToLower(strings.TrimSpace(v))
+		return v == "" || v == "unknown" || v == "unspecified" || v == "reserved"
+	}
+	var inOpts []string
+	if isMissing(video.ColorPrimaries) {
+		inOpts = append(inOpts, "pin=bt2020")
+	}
+	if isMissing(video.ColorSpace) {
+		inOpts = append(inOpts, "min=bt2020nc")
+	}
+	if isMissing(video.ColorTransfer) {
+		if strings.EqualFold(video.HDR, "HLG") {
+			inOpts = append(inOpts, "tin=arib-std-b67")
+		} else {
+			inOpts = append(inOpts, "tin=smpte2084")
+		}
+	}
+	inOpts = append(inOpts, "t=linear", "npl=100")
+	return "zscale=" + strings.Join(inOpts, ":") + ",format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," + scaleExpr + ",format=yuv420p"
 }
 
 type mediaChapter struct {
@@ -539,6 +575,7 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			RFrameRate     string          `json:"r_frame_rate"`
 			ColorTransfer  string          `json:"color_transfer"`
 			ColorSpace     string          `json:"color_space"`
+			ColorPrimaries string          `json:"color_primaries"`
 			BitRate        string          `json:"bit_rate"`
 			Channels       int             `json:"channels"`
 			ChannelLayout  string          `json:"channel_layout"`
@@ -612,8 +649,10 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 				ChannelLayout: boundedSearchValue(stream.ChannelLayout, 32),
 				Default:       stream.Disposition.Default != 0,
 				Forced:        stream.Disposition.Forced != 0,
-				PixelFormat:   stream.PixelFormat,
-				ColorTransfer: stream.ColorTransfer,
+				PixelFormat:    stream.PixelFormat,
+				ColorTransfer:  stream.ColorTransfer,
+				ColorSpace:     stream.ColorSpace,
+				ColorPrimaries: stream.ColorPrimaries,
 			}
 			if stream.CodecType == "video" {
 				item.HDR, item.DoViProfile, item.DoViCompatID = detectProbeHDR(stream.ColorTransfer, stream.ColorSpace, stream.CodecTagString, stream.SideDataList)
@@ -739,8 +778,8 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 				scaleExpr = fmt.Sprintf("scale=-2:'min(ih,%d)'", maxHeight)
 			}
 			filters := scaleExpr + ",format=yuv420p"
-			if is10Bit && options.tonemap {
-				filters = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," + scaleExpr + ",format=yuv420p"
+			if video.needsHDRTonemap() && options.tonemap {
+				filters = hdrTonemapFilter(video, scaleExpr)
 			}
 			if subtitle != nil {
 				if !textSubtitleCodec(subtitle.Codec) {
@@ -948,9 +987,17 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 		return mediaJob{}, err
 	}
 	var fallbackArgs []string
-	if options.hwEncoder != "" {
+	usesTonemap := false
+	for _, arg := range args {
+		if strings.Contains(arg, "tonemap=") {
+			usesTonemap = true
+			break
+		}
+	}
+	if options.hwEncoder != "" || usesTonemap {
 		swOpts := options
 		swOpts.hwEncoder = ""
+		swOpts.tonemap = false
 		fallbackArgs, _ = mediaArgs(m.baseURL+"/"+source, directory, info, swOpts)
 	}
 	directVideo := slices.Contains(args, "copy") && slices.Contains(args, "-c:v")
@@ -1114,7 +1161,7 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	}
 	ready, err, stderrData := runAttempt(args)
 	if err != nil && !ready && len(fallbackArgs) > 0 && ctx.Err() == nil {
-		log.Printf("[playback] hw-fallback job=%s encoder=%s err=%v -> retrying software libx264", job.ID, job.HWAccel, err)
+		log.Printf("[playback] transcode-fallback job=%s encoder=%s err=%v -> retrying safe software libx264", job.ID, job.HWAccel, err)
 		job.readMu.Lock()
 		cleanMediaJobDir(job.dir)
 		job.readMu.Unlock()
@@ -2053,9 +2100,49 @@ func inferFMP4VideoCodec(initData []byte) string {
 	return ""
 }
 
+func isRFC6381VideoCodec(token string) bool {
+	lower := strings.ToLower(strings.TrimSpace(token))
+	for _, prefix := range []string{"hvc1.", "hev1.", "dvh1.", "dvhe.", "av01.", "avc1.", "avc3."} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceStreamInfVideoCodec(line, videoCodec string) string {
+	if videoCodec == "" {
+		return line
+	}
+	const key = `CODECS="`
+	start := strings.Index(line, key)
+	if start < 0 {
+		return line
+	}
+	valStart := start + len(key)
+	relEnd := strings.IndexByte(line[valStart:], '"')
+	if relEnd < 0 {
+		return line
+	}
+	valEnd := valStart + relEnd
+	parts := strings.Split(line[valStart:valEnd], ",")
+	replaced := false
+	for i, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if isRFC6381VideoCodec(trimmed) {
+			parts[i] = videoCodec
+			replaced = true
+		}
+	}
+	if !replaced {
+		return line
+	}
+	return line[:valStart] + strings.Join(parts, ",") + line[valEnd:]
+}
+
 func ensureMasterPlaylistCodecs(directory string, master []byte) []byte {
 	text := string(master)
-	if !strings.Contains(text, "#EXT-X-STREAM-INF:") || strings.Contains(text, `CODECS="`) {
+	if !strings.Contains(text, "#EXT-X-STREAM-INF:") {
 		return master
 	}
 	videoInit, err := os.ReadFile(filepath.Join(directory, "init_v0.mp4"))
@@ -2066,9 +2153,10 @@ func ensureMasterPlaylistCodecs(directory string, master []byte) []byte {
 	if err != nil {
 		audioInit = videoInit
 	}
+	videoCodec := inferFMP4VideoCodec(videoInit)
 	var codecs []string
-	if vc := inferFMP4VideoCodec(videoInit); vc != "" {
-		codecs = append(codecs, vc)
+	if videoCodec != "" {
+		codecs = append(codecs, videoCodec)
 	}
 	if len(audioInit) > 0 && bytes.Contains(audioInit, []byte("mp4a")) {
 		codecs = append(codecs, "mp4a.40.2")
@@ -2080,7 +2168,12 @@ func ensureMasterPlaylistCodecs(directory string, master []byte) []byte {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimRight(line, "\r")
-		if strings.HasPrefix(trimmed, "#EXT-X-STREAM-INF:") && !strings.Contains(trimmed, "CODECS=") {
+		if !strings.HasPrefix(trimmed, "#EXT-X-STREAM-INF:") {
+			continue
+		}
+		if strings.Contains(trimmed, `CODECS="`) {
+			lines[i] = replaceStreamInfVideoCodec(trimmed, videoCodec)
+		} else if !strings.Contains(trimmed, "CODECS=") {
 			lines[i] = trimmed + attr
 		}
 	}

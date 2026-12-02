@@ -151,6 +151,40 @@ func TestMediaArgsSupportsHEVCDirectFMP4QualityProfilesAndHDRTonemap(t *testing.
 	if err != nil || !slices.Contains(doviP8Args, "hvc1") || !slices.Contains(doviP8Args, "copy") {
 		t.Fatalf("expected DoVi Profile 8 (HDR10 base layer) to direct-copy as hvc1, got: %v (err=%v)", doviP8Args, err)
 	}
+
+	// 6. 10-bit SDR HEVC (yuv420p10le with no HDR metadata, common in x265 10Bit Blu-Ray encodes)
+	// must NOT invoke HDR zscale/tonemap (which fails in libzimg with "no path between colorspaces"
+	// when color tags are unspecified and distorts SDR color).
+	sdr10Info := mediaInfo{
+		Duration: 5895,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 1920, Height: 804, PixelFormat: "yuv420p10le"},
+			{Index: 1, Type: "audio", Codec: "eac3", Channels: 6},
+		},
+	}
+	sdr10Transcode, err := mediaArgs("http://127.0.0.1:9999/src", "/tmp/job9", sdr10Info, mediaOptions{
+		Mode:    "transcode",
+		tonemap: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for 10-bit SDR transcode: %v", err)
+	}
+	sdr10Joined := strings.Join(sdr10Transcode, " ")
+	if strings.Contains(sdr10Joined, "zscale=") || strings.Contains(sdr10Joined, "tonemap=") {
+		t.Fatalf("10-bit SDR transcode must not use HDR zscale/tonemap, got: %s", sdr10Joined)
+	}
+	if !strings.Contains(sdr10Joined, "format=yuv420p") {
+		t.Fatalf("expected 10-bit SDR transcode to down-convert to yuv420p, got: %s", sdr10Joined)
+	}
+
+	// 7. True HDR10 stream with partial/missing color tags supplies explicit zscale input hints
+	// (pin=bt2020:min=bt2020nc:tin=smpte2084) so libzimg never errors on unspecified colorspace.
+	hdrPartialJoined := strings.Join(transcodeArgs, " ")
+	for _, want := range []string{"pin=bt2020", "min=bt2020nc", "tin=smpte2084"} {
+		if !strings.Contains(hdrPartialJoined, want) {
+			t.Fatalf("expected fallback zscale hint %q for HDR stream with missing color tags: %s", want, hdrPartialJoined)
+		}
+	}
 }
 
 func TestProbeHelpersDetectHDRFrameRateAndChapterKinds(t *testing.T) {
