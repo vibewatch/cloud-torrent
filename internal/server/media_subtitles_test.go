@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -342,6 +343,138 @@ func TestMediaSubtitleClockedWindowSparseTrack(t *testing.T) {
 		t.Fatalf("expected clean empty WEBVTT in sparse gap, got %d %q", wGap.Code, wGap.Body.String())
 	}
 }
+
+func TestMediaSubtitleClockedWindowMidMovieTimestampAccuracy(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	manager, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.close()
+
+	dir := t.TempDir()
+	srtPath := dir + "/mid.srt"
+	mkvPath := dir + "/mid.mkv"
+	srtBody := "1\n00:00:01,000 --> 00:00:02,000\nEarly Cue\n\n2\n00:00:18,500 --> 00:00:21,000\n中文字幕测试\n\n"
+	if err := os.WriteFile(srtPath, []byte(srtBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=64x64:d=28:r=5",
+		"-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=28",
+		"-i", srtPath,
+		"-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "flac", "-c:s", "srt",
+		"-y", mkvPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg mid fixture: %v: %s", err, out)
+	}
+
+	f, err := os.Open(mkvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID, err := manager.addSource(f, "mid.mkv")
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	defer manager.removeSource(srcID)
+
+	// at=25s seeks to winStart=10s; -output_ts_offset must preserve the exact 00:18.500 cue time.
+	vtt, winStart, winEnd, err := manager.subtitlesWindowWithClock(t.Context(), srcID, "0:a:0", "subrip", 2, 25)
+	if err != nil {
+		t.Fatalf("mid-movie clocked window failed: %v", err)
+	}
+	if winStart != 10 || winEnd <= 25 {
+		t.Fatalf("unexpected window bounds: start=%v end=%v", winStart, winEnd)
+	}
+	text := string(vtt)
+	if !strings.Contains(text, "00:18.500 --> 00:21.000") || !strings.Contains(text, "中文字幕测试") {
+		t.Fatalf("expected exact absolute timestamp for mid-movie cue, got:\n%s", text)
+	}
+	if strings.Contains(text, "Early Cue") {
+		t.Fatalf("early cue before winStart leaked into mid-movie window:\n%s", text)
+	}
+}
+
+func TestSelectWarmSubtitleTargetsPrioritizesAllTextAndCapsPGS(t *testing.T) {
+	info := mediaInfo{Streams: []mediaStream{
+		{Index: 0, Type: "video", Codec: "hevc"},
+		{Index: 1, Type: "audio", Codec: "eac3"},
+		{Index: 2, Type: "subtitle", Codec: "hdmv_pgs_subtitle"},
+		{Index: 3, Type: "subtitle", Codec: "hdmv_pgs_subtitle"},
+		{Index: 4, Type: "subtitle", Codec: "hdmv_pgs_subtitle"},
+		{Index: 5, Type: "subtitle", Codec: "subrip"},
+		{Index: 6, Type: "subtitle", Codec: "subrip"},
+		{Index: 7, Type: "subtitle", Codec: "subrip"},
+		{Index: 8, Type: "subtitle", Codec: "subrip"},
+		{Index: 9, Type: "subtitle", Codec: "subrip"},
+		{Index: 10, Type: "subtitle", Codec: "subrip"},
+		{Index: 11, Type: "subtitle", Codec: "subrip"}, // e.g. Chinese SRT
+		{Index: 12, Type: "subtitle", Codec: "ass"},
+	}}
+	targets := selectWarmSubtitleTargets(info, 11, func(idx int, _ bool) bool {
+		return idx == 5 // already cached
+	})
+	if len(targets) == 0 || targets[0].idx != 11 || targets[0].isPGS {
+		t.Fatalf("expected priority text stream 11 first, got %+v", targets)
+	}
+	textCount, pgsCount := 0, 0
+	for _, tgt := range targets {
+		if tgt.idx == 5 {
+			t.Fatalf("already-cached stream 5 should be skipped: %+v", targets)
+		}
+		if tgt.isPGS {
+			pgsCount++
+		} else {
+			textCount++
+		}
+	}
+	if textCount != 7 {
+		t.Fatalf("expected all 7 uncached text tracks warmed, got %d (%+v)", textCount, targets)
+	}
+	if pgsCount != maxWarmBitmapSubtitleStreams {
+		t.Fatalf("expected PGS tracks capped at %d, got %d (%+v)", maxWarmBitmapSubtitleStreams, pgsCount, targets)
+	}
+}
+
+func TestPruneSubtitleCacheDirEvictsBitmapBeforeText(t *testing.T) {
+	dir := t.TempDir()
+	oldTime := time.Now().Add(-2 * time.Hour)
+	midTime := time.Now().Add(-1 * time.Hour)
+	newTime := time.Now()
+
+	writeFile := func(name string, size int, mt time.Time) string {
+		p := dir + "/" + name
+		if err := os.WriteFile(p, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	vttOld := writeFile("a-1.vtt", 100, oldTime)
+	supOld := writeFile("b-2.sup", 600, midTime)
+	supNew := writeFile("c-3.sup", 600, newTime)
+
+	// Total = 1300; cap = 750 -> must evict oldest .sup (600) leaving 700, keeping older .vtt intact.
+	pruneSubtitleCacheDir(dir, 750, false)
+
+	if _, err := os.Stat(vttOld); err != nil {
+		t.Fatalf("expected older text .vtt cache to survive bitmap eviction: %v", err)
+	}
+	if _, err := os.Stat(supOld); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest .sup bitmap cache to be evicted, err=%v", err)
+	}
+	if _, err := os.Stat(supNew); err != nil {
+		t.Fatalf("expected newer .sup bitmap cache to remain under cap: %v", err)
+	}
+}
+
 
 
 

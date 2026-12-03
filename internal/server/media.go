@@ -1900,7 +1900,6 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 		if !streamingActive && regularStat != nil && regularStat.Size() > windowedSubtitleThreshold {
 			if atRaw := strings.TrimSpace(r.URL.Query().Get("at")); atRaw != "" {
 				if atSec, atErr := strconv.ParseFloat(atRaw, 64); atErr == nil && !math.IsNaN(atSec) && !math.IsInf(atSec, 0) && atSec >= 0 {
-					s.startSubtitleWarmer(directory, options.Path, refName, fileCacheKey, regularStat, info, *options.Subtitle)
 					var windowData []byte
 					var winStart, winEnd float64
 					var winErr error
@@ -1911,6 +1910,9 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, action string)
 						windowData, winStart, winEnd, winErr = s.media.subtitlesWindowWithClock(r.Context(), source, clockMap, selected.Codec, *options.Subtitle, atSec)
 					}
 					if winErr == nil {
+						// Start background full-track warming after the foreground window finishes so
+						// a full-file disk scan never contends with interactive subtitle switching.
+						s.startSubtitleWarmer(directory, options.Path, refName, fileCacheKey, regularStat, info, *options.Subtitle)
 						log.Printf("[playback] subtitles path=%q stream=%d codec=%s format=%s delivery=window(%.0f-%.0fs) bytes=%d elapsed=%s",
 							options.Path, *options.Subtitle, selected.Codec, subFormat, winStart, winEnd, len(windowData), time.Since(subStart).Round(time.Millisecond))
 						w.Header().Set("Content-Type", contentType)

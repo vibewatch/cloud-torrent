@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	maxSubtitleBytes          = 5 << 20
-	maxBitmapSubtitleBytes    = 32 << 20
-	windowedSubtitleThreshold = 64 << 20
-	subtitleWindowLookbehind  = 15.0
-	subtitleWindowDuration    = 210.0
-	maxWarmSubtitleStreams    = 6
+	maxSubtitleBytes             = 5 << 20
+	maxBitmapSubtitleBytes       = 32 << 20
+	windowedSubtitleThreshold    = 64 << 20
+	subtitleWindowLookbehind     = 15.0
+	subtitleWindowDuration       = 210.0
+	maxWarmTextSubtitleStreams   = 24
+	maxWarmBitmapSubtitleStreams = 2
 )
 
 type bgSubtitleJob struct {
@@ -269,7 +270,16 @@ func pruneSubtitleCacheDir(subDir string, maxBytes int64, startup bool) {
 	if total <= maxBytes {
 		return
 	}
+	// Evict large bitmap (.sup) caches oldest-first before evicting tiny text (.vtt) caches.
 	slices.SortFunc(files, func(a, b cachedFile) int {
+		aBitmap := strings.HasSuffix(a.path, ".sup")
+		bBitmap := strings.HasSuffix(b.path, ".sup")
+		if aBitmap != bBitmap {
+			if aBitmap {
+				return -1
+			}
+			return 1
+		}
 		return a.modTime.Compare(b.modTime)
 	})
 	for _, f := range files {
@@ -402,15 +412,21 @@ func (m *mediaManager) extractSubtitleWindowClocked(ctx context.Context, source,
 		"-ss", fmt.Sprintf("%.3f", winStart),
 	}
 	if clockMap == "" {
-		args = append(args, "-to", fmt.Sprintf("%.3f", winEnd))
-	}
-	args = append(args, "-i", m.baseURL+"/"+source, "-copyts")
-	if clockMap != "" {
+		args = append(args, "-to", fmt.Sprintf("%.3f", winEnd), "-i", m.baseURL+"/"+source, "-copyts")
+	} else {
+		// Omit -copyts so -progress out_time_us counts cleanly from 0..winDur instead of shifting
+		// negative/relative to winStart; -output_ts_offset restores exact absolute cue timestamps.
+		args = append(args, "-i", m.baseURL+"/"+source)
 		args = append(args, "-map", clockMap, "-c", "copy", "-f", "null", "-")
 	}
 	args = append(args,
 		"-map", "0:"+strconv.Itoa(streamIndex),
 		"-c:s", subCodec,
+	)
+	if clockMap != "" {
+		args = append(args, "-t", fmt.Sprintf("%.3f", winDur), "-output_ts_offset", fmt.Sprintf("%.3f", winStart))
+	}
+	args = append(args,
 		"-flush_packets", "1",
 		"-f", subFormat, "pipe:1",
 	)
@@ -433,7 +449,8 @@ func (m *mediaManager) extractSubtitleWindowClocked(ctx context.Context, source,
 	var stoppedByClock atomic.Bool
 	var errLines limitedBuffer
 	errLines.limit = 8 << 10
-	stopUS := int64((winEnd + 5.0) * 1_000_000)
+	// Relative to winStart (0..winDur); +2s cushion lets output 1 flush its -t winDur cues cleanly.
+	stopUS := int64((winDur + 2.0) * 1_000_000)
 	scanDone := make(chan struct{})
 	go func() {
 		defer close(scanDone)
@@ -684,19 +701,17 @@ func (m *mediaManager) subtitlesWindow(ctx context.Context, source string, codec
 	return vtt, winStart, winEnd, nil
 }
 
-func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey string, expectedStat os.FileInfo, info mediaInfo, priorityStream int) {
-	m := s.media
-	if m == nil || !m.available || m.subDir == "" || fileCacheKey == "" || expectedStat == nil {
-		return
-	}
-	type warmTarget struct {
-		idx   int
-		isPGS bool
-	}
-	var targets []warmTarget
+type warmSubtitleTarget struct {
+	idx   int
+	isPGS bool
+}
+
+func selectWarmSubtitleTargets(info mediaInfo, priorityStream int, isCached func(idx int, isPGS bool) bool) []warmSubtitleTarget {
+	var targets []warmSubtitleTarget
 	seen := make(map[int]bool)
-	addCandidate := func(idx int) {
-		if seen[idx] || len(targets) >= maxWarmSubtitleStreams {
+	textCount, bitmapCount := 0, 0
+	tryAdd := func(idx int, enforceBudget bool) {
+		if seen[idx] {
 			return
 		}
 		sel, err := selectedSubtitleStream(info, idx)
@@ -704,18 +719,51 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 			return
 		}
 		isPGS := bitmapSubtitleCodec(sel.Codec)
-		if _, ok := m.readCachedSubtitleFormat(fileCacheKey, idx, isPGS); ok {
+		if isCached != nil && isCached(idx, isPGS) {
 			return
 		}
+		if enforceBudget {
+			if isPGS && bitmapCount >= maxWarmBitmapSubtitleStreams {
+				return
+			}
+			if !isPGS && textCount >= maxWarmTextSubtitleStreams {
+				return
+			}
+		}
 		seen[idx] = true
-		targets = append(targets, warmTarget{idx: idx, isPGS: isPGS})
+		if isPGS {
+			bitmapCount++
+		} else {
+			textCount++
+		}
+		targets = append(targets, warmSubtitleTarget{idx: idx, isPGS: isPGS})
 	}
-	addCandidate(priorityStream)
+	// Always warm the user's selected track first.
+	tryAdd(priorityStream, false)
+	// Warm all remaining text tracks in the same demux pass (~70 KB each, zero extra disk I/O).
 	for _, stream := range info.Streams {
-		if stream.Type == "subtitle" {
-			addCandidate(stream.Index)
+		if stream.Type == "subtitle" && textSubtitleCodec(stream.Codec) {
+			tryAdd(stream.Index, true)
 		}
 	}
+	// Cap additional bitmap PGS tracks so large .sup files do not bloat disk cache.
+	for _, stream := range info.Streams {
+		if stream.Type == "subtitle" && bitmapSubtitleCodec(stream.Codec) {
+			tryAdd(stream.Index, true)
+		}
+	}
+	return targets
+}
+
+func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey string, expectedStat os.FileInfo, info mediaInfo, priorityStream int) {
+	m := s.media
+	if m == nil || !m.available || m.subDir == "" || fileCacheKey == "" || expectedStat == nil {
+		return
+	}
+	targets := selectWarmSubtitleTargets(info, priorityStream, func(idx int, isPGS bool) bool {
+		_, ok := m.readCachedSubtitleFormat(fileCacheKey, idx, isPGS)
+		return ok
+	})
 	if len(targets) == 0 {
 		return
 	}
@@ -785,8 +833,8 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 		if err := os.MkdirAll(m.subDir, 0700); err != nil {
 			return
 		}
-		extractTracks := func(items []warmTarget) bool {
-			var pending []warmTarget
+		extractTracks := func(items []warmSubtitleTarget) bool {
+			var pending []warmSubtitleTarget
 			for _, item := range items {
 				if _, ok := m.readCachedSubtitleFormat(fileCacheKey, item.idx, item.isPGS); !ok {
 					pending = append(pending, item)
@@ -884,7 +932,7 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 		}
 
 		if !extractTracks(targets) && len(targets) > 1 && ctx.Err() == nil {
-			extractTracks([]warmTarget{targets[0]})
+			extractTracks([]warmSubtitleTarget{targets[0]})
 		}
 	}()
 }
