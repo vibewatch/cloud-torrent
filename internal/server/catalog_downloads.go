@@ -61,29 +61,38 @@ func (s *Server) resolveLiveCatalogDownloads(ctx context.Context, release movieR
 	s.catalogDownloadsFlights[cacheKey] = flight
 	s.catalogDownloadsMu.Unlock()
 
-	liveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogDownloadsLiveBudget)
-	supplement := s.fetchLiveReleaseSupplements(liveCtx, release)
-	cancel()
-
-	s.catalogDownloadsMu.Lock()
-	if len(s.catalogDownloadsCache) >= catalogDownloadsCacheMax {
-		for k, v := range s.catalogDownloadsCache {
-			if now.After(v.expires) {
-				delete(s.catalogDownloadsCache, k)
+	var supplement []movieTorrent
+	completed := false
+	defer func() {
+		s.catalogDownloadsMu.Lock()
+		if completed {
+			if len(s.catalogDownloadsCache) >= catalogDownloadsCacheMax {
+				for k, v := range s.catalogDownloadsCache {
+					if now.After(v.expires) {
+						delete(s.catalogDownloadsCache, k)
+					}
+				}
+				if len(s.catalogDownloadsCache) >= catalogDownloadsCacheMax {
+					clear(s.catalogDownloadsCache)
+				}
 			}
+			s.catalogDownloadsCache[cacheKey] = catalogDownloadsCacheEntry{
+				downloads: supplement,
+				expires:   time.Now().Add(catalogDownloadsCacheTTL),
+			}
+			flight.downloads = supplement
 		}
-		if len(s.catalogDownloadsCache) >= catalogDownloadsCacheMax {
-			clear(s.catalogDownloadsCache)
+		if s.catalogDownloadsFlights[cacheKey] == flight {
+			delete(s.catalogDownloadsFlights, cacheKey)
 		}
-	}
-	s.catalogDownloadsCache[cacheKey] = catalogDownloadsCacheEntry{
-		downloads: supplement,
-		expires:   time.Now().Add(catalogDownloadsCacheTTL),
-	}
-	flight.downloads = supplement
-	delete(s.catalogDownloadsFlights, cacheKey)
-	close(flight.done)
-	s.catalogDownloadsMu.Unlock()
+		close(flight.done)
+		s.catalogDownloadsMu.Unlock()
+	}()
+
+	liveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogDownloadsLiveBudget)
+	supplement = s.fetchLiveReleaseSupplements(liveCtx, release)
+	cancel()
+	completed = true
 
 	return s.finalizeCatalogDownloads(rankedMovieTorrents(append(base, supplement...), catalogDownloadsLimit))
 }

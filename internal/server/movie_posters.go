@@ -132,11 +132,15 @@ func (s *Server) fetchMoviePoster(ctx context.Context, id, kind, primary string)
 		s.posterMu.Unlock()
 		go func() {
 			defer cancel()
+			defer func() {
+				s.posterMu.Lock()
+				if s.posterFlights[key] == flight {
+					delete(s.posterFlights, key)
+				}
+				s.posterMu.Unlock()
+				close(flight.done)
+			}()
 			flight.data, flight.headers, flight.err = s.loadMoviePoster(flightCtx, key, imdb, kind, primary)
-			s.posterMu.Lock()
-			delete(s.posterFlights, key)
-			s.posterMu.Unlock()
-			close(flight.done)
 		}()
 	}
 
@@ -150,7 +154,9 @@ func (s *Server) fetchMoviePoster(ctx context.Context, id, kind, primary string)
 		s.posterMu.Lock()
 		flight.waiters--
 		if flight.waiters == 0 {
-			delete(s.posterFlights, key)
+			if s.posterFlights[key] == flight {
+				delete(s.posterFlights, key)
+			}
 			flight.cancel()
 		}
 		s.posterMu.Unlock()

@@ -3531,6 +3531,10 @@ export class Player {
           if (this.subtitleWindowControllers.get(value) === controller) {
             this.subtitleWindowControllers.delete(value);
           }
+          if (this.path === openPath && this.partialSubtitles.has(value) &&
+            Math.abs(this.currentSubtitleAnchorTime() - pos) > 5) {
+            this.refreshSubtitleWindowsForPosition();
+          }
         }
       })();
     }
@@ -3760,6 +3764,15 @@ export class Player {
     const needsFetch = Boolean((stream || sidecar) && !isKnownTrack);
     this.captionLoading = needsFetch ? value : '';
     this.selectedSubtitle = value;
+    if (value && value === this.secondarySubtitle) {
+      this.secondaryCaptionController?.abort();
+      this.secondaryCaptionController = undefined;
+      this.secondaryCaptionLoading = '';
+      this.secondarySubtitle = '';
+      this.secondaryCues = [];
+      this.updateSubtitleLayout();
+      this.updateSecondaryCaptions();
+    }
     this.syncSubtitles();
     this.attachCaptions();
     if (!needsFetch) {
@@ -3779,6 +3792,8 @@ export class Player {
       if (loaded.kind === 'pgs') {
         const cues = this.pgs.replaceBuffer(loaded.buffer);
         this.pgsCueCache.set(value, [...cues]);
+      } else if (this.captionTracks.some(track => track.value === value)) {
+        this.replaceCaptionContent(value, loaded.text);
       } else {
         const url = URL.createObjectURL(new Blob([loaded.text], { type: 'text/vtt' }));
         this.captionURLs.push(url);

@@ -756,6 +756,10 @@ func readSidecarSubtitle(directory, mediaRelPath, sidecarRelPath string) ([]byte
 		return nil, "", "", err
 	}
 	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() {
+		return nil, "", "", os.ErrNotExist
+	}
 	if matched.Format == "sup" {
 		raw, err := io.ReadAll(io.LimitReader(f, maxBitmapSubtitleBytes+1))
 		if err != nil {

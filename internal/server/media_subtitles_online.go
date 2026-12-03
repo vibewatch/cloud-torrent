@@ -104,6 +104,8 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
+		s.opMu.Unlock()
+
 		if validDownloadPath(resolvedPath) {
 			if root, err := openDownloadRoot(directory, resolvedPath); err == nil {
 				if file, openErr := root.Open(resolvedPath); openErr == nil {
@@ -136,7 +138,6 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
-		s.opMu.Unlock()
 	}
 
 	if movieHash == "" && imdbID == "" && len([]rune(strings.TrimSpace(queryText))) < 2 {

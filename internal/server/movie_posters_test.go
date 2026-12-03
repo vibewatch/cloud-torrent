@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -317,6 +318,90 @@ func TestStoredMediaLibraryMoviePosterWithoutKindParam(t *testing.T) {
 		t.Fatalf("stored movie poster without kind param failed: status=%d body=%q", w.Code, w.Body.String())
 	}
 }
+
+func TestCanceledPosterFlightDoesNotEvictReplacementFlight(t *testing.T) {
+	s := testServer(t)
+	var upstream atomic.Int32
+	flight1Started := make(chan struct{})
+	flight1Release := make(chan struct{})
+	flight2Started := make(chan struct{})
+	flight2Release := make(chan struct{})
+
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := upstream.Add(1)
+		switch n {
+		case 1:
+			close(flight1Started)
+			<-flight1Release
+			return nil, context.Canceled
+		case 2:
+			close(flight2Started)
+			<-flight2Release
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("replacement-cover")),
+			}, nil
+		default:
+			t.Errorf("unexpected duplicate upstream poster fetch #%d", n)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("duplicate-cover")),
+			}, nil
+		}
+	})}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	res1 := make(chan error, 1)
+	go func() {
+		_, _, err := s.fetchMoviePoster(ctx1, "tt1234567", "movie", "https://images.metahub.space/race.jpg")
+		res1 <- err
+	}()
+	<-flight1Started
+	cancel1()
+	if err := <-res1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("flight 1 err = %v, want context.Canceled", err)
+	}
+
+	// Start replacement flight 2 while flight 1's goroutine is still blocked in transport.
+	res2 := make(chan []byte, 1)
+	go func() {
+		data, _, err := s.fetchMoviePoster(context.Background(), "tt1234567", "movie", "https://images.metahub.space/race.jpg")
+		if err != nil {
+			t.Errorf("flight 2 err = %v", err)
+		}
+		res2 <- data
+	}()
+	<-flight2Started
+
+	// Let flight 1 finish and run its cleanup; it must NOT delete flight 2 from s.posterFlights.
+	close(flight1Release)
+	time.Sleep(30 * time.Millisecond)
+
+	// A third caller must coalesce onto flight 2 instead of launching upstream fetch #3.
+	res3 := make(chan []byte, 1)
+	go func() {
+		data, _, err := s.fetchMoviePoster(context.Background(), "tt1234567", "movie", "https://images.metahub.space/race.jpg")
+		if err != nil {
+			t.Errorf("flight 3 err = %v", err)
+		}
+		res3 <- data
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(flight2Release)
+
+	if got := string(<-res2); got != "replacement-cover" {
+		t.Fatalf("flight 2 data = %q, want replacement-cover", got)
+	}
+	if got := string(<-res3); got != "replacement-cover" {
+		t.Fatalf("flight 3 data = %q, want replacement-cover", got)
+	}
+	if got := upstream.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 upstream fetches, got %d", got)
+	}
+}
+
 
 func TestProviderHostExponentialCooldownAndExplicitTestBypass(t *testing.T) {
 	if got := providerCooldownForFailures(providerFailureThreshold); got != 2*time.Minute {
