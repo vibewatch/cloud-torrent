@@ -279,5 +279,34 @@ func TestHealthChecksCloneIdempotentMediaCloseAndDiagnosticsGoroutines(t *testin
 	}
 }
 
+func TestEBMLVintOverflowAndMP4BoxBounds(t *testing.T) {
+	// Crafted Tracks payload with 8-byte VINT size near 2^56-2 must cleanly return false, never panic.
+	craftedTracks := []byte{
+		0xAE,                                           // TrackEntry ID
+		0x01, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, // 8-byte VINT size = (1<<55)-2
+		0x83, 0x81, 0x02,
+	}
+	if _, ok := reorderMatroskaTracksPayload(craftedTracks, 0); ok {
+		t.Fatal("expected crafted huge EBML VINT Tracks payload to be rejected")
+	}
+
+	// Crafted EBML file header with huge EBML size must not overflow segStart.
+	craftedHeader := make([]byte, 64)
+	copy(craftedHeader, []byte{
+		0x1A, 0x45, 0xDF, 0xA3,                         // EBML ID
+		0x01, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, // huge EBML size
+	})
+	if _, _, ok := buildMatroskaAudioTrackPatch(bytes.NewReader(craftedHeader), int64(len(craftedHeader)), 0); ok {
+		t.Fatal("expected crafted huge EBML header size to be rejected")
+	}
+
+	// Crafted MP4 box claiming 0xFFFFFFFF bytes must be rejected without panic.
+	craftedMP4 := []byte{0xFF, 0xFF, 0xFF, 0xFF, 'h', 'v', 'c', 'C', 0, 1, 2, 3}
+	if got := findMP4BoxPayload(craftedMP4, "hvcC"); got != nil {
+		t.Fatalf("expected oversized MP4 box to return nil, got %x", got)
+	}
+}
+
+
 
 

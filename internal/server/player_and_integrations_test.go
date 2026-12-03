@@ -289,6 +289,39 @@ func TestWatchHistoryAndIntegrationsEndpointsPersistCleanly(t *testing.T) {
 	if s.tmdbAPIKey() != "tmdb-secret-123456" {
 		t.Fatalf("expected stored TMDB API key, got %q", s.tmdbAPIKey())
 	}
+
+	// Verify getIntegrations returns an isolated deep copy safe under concurrent POST /api/integrations mutations.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 40 {
+			snap := s.getIntegrations()
+			for k, v := range snap.IndexerOverrides {
+				_ = k + v.MirrorHost
+			}
+			for _, c := range snap.CustomIndexers {
+				_ = c.Name
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			enabled := i%2 == 0
+			payload, _ := json.Marshal(integrationsUpdateRequest{
+				IndexerOverrides: map[string]builtinIndexerOverride{
+					"yts": {Enabled: &enabled, WeightBoost: 1.5},
+				},
+			})
+			rec := httptest.NewRecorder()
+			s.serveIntegrations(rec, httptest.NewRequest(http.MethodPost, "/api/integrations", bytes.NewReader(payload)))
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent integrations update failed: %d", rec.Code)
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func TestCustomIndexerCrossOriginRedirectCookieStripAndCacheInvalidation(t *testing.T) {

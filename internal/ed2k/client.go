@@ -391,6 +391,9 @@ func SearchServerTCPWithPort(ctx context.Context, dial DialFunc, serverAddr stri
 			}
 			return nil, err
 		}
+		if opcode == OpReject {
+			return nil, errors.New("ed2k server rejected search request")
+		}
 		if opcode == OpSearchResults {
 			return parseSearchResultsPayload(payload)
 		}

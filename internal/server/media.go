@@ -2025,9 +2025,9 @@ func findMP4BoxPayload(data []byte, fourcc string) []byte {
 			return nil
 		}
 		boxStart := offset + idx
-		boxSize := int(binary.BigEndian.Uint32(data[boxStart : boxStart+4]))
-		if boxSize >= 8 && boxStart+boxSize <= len(data) {
-			return data[boxStart+8 : boxStart+boxSize]
+		boxSize := uint64(binary.BigEndian.Uint32(data[boxStart : boxStart+4]))
+		if boxSize >= 8 && boxSize <= uint64(len(data)-boxStart) {
+			return data[boxStart+8 : boxStart+int(boxSize)]
 		}
 		offset = boxStart + 5
 	}

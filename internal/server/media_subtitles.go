@@ -458,8 +458,8 @@ func (m *mediaManager) extractSubtitleWindowClocked(ctx context.Context, source,
 		}
 	}()
 
-	waitErr := cmd.Wait()
 	<-scanDone
+	waitErr := cmd.Wait()
 	if waitErr != nil && !stoppedByClock.Load() {
 		kind := "windowed subtitle"
 		if isPGS {

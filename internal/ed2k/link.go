@@ -139,7 +139,10 @@ func decodeED2KName(raw string) string {
 		}
 		clean.WriteRune(r)
 	}
-	res := strings.TrimSpace(strings.TrimLeft(clean.String(), "."))
+	res := strings.Trim(clean.String(), " .")
+	if res == "." || res == ".." {
+		return ""
+	}
 	return truncateFilenameUTF8(res, 240)
 }
 

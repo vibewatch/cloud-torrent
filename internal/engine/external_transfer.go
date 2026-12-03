@@ -442,9 +442,9 @@ func sanitizeTransferFilename(raw, fallback string) string {
 		}
 		b.WriteRune(r)
 	}
-	clean := strings.TrimSpace(strings.TrimLeft(b.String(), "."))
+	clean := strings.Trim(b.String(), " .")
 	clean = truncateUTF8WithExt(clean, 230)
-	if clean == "" || strings.EqualFold(clean, ".cloud-torrent") || !validStateRelativePath(clean) {
+	if clean == "" || clean == "." || clean == ".." || strings.EqualFold(clean, ".cloud-torrent") || !validStateRelativePath(clean) {
 		return fallback
 	}
 	return clean

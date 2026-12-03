@@ -609,6 +609,14 @@ func TestExternalTransferSecurityBoundsAndSymlinkGuard(t *testing.T) {
 	if string(gotVictim) != "DO-NOT-OVERWRITE" {
 		t.Fatalf("symlink victim was modified: %q", gotVictim)
 	}
+
+	// 5. sanitizeTransferFilename must strip space-padded leading dots and reject dot-traversal.
+	if got := sanitizeTransferFilename(" .hidden.mkv ", "fallback.bin"); got != "hidden.mkv" {
+		t.Fatalf("expected leading dot after space to be stripped, got %q", got)
+	}
+	if got := sanitizeTransferFilename(" .. ", "fallback.bin"); got != "fallback.bin" {
+		t.Fatalf("expected space-padded traversal to fall back, got %q", got)
+	}
 }
 
 func TestHTTPTruncatedPartialResumeAndExactPartSizeHashSet(t *testing.T) {

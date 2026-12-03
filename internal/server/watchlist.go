@@ -131,7 +131,7 @@ func canonicalWatchlistCatalogID(rawID, kind string) (baseID string, season int,
 			fmt.Sscanf(parts[1], "%d", &season)
 			fmt.Sscanf(parts[2], "%d", &episode)
 		}
-		return base, season, episode
+		return base, max(season, 0), max(episode, 0)
 	}
 	if imdb := canonicalCatalogIMDb(rawID); imdb != "" {
 		return imdb, 0, 0
@@ -271,7 +271,9 @@ func (s *Server) serveWatchlist(w http.ResponseWriter, r *http.Request) {
 		if item.AutoDownload {
 			s.evaluateWatchlist(r.Context())
 			s.watchlistMu.Lock()
-			item = s.watchlist[id]
+			if updated, ok := s.watchlist[id]; ok {
+				item = updated
+			}
 			s.watchlistMu.Unlock()
 		}
 		writeJSON(w, item)

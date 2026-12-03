@@ -815,6 +815,9 @@ func (e *Engine) downloadHTTPSingleStream(ctx context.Context, client *http.Clie
 			if written+int64(n) > MaxHTTPFileSize {
 				return fmt.Errorf("HTTP download stream exceeds maximum supported limit (%d GiB)", MaxHTTPFileSize>>30)
 			}
+			if knownSize > 0 && written+int64(n) > knownSize {
+				return fmt.Errorf("HTTP response exceeded declared Content-Length (%d bytes)", knownSize)
+			}
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				return fmt.Errorf("write downloaded data: %w", wErr)
 			}

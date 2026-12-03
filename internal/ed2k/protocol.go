@@ -411,7 +411,7 @@ func ParseServerMet(data []byte) ([]ServerEntry, error) {
 			continue
 		}
 		ip := net.IPv4(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3])
-		if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		if ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
 			continue
 		}
 		addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))

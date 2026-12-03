@@ -2354,8 +2354,10 @@ export class Player {
   async togglePiP(): Promise<void> {
     if (this.panel.classList.contains('audio-only')) return;
     if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture();
-      this.flashHUD(t('Exited Picture in Picture'));
+      try {
+        await document.exitPictureInPicture();
+        this.flashHUD(t('Exited Picture in Picture'));
+      } catch { /* ignore */ }
       return;
     }
     const el = this.techVideo;
@@ -2363,14 +2365,21 @@ export class Player {
       this.status(t('Picture in Picture is not supported in this browser.'), 'warning');
       return;
     }
-    el.removeAttribute('disablepictureinpicture');
-    el.disablePictureInPicture = false;
-    el.addEventListener('leavepictureinpicture', () => {
+    const lockPiP = (): void => {
       el.setAttribute('disablepictureinpicture', '');
       el.disablePictureInPicture = true;
-    }, { once: true });
-    await el.requestPictureInPicture();
-    this.flashHUD(t('Picture in Picture'));
+    };
+    el.removeAttribute('disablepictureinpicture');
+    el.disablePictureInPicture = false;
+    el.addEventListener('leavepictureinpicture', lockPiP, { once: true });
+    try {
+      await el.requestPictureInPicture();
+      this.flashHUD(t('Picture in Picture'));
+    } catch {
+      el.removeEventListener('leavepictureinpicture', lockPiP);
+      lockPiP();
+      this.status(t('Picture in Picture is not supported in this browser.'), 'warning');
+    }
   }
 
   captureScreenshot(): void {

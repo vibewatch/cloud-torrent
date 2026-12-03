@@ -24,8 +24,9 @@ import (
 const maxCustomIndexers = 20
 
 var (
-	genericSizePattern    = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?\s*[KMGT]i?B)\b`)
-	genericSeedersPattern = regexp.MustCompile(`^\d{1,6}$`)
+	genericSizePattern      = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?\s*[KMGT]i?B)\b`)
+	genericExactSizePattern = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)\s*([KMGT])i?B$`)
+	genericSeedersPattern   = regexp.MustCompile(`^\d{1,6}$`)
 )
 
 func parseHumanByteSize(raw string) int64 {
@@ -33,7 +34,7 @@ func parseHumanByteSize(raw string) int64 {
 	if n := parseCatalogSize(raw); n > 0 {
 		return n
 	}
-	m := regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)\s*([KMGT])i?B$`).FindStringSubmatch(raw)
+	m := genericExactSizePattern.FindStringSubmatch(raw)
 	if len(m) != 3 {
 		return 0
 	}

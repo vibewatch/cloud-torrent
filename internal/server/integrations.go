@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -105,11 +106,40 @@ func (s *Server) ensureIntegrationsLoadedLocked() {
 	}
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntegrations(in integrationsFile) integrationsFile {
+	out := in
+	out.PreferHardwareAccel = cloneBoolPtr(in.PreferHardwareAccel)
+	out.PreferDirectStream = cloneBoolPtr(in.PreferDirectStream)
+	if in.IndexerOverrides != nil {
+		out.IndexerOverrides = make(map[string]builtinIndexerOverride, len(in.IndexerOverrides))
+		for k, v := range in.IndexerOverrides {
+			v.Enabled = cloneBoolPtr(v.Enabled)
+			out.IndexerOverrides[k] = v
+		}
+	}
+	if in.CustomIndexers != nil {
+		out.CustomIndexers = make([]customIndexerDefinition, len(in.CustomIndexers))
+		for i, c := range in.CustomIndexers {
+			c.Categories = slices.Clone(c.Categories)
+			out.CustomIndexers[i] = c
+		}
+	}
+	return out
+}
+
 func (s *Server) getIntegrations() integrationsFile {
 	s.integrationsMu.Lock()
 	defer s.integrationsMu.Unlock()
 	s.ensureIntegrationsLoadedLocked()
-	return s.integrations
+	return cloneIntegrations(s.integrations)
 }
 
 func (s *Server) saveIntegrationsLocked() error {
@@ -315,7 +345,7 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 
 		s.integrationsMu.Lock()
 		s.ensureIntegrationsLoadedLocked()
-		prev := s.integrations
+		prev := cloneIntegrations(s.integrations)
 
 		if req.ClearTMDBAPIKey {
 			s.integrations.TMDBAPIKey = ""

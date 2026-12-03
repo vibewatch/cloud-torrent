@@ -197,6 +197,9 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 }
 
 func serveRequestedBlocks(conn net.Conn, sf *SharedFile, starts, ends [3]int64, i64 bool, onUpload func(hash [16]byte, n int64)) bool {
+	if sf == nil || sf.Reader == nil {
+		return false
+	}
 	for i := range 3 {
 		s, e := starts[i], ends[i]
 		if e <= s || s < 0 || e > sf.Size || e-s > 1<<20 {

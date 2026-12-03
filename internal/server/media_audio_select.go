@@ -162,11 +162,11 @@ func buildMatroskaAudioTrackPatch(rs io.ReadSeeker, fileSize int64, targetStream
 		return 0, nil, false
 	}
 	ebmlSize, p, ebmlUnknown, ok := readEBMLVint(head, p, false)
-	if !ok || ebmlUnknown {
+	if !ok || ebmlUnknown || ebmlSize > uint64(fileSize-int64(p)) {
 		return 0, nil, false
 	}
 	segStart := int64(p) + int64(ebmlSize)
-	if segStart+16 > fileSize {
+	if fileSize-segStart < 16 {
 		return 0, nil, false
 	}
 	var segHdr [16]byte
@@ -184,7 +184,7 @@ func buildMatroskaAudioTrackPatch(rs io.ReadSeeker, fileSize int64, targetStream
 	}
 	cursor := segStart + int64(sp)
 	segEnd := fileSize
-	if !segUnknown && cursor+int64(segSize) < segEnd {
+	if !segUnknown && segSize < uint64(segEnd-cursor) {
 		segEnd = cursor + int64(segSize)
 	}
 
@@ -207,10 +207,10 @@ func buildMatroskaAudioTrackPatch(rs io.ReadSeeker, fileSize int64, targetStream
 			return 0, nil, false
 		}
 		bodyStart := cursor + int64(ep)
-		bodyEnd := bodyStart + int64(esize)
-		if bodyEnd > segEnd {
+		if esize > uint64(segEnd-bodyStart) {
 			return 0, nil, false
 		}
+		bodyEnd := bodyStart + int64(esize)
 		if eid == 0x1654AE6B {
 			if esize < 8 || esize > maxMatroskaTracksBytes {
 				return 0, nil, false
@@ -236,7 +236,7 @@ func reorderMatroskaTracksPayload(payload []byte, targetStreamIndex int) ([]byte
 	tracksCRCValOff := -1
 	if cid, np, cUnknown, ok := readEBMLVint(out, 0, true); ok && !cUnknown && cid == 0xBF {
 		csize, dataStart, sizeUnknown, ok := readEBMLVint(out, np, false)
-		if !ok || sizeUnknown || dataStart+int(csize) > len(out) {
+		if !ok || sizeUnknown || csize > uint64(len(out)-dataStart) {
 			return nil, false
 		}
 		if csize == 4 {
@@ -261,13 +261,10 @@ func reorderMatroskaTracksPayload(payload []byte, targetStreamIndex int) ([]byte
 			return nil, false
 		}
 		csize, dataStart, sizeUnknown, ok := readEBMLVint(out, nq, false)
-		if !ok || sizeUnknown {
+		if !ok || sizeUnknown || csize > uint64(len(out)-dataStart) {
 			return nil, false
 		}
 		childEnd := dataStart + int(csize)
-		if childEnd > len(out) {
-			return nil, false
-		}
 		rawChild := bytes.Clone(out[q:childEnd])
 		if cid == 0xAE {
 			hdrLen := dataStart - q
@@ -275,7 +272,7 @@ func reorderMatroskaTracksPayload(payload []byte, targetStreamIndex int) ([]byte
 			r := hdrLen
 			if ecid, nr, _, ok := readEBMLVint(rawChild, r, true); ok && ecid == 0xBF {
 				ecsize, edata, eunk, ok := readEBMLVint(rawChild, nr, false)
-				if !ok || eunk || edata+int(ecsize) > len(rawChild) {
+				if !ok || eunk || ecsize > uint64(len(rawChild)-edata) {
 					return nil, false
 				}
 				if ecsize == 4 {
@@ -293,7 +290,7 @@ func reorderMatroskaTracksPayload(payload []byte, targetStreamIndex int) ([]byte
 					return nil, false
 				}
 				scsize, sdata, sunk, ok := readEBMLVint(rawChild, nr, false)
-				if !ok || sunk || sdata+int(scsize) > len(rawChild) {
+				if !ok || sunk || scsize > uint64(len(rawChild)-sdata) {
 					return nil, false
 				}
 				if scsize == 1 {

@@ -957,6 +957,70 @@ func TestSingleQueryBannerFloodPackedPeerRequestsAndDelayedBitmap(t *testing.T) 
 	}
 }
 
+func TestLinkTraversalServerMetPrivateIPRejectAndNilReaderGuard(t *testing.T) {
+	// 1. Space-padded dot traversal names must not survive decodeED2KName.
+	for _, raw := range []string{
+		"ed2k://|file|%20..%20|1024|0123456789ABCDEF0123456789ABCDEF|/",
+		"ed2k://|file| . |1024|0123456789ABCDEF0123456789ABCDEF|/",
+	} {
+		if _, err := ParseLink(raw); err == nil {
+			t.Fatalf("expected dot-traversal link %q to be rejected", raw)
+		}
+	}
+
+	// 2. ParseServerMet must drop RFC1918 private IPs and 255.255.255.255 broadcast.
+	var met bytes.Buffer
+	met.WriteByte(0x0E)
+	_ = binary.Write(&met, binary.LittleEndian, uint32(4))
+	for _, ip := range [][4]byte{{10, 0, 0, 1}, {192, 168, 1, 1}, {255, 255, 255, 255}, {203, 0, 113, 10}} {
+		met.Write(ip[:])
+		_ = binary.Write(&met, binary.LittleEndian, uint16(4661))
+		_ = binary.Write(&met, binary.LittleEndian, uint32(0))
+	}
+	servers, err := ParseServerMet(met.Bytes())
+	if err != nil || len(servers) != 1 || servers[0].Addr != "203.0.113.10:4661" {
+		t.Fatalf("expected only public server to survive ParseServerMet, got %+v err=%v", servers, err)
+	}
+
+	// 3. SearchServerTCPWithPort must fail fast on OpReject instead of waiting for deadline.
+	srvLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer srvLn.Close()
+	go func() {
+		conn, aErr := srvLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _, _ = ReadPacket(conn) // OpLoginRequest
+		var idPkt [8]byte
+		binary.LittleEndian.PutUint32(idPkt[0:4], 0x10203040)
+		_ = WritePacket(conn, ProtoEDonkey, OpIDChange, idPkt[:])
+		_, _, _, _ = ReadPacket(conn) // OpSearchRequest
+		_ = WritePacket(conn, ProtoEDonkey, OpReject, nil)
+	}()
+	localDial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}
+	t0 := time.Now()
+	_, err = SearchServerTCPWithPort(context.Background(), localDial, srvLn.Addr().String(), NewUserHash(), 4662, "test")
+	if err == nil || !strings.Contains(err.Error(), "rejected") || time.Since(t0) > 2*time.Second {
+		t.Fatalf("expected fast OpReject error, got err=%v elapsed=%v", err, time.Since(t0))
+	}
+
+	// 4. serveRequestedBlocks must return false safely if SharedFile.Reader is nil.
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	if ok := serveRequestedBlocks(c, &SharedFile{Name: "Empty.bin", Size: 1024}, [3]int64{0}, [3]int64{100}, false, nil); ok {
+		t.Fatal("expected serveRequestedBlocks to return false when Reader is nil")
+	}
+}
+
+
 
 
 
