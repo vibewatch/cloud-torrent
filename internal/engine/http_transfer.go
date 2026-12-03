@@ -368,6 +368,7 @@ func (e *Engine) runHTTPTransfer(ctx context.Context, t *Torrent, downloadDir st
 func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *Torrent, engineCancel chan struct{}) error {
 	t.ext.mu.Lock()
 	rawURL := t.ext.uri
+	prevPath := t.ext.path
 	prevETag := t.ext.etag
 	prevSize := t.ext.size
 	t.ext.mu.Unlock()
@@ -436,7 +437,7 @@ func (e *Engine) probeHTTPMetadata(ctx context.Context, client *http.Client, t *
 	if !e.lockIfActive(engineCancel) {
 		return context.Canceled
 	}
-	relPath := t.ext.path
+	relPath := prevPath
 	if relPath == "" {
 		relPath = e.uniqueTransferPathLocked(derived, t.InfoHash)
 	}

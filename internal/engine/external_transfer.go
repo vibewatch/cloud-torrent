@@ -831,7 +831,11 @@ func (r *externalStreamReader) ensureFile() error {
 	if r.file != nil {
 		return nil
 	}
-	if info, err := os.Lstat(r.fullPath); err == nil && !info.Mode().IsRegular() {
+	linfo, err := os.Lstat(r.fullPath)
+	if err != nil {
+		return err
+	}
+	if !linfo.Mode().IsRegular() {
 		return errors.New("refusing to stream non-regular file")
 	}
 	f, err := os.Open(r.fullPath)
@@ -839,7 +843,7 @@ func (r *externalStreamReader) ensureFile() error {
 		return err
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		_ = f.Close()
 		return errors.New("refusing to stream non-regular file")
 	}

@@ -83,6 +83,12 @@ func TestMultiPartAndExactBoundaryHashing(t *testing.T) {
 	if err != nil || len(gotFromData) != 2 {
 		t.Fatalf("VerifyHashSet(data) failed: %v", err)
 	}
+	if s, e := PartRange(exactSize, -1); s != 0 || e != 0 {
+		t.Fatalf("PartRange negative index = (%d, %d), want (0, 0)", s, e)
+	}
+	if s, e := PartRange(0, 0); s != 0 || e != 0 {
+		t.Fatalf("PartRange zero size = (%d, %d), want (0, 0)", s, e)
+	}
 	// Corrupting a part hash must fail verification.
 	corrupt := append([][16]byte(nil), wireHashes...)
 	corrupt[1][0] ^= 0xFF

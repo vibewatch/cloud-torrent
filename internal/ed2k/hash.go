@@ -50,6 +50,9 @@ func WirePartCount(fileSize int64) int {
 
 // PartRange returns the [start, end) byte bounds for data part index.
 func PartRange(fileSize int64, partIndex int) (start, end int64) {
+	if fileSize <= 0 || partIndex < 0 {
+		return 0, 0
+	}
 	start = int64(partIndex) * PartSize
 	if start >= fileSize {
 		return fileSize, fileSize

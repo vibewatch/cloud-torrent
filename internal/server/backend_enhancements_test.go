@@ -469,6 +469,68 @@ func TestWatchlistPersistenceCamExclusionAndQualityUpgrade(t *testing.T) {
 	}
 }
 
+func TestWatchlistRollbackOnSaveFailure(t *testing.T) {
+	s := testServer(t)
+
+	// Seed one persisted watchlist item first.
+	seedBody := `{"catalogId":"tt1122334","kind":"movie","name":"Rollback Film","year":2026,"minQuality":"1080p","autoDownload":false}`
+	seedRec := httptest.NewRecorder()
+	s.serveAPI(seedRec, httptest.NewRequest(http.MethodPost, "/api/watchlist", strings.NewReader(seedBody)))
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed POST /api/watchlist returned %d: %s", seedRec.Code, seedRec.Body.String())
+	}
+
+	// Replace watchlist.json with a non-empty directory so atomic rename fails reliably.
+	statePath := s.watchlistStatePath()
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove watchlist state: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(statePath, "blocker"), 0755); err != nil {
+		t.Fatalf("create blocker dir: %v", err)
+	}
+
+	// 1. New POST must fail and roll back insertion.
+	newBody := `{"catalogId":"tt9988775","kind":"movie","name":"Should Roll Back","year":2026,"minQuality":"2160p","autoDownload":false}`
+	newRec := httptest.NewRecorder()
+	s.serveAPI(newRec, httptest.NewRequest(http.MethodPost, "/api/watchlist", strings.NewReader(newBody)))
+	if newRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on unwritable watchlist POST, got %d: %s", newRec.Code, newRec.Body.String())
+	}
+	s.watchlistMu.Lock()
+	_, inserted := s.watchlist["movie:tt9988775"]
+	s.watchlistMu.Unlock()
+	if inserted {
+		t.Fatalf("expected failed POST to roll back new watchlist entry")
+	}
+
+	// 2. Update POST must fail and restore prior item fields.
+	updBody := `{"catalogId":"tt1122334","kind":"movie","name":"Rollback Film","year":2026,"minQuality":"2160p","autoDownload":false}`
+	updRec := httptest.NewRecorder()
+	s.serveAPI(updRec, httptest.NewRequest(http.MethodPost, "/api/watchlist", strings.NewReader(updBody)))
+	if updRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on unwritable watchlist update POST, got %d: %s", updRec.Code, updRec.Body.String())
+	}
+	s.watchlistMu.Lock()
+	existing, ok := s.watchlist["movie:tt1122334"]
+	s.watchlistMu.Unlock()
+	if !ok || existing.MinQuality != "1080p" {
+		t.Fatalf("expected failed update POST to preserve MinQuality=1080p, got ok=%v entry=%+v", ok, existing)
+	}
+
+	// 3. DELETE must fail and restore deleted entry.
+	delRec := httptest.NewRecorder()
+	s.serveAPI(delRec, httptest.NewRequest(http.MethodDelete, "/api/watchlist?id=movie:tt1122334", nil))
+	if delRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on unwritable watchlist DELETE, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+	s.watchlistMu.Lock()
+	restored, stillPresent := s.watchlist["movie:tt1122334"]
+	s.watchlistMu.Unlock()
+	if !stillPresent || restored.Name != "Rollback Film" {
+		t.Fatalf("expected failed DELETE to restore watchlist entry, got present=%v entry=%+v", stillPresent, restored)
+	}
+}
+
 func mustParseURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
 	parsed, err := url.Parse(raw)

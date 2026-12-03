@@ -740,6 +740,7 @@ func (s *Server) startSubtitleWarmer(directory, relPath, refName, fileCacheKey s
 	m.mu.Unlock()
 
 	go func() {
+		defer cancel()
 		defer func() {
 			m.mu.Lock()
 			if m.bgSubs[fileCacheKey] == job {

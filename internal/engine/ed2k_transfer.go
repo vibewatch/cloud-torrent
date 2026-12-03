@@ -951,7 +951,8 @@ func (r *rateLimitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if err := waitRateLimiter(r.ctx, r.limiter, len(p)); err != nil {
 		return 0, err
 	}
-	if info, lErr := os.Lstat(r.fullPath); lErr != nil || !info.Mode().IsRegular() {
+	linfo, lErr := os.Lstat(r.fullPath)
+	if lErr != nil || !linfo.Mode().IsRegular() {
 		return 0, errors.New("shared file unavailable")
 	}
 	f, err := os.Open(r.fullPath)
@@ -959,7 +960,7 @@ func (r *rateLimitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	defer f.Close()
-	if info, sErr := f.Stat(); sErr != nil || !info.Mode().IsRegular() {
+	if info, sErr := f.Stat(); sErr != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		return 0, errors.New("shared file unavailable")
 	}
 	return f.ReadAt(p, off)

@@ -261,6 +261,11 @@ func (s *Server) serveWatchlist(w http.ResponseWriter, r *http.Request) {
 		}
 		s.watchlist[id] = item
 		if err := s.saveWatchlistLocked(); err != nil {
+			if exists {
+				s.watchlist[id] = existing
+			} else {
+				delete(s.watchlist, id)
+			}
 			s.watchlistMu.Unlock()
 			http.Error(w, "Unable to persist watchlist", http.StatusInternalServerError)
 			return
@@ -294,13 +299,15 @@ func (s *Server) serveWatchlist(w http.ResponseWriter, r *http.Request) {
 		}
 		s.watchlistMu.Lock()
 		s.ensureWatchlistLoadedLocked()
-		if _, exists := s.watchlist[id]; !exists {
+		existing, exists := s.watchlist[id]
+		if !exists {
 			s.watchlistMu.Unlock()
 			http.NotFound(w, r)
 			return
 		}
 		delete(s.watchlist, id)
 		if err := s.saveWatchlistLocked(); err != nil {
+			s.watchlist[id] = existing
 			s.watchlistMu.Unlock()
 			http.Error(w, "Unable to persist watchlist", http.StatusInternalServerError)
 			return
