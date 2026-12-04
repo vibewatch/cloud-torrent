@@ -98,7 +98,7 @@ func TestChineseMetadataVerifiedBangumi(t *testing.T) {
 			s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
 				if r.URL.Host == "api.bgm.tv" {
 					bangumiCalls++
-					if r.URL.Path != "/v0/subjects/253" || !strings.Contains(r.Header.Get("User-Agent"), "huangyingting/cloud-torrent") {
+					if r.URL.Path != "/v0/subjects/253" || !strings.Contains(r.Header.Get("User-Agent"), "vibewatch/cloud-torrent") {
 						t.Errorf("invalid Bangumi request: %s", r.URL)
 					}
 					return searchHTTPResponse(test.response), nil

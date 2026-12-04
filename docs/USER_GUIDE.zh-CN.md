@@ -35,7 +35,7 @@ docker run -d --name cloud-torrent \
   -v cloud-torrent-config:/config \
   -v cloud-torrent-downloads:/downloads \
   -v cloud-torrent-media:/media \
-  ghcr.io/huangyingting/cloud-torrent:latest
+  ghcr.io/vibewatch/cloud-torrent:latest
 ```
 
 启动后在浏览器打开 **`http://服务器IP:3000`**，点击右上角 **`中文`** 即可切换为全中文界面。

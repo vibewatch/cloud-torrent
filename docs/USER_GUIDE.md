@@ -35,7 +35,7 @@ docker run -d --name cloud-torrent \
   -v cloud-torrent-config:/config \
   -v cloud-torrent-downloads:/downloads \
   -v cloud-torrent-media:/media \
-  ghcr.io/huangyingting/cloud-torrent:latest
+  ghcr.io/vibewatch/cloud-torrent:latest
 ```
 
 Open **`http://localhost:3000`** (or your server's IP address on port `3000`) in Chrome, Edge, Safari, or Firefox.

@@ -19,7 +19,7 @@ const (
 	maxSearchHTMLBytes       = 2 << 20
 	htmlProviderResultLimit  = 10
 	maxHTMLSearchCandidates  = 50
-	providerUserAgent        = "Cloud-Torrent/0.1 (+https://github.com/huangyingting/cloud-torrent)"
+	providerUserAgent        = "Cloud-Torrent/0.1 (+https://github.com/vibewatch/cloud-torrent)"
 	providerFailureThreshold = 3
 	providerCooldownDuration = 2 * time.Minute
 	providerCooldownMax      = 6 * time.Hour
