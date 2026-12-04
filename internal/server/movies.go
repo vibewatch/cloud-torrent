@@ -152,12 +152,14 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	s.moviesMu.Lock()
 	source := ""
+	found := false
 	releases := s.movies
 	if kind == "series" {
 		releases = s.series
 	}
 	for _, movie := range releases {
 		if movie.ID == ids[0] {
+			found = true
 			source = movie.posterURL
 			break
 		}
@@ -169,7 +171,8 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	if source == "" {
 		source = s.candidatePosterURL(ids[0], kind)
 	}
-	if source == "" {
+	imdb, _, _ := strings.Cut(ids[0], ":")
+	if source == "" && (!found || !metadataIMDbID.MatchString(imdb)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -282,13 +285,13 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 			if _, exists := seen[id]; exists {
 				continue
 			}
-			poster := validProviderURL(movie.MediumCover, "yts.gg")
+			poster := validProviderURL(movie.MediumCover, ytsPosterHosts...)
 			release := movieRelease{
 				ID: id, Kind: "movie", Name: boundedSearchValue(movie.Title, 300), Year: movie.Year,
 				Rating: movie.Rating, Runtime: max(movie.Runtime, 0),
 				Genres: boundedMovieValues(movie.Genres, 8), Summary: boundedSearchValue(movie.Summary, 2000),
 				posterURL: poster,
-				SourceURL: validProviderURL(movie.URL, "yts.gg"),
+				SourceURL: validProviderURL(movie.URL, ytsWebHosts...),
 				Sources:   []string{"YTS"},
 				Torrents:  make([]movieTorrent, 0, len(movie.Torrents)),
 			}
@@ -501,6 +504,8 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 			if poster := validProviderURL(item.meta.Poster, "metahub.space"); poster != "" {
 				movie.posterURL = poster
 				movie.Poster = "/api/movies/poster?id=" + url.QueryEscape(movie.ID) + "&kind=" + kind
+			} else {
+				ensureIMDbPosterPath(movie, kind)
 			}
 			if rating := parseMovieRating(item.meta.IMDBRating); rating > 0 {
 				movie.Rating = rating
@@ -536,7 +541,9 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 		var wg sync.WaitGroup
 		for _, idx := range fallbackIndices {
 			wg.Go(func() {
-				s.fallbackVerifyReleaseMetadata(ctx, &movies[idx], kind)
+				if s.fallbackVerifyReleaseMetadata(ctx, &movies[idx], kind) {
+					ensureIMDbPosterPath(&movies[idx], kind)
+				}
 			})
 		}
 		wg.Wait()

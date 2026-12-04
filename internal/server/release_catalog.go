@@ -61,8 +61,8 @@ func (s *Server) loadReleaseCatalog() error {
 		snapshot.Movies == nil || snapshot.Series == nil {
 		return fmt.Errorf("unsupported or incomplete %s", releaseCatalogFile)
 	}
-	movies := restoreStoredReleases(snapshot.Movies)
-	series := restoreStoredReleases(snapshot.Series)
+	movies := restoreStoredReleases(snapshot.Movies, "movie")
+	series := restoreStoredReleases(snapshot.Series, "series")
 	for i := range series {
 		setEpisodeID(&series[i])
 	}
@@ -74,11 +74,12 @@ func (s *Server) loadReleaseCatalog() error {
 	return nil
 }
 
-func restoreStoredReleases(stored []storedRelease) []movieRelease {
+func restoreStoredReleases(stored []storedRelease, kind string) []movieRelease {
 	releases := make([]movieRelease, 0, len(stored))
 	for _, item := range stored {
 		item.Release.posterURL = item.PosterURL
 		item.Release.Torrents = append([]movieTorrent(nil), item.Downloads...)
+		ensureIMDbPosterPath(&item.Release, kind)
 		releases = append(releases, item.Release)
 	}
 	return releases

@@ -291,7 +291,7 @@ func (s *Server) enrichMovieFromYTSByIMDb(ctx context.Context, movie *movieRelea
 		if item.Year > 0 && movie.Year == 0 {
 			movie.Year = item.Year
 		}
-		if poster := validProviderURL(item.MediumCover, "yts.gg", "img.yts.gg"); poster != "" && movie.posterURL == "" {
+		if poster := validProviderURL(item.MediumCover, ytsPosterHosts...); poster != "" && movie.posterURL == "" {
 			movie.posterURL = poster
 			movie.Poster = "/api/movies/poster?id=" + url.QueryEscape(movie.ID) + "&kind=movie"
 		}

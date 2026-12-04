@@ -100,7 +100,7 @@ func (s *Server) searchYTS(ctx context.Context, query string, page int) ([]searc
 		if title == "" {
 			continue
 		}
-		details := validProviderURL(movie.URL, "yts.gg")
+		details := validProviderURL(movie.URL, ytsWebHosts...)
 		for _, torrent := range movie.Torrents {
 			if len(results) == maxCachedProviderResults {
 				break

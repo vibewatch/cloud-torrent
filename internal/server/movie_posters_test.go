@@ -136,11 +136,22 @@ func TestPosterFallbackRejectsWrongIdentityAndUntrustedImageURLs(t *testing.T) {
 					image = "https://127.0.0.1/cover.jpg"
 				}
 				s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if r.URL.Host != "api.tvmaze.com" && r.URL.Host != "movies-api.accel.li" {
+					if r.URL.Host != "api.tvmaze.com" && r.URL.Host != "movies-api.accel.li" && r.URL.Host != "v3.sg.media-imdb.com" {
 						t.Fatalf("lookup escaped the provider allowlist: %s", r.URL)
 					}
-					var value any = map[string]any{"externals": map[string]string{"imdb": id}, "image": map[string]string{"medium": image}}
-					if kind == "movie" {
+					var value any
+					switch r.URL.Host {
+					case "v3.sg.media-imdb.com":
+						imdbImg := "https://m.media-amazon.com/images/M/test._V1_.jpg"
+						if invalid == "url" {
+							imdbImg = "https://127.0.0.1/cover.jpg"
+						}
+						value = map[string]any{"d": []map[string]any{{
+							"id": id, "i": map[string]string{"imageUrl": imdbImg},
+						}}}
+					case "api.tvmaze.com":
+						value = map[string]any{"externals": map[string]string{"imdb": id}, "image": map[string]string{"medium": image}}
+					default:
 						value = map[string]any{"status": "ok", "data": map[string]any{"movies": []map[string]string{{
 							"imdb_code": id, "medium_cover_image": image,
 						}}}}
@@ -402,6 +413,140 @@ func TestCanceledPosterFlightDoesNotEvictReplacementFlight(t *testing.T) {
 	}
 }
 
+
+func TestMoviePosterIMDbFallbackAndResize(t *testing.T) {
+	s := testServer(t)
+	s.movies = []movieRelease{{
+		ID:        "tt31050594",
+		Kind:      "movie",
+		posterURL: "https://images.metahub.space/poster/small/tt31050594/img",
+	}}
+	var gotImagePath string
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "images.metahub.space":
+			return nil, fmt.Errorf("connect timeout")
+		case "v3.sg.media-imdb.com":
+			if r.URL.Path != "/suggestion/t/tt31050594.json" {
+				t.Fatalf("unexpected IMDb suggestion path: %s", r.URL.Path)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"d":[{"id":"tt31050594","i":{"imageUrl":"https://m.media-amazon.com/images/M/MV5BTEST._V1_.jpg"}}]}`,
+				)),
+			}, nil
+		case "m.media-amazon.com":
+			gotImagePath = r.URL.Path
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("imdb-jpeg")),
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+		}
+	})}
+	w := request(s, http.MethodGet, "/api/movies/poster?id=tt31050594&kind=movie", "")
+	if w.Code != http.StatusOK || w.Body.String() != "imdb-jpeg" || w.Header().Get("X-Poster-Source") != "IMDb" {
+		t.Fatalf("IMDb fallback failed: status=%d source=%q body=%q", w.Code, w.Header().Get("X-Poster-Source"), w.Body.String())
+	}
+	if gotImagePath != "/images/M/MV5BTEST._V1_SX500.jpg" {
+		t.Fatalf("expected resized IMDb thumbnail path, got %q", gotImagePath)
+	}
+}
+
+func TestSeriesPosterFallsThroughTVmazeToIMDb(t *testing.T) {
+	s := testServer(t)
+	s.series = []movieRelease{{
+		ID:        "tt39443176:1:1",
+		Kind:      "series",
+		posterURL: "https://images.metahub.space/poster/small/tt39443176/img",
+	}}
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "images.metahub.space":
+			return nil, fmt.Errorf("connect timeout")
+		case "api.tvmaze.com":
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		case "v3.sg.media-imdb.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"d":[{"id":"tt39443176","i":{"imageUrl":"https://m.media-amazon.com/images/M/SERIES._V1_.jpg"}}]}`,
+				)),
+			}, nil
+		case "m.media-amazon.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("series-imdb-jpeg")),
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+		}
+	})}
+	w := request(s, http.MethodGet, "/api/movies/poster?id=tt39443176:1:1&kind=series", "")
+	if w.Code != http.StatusOK || w.Body.String() != "series-imdb-jpeg" || w.Header().Get("X-Poster-Source") != "IMDb" {
+		t.Fatalf("series IMDb fallthrough failed: status=%d source=%q body=%q", w.Code, w.Header().Get("X-Poster-Source"), w.Body.String())
+	}
+}
+
+func TestMoviePosterYTSDomainMigrationAndEmptyPrimaryFallback(t *testing.T) {
+	s := testServer(t)
+	s.movies = []movieRelease{{
+		ID:   "tt50307351",
+		Kind: "movie",
+		// Empty posterURL simulates a catalog entry whose primary source had no cover.
+	}}
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "v3.sg.media-imdb.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"d":[]}`)),
+			}, nil
+		case "movies-api.accel.li":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"status":"ok","data":{"movies":[{"imdb_code":"tt50307351","medium_cover_image":"https://yts.pw/cover.jpg"}]}}`,
+				)),
+			}, nil
+		case "yts.pw":
+			return &http.Response{
+				StatusCode: http.StatusMovedPermanently,
+				Header:     http.Header{"Location": []string{"https://img.yts.pw/cover.jpg"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		case "img.yts.pw":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("yts-pw-jpeg")),
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+		}
+	})}
+	w := request(s, http.MethodGet, "/api/movies/poster?id=tt50307351&kind=movie", "")
+	if w.Code != http.StatusOK || w.Body.String() != "yts-pw-jpeg" || w.Header().Get("X-Poster-Source") != "YTS" {
+		t.Fatalf("yts.pw empty-primary fallback failed: status=%d source=%q body=%q", w.Code, w.Header().Get("X-Poster-Source"), w.Body.String())
+	}
+	// Unknown IDs not in catalog must still return 404.
+	w = request(s, http.MethodGet, "/api/movies/poster?id=tt99999999&kind=movie", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown IMDb ID returned %d, want 404", w.Code)
+	}
+}
 
 func TestProviderHostExponentialCooldownAndExplicitTestBypass(t *testing.T) {
 	if got := providerCooldownForFailures(providerFailureThreshold); got != 2*time.Minute {
