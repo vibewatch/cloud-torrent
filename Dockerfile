@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.7-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.24 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION
@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -trimpath -ldflags "-s -w${VERSION:+ -X main.version=${VERSION}}" \
     -o /out/cloud-torrent ./cmd/cloud-torrent
 
-FROM alpine:3.24.1
+FROM alpine:3.24.4
 RUN apk add --no-cache ca-certificates ffmpeg libass font-dejavu \
     && addgroup -S -g 10001 cloud-torrent \
     && adduser -S -D -H -u 10001 -G cloud-torrent cloud-torrent \
