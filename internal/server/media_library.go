@@ -1768,3 +1768,26 @@ func (m *mediaLibraryManager) posterURL(catalogID, kind string) string {
 	}
 	return fallback
 }
+
+func (m *mediaLibraryManager) hasCatalogID(catalogID, kind string) bool {
+	if kind != "series" {
+		kind = "movie"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	baseID, _, _ := strings.Cut(catalogID, ":")
+	for _, item := range m.items {
+		if item.Catalog.Kind != kind || item.Catalog.ID == "" || item.DeleteState == "deleted" {
+			continue
+		}
+		if item.Catalog.ID == catalogID {
+			return true
+		}
+		if baseID != "" {
+			if itemBase, _, _ := strings.Cut(item.Catalog.ID, ":"); itemBase == baseID {
+				return true
+			}
+		}
+	}
+	return false
+}

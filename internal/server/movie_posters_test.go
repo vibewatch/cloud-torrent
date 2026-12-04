@@ -597,4 +597,44 @@ func TestProviderHostExponentialCooldownAndExplicitTestBypass(t *testing.T) {
 	}
 }
 
+func TestMediaLibraryPosterFallbackWithoutPrimaryURL(t *testing.T) {
+	s := testServer(t)
+	s.mediaLibrary = &mediaLibraryManager{
+		items: map[string]mediaLibraryItem{
+			"media-lib-no-poster": {
+				ID:        "media-lib-no-poster",
+				Catalog:   movieRelease{ID: "tt60405060", Kind: "movie", Name: "Stored Without Poster"},
+				PosterURL: "",
+			},
+		},
+	}
+
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "v3.sg.media-imdb.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"d":[{"id":"tt60405060","i":{"imageUrl":"https://m.media-amazon.com/images/M/LIBCOVER._V1_.jpg"}}]}`,
+				)),
+			}, nil
+		case "m.media-amazon.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("media-library-imdb-jpeg")),
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+		}
+	})}
+
+	w := request(s, http.MethodGet, "/api/movies/poster?id=tt60405060&kind=movie", "")
+	if w.Code != http.StatusOK || w.Body.String() != "media-library-imdb-jpeg" || w.Header().Get("X-Poster-Source") != "IMDb" {
+		t.Fatalf("media library empty-poster IMDb fallback failed: status=%d source=%q body=%q", w.Code, w.Header().Get("X-Poster-Source"), w.Body.String())
+	}
+}
+
+
 

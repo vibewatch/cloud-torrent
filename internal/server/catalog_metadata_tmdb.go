@@ -276,6 +276,9 @@ func (s *Server) fetchTMDBChineseEpisode(ctx context.Context, show chineseMetada
 	}
 	key := s.tmdbAPIKey()
 	if key == "" {
+		if s.publicMetadataFallback {
+			return s.fetchPublicTMDBChineseEpisode(ctx, show, season, episode)
+		}
 		return entry, errors.New("TMDB_API_KEY is not configured on the server")
 	}
 	path := fmt.Sprintf("tv/%d/season/%d/episode/%d", show.TMDBID, season, episode)
@@ -287,6 +290,11 @@ func (s *Server) fetchTMDBChineseEpisode(ctx context.Context, show chineseMetada
 		Overview string `json:"overview"`
 	}
 	if err := s.fetchTMDBMetadataJSON(ctx, path, key, url.Values{}, &detail); err != nil {
+		if s.publicMetadataFallback {
+			if fallback, fbErr := s.fetchPublicTMDBChineseEpisode(ctx, show, season, episode); fbErr == nil {
+				return fallback, nil
+			}
+		}
 		return entry, err
 	}
 	if detail.ID <= 0 || detail.Season == nil || detail.Episode == nil || *detail.Season != season || *detail.Episode != episode {
@@ -300,6 +308,38 @@ func (s *Server) fetchTMDBChineseEpisode(ctx context.Context, show chineseMetada
 	}
 	entry.Metadata.SourceName = "TMDB"
 	entry.Metadata.SourceURL = "https://www.themoviedb.org/" + path + "?language=zh-CN"
+	return entry, nil
+}
+
+func (s *Server) fetchPublicTMDBChineseEpisode(ctx context.Context, show chineseMetadataEntry, season, episode int) (chineseMetadataEntry, error) {
+	entry := chineseMetadataEntry{}
+	if show.TMDBKind != "tv" || show.TMDBID <= 0 {
+		return entry, nil
+	}
+	path := fmt.Sprintf("tv/%d/season/%d/episode/%d", show.TMDBID, season, episode)
+	pageURL := "https://www.themoviedb.org/" + path + "?language=zh-CN"
+	doc, err := s.fetchProviderHTML(ctx, pageURL, "www.themoviedb.org")
+	if err != nil {
+		return entry, fmt.Errorf("www.themoviedb.org: %w", err)
+	}
+	title, description, canonicalURL := extractOpenGraphMetaWithURL(doc)
+	wantSuffix := fmt.Sprintf("/season/%d/episode/%d", season, episode)
+	if canonicalURL != "" {
+		parsed, parseErr := url.Parse(canonicalURL)
+		if parseErr != nil || !strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), wantSuffix) {
+			return entry, errors.New("TMDB public episode numbering did not match the catalog")
+		}
+	}
+	if hasChineseText(title) {
+		entry.Metadata.EpisodeName = strings.TrimSpace(title)
+	}
+	if hasChineseText(description) {
+		entry.Metadata.EpisodeSummary = strings.TrimSpace(description)
+	}
+	if entry.Metadata.available() {
+		entry.Metadata.SourceName = "TMDB"
+		entry.Metadata.SourceURL = pageURL
+	}
 	return entry, nil
 }
 
@@ -537,6 +577,11 @@ func (s *Server) fetchDoubanSubjectDetail(ctx context.Context, subjectID, target
 }
 
 func extractOpenGraphMeta(root *html.Node) (title, description string) {
+	title, description, _ = extractOpenGraphMetaWithURL(root)
+	return title, description
+}
+
+func extractOpenGraphMetaWithURL(root *html.Node) (title, description, canonicalURL string) {
 	var walk func(*html.Node)
 	walk = func(node *html.Node) {
 		if node == nil {
@@ -561,16 +606,20 @@ func extractOpenGraphMeta(root *html.Node) (title, description string) {
 				if description == "" {
 					description = content
 				}
+			case "og:url":
+				if canonicalURL == "" {
+					canonicalURL = strings.TrimSpace(content)
+				}
 			}
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			if title != "" && description != "" {
+			if title != "" && description != "" && canonicalURL != "" {
 				return
 			}
 			walk(child)
 		}
 	}
 	walk(root)
-	return title, description
+	return title, description, canonicalURL
 }
 

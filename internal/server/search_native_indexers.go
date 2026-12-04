@@ -473,6 +473,15 @@ func (s *Server) resolveProviderMagnetRedirect(ctx context.Context, address stri
 	if !exactProviderURL(address, hosts...) {
 		return ""
 	}
+	parsed, _ := url.Parse(address)
+	host := ""
+	if parsed != nil {
+		host = strings.ToLower(parsed.Hostname())
+	}
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown(host) {
+		return ""
+	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return ""
@@ -483,16 +492,30 @@ func (s *Server) resolveProviderMagnetRedirect(ctx context.Context, address stri
 		return ""
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
-	client := *s.remote
+	base := s.remote
+	if base == nil {
+		base = remoteClient()
+	}
+	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	started := time.Now()
 	resp, err := client.Do(req)
+	rtt := time.Since(started)
 	if err != nil {
+		if shouldRecordProviderTransportFailure(ctx, rtt) {
+			s.recordProviderHostFailure(host)
+		}
 		return ""
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusBadRequest {
+		s.recordProviderHostSuccess(host, rtt)
+	} else if isProviderHostFailureStatus(resp, nil) {
+		s.recordProviderHostFailure(host)
+	}
 	return validMagnet(resp.Header.Get("Location"))
 }
 

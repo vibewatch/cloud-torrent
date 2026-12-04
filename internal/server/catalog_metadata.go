@@ -125,7 +125,7 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 		writeChineseMetadataError(w, "catalog entry has no supported IMDb identity", http.StatusUnprocessableEntity)
 		return
 	}
-	if episode && s.tmdbAPIKey() == "" {
+	if episode && s.tmdbAPIKey() == "" && !s.publicMetadataFallback {
 		writeChineseMetadataError(w, "TMDB_API_KEY is not configured on the server", http.StatusServiceUnavailable)
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) serveCatalogMetadata(w http.ResponseWriter, r *http.Request) {
 			})
 	}
 	response := chineseMetadataResponse{Metadata: entry.Metadata, Available: entry.Metadata.available(), Warning: entry.Warning,
-		EpisodeDetails: !episode && kind == "series" && entry.TMDBKind == "tv" && entry.TMDBID > 0 && s.tmdbAPIKey() != ""}
+		EpisodeDetails: !episode && kind == "series" && entry.TMDBKind == "tv" && entry.TMDBID > 0 && (s.tmdbAPIKey() != "" || s.publicMetadataFallback)}
 	if err != nil {
 		log.Printf("Chinese catalog metadata for %s: %v", imdb, err)
 		w.Header().Set("Retry-After", "5")

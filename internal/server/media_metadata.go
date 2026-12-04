@@ -1060,6 +1060,8 @@ func (s *Server) fetchFullMovieByID(ctx context.Context, id string, allowRemote 
 	out.Metadata = out.Summary != "" || len(out.Stars) > 0 || len(out.Director) > 0
 	if posterURL != "" {
 		out.Poster = buildMoviePosterPath(out.ID, "movie")
+	} else {
+		ensureIMDbPosterPath(&out, "movie")
 	}
 	return out, posterURL, true
 }
@@ -1132,6 +1134,16 @@ func (s *Server) fetchFullSeriesByID(ctx context.Context, id string, allowRemote
 			}
 		}
 	}
+	if s.publicMetadataFallback && (out.Name == "" || out.Summary == "" || posterURL == "") {
+		var tvmazeRelease movieRelease
+		tvmazeRelease.ID, tvmazeRelease.Kind = baseID, "series"
+		if s.enrichFromTVmaze(ctx, &tvmazeRelease, baseID) {
+			out = mergeMovieReleases(out, tvmazeRelease)
+			if posterURL == "" && tvmazeRelease.posterURL != "" {
+				posterURL = tvmazeRelease.posterURL
+			}
+		}
+	}
 	if s.publicMetadataFallback && (out.Name == "" || out.Summary == "" || (len(out.Stars) == 0 && len(out.Director) == 0) || posterURL == "") {
 		if dbRel, dbPoster, ok := s.fetchDoubanReleaseByIMDb(ctx, baseID, "series"); ok {
 			out = mergeMovieReleases(out, dbRel)
@@ -1147,6 +1159,8 @@ func (s *Server) fetchFullSeriesByID(ctx context.Context, id string, allowRemote
 	out.Metadata = out.Summary != "" || len(out.Stars) > 0 || len(out.Director) > 0
 	if posterURL != "" {
 		out.Poster = buildMoviePosterPath(out.ID, "series")
+	} else {
+		ensureIMDbPosterPath(&out, "series")
 	}
 	return resolvedSeriesMeta{release: out, posterURL: posterURL, episodes: episodes}, true
 }

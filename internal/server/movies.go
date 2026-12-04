@@ -167,6 +167,9 @@ func (s *Server) serveMoviePoster(w http.ResponseWriter, r *http.Request) {
 	s.moviesMu.Unlock()
 	if source == "" && s.mediaLibrary != nil {
 		source = s.mediaLibrary.posterURL(ids[0], kind)
+		if !found && s.mediaLibrary.hasCatalogID(ids[0], kind) {
+			found = true
+		}
 	}
 	if source == "" {
 		source = s.candidatePosterURL(ids[0], kind)

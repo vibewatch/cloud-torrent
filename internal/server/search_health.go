@@ -613,7 +613,9 @@ func (s *Server) fetchProviderMirrorBytes(
 		}
 		response := &http.Response{StatusCode: status, Header: headers}
 		if status != http.StatusOK || isChallengeResponse(response, data) {
-			s.recordMirrorSoftFailure(strings.ToLower(host))
+			if !isProviderHostFailureStatus(response, data) {
+				s.recordMirrorSoftFailure(strings.ToLower(host))
+			}
 			lastErr = errors.New("provider request failed")
 			continue
 		}
@@ -639,7 +641,9 @@ func (s *Server) fetchProviderMirrorHTML(
 		}
 		response := &http.Response{StatusCode: status, Header: headers}
 		if status != http.StatusOK || isChallengeResponse(response, data) {
-			s.recordMirrorSoftFailure(strings.ToLower(host))
+			if !isProviderHostFailureStatus(response, data) {
+				s.recordMirrorSoftFailure(strings.ToLower(host))
+			}
 			lastErr = errors.New("provider is unavailable or requires an interactive challenge")
 			continue
 		}

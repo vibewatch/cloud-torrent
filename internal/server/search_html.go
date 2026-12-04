@@ -171,6 +171,27 @@ func (s *Server) recordProviderHostSuccess(host string, rtt time.Duration) {
 	}
 }
 
+func shouldRecordProviderTransportFailure(ctx context.Context, rtt time.Duration) bool {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	// Do not penalize a healthy host when a caller's shared deadline expired before the host had a fair chance to respond.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && rtt < 3*time.Second {
+		return false
+	}
+	return true
+}
+
+func isProviderHostFailureStatus(response *http.Response, data []byte) bool {
+	if response == nil {
+		return false
+	}
+	return isChallengeResponse(response, data) ||
+		response.StatusCode == http.StatusGone ||
+		response.StatusCode == http.StatusTooManyRequests ||
+		response.StatusCode >= http.StatusInternalServerError
+}
+
 func (s *Server) fetchProviderData(
 	ctx context.Context,
 	address string,
@@ -216,7 +237,7 @@ func (s *Server) fetchProviderData(
 		if errors.Is(err, errInvalidProviderRedirect) {
 			return nil, nil, 0, errInvalidProviderRedirect
 		}
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		if shouldRecordProviderTransportFailure(ctx, rtt) {
 			s.recordProviderHostFailure(host)
 		}
 		return nil, nil, 0, errProviderTransport
@@ -228,6 +249,8 @@ func (s *Server) fetchProviderData(
 	}
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !isChallengeResponse(response, data) {
 		s.recordProviderHostSuccess(host, rtt)
+	} else if isProviderHostFailureStatus(response, data) {
+		s.recordProviderHostFailure(host)
 	}
 	return data, response.Header, response.StatusCode, nil
 }
@@ -273,7 +296,7 @@ func (s *Server) postProviderJSON(
 		if errors.Is(err, errInvalidProviderRedirect) {
 			return nil, 0, errInvalidProviderRedirect
 		}
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		if shouldRecordProviderTransportFailure(ctx, rtt) {
 			s.recordProviderHostFailure(host)
 		}
 		return nil, 0, errProviderTransport
@@ -285,6 +308,8 @@ func (s *Server) postProviderJSON(
 	}
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !isChallengeResponse(response, data) {
 		s.recordProviderHostSuccess(host, rtt)
+	} else if isProviderHostFailureStatus(response, data) {
+		s.recordProviderHostFailure(host)
 	}
 	return data, response.StatusCode, nil
 }

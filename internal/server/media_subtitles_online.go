@@ -529,6 +529,11 @@ func (s *Server) fetchOpenSubtitlesList(ctx context.Context, endpoint string) ([
 }
 
 func (s *Server) fetchOpenSubtitlesRaw(ctx context.Context, address string, limit int64, allowedHost string) ([]byte, error) {
+	host := strings.ToLower(strings.TrimSpace(allowedHost))
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown(host) {
+		return nil, errProviderCooldown
+	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return nil, err
@@ -542,18 +547,27 @@ func (s *Server) fetchOpenSubtitlesRaw(ctx context.Context, address string, limi
 	req.Header.Set("User-Agent", providerUserAgent)
 	req.Header.Set("X-User-Agent", s.effectiveOpenSubtitlesUA())
 
+	started := time.Now()
 	resp, err := providerHTTPClient(s.remote, allowedHost).Do(req)
+	rtt := time.Since(started)
 	if err != nil {
+		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
+			s.recordProviderHostFailure(host)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("online subtitle upstream rejected request")
-	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
 		return nil, errors.New("online subtitle response exceeded size limit")
 	}
+	if resp.StatusCode != http.StatusOK {
+		if isProviderHostFailureStatus(resp, data) {
+			s.recordProviderHostFailure(host)
+		}
+		return nil, errors.New("online subtitle upstream rejected request")
+	}
+	s.recordProviderHostSuccess(host, rtt)
 	return data, nil
 }
 
@@ -611,6 +625,10 @@ func (s *Server) fetchOpenSubtitlesV1Query(
 	params url.Values,
 	viaHash bool,
 ) ([]scoredOpenSubtitlesV1, error) {
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown("api.opensubtitles.com") {
+		return nil, errProviderCooldown
+	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return nil, err
@@ -625,18 +643,27 @@ func (s *Server) fetchOpenSubtitlesV1Query(
 	req.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
 	req.Header.Set("Accept", "application/json")
 
+	started := time.Now()
 	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	rtt := time.Since(started)
 	if err != nil {
+		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
+			s.recordProviderHostFailure("api.opensubtitles.com")
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("OpenSubtitles REST v1 returned non-200")
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes))
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode != http.StatusOK {
+		if isProviderHostFailureStatus(resp, body) {
+			s.recordProviderHostFailure("api.opensubtitles.com")
+		}
+		return nil, errors.New("OpenSubtitles REST v1 returned non-200")
+	}
+	s.recordProviderHostSuccess("api.opensubtitles.com", rtt)
 
 	var parsed struct {
 		Data []struct {
@@ -834,6 +861,10 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	if err != nil || fileID <= 0 {
 		return nil, errors.New("invalid file_id")
 	}
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown("api.opensubtitles.com") {
+		return nil, errProviderCooldown
+	}
 	release, err := s.acquireProviderRequest(ctx)
 	if err != nil {
 		return nil, err
@@ -852,18 +883,27 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	started := time.Now()
 	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	rtt := time.Since(started)
 	if err != nil {
+		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
+			s.recordProviderHostFailure("api.opensubtitles.com")
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("OpenSubtitles v1 download link request failed")
-	}
 	linkBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode != http.StatusOK {
+		if isProviderHostFailureStatus(resp, linkBody) {
+			s.recordProviderHostFailure("api.opensubtitles.com")
+		}
+		return nil, errors.New("OpenSubtitles v1 download link request failed")
+	}
+	s.recordProviderHostSuccess("api.opensubtitles.com", rtt)
 	var dlResp struct {
 		Link string `json:"link"`
 	}
@@ -874,23 +914,36 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	if !ok {
 		return nil, errors.New("disallowed OpenSubtitles download host")
 	}
+	dlHost := strings.ToLower(parsedLink.Hostname())
+	if !bypassCooldown && s.providerHostCoolingDown(dlHost) {
+		return nil, errProviderCooldown
+	}
 
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dlResp.Link, nil)
 	if err != nil {
 		return nil, err
 	}
 	dlReq.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
+	dlStarted := time.Now()
 	dlFileResp, err := providerHTTPClient(s.remote, parsedLink.Hostname()).Do(dlReq)
+	dlRTT := time.Since(dlStarted)
 	if err != nil {
+		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, dlRTT) {
+			s.recordProviderHostFailure(dlHost)
+		}
 		return nil, err
 	}
 	defer dlFileResp.Body.Close()
-	if dlFileResp.StatusCode != http.StatusOK {
-		return nil, errors.New("OpenSubtitles subtitle file download failed")
-	}
 	data, err := io.ReadAll(io.LimitReader(dlFileResp.Body, maxSubtitleBytes+1))
 	if err != nil || int64(len(data)) > maxSubtitleBytes {
 		return nil, errors.New("subtitle file exceeded size limit")
 	}
+	if dlFileResp.StatusCode != http.StatusOK {
+		if isProviderHostFailureStatus(dlFileResp, data) {
+			s.recordProviderHostFailure(dlHost)
+		}
+		return nil, errors.New("OpenSubtitles subtitle file download failed")
+	}
+	s.recordProviderHostSuccess(dlHost, dlRTT)
 	return data, nil
 }

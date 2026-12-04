@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -468,6 +470,194 @@ func TestKnabenUsesProviderHostCooldown(t *testing.T) {
 		t.Fatalf("expected zero outbound requests during cooldown, got %d extra", hits.Load()-before)
 	}
 }
+
+func TestChineseEpisodeMetadataFallsBackToPublicTMDB(t *testing.T) {
+	// Case 1: TMDB_API_KEY configured, api.themoviedb.org blocked, publicMetadataFallback enabled.
+	var apiCalls, episodeWebCalls atomic.Int32
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "api.themoviedb.org":
+			apiCalls.Add(1)
+			return nil, errors.New("connection timeout")
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt1796960","moviedb_id":1407,"type":"series"}}`), nil
+		case "www.themoviedb.org":
+			if r.URL.Path == "/tv/1407" {
+				return searchHTTPResponse(`<!doctype html><html><head>
+					<meta property="og:title" content="国土安全" />
+					<meta property="og:description" content="反恐悬疑剧。" />
+				</head><body></body></html>`), nil
+			}
+			episodeWebCalls.Add(1)
+			if r.URL.Path != "/tv/1407/season/1/episode/1" || r.URL.Query().Get("language") != "zh-CN" {
+				t.Errorf("unexpected TMDB episode page URL: %s", r.URL)
+			}
+			return searchHTTPResponse(`<!doctype html><html><head>
+				<meta property="og:title" content="试播集" />
+				<meta property="og:description" content="海军陆战队中士被解救归国，中情局特工怀疑其已变节。" />
+				<meta property="og:url" content="https://www.themoviedb.org/tv/1407/season/1/episode/1" />
+			</head><body></body></html>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	s.publicMetadataFallback = true
+	s.series = []movieRelease{{ID: "tt1796960:1:1", Kind: "series", Name: "Homeland", Season: 1, Episode: 1}}
+
+	got := metadataDecode(t, episodeMetadataRequest(s, "tt1796960:1:1"))
+	if !got.Available || got.Metadata.EpisodeName != "试播集" ||
+		!strings.Contains(got.Metadata.EpisodeSummary, "中情局特工") ||
+		got.Metadata.SourceURL != "https://www.themoviedb.org/tv/1407/season/1/episode/1?language=zh-CN" {
+		t.Fatalf("expected public TMDB episode fallback when API fails: %+v", got)
+	}
+	if apiCalls.Load() == 0 || episodeWebCalls.Load() != 1 {
+		t.Fatalf("unexpected call counts: api=%d episodeWeb=%d", apiCalls.Load(), episodeWebCalls.Load())
+	}
+
+	// Case 2: No TMDB_API_KEY at all, publicMetadataFallback enabled -> still serves episode details.
+	t.Setenv("TMDB_API_KEY", "")
+	s2 := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt1796960","moviedb_id":1407,"type":"series"}}`), nil
+		case "www.themoviedb.org":
+			return searchHTTPResponse(`<!doctype html><html><head>
+				<meta property="og:title" content="试播集" />
+				<meta property="og:description" content="海军陆战队中士被解救归国。" />
+				<meta property="og:url" content="https://www.themoviedb.org/tv/1407/season/1/episode/1" />
+			</head><body></body></html>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	s2.publicMetadataFallback = true
+	s2.series = []movieRelease{{ID: "tt1796960:1:1", Kind: "series", Name: "Homeland", Season: 1, Episode: 1}}
+	got2 := metadataDecode(t, episodeMetadataRequest(s2, "tt1796960:1:1"))
+	if !got2.Available || got2.Metadata.EpisodeName != "试播集" {
+		t.Fatalf("expected no-key public TMDB episode fallback: %+v", got2)
+	}
+
+	// Case 3: Mismatched og:url (e.g. redirected to parent show page) is rejected.
+	s3 := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt1796960","moviedb_id":1407,"type":"series"}}`), nil
+		case "www.themoviedb.org":
+			return searchHTTPResponse(`<!doctype html><html><head>
+				<meta property="og:title" content="国土安全" />
+				<meta property="og:description" content="全剧简介" />
+				<meta property="og:url" content="https://www.themoviedb.org/tv/1407" />
+			</head><body></body></html>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	s3.publicMetadataFallback = true
+	s3.series = []movieRelease{{ID: "tt1796960:1:99", Kind: "series", Name: "Homeland", Season: 1, Episode: 99}}
+	if w3 := episodeMetadataRequest(s3, "tt1796960:1:99"); w3.Code != http.StatusBadGateway {
+		t.Fatalf("expected mismatched og:url episode fallback to return 502, got %d: %s", w3.Code, w3.Body.String())
+	}
+}
+
+func TestProviderCooldownIgnoresShortSharedDeadlineAndTracksDeadStatuses(t *testing.T) {
+	s := testServer(t)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "movies-api.accel.li":
+			return nil, context.DeadlineExceeded
+		case "52bt.example":
+			return &http.Response{
+				StatusCode: http.StatusGone,
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("Gone")),
+			}, nil
+		case "cf.example":
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<title>Just a moment...</title>")),
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %s", r.URL.Host)
+		}
+	})}
+
+	// Fast shared context deadline (<3s RTT) must NOT penalize a healthy host into cooldown.
+	for range providerFailureThreshold + 1 {
+		expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		_, err := s.fetchProviderBytes(expired, "https://movies-api.accel.li/api/v2/list_movies.json", 64<<10, "movies-api.accel.li")
+		cancel()
+		if err == nil {
+			t.Fatal("expected deadline exceeded error")
+		}
+	}
+	if s.providerHostCoolingDown("movies-api.accel.li") {
+		t.Fatal("short shared deadline must not put movies-api.accel.li into cooldown")
+	}
+
+	// HTTP 410 Gone and Cloudflare challenge pages MUST trip cooldown after threshold failures.
+	for range providerFailureThreshold {
+		_, _ = s.fetchProviderBytes(context.Background(), "https://52bt.example/search", 64<<10, "52bt.example")
+		_, _ = s.fetchProviderBytes(context.Background(), "https://cf.example/search", 64<<10, "cf.example")
+	}
+	if !s.providerHostCoolingDown("52bt.example") {
+		t.Fatal("expected 410 Gone host to enter cooldown")
+	}
+	if !s.providerHostCoolingDown("cf.example") {
+		t.Fatal("expected Cloudflare challenge host to enter cooldown")
+	}
+}
+
+func TestOpenSubtitlesUsesProviderHostCooldown(t *testing.T) {
+	var hits atomic.Int32
+	s := testServer(t)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"unavailable"}`)),
+		}, nil
+	})}
+
+	// OpenSubtitles REST host cooldown.
+	for range providerFailureThreshold {
+		_, err := s.fetchOpenSubtitlesRaw(context.Background(), "https://rest.opensubtitles.org/search/imdbid-0133093", 64<<10, "rest.opensubtitles.org")
+		if err == nil {
+			t.Fatal("expected 503 failure from rest.opensubtitles.org")
+		}
+	}
+	if !s.providerHostCoolingDown("rest.opensubtitles.org") {
+		t.Fatal("expected rest.opensubtitles.org to enter cooldown")
+	}
+	before := hits.Load()
+	if _, err := s.fetchOpenSubtitlesRaw(context.Background(), "https://rest.opensubtitles.org/search/imdbid-0133093", 64<<10, "rest.opensubtitles.org"); !errors.Is(err, errProviderCooldown) {
+		t.Fatalf("expected errProviderCooldown, got %v", err)
+	}
+	if hits.Load() != before {
+		t.Fatalf("expected 0 outbound calls during rest.opensubtitles.org cooldown, got %d", hits.Load()-before)
+	}
+
+	// OpenSubtitles v1 API host cooldown.
+	for range providerFailureThreshold {
+		_, err := s.fetchOpenSubtitlesV1Query(context.Background(), "test-os-key", url.Values{"imdb_id": {"133093"}}, false)
+		if err == nil {
+			t.Fatal("expected 503 failure from api.opensubtitles.com")
+		}
+	}
+	if !s.providerHostCoolingDown("api.opensubtitles.com") {
+		t.Fatal("expected api.opensubtitles.com to enter cooldown")
+	}
+	before = hits.Load()
+	if _, err := s.fetchOpenSubtitlesV1Query(context.Background(), "test-os-key", url.Values{"imdb_id": {"133093"}}, false); !errors.Is(err, errProviderCooldown) {
+		t.Fatalf("expected errProviderCooldown for v1 API, got %v", err)
+	}
+	if hits.Load() != before {
+		t.Fatalf("expected 0 outbound calls during api.opensubtitles.com cooldown, got %d", hits.Load()-before)
+	}
+}
+
 
 
 

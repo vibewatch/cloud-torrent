@@ -109,7 +109,7 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
     const key = keyFor(release, episode);
     let entry = entries.get(key);
     let nextRetryCount = 0;
-    if (entry?.error && !entry.retryTimer && (retry || (priority && (entry.retryCount ?? 0) < 1) || (entry.failedAt != null && Date.now() - entry.failedAt >= 30000))) {
+    if (entry?.error && !entry.retryTimer && (retry || (priority && (entry.retryCount ?? 0) < 1) || (entry.failedAt != null && Date.now() - entry.failedAt >= 30000 && (priority || Date.now() >= outageUntil)))) {
       nextRetryCount = retry ? 0 : (entry.retryCount ?? 0) + (priority ? 1 : 0);
       entries.delete(key);
       entry = undefined;
@@ -128,7 +128,7 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
     }
     if (!priority && !backgroundActive) continue;
     if (!priority && Date.now() < outageUntil && lastOutageError) {
-      entries.set(key, { loading: false, listeners: new Set(), error: lastOutageError });
+      entries.set(key, { loading: false, listeners: new Set(), error: lastOutageError, failedAt: outageUntil - 30000 });
       continue;
     }
     entry = { loading: true, listeners: new Set([onUpdate]), retryCount: nextRetryCount };
@@ -164,6 +164,7 @@ function drain(): void {
     const { release, entry, episode } = job;
     if (!job.priority && Date.now() < outageUntil && lastOutageError) {
       entry.error = lastOutageError;
+      entry.failedAt = outageUntil - 30000;
       entry.loading = false;
       for (const listener of entry.listeners) listener();
       entry.listeners.clear();
@@ -200,10 +201,12 @@ function drain(): void {
         } else {
           entry.error = error;
           entry.failedAt = Date.now();
-          consecutiveOutages++;
-          if (consecutiveOutages >= 3) {
-            outageUntil = Date.now() + 60000;
-            lastOutageError = error;
+          if (!episode) {
+            consecutiveOutages++;
+            if (consecutiveOutages >= 3) {
+              outageUntil = Date.now() + 60000;
+              lastOutageError = error;
+            }
           }
           console.warn('[catalog-metadata]', release.id, errorMessage(error));
           if (job.priority && backgroundActive && (entry.retryCount ?? 0) < 1) {

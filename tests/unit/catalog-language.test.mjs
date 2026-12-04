@@ -97,3 +97,67 @@ test('Chinese display overlays coalesce episodes, bound concurrency and prioriti
     else globalThis.window = previousWindow;
   }
 });
+
+test('Chinese metadata outage circuit breaker isolates episode failures and recovers skipped titles after cooldown', async () => {
+  const previousWindow = globalThis.window, previousFetch = globalThis.fetch, previousNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  globalThis.window = { localStorage: { getItem: () => 'zh-CN' }, navigator: { language: 'en' } };
+  const fetched = [];
+  let shouldFail = true;
+  globalThis.fetch = async address => {
+    const query = new URL(address, 'http://localhost').searchParams;
+    const id = query.get('id') + (query.has('scope') ? ':episode' : '');
+    fetched.push(id);
+    if (shouldFail) return new Response('upstream unavailable', { status: 502 });
+    return new Response(JSON.stringify({ available: true, episodeDetails: true, metadata: { name: `译名-${id}` } }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const { loadChineseMetadata, loadChineseEpisode, localizedRelease } = await import('../../web/src/catalog-language.tsx');
+    // Reset any prior outage state via retry=true on a seed series that succeeds.
+    shouldFail = false;
+    const series = [1, 2, 3].map(ep => ({ kind: 'series', id: `tt9000001:1:${ep}`, episode: ep, name: `Show ${ep}` }));
+    loadChineseMetadata([series[0]], () => {}, true);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(localizedRelease(series[0]).name, '译名-tt9000001:1:1');
+
+    // 3 consecutive episode failures must NOT trip the global outage breaker for normal movies.
+    shouldFail = true;
+    for (const ep of series) loadChineseEpisode(ep, () => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    shouldFail = false;
+    const probeMovie = { kind: 'movie', id: 'tt9000099', name: 'Probe' };
+    loadChineseMetadata([probeMovie], () => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(localizedRelease(probeMovie).name, '译名-tt9000099');
+
+    // Trigger real global outage with 3 consecutive movie failures, then skip a 4th movie during outageUntil.
+    shouldFail = true;
+    const failing = [10, 11, 12].map(n => ({ kind: 'movie', id: `tt90000${n}`, name: `Fail ${n}` }));
+    loadChineseMetadata(failing, () => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const skippedMovie = { kind: 'movie', id: 'tt9000013', name: 'Skipped During Outage' };
+    const callsBeforeSkip = fetched.length;
+    loadChineseMetadata([skippedMovie], () => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fetched.length, callsBeforeSkip, 'movie requested during outageUntil should be skipped without fetching');
+
+    // After the 60s outage window expires, the skipped movie must automatically recover on next load.
+    now += 61_000;
+    shouldFail = false;
+    loadChineseMetadata([skippedMovie], () => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(localizedRelease(skippedMovie).name, '译名-tt9000013');
+    const { setChineseMetadataActive } = await import('../../web/src/catalog-language.tsx');
+    setChineseMetadataActive(false);
+    setChineseMetadataActive(true);
+  } finally {
+    Date.now = previousNow;
+    globalThis.fetch = previousFetch;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
