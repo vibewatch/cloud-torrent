@@ -1,12 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"sort"
@@ -515,28 +513,12 @@ func (s *Server) fetchRecentKnabenCategoryHits(ctx context.Context, query string
 	if err != nil {
 		return nil, err
 	}
-	release, err := s.acquireProviderRequest(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, knabenAPI, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", providerUserAgent)
-	response, err := providerHTTPClient(s.remote, "api.knaben.org").Do(request)
+	data, status, err := s.postProviderJSON(ctx, knabenAPI, body, maxSearchResponseBytes, "api.knaben.org")
 	if err != nil {
 		return nil, errors.New("Knaben catalog request failed")
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		return nil, errors.New("Knaben catalog request was rejected")
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxSearchResponseBytes+1))
-	if err != nil || len(data) > maxSearchResponseBytes {
-		return nil, errors.New("invalid Knaben catalog response size")
 	}
 	var payload struct {
 		Hits []knabenMovieHit `json:"hits"`

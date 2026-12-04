@@ -252,6 +252,12 @@ var doubanPosterHosts = []string{
 	"img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com",
 	"img4.doubanio.com", "img5.doubanio.com", "img6.doubanio.com",
 	"img7.doubanio.com", "img8.doubanio.com", "img9.doubanio.com",
+	"qnmob1.doubanio.com", "qnmob2.doubanio.com", "qnmob3.doubanio.com",
+	"qnmob4.doubanio.com", "qnmob5.doubanio.com", "qnmob6.doubanio.com",
+	"qnmob7.doubanio.com", "qnmob8.doubanio.com", "qnmob9.doubanio.com",
+	"qnmob1-sign.doubanio.com", "qnmob2-sign.doubanio.com", "qnmob3-sign.doubanio.com",
+	"qnmob4-sign.doubanio.com", "qnmob5-sign.doubanio.com", "qnmob6-sign.doubanio.com",
+	"qnmob7-sign.doubanio.com", "qnmob8-sign.doubanio.com", "qnmob9-sign.doubanio.com",
 }
 
 func ensureIMDbPosterPath(release *movieRelease, kind string) {

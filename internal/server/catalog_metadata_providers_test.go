@@ -339,11 +339,14 @@ func TestChineseMetadataPublicFallbackOnEmptyWikidataAndLiveED2KSupplements(t *t
 		t.Fatalf("expected public TMDB fallback when Wikidata returns empty search: %+v", got)
 	}
 
-	// 2. Verify all Douban CDN shards (including img4..img7) are accepted as valid poster hosts.
-	for _, shard := range []string{"img4.doubanio.com", "img5.doubanio.com", "img6.doubanio.com", "img7.doubanio.com"} {
+	// 2. Verify Douban CDN shards (including img4..img7 and signed qnmob hosts) are accepted as valid poster hosts.
+	for _, shard := range []string{"img4.doubanio.com", "img5.doubanio.com", "img6.doubanio.com", "img7.doubanio.com", "qnmob3.doubanio.com", "qnmob3-sign.doubanio.com"} {
 		if !exactProviderURL("https://"+shard+"/view/photo/s_ratio_poster/public/p123.jpg", doubanPosterHosts...) {
 			t.Fatalf("expected %s to be accepted in doubanPosterHosts", shard)
 		}
+	}
+	if exactProviderURL("https://evil.doubanio.com.example/p123.jpg", doubanPosterHosts...) {
+		t.Fatal("expected untrusted lookalike host to be rejected")
 	}
 
 	// 3. Verify resolveLiveCatalogDownloads keeps ED2K and direct HTTP supplements from custom indexers.
@@ -396,5 +399,75 @@ func TestChineseMetadataPublicFallbackOnEmptyWikidataAndLiveED2KSupplements(t *t
 		t.Fatalf("expected both ED2K and direct HTTP supplements in live catalog downloads, got %+v", downloads)
 	}
 }
+
+func TestChineseMetadataTMDBKeyFallsBackToDoubanWhenAPIAndWikidataOffline(t *testing.T) {
+	var tmdbAPICalls, wikidataCalls, doubanCalls atomic.Int32
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "api.themoviedb.org":
+			tmdbAPICalls.Add(1)
+			return nil, errors.New("connection timeout")
+		case "www.wikidata.org":
+			wikidataCalls.Add(1)
+			return nil, errors.New("connection timeout")
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"meta":{"imdb_id":"tt16995302","moviedb_id":1137888,"type":"movie"}}`), nil
+		case "www.themoviedb.org":
+			return searchHTTPResponse(`<!doctype html><html><head><meta property="og:title" content="The Man with the Bag" /></head><body></body></html>`), nil
+		case "m.douban.com":
+			doubanCalls.Add(1)
+			if strings.HasPrefix(r.URL.Path, "/rexxar/api/v2/search") {
+				return searchHTTPResponse(`{"subjects":{"items":[{"target_type":"movie","target_id":"36434510","target":{"id":"36434510","title":"丢失的圣诞礼物"}}]}}`), nil
+			}
+			return searchHTTPResponse(`{"id":"36434510","title":"丢失的圣诞礼物","intro":"当圣诞老人的魔法袋被偷后，他决定向一位前小偷求助。","directors":[{"name":"亚当·山克曼"}],"actors":[{"name":"阿诺·施瓦辛格"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host: %s", r.URL.Host)
+		}
+	})
+	t.Setenv("TMDB_API_KEY", "test-only-key")
+	s.publicMetadataFallback = true
+	s.movies = []movieRelease{{ID: "tt16995302", Kind: "movie", Name: "The Man with the Bag"}}
+	got := metadataDecode(t, metadataRequest(s, "tt16995302", "movie"))
+	if !got.Available || got.Metadata.Name != "丢失的圣诞礼物" ||
+		got.Metadata.Summary == "" || len(got.Metadata.Director) != 1 || len(got.Metadata.Stars) != 1 ||
+		got.Warning != "" {
+		t.Fatalf("expected clean Douban Chinese fallback when TMDB API and Wikidata are offline, got %+v", got)
+	}
+	if tmdbAPICalls.Load() == 0 || wikidataCalls.Load() == 0 || doubanCalls.Load() != 2 {
+		t.Fatalf("unexpected call counts: tmdbAPI=%d wikidata=%d douban=%d",
+			tmdbAPICalls.Load(), wikidataCalls.Load(), doubanCalls.Load())
+	}
+}
+
+func TestKnabenUsesProviderHostCooldown(t *testing.T) {
+	var hits atomic.Int32
+	s := testServer(t)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return nil, errors.New("dial tcp timeout")
+	})}
+	for i := 0; i < providerFailureThreshold; i++ {
+		if _, err := s.fetchRecentKnabenMovies(t.Context(), 2026, i*100); err == nil {
+			t.Fatal("expected transport failure")
+		}
+	}
+	if !s.providerHostCoolingDown("api.knaben.org") {
+		t.Fatal("expected api.knaben.org to enter cooldown after repeated transport failures")
+	}
+	before := hits.Load()
+	if _, _, err := s.searchKnaben(t.Context(), "ubuntu", 1); !errors.Is(err, errProviderCooldown) {
+		t.Fatalf("expected errProviderCooldown from searchKnaben, got %v", err)
+	}
+	if _, err := s.fetchRecentKnabenMovies(t.Context(), 2026, 0); err == nil {
+		t.Fatal("expected error from fetchRecentKnabenMovies during cooldown")
+	}
+	if _, err := s.fetchRecentKnabenCategoryHits(t.Context(), "S0", []int{2000000}, 0); err == nil {
+		t.Fatal("expected error from fetchRecentKnabenCategoryHits during cooldown")
+	}
+	if hits.Load() != before {
+		t.Fatalf("expected zero outbound requests during cooldown, got %d extra", hits.Load()-before)
+	}
+}
+
 
 

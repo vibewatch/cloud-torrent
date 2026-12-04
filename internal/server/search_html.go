@@ -232,6 +232,63 @@ func (s *Server) fetchProviderData(
 	return data, response.Header, response.StatusCode, nil
 }
 
+func (s *Server) postProviderJSON(
+	ctx context.Context,
+	address string,
+	body []byte,
+	limit int64,
+	hosts ...string,
+) ([]byte, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !exactProviderURL(address, hosts...) {
+		return nil, 0, errors.New("invalid provider URL")
+	}
+	parsed, _ := url.Parse(address)
+	host := ""
+	if parsed != nil {
+		host = strings.ToLower(parsed.Hostname())
+	}
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && s.providerHostCoolingDown(host) {
+		return nil, 0, errProviderCooldown
+	}
+	release, err := s.acquireProviderRequest(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, errors.New("invalid provider request")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", providerUserAgent)
+	client := providerHTTPClient(s.remote, hosts...)
+	started := time.Now()
+	response, err := client.Do(request)
+	rtt := time.Since(started)
+	if err != nil {
+		if errors.Is(err, errInvalidProviderRedirect) {
+			return nil, 0, errInvalidProviderRedirect
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			s.recordProviderHostFailure(host)
+		}
+		return nil, 0, errProviderTransport
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, response.StatusCode, errors.New("invalid provider response size")
+	}
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !isChallengeResponse(response, data) {
+		s.recordProviderHostSuccess(host, rtt)
+	}
+	return data, response.StatusCode, nil
+}
+
 func providerHTTPClient(base *http.Client, hosts ...string) *http.Client {
 	if base == nil {
 		base = remoteClient()

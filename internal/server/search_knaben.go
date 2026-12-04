@@ -31,6 +31,8 @@ type knabenProvider struct {
 	acquireRequest func(context.Context) (func(), error)
 	acquire        func(context.Context) error
 	release        func()
+	postJSON       func(context.Context, string, []byte, int64, ...string) ([]byte, int, error)
+	isCoolingDown  func() bool
 }
 
 type knabenCacheEntry struct {
@@ -53,6 +55,8 @@ func (s *Server) knabenSearchProvider() *knabenProvider {
 			cache:          make(map[string]knabenCacheEntry),
 			inflight:       make(map[string]*knabenCall),
 			acquireRequest: s.acquireProviderRequest,
+			postJSON:       s.postProviderJSON,
+			isCoolingDown:  func() bool { return s.providerHostCoolingDown("api.knaben.org") },
 		}
 	})
 	return s.knaben
@@ -130,20 +134,26 @@ func (provider *knabenProvider) finishCall(cacheKey string, call *knabenCall, re
 }
 
 func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, query string, page int) ([]searchResult, bool, error) {
+	bypassCooldown, _ := ctx.Value(bypassProviderCooldownKey{}).(bool)
+	if !bypassCooldown && provider.isCoolingDown != nil && provider.isCoolingDown() {
+		return nil, false, errProviderCooldown
+	}
 	if err := provider.limiter.Wait(ctx); err != nil {
 		return nil, false, err
 	}
-	if provider.acquireRequest != nil {
-		release, err := provider.acquireRequest(ctx)
-		if err != nil {
-			return nil, false, err
+	if provider.postJSON == nil {
+		if provider.acquireRequest != nil {
+			release, err := provider.acquireRequest(ctx)
+			if err != nil {
+				return nil, false, err
+			}
+			defer release()
+		} else if provider.acquire != nil {
+			if err := provider.acquire(ctx); err != nil {
+				return nil, false, err
+			}
+			defer provider.release()
 		}
-		defer release()
-	} else if provider.acquire != nil {
-		if err := provider.acquire(ctx); err != nil {
-			return nil, false, err
-		}
-		defer provider.release()
 	}
 
 	var categories []int
@@ -174,23 +184,38 @@ func (provider *knabenProvider) fetch(ctx context.Context, client *http.Client, 
 	if err != nil {
 		return nil, false, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, knabenAPI, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, false, errors.New("invalid Knaben request")
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", providerUserAgent)
-	response, err := providerHTTPClient(client, "api.knaben.org").Do(request)
-	if err != nil {
-		return nil, false, errors.New("Knaben request failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, false, errors.New("Knaben request was rejected")
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxSearchResponseBytes+1))
-	if err != nil || len(data) > maxSearchResponseBytes {
-		return nil, false, errors.New("invalid Knaben response size")
+	var data []byte
+	if provider.postJSON != nil {
+		var status int
+		data, status, err = provider.postJSON(ctx, knabenAPI, requestBody, maxSearchResponseBytes, "api.knaben.org")
+		if err != nil {
+			if errors.Is(err, errProviderCooldown) || errors.Is(err, errProviderSlotWait) || errors.Is(err, context.Canceled) {
+				return nil, false, err
+			}
+			return nil, false, errors.New("Knaben request failed")
+		}
+		if status != http.StatusOK {
+			return nil, false, errors.New("Knaben request was rejected")
+		}
+	} else {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, knabenAPI, bytes.NewReader(requestBody))
+		if err != nil {
+			return nil, false, errors.New("invalid Knaben request")
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("User-Agent", providerUserAgent)
+		response, err := providerHTTPClient(client, "api.knaben.org").Do(request)
+		if err != nil {
+			return nil, false, errors.New("Knaben request failed")
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return nil, false, errors.New("Knaben request was rejected")
+		}
+		data, err = io.ReadAll(io.LimitReader(response.Body, maxSearchResponseBytes+1))
+		if err != nil || len(data) > maxSearchResponseBytes {
+			return nil, false, errors.New("invalid Knaben response size")
+		}
 	}
 	var payload struct {
 		Total struct {

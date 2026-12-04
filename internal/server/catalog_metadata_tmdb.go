@@ -28,24 +28,7 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 		cancel()
 		needFallback := (err != nil && errors.Is(err, errProviderTransport)) || (err == nil && !entry.Metadata.available())
 		if needFallback && s.publicMetadataFallback {
-			publicCtx, cancelPublic := context.WithTimeout(ctx, 8*time.Second)
-			fallback, fallbackErr := s.fetchPublicTMDBChineseMetadata(publicCtx, imdb, kind)
-			cancelPublic()
-			if fallbackErr == nil && fallback.Metadata.available() && fallback.Metadata.Summary != "" {
-				return fallback, nil
-			}
-			doubanCtx, cancelDouban := context.WithTimeout(ctx, 8*time.Second)
-			doubanEntry, doubanErr := s.fetchDoubanChineseMetadata(doubanCtx, imdb, kind)
-			cancelDouban()
-			if doubanErr == nil {
-				if fallback.Metadata.available() {
-					mergeChineseMetadata(&fallback.Metadata, doubanEntry.Metadata)
-					return fallback, nil
-				}
-				if doubanEntry.Metadata.available() {
-					return doubanEntry, nil
-				}
-			}
+			fallback, fallbackErr := s.fetchPublicChineseMetadataFallback(ctx, imdb, kind)
 			if fallbackErr == nil && fallback.Metadata.available() {
 				return fallback, nil
 			}
@@ -55,7 +38,7 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 			if fallbackErr == nil {
 				return fallback, nil
 			}
-			return chineseMetadataEntry{}, errors.Join(err, fallbackErr, doubanErr)
+			return chineseMetadataEntry{}, errors.Join(err, fallbackErr)
 		}
 		return entry, err
 	}
@@ -72,15 +55,58 @@ func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kin
 	cancelSupplement()
 	mergeChineseMetadata(&entry.Metadata, fallback.Metadata)
 	err := errors.Join(primaryErr, supplementErr)
+	publicFilledComplete := false
+	if s.publicMetadataFallback && (!entry.Metadata.available() || entry.Metadata.Summary == "") {
+		publicEntry, publicErr := s.fetchPublicChineseMetadataFallback(ctx, imdb, kind)
+		mergeChineseMetadata(&entry.Metadata, publicEntry.Metadata)
+		if entry.TMDBID == 0 && publicEntry.TMDBID > 0 {
+			entry.TMDBID = publicEntry.TMDBID
+			entry.TMDBKind = publicEntry.TMDBKind
+		}
+		if publicEntry.Metadata.available() && entry.Metadata.Name != "" && entry.Metadata.Summary != "" {
+			publicFilledComplete = true
+		}
+		if publicErr != nil && !entry.Metadata.available() {
+			err = errors.Join(err, publicErr)
+		}
+	}
 	if err != nil && !entry.Metadata.available() {
 		return chineseMetadataEntry{}, err
 	}
 	entry.Warning = fallback.Warning
-	if err != nil {
+	if err != nil && !publicFilledComplete {
 		log.Printf("Chinese metadata supplement for %s: %v", imdb, err)
 		entry.Warning = "Some Chinese metadata sources are unavailable; available fields are shown."
 	}
 	return entry, nil
+}
+
+func (s *Server) fetchPublicChineseMetadataFallback(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
+	publicCtx, cancelPublic := context.WithTimeout(ctx, 8*time.Second)
+	fallback, fallbackErr := s.fetchPublicTMDBChineseMetadata(publicCtx, imdb, kind)
+	cancelPublic()
+	if fallbackErr == nil && fallback.Metadata.available() && fallback.Metadata.Summary != "" {
+		return fallback, nil
+	}
+	doubanCtx, cancelDouban := context.WithTimeout(ctx, 8*time.Second)
+	doubanEntry, doubanErr := s.fetchDoubanChineseMetadata(doubanCtx, imdb, kind)
+	cancelDouban()
+	if doubanErr == nil {
+		if fallback.Metadata.available() {
+			mergeChineseMetadata(&fallback.Metadata, doubanEntry.Metadata)
+			return fallback, nil
+		}
+		if doubanEntry.Metadata.available() {
+			return doubanEntry, nil
+		}
+	}
+	if fallbackErr == nil && fallback.Metadata.available() {
+		return fallback, nil
+	}
+	if fallbackErr == nil {
+		return fallback, nil
+	}
+	return chineseMetadataEntry{}, errors.Join(fallbackErr, doubanErr)
 }
 
 func mergeChineseMetadata(target *localizedMetadata, supplement localizedMetadata) {
