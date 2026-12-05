@@ -813,9 +813,10 @@ export class Player {
       !$('studio-toggle').hidden,
     ].filter(Boolean).length;
     const transportButtons = $('prev').hidden ? 0 : 2;
+    const layout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 720 ? 'compact' : 'wide';
     const minSingleRowWidth = audioOnly && visibleTools <= 1 && transportButtons === 0 ? 0 :
-      (audioOnly ? 240 : 356) + (visibleTools + transportButtons + (audioOnly ? 0 : 1)) * 44;
-    root.dataset.controlLayout = root.clientWidth <= 480 ? 'narrow' : root.clientWidth <= 720 ? 'compact' : 'wide';
+      (audioOnly ? 240 : layout === 'narrow' ? 230 : 356) + (visibleTools + transportButtons + (audioOnly ? 0 : 1)) * 44;
+    root.dataset.controlLayout = layout;
     root.dataset.controlRows = root.clientWidth < minSingleRowWidth ? '2' : '1';
     this.updateSubtitleLayout();
     for (const control of this.media.el().querySelectorAll('.vjs-menu-button-popup')) {

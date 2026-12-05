@@ -194,22 +194,25 @@ export function AppShell() {
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. Comma and period step frames while paused. Bracket keys shift subtitle timing. F: fullscreen. Escape: close.")}</p>
         <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback settings")} tabIndex={-1} hidden>
-          <div className="player-shortcuts-heading">
-            <h3>{t("Playback settings")}</h3>
-            <div className="player-studio-header-actions">
-              <button id="player-compatible" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
-              <button id="player-quick-screenshot" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("Capture frame")} title={t("Capture frame")}>{actionIcon('camera')}</button>
-              <a id="player-download" className="button icon-button player-studio-icon-btn" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
-              <button id="player-shortcuts-toggle" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
-              <button id="player-studio-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button>
+          <div className="player-studio-chrome">
+            <div className="player-shortcuts-heading">
+              <h3>{t("Playback settings")}</h3>
+              <div className="player-studio-header-actions">
+                <button id="player-compatible" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
+                <button id="player-quick-screenshot" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("Capture frame")} title={t("Capture frame")}>{actionIcon('camera')}</button>
+                <a id="player-download" className="button icon-button player-studio-icon-btn" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
+                <button id="player-shortcuts-toggle" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
+                <button id="player-studio-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button>
+              </div>
+            </div>
+            <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
+              <button id="player-studio-tab-stream" type="button" role="tab" className="small active player-video-only" data-studio-tab="stream" aria-selected="true">{actionIcon('picture')}<span>{t("Picture")}</span></button>
+              <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{actionIcon('audio')}<span>{t("Sound")}</span></button>
+              <button id="player-studio-tab-subtitles" type="button" role="tab" className="small player-video-only" data-studio-tab="subtitles" aria-selected="false">{actionIcon('captions')}<span>{t("Subtitles")}</span></button>
+              <button id="player-studio-tab-chapters" type="button" role="tab" className="small player-video-only" data-studio-tab="chapters" aria-selected="false">{actionIcon('bookmark')}<span>{t("Chapters")}</span></button>
             </div>
           </div>
-          <div className="player-studio-tabs" role="tablist" aria-label={t("Studio sections")}>
-            <button id="player-studio-tab-stream" type="button" role="tab" className="small active player-video-only" data-studio-tab="stream" aria-selected="true">{actionIcon('picture')}{t("Picture & view")}</button>
-            <button id="player-studio-tab-audio" type="button" role="tab" className="small" data-studio-tab="audio" aria-selected="false">{actionIcon('audio')}{t("Sound")}</button>
-            <button id="player-studio-tab-subtitles" type="button" role="tab" className="small player-video-only" data-studio-tab="subtitles" aria-selected="false">{actionIcon('captions')}{t("Subtitles")}</button>
-            <button id="player-studio-tab-chapters" type="button" role="tab" className="small player-video-only" data-studio-tab="chapters" aria-selected="false">{actionIcon('bookmark')}{t("Chapters & marks")}</button>
-          </div>
+          <div className="player-studio-body">
           <div id="player-studio-panel-stream" className="player-studio-panel">
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Video quality")}</span>
@@ -437,6 +440,7 @@ export function AppShell() {
               <div id="player-bookmarks-list" className="player-chapters-list" hidden></div>
             </div>
             <div id="player-chapters-list" className="player-chapters-list"></div>
+          </div>
           </div>
         </div>
         <div id="player-online-subtitles" className="player-shortcuts player-online-subtitles" role="region" aria-label={t("Online subtitles")} tabIndex={-1} hidden>
