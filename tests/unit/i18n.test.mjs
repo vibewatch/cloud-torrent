@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AppShell } from '../../web/src/AppShell.tsx';
 import chinese from '../../web/src/zh-CN.ts';
 import { readdir, readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { parseSync, Visitor } from 'vite';
 
 test('language follows saved preference then browser locale and preserves interpolated data', async () => {
   const previous = globalThis.window;
@@ -53,27 +53,37 @@ test('initial HTML interface text and accessibility labels have Chinese translat
 test('all translated frontend messages have Chinese strings with valid placeholders', async () => {
   const directory = new URL('../../web/src/', import.meta.url);
   const missing = [];
+  const checkMessage = (file, message) => {
+    const translated = chinese[message] ?? chinese[message.trim()];
+    if (!translated) missing.push(`${file}: ${message}`);
+    else for (const [placeholder] of translated.matchAll(/\{\d+\}/g)) {
+      assert.ok(message.includes(placeholder), `Unexpected placeholder: ${file}: ${message}: ${placeholder}`);
+    }
+  };
   for (const file of await readdir(directory)) {
     if (!/\.tsx?$/.test(file) || file === 'i18n.ts') continue;
-    const source = ts.createSourceFile(file, await readFile(new URL(file, directory), 'utf8'), ts.ScriptTarget.Latest, true);
-    const visit = node => {
-      let message;
-      if (ts.isCallExpression(node) && node.expression.getText(source) === 't' && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-        message = node.arguments[0].text;
-      } else if (ts.isTaggedTemplateExpression(node) && node.tag.getText(source) === 't') {
-        message = ts.isNoSubstitutionTemplateLiteral(node.template) ? node.template.text :
-          node.template.head.text + node.template.templateSpans.map((span, index) => `{${index}}${span.literal.text}`).join('');
-      }
-      if (message !== undefined) {
-        const translated = chinese[message] ?? chinese[message.trim()];
-        if (!translated) missing.push(`${file}: ${message}`);
-        else for (const [placeholder] of translated.matchAll(/\{\d+\}/g)) {
-          assert.ok(message.includes(placeholder), `Unexpected placeholder: ${file}: ${message}: ${placeholder}`);
+    const parsed = parseSync(file, await readFile(new URL(file, directory), 'utf8'));
+    assert.deepEqual(parsed.errors, [], `Parse errors in ${file}`);
+    const visitor = new Visitor({
+      CallExpression(node) {
+        if (node.callee?.type !== 'Identifier' || node.callee.name !== 't') return;
+        const arg = node.arguments[0];
+        if (!arg) return;
+        if (arg.type === 'Literal' && typeof arg.value === 'string') {
+          checkMessage(file, arg.value);
+        } else if (arg.type === 'TemplateLiteral' && arg.expressions.length === 0) {
+          checkMessage(file, arg.quasis[0]?.value.cooked ?? arg.quasis[0]?.value.raw ?? '');
         }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
+      },
+      TaggedTemplateExpression(node) {
+        if (node.tag?.type !== 'Identifier' || node.tag.name !== 't') return;
+        const message = node.quasi.quasis
+          .map((quasi, index) => (index > 0 ? `{${index - 1}}` : '') + (quasi.value.cooked ?? quasi.value.raw))
+          .join('');
+        checkMessage(file, message);
+      },
+    });
+    visitor.visit(parsed.program);
   }
   assert.deepEqual(missing, []);
 });

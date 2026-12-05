@@ -313,6 +313,7 @@ export default {
   'Wikidata': '维基数据',
   'Wikipedia': '维基百科',
   'Playback': '播放',
+  'Playback Rate': '播放倍速',
   'Focus the video to use shortcuts. Menus and inputs keep their normal keys.': '聚焦视频后可使用快捷键，菜单和输入框仍使用各自的常规按键。',
   'Space': '空格',
   'Back / forward 10 seconds': '后退／快进 10 秒',

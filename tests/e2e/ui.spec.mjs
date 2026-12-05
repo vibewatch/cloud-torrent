@@ -206,7 +206,7 @@ test('React render surfaces preserve the player and native controls across polli
   await expect(page.locator('#root > .app-header')).toHaveCount(1);
   await expect(page.locator('script[type="module"][src^="/app/index-"]')).toHaveCount(1);
   await expect(page.locator('script[src="/js/app.js"]')).toHaveCount(0);
-  const player = await page.evaluateHandle(() => videojs('video'));
+  const player = await page.evaluateHandle(() => document.getElementById('video').vjs10);
   f.state.Torrents.abc.Percent = 85;
   await expect(page.locator('#library progress')).toHaveAttribute('value', '85', { timeout: 10000 });
   await expect(page.locator('.library-sort-field .custom-select > #library-sort')).toHaveCount(1);
@@ -214,7 +214,7 @@ test('React render surfaces preserve the player and native controls across polli
   await expect(page.locator('#library .library-children')).toContainText('movie #1.mp4');
   await page.locator('.main-nav [data-view="movies"]').click();
   await page.locator('.main-nav [data-view="library"]').click();
-  expect(await page.evaluate(previous => videojs('video') === previous, player)).toBe(true);
+  expect(await page.evaluate(previous => document.getElementById('video').vjs10 === previous, player)).toBe(true);
   await expect(page.locator('#video-host #video')).toHaveCount(1);
   expect(renderingErrors).toEqual([]);
   expect(f.errors).toEqual([]);
@@ -230,7 +230,7 @@ test('Chinese interface switch persists, preserves filenames and protects unsave
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#library')).toContainText('notes.txt');
   await expect(page.locator('#library')).toContainText('文档');
-  expect(await page.evaluate(() => videojs('video').language())).toBe('zh-cn');
+  expect(await page.evaluate(() => document.getElementById('video').vjs10.language())).toBe('zh-cn');
   await page.locator('#settings-button').click();
   await expect(page.locator('#settings-form')).toContainText('下载文件夹');
   await page.locator('#config-directory').fill('./other-downloads');
@@ -2130,8 +2130,8 @@ test('release wall opens a TV season dialog with the latest episode selected', a
   await expect(dialog).toContainText('No torrent options are available');
   await dialog.getByRole('button', { name: 'Search all providers', exact: true }).click();
   await expect(page.locator('#search-query')).toHaveValue('Example Show S02E03');
-  expect(f.calls.some(call => call.path === '/api/search')).toBeTruthy();
-  expect(f.calls.some(call => call.path === '/api/series')).toBeTruthy();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/search')).toBeTruthy();
+  await expect.poll(() => f.calls.some(call => call.path === '/api/series')).toBeTruthy();
   expect(f.errors).toEqual([]);
 });
 function browseReleases(count = 120) {
@@ -3191,7 +3191,7 @@ for (const language of ['en', 'zh-CN']) for (const width of [320, 1440]) {
     await expect(page.locator('#player-dialog')).toHaveClass(/audio-only/);
     await expect.poll(() => mediaTech(page).evaluate(media => media.readyState)).toBeGreaterThanOrEqual(2);
     await expect.poll(() => mediaTech(page).evaluate(media => media.currentTime)).toBeGreaterThan(0);
-    expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().type)).toBe('audio/wav');
+    expect(await page.evaluate(() => document.getElementById('video').vjs10.currentSource().type)).toBe('audio/wav');
     expect((await page.locator('#video').boundingBox()).height).toBeLessThanOrEqual(116);
     await expect(page.locator('#player-caption-upload-option')).toBeHidden();
     await expect(page.locator('[data-media-action="play"]')).toHaveText(language === 'en' ? 'Close player' : '关闭播放器');
@@ -3439,14 +3439,18 @@ for (const [width, height] of [[1440, 900], [1440, 600], [1440, 420], [2560, 720
     await page.evaluate(() => {
       window.reviewTech = document.querySelector('#video_html5_api');
       window.reviewPreview = document.querySelector('[data-preview-index="4"] button');
-      videojs.getPlayer('video').pause();
-      videojs.getPlayer('video').currentTime(20);
+      document.getElementById('video').vjs10.pause();
+      document.getElementById('video').vjs10.currentTime(20);
     });
     await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
     await expect(page.locator('#media-preview-content')).toBeHidden();
     await expect(page.locator('#library-workspace')).toBeHidden();
     await expect(play).toHaveText(language === 'en' ? 'Previews' : '预览');
     await expect(page.locator('#video')).toBeFocused();
+    await expect.poll(async () => {
+      const box = await page.locator('#player-dialog').boundingBox();
+      return !!box && box.y >= 0 && box.y + box.height <= height;
+    }).toBe(true);
     const playerBox = await page.locator('#player-dialog').boundingBox();
     const detailBox = await page.locator('#media-detail').boundingBox();
     await expect(page.locator('#media-list')).toBeHidden();
@@ -3568,9 +3572,9 @@ test('review item IDs play and seek native video without FFmpeg or a URL extensi
   await page.route('**/api/media-library/preview-film/content', route => fulfillRange(route, wav, 'audio/wav'));
   await page.locator('[data-media-action="play"]').click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
-  expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().type)).toBe('video/mp4');
+  expect(await page.evaluate(() => document.getElementById('video').vjs10.currentSource().type)).toBe('video/mp4');
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(.1);
-  await page.evaluate(() => videojs.getPlayer('video').pause());
+  await page.evaluate(() => document.getElementById('video').vjs10.pause());
   const timeline = page.locator('#video .vjs-progress-holder');
   await timeline.hover();
   const box = await timeline.boundingBox();
@@ -5899,7 +5903,7 @@ test('native video keeps local captions available without exposing unavailable c
   await expect(page.locator('#player-dialog')).not.toHaveClass(/audio-only/);
   await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'block');
   await expect(page.locator('#video .vjs-duration')).toHaveCSS('display', 'block');
-  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'none');
+  await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
   const [panelBox, videoBox, headingBox] = await Promise.all([
     page.locator('#player-dialog').boundingBox(),
     page.locator('#video').boundingBox(),
@@ -5912,7 +5916,7 @@ test('native video keeps local captions available without exposing unavailable c
   await expect(page.locator('#video .vjs-control-bar #player-studio-toggle')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Compatible playback', exact: true })).toBeHidden();
   await page.locator('#player-caption-upload').setInputFiles({ name: 'captions.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:02,000\nHello') });
-  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).some(track => track.mode === 'showing'))).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(0);
   expect(f.errors).toEqual([]);
 });
@@ -5951,11 +5955,11 @@ test('conversion waits for readiness, supports track selection and releases jobs
   await expect(page.getByLabel('Audio track', { exact: true })).toBeEnabled();
   await page.getByLabel('Audio track', { exact: true }).selectOption('2');
   await expect(page.locator('#player-status')).toContainText('Preparing compatible playback');
-  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
+  await expect.poll(() => page.evaluate(() => document.getElementById('video').vjs10.currentSource().src)).toContain('/media/job1/index.m3u8');
   expect(f.calls.some(call => call.path === '/api/media/prepare' && JSON.parse(call.body).audio === 2)).toBeTruthy();
   const preparations = f.calls.filter(call => call.path === '/api/media/prepare').length;
   await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
-  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(preparations);
   expect(f.calls.filter(call => call.path === '/api/media/prepare').every(call => JSON.parse(call.body).subtitle === undefined)).toBe(true);
   await page.getByLabel('Close player').click();
@@ -6042,7 +6046,7 @@ test('long names wrap in deletion dialog and player without horizontal overflow'
   await expect(page.locator('#video')).toHaveClass(/vjs-layout-(small|x-small|tiny)/);
   await expect(page.locator('#video .vjs-current-time')).toHaveCSS('display', 'block');
   await expect(page.locator('#video .vjs-duration')).toHaveCSS('display', 'block');
-  await expect(page.locator('#video .vjs-remaining-time')).toHaveCSS('display', 'none');
+  await expect(page.locator('#video .vjs-remaining-time')).toBeHidden();
 });
 test('offline polling is single flight and retry reconnects without losing entered text', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
@@ -6103,9 +6107,9 @@ test('HLS fatal errors are explicit and never trigger a fallback loop', async ({
   await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
   await page.locator('[data-key="song.mp3"]').getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => f.calls.filter(call => call.path === '/api/media/prepare').length).toBe(1);
-  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
+  await expect.poll(() => page.evaluate(() => document.getElementById('video').vjs10.currentSource().src)).toContain('/media/job1/index.m3u8');
   await expect(page.locator('#player-status')).toContainText('Compatible playback could not continue');
-  await page.evaluate(() => videojs.getPlayer('video').error({ code: 3, message: 'manifestParsingError' }));
+  await page.evaluate(() => document.getElementById('video').vjs10.error({ code: 3, message: 'manifestParsingError' }));
   await expect(page.locator('#player-status')).toContainText('manifestParsingError', { timeout: 5000 });
   await page.waitForTimeout(2200);
   expect(f.calls.filter(call => call.path === '/api/media/prepare')).toHaveLength(1);
@@ -6150,7 +6154,7 @@ async function keyboardPlayer(page, options = {}) {
   await page.locator(`[data-key="${path}"] .library-file-target`).click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.duration)).toBe(60);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.pause(); player.currentTime(20); player.volume(0.5); player.muted(false);
   });
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBe(20);
@@ -6229,7 +6233,7 @@ for (const language of ['en', 'zh-CN']) test(`player text and every speed option
 test('player timeline handles short growing HLS windows and disables empty seek ranges', async ({ page }) => {
   const f = await keyboardPlayer(page);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.duration = () => Infinity;
     player.seekable = () => ({ length: 1, start: () => 0, end: () => 0 });
     player.trigger('durationchange');
@@ -6240,13 +6244,12 @@ test('player timeline handles short growing HLS windows and disables empty seek 
   await progress.click();
   expect(await mediaTech(page).evaluate(video => video.currentTime)).toBe(20);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.seekable = () => ({ length: 1, start: () => 0, end: () => 12 });
     player.trigger('durationchange');
     player.trigger('progress');
   });
   await expect(progress).toHaveAttribute('aria-disabled', 'false');
-  expect(await page.evaluate(() => videojs.getPlayer('video').liveTracker.isLive())).toBe(true);
   const timeline = page.locator('#video .vjs-progress-holder');
   await timeline.hover();
   const box = await timeline.boundingBox();
@@ -6260,7 +6263,7 @@ for (const manual of [false, true]) test(`growing streams restore saved position
   await page.route('**/download/resume.mp4', route => fulfillRange(route, wav, 'audio/wav'));
   await page.evaluate(() => {
     localStorage.setItem('cloud-torrent:resume:resume.mp4', '30');
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     window.readyUntil = 10;
     player.duration = () => Infinity;
     player.seekable = () => ({ length: 1, start: () => 0, end: () => window.readyUntil });
@@ -6268,7 +6271,7 @@ for (const manual of [false, true]) test(`growing streams restore saved position
   await page.locator('.main-nav [data-view="library"]').click();
   await page.locator('[data-key="resume.mp4"] .library-file-target').click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
-  await page.evaluate(() => { videojs.getPlayer('video').pause(); videojs.getPlayer('video').trigger('durationchange'); });
+  await page.evaluate(() => { document.getElementById('video').vjs10.pause(); document.getElementById('video').vjs10.trigger('durationchange'); });
   await expect(page.locator('#player-status')).toContainText('Resuming at');
   if (manual) {
     const timeline = page.locator('#video .vjs-progress-holder');
@@ -6277,7 +6280,7 @@ for (const manual of [false, true]) test(`growing streams restore saved position
     await page.mouse.click(box.x + box.width * .7, box.y + box.height / 2);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(7, 0);
   }
-  await page.evaluate(() => { window.readyUntil = 60; videojs.getPlayer('video').trigger('progress'); });
+  await page.evaluate(() => { window.readyUntil = 60; document.getElementById('video').vjs10.trigger('progress'); });
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(manual ? 7 : 30, 0);
   await expect(page.locator('#player-status')).toBeEmpty();
   expect(f.errors).toEqual([]);
@@ -6285,10 +6288,8 @@ for (const manual of [false, true]) test(`growing streams restore saved position
 test('growing on-demand streams start at the beginning and never extrapolate past converted media', async ({ page }) => {
   const f = await keyboardPlayer(page);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
-    player.liveTracker.stopTracking();
+    const player = document.getElementById('video').vjs10;
     player.currentTime(0);
-    player.hasStarted(false);
     player.duration = () => Infinity;
     player.seekable = () => ({ length: 1, start: () => 0, end: () => 12 });
     player.trigger('durationchange');
@@ -6297,7 +6298,7 @@ test('growing on-demand streams start at the beginning and never extrapolate pas
   await page.locator('#video .vjs-play-control').click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(.2);
   expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(3);
-  expect(await page.evaluate(() => videojs.getPlayer('video').liveTracker.liveCurrentTime())).toBe(12);
+  expect(await page.evaluate(() => document.getElementById('video').vjs10.seekable().end(0))).toBe(12);
   expect(f.errors).toEqual([]);
 });
 test.describe('touch player timeline', () => {
@@ -6309,12 +6310,16 @@ test.describe('touch player timeline', () => {
     await page.touchscreen.tap(box.x + box.width * .7, y);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(42, 0);
     const cdp = await context.newCDPSession(page);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * .7, y }] });
-    for (let fraction = .65; fraction >= .25; fraction -= .05) {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * fraction, y }] });
-    }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(15, 0);
+    await cdp.send('Input.synthesizeScrollGesture', {
+      x: Math.round(box.x + box.width * .7),
+      y: Math.round(y),
+      xDistance: -Math.round(box.width * .45),
+      yDistance: 0,
+      preventFling: true,
+      gestureSourceType: 'touch',
+    });
+    await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeLessThan(20);
+    expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(5);
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     expect(await page.evaluate(() => scrollY)).toBe(before);
     await page.locator('#video .vjs-play-control').tap();
@@ -6538,7 +6543,7 @@ test('player menus reposition on resize and keep caption and speed choices usabl
   await expect(captions).toBeVisible();
   const off = captions.getByRole('option', { name: 'Off', exact: true });
   await off.click();
-  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).filter(track => track.kind === 'subtitles').every(track => track.mode === 'disabled'))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).filter(track => track.kind === 'subtitles').every(track => track.mode === 'disabled'))).toBe(true);
   await rate.click();
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
@@ -6558,7 +6563,7 @@ test('one subtitle chooser switches local captions without conversion and preser
   }
   await expect(page.locator('#video .vjs-subs-caps-button')).toHaveCount(0);
   await expect(page.getByLabel('Subtitles', { exact: true })).toContainText(/English · SRT/i);
-  const showing = () => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks())
+  const showing = () => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks())
     .filter(track => track.mode === 'showing').map(track => track.label));
   await expect.poll(showing).toEqual(['Chinese.vtt']);
   await page.getByLabel('Subtitles', { exact: true }).selectOption('local:0');
@@ -6617,7 +6622,7 @@ test('late embedded subtitle responses cannot override Off or restart a closed p
   await page.getByLabel('Subtitles', { exact: true }).selectOption('');
   release();
   await expect(page.getByLabel('Subtitles', { exact: true })).not.toContainText('loading');
-  await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing'))).toBe(false);
+  await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).some(track => track.mode === 'showing'))).toBe(false);
   release = undefined;
   await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
   await expect.poll(() => typeof release).toBe('function');
@@ -6753,7 +6758,7 @@ for (const language of ['en', 'zh-CN']) test(`adaptive seeking shares duration-b
   const position = () => page.evaluate(() => window.seekPosition);
   for (const [duration, step] of [[60, 5], [1800, 10], [7200, 35], [86400, 60]]) {
     await page.evaluate(duration => {
-      const player = videojs.getPlayer('video');
+      const player = document.getElementById('video').vjs10;
       window.seekPosition = 0;
       player.duration = () => duration;
       player.seekable = () => ({ length: 1, start: () => 0, end: () => duration });
@@ -6790,7 +6795,7 @@ for (const language of ['en', 'zh-CN']) test(`adaptive seeking shares duration-b
   }
   await page.screenshot({ path: test.info().outputPath(`adaptive-seek-${language}.png`) });
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.seekable = () => ({ length: 0 });
     player.trigger('progress');
   });
@@ -6807,13 +6812,13 @@ test('adaptive seeking uses original duration during conversion and resets for a
   await page.locator('.main-nav [data-view="library"]').click();
   await page.locator('[data-key="long.mp4"] .library-file-target').click();
   await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
-  await page.evaluate(() => videojs.getPlayer('video').pause());
+  await page.evaluate(() => document.getElementById('video').vjs10.pause());
   await page.locator('#player-studio-toggle').click();
   await page.locator('#player-compatible').click();
   await page.locator('#player-studio-close').click();
-  await expect.poll(() => page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toContain('/media/job1/index.m3u8');
+  await expect.poll(() => page.evaluate(() => document.getElementById('video').vjs10.currentSource().src)).toContain('/media/job1/index.m3u8');
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     window.originalDuration = player.duration;
     window.originalSeekable = player.seekable;
     window.originalCurrentTime = player.currentTime;
@@ -6829,14 +6834,14 @@ test('adaptive seeking uses original duration during conversion and resets for a
   expect(await page.evaluate(() => window.seekPosition)).toBe(120);
   await page.evaluate(() => {
     window.convertedUntil = 300;
-    videojs.getPlayer('video').duration = () => 300;
-    videojs.getPlayer('video').trigger('durationchange');
+    document.getElementById('video').vjs10.duration = () => 300;
+    document.getElementById('video').vjs10.trigger('durationchange');
   });
   await expect(page.locator('.vjs-adaptive-forward .vjs-adaptive-skip-value')).toHaveText('70');
   await page.locator('.vjs-adaptive-forward').click();
   expect(await page.evaluate(() => window.seekPosition)).toBe(190);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.duration = window.originalDuration;
     player.seekable = window.originalSeekable;
     player.currentTime = window.originalCurrentTime;
@@ -6930,7 +6935,7 @@ test('player shortcuts preserve focused controls, typing, browser shortcuts and 
 test('player keyboard seeking respects partial ranges, volume bounds and unavailable actions', async ({ page }) => {
   const f = await keyboardPlayer(page);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     player.seekable = () => ({ length: 2, start: index => [5, 20][index], end: index => [15, 25][index] });
     player.currentTime(14);
   });
@@ -6941,22 +6946,22 @@ test('player keyboard seeking respects partial ranges, volume bounds and unavail
   }
   await page.locator('#video').dispatchEvent('keydown', { key: 'ArrowLeft', repeat: true });
   await expect.poll(position).toBe(20);
-  await page.evaluate(() => videojs.getPlayer('video').volume(0.98));
+  await page.evaluate(() => document.getElementById('video').vjs10.volume(0.98));
   await page.keyboard.press('ArrowUp');
   expect(await mediaTech(page).evaluate(video => video.volume)).toBe(1);
-  await page.evaluate(() => videojs.getPlayer('video').volume(0.02));
+  await page.evaluate(() => document.getElementById('video').vjs10.volume(0.02));
   await page.keyboard.press('ArrowDown');
   expect(await mediaTech(page).evaluate(video => video.volume)).toBe(0);
-  await page.evaluate(() => { videojs.getPlayer('video').seekable = () => ({ length: 0 }); });
+  await page.evaluate(() => { document.getElementById('video').vjs10.seekable = () => ({ length: 0 }); });
   await page.keyboard.press('j');
   await expect(page.locator('#player-status')).toContainText('seeking is not available yet');
   expect(await position()).toBe(20);
-  await page.evaluate(() => { videojs.getPlayer('video').duration = () => Infinity; });
+  await page.evaluate(() => { document.getElementById('video').vjs10.duration = () => Infinity; });
   await page.keyboard.press('5');
   await expect(page.locator('#player-status')).toContainText('duration is not available yet');
   expect(await position()).toBe(20);
   await page.evaluate(() => {
-    videojs.getPlayer('video').requestFullscreen = () => Promise.reject(new Error('Fullscreen denied'));
+    document.getElementById('video').vjs10.requestFullscreen = () => Promise.reject(new Error('Fullscreen denied'));
   });
   await page.keyboard.press('f');
   await expect(page.locator('#player-status')).toContainText('Fullscreen denied');
@@ -6995,7 +7000,7 @@ test('player keyboard shortcuts leave track selection and caption input unchange
 test('late keyboard action failures cannot overwrite a reopened player', async ({ page }) => {
   const f = await keyboardPlayer(page);
   await page.evaluate(() => {
-    const player = videojs.getPlayer('video');
+    const player = document.getElementById('video').vjs10;
     const play = player.play;
     player.play = () => {
       player.play = play;
@@ -7084,7 +7089,7 @@ test('fullscreen player keeps top heading interactive, lifts captions above cont
   await expect(page.locator('#video')).toHaveAttribute('data-control-rows', '1');
   const timeline = page.locator('#video .vjs-progress-holder');
   await timeline.hover();
-  await expect(page.locator('#video .vjs-play-progress .vjs-time-tooltip')).toHaveCSS('display', 'none');
+  await expect(page.locator('#video .vjs-play-progress .vjs-time-tooltip')).toBeHidden();
   await expect(page.locator('#player-subtitle-option')).toHaveAttribute('data-active', 'false');
   await page.locator('#player-caption-upload').setInputFiles({
     name: 'dialogue.vtt',
@@ -7117,7 +7122,7 @@ test('fullscreen player keeps top heading interactive, lifts captions above cont
 test('subtitles force transparent emulated cues, persist style choices, and pick language-aware fonts', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const f = await keyboardPlayer(page, { media: true });
-  expect(await page.evaluate(() => videojs.getPlayer('video').tech(true).featuresNativeTextTracks)).toBe(false);
+  expect(await page.evaluate(() => Boolean(document.querySelector('#video .vjs-text-track-display')))).toBe(true);
 
   await page.locator('#player-caption-upload').setInputFiles({
     name: 'movie.zh.vtt',

@@ -27,7 +27,7 @@ func TestEmbeddedReactAssets(t *testing.T) {
 		t.Fatalf("missing React entry: %d %s", index.Code, index.Body)
 	}
 	assets := regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(index.Body.String(), -1)
-	if len(assets) < 5 {
+	if len(assets) < 3 {
 		t.Fatal("production entry must include local scripts, styles and icon")
 	}
 	for _, asset := range assets {
@@ -61,9 +61,18 @@ func staticRequest(method, path string, headers map[string]string) *httptest.Res
 	return response
 }
 
+func videoJSAssetPath(t *testing.T) string {
+	t.Helper()
+	matches, err := fs.Glob(staticFiles, "assets/app/videojs-*.js")
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("missing embedded Video.js 10 runtime chunk: err=%v matches=%v", err, matches)
+	}
+	return strings.TrimPrefix(matches[0], "assets")
+}
+
 func TestEmbeddedCompressionAndCaching(t *testing.T) {
 	index := staticRequest("GET", "/", nil)
-	paths := []string{"/", "/vendor/video.min.js", "/vendor/video-zh-CN.js", "/app/controls.js"}
+	paths := []string{"/", videoJSAssetPath(t), "/app/controls.js"}
 	for _, match := range regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(index.Body.String(), -1) {
 		paths = append(paths, match[1])
 	}
@@ -145,6 +154,7 @@ func TestEmbeddedCompressionAndCaching(t *testing.T) {
 }
 
 func TestGzipNegotiation(t *testing.T) {
+	assetPath := videoJSAssetPath(t)
 	for header, want := range map[string]bool{
 		"": false, "br": false, "gzip": true, "br, gzip;q=0.5": true, "GZip ; q=1": true,
 		"gzip;q=0": false, "*;q=1": true, "gzip;q=0, *;q=1": false,
@@ -152,7 +162,7 @@ func TestGzipNegotiation(t *testing.T) {
 		"gzip;q=2": false, "gzip;q=-1": false, "gzip;q": false, "identity": false,
 	} {
 		t.Run(header, func(t *testing.T) {
-			response := staticRequest("GET", "/vendor/video.min.js", map[string]string{"Accept-Encoding": header})
+			response := staticRequest("GET", assetPath, map[string]string{"Accept-Encoding": header})
 			if got := response.Header().Get("Content-Encoding") == "gzip"; got != want {
 				t.Fatalf("encoding for %q: got %v, want %v", header, got, want)
 			}
@@ -164,25 +174,26 @@ func TestGzipNegotiation(t *testing.T) {
 }
 
 func TestEmbeddedRangesAndRedirects(t *testing.T) {
+	assetPath := videoJSAssetPath(t)
 	for _, encoding := range []string{"identity", "gzip"} {
-		full := staticRequest("GET", "/vendor/video.min.js", map[string]string{"Accept-Encoding": encoding})
+		full := staticRequest("GET", assetPath, map[string]string{"Accept-Encoding": encoding})
 		headers := map[string]string{"Accept-Encoding": encoding, "Range": "bytes=0-99", "If-Range": full.Header().Get("ETag")}
-		partial := staticRequest("GET", "/vendor/video.min.js", headers)
+		partial := staticRequest("GET", assetPath, headers)
 		if partial.Code != http.StatusPartialContent || !bytes.Equal(partial.Body.Bytes(), full.Body.Bytes()[:100]) {
 			t.Fatalf("%s byte range mismatch: %d", encoding, partial.Code)
 		}
 		headers["If-Range"] = `"old-representation"`
-		if stale := staticRequest("GET", "/vendor/video.min.js", headers); stale.Code != http.StatusOK || stale.Body.Len() != full.Body.Len() {
+		if stale := staticRequest("GET", assetPath, headers); stale.Code != http.StatusOK || stale.Body.Len() != full.Body.Len() {
 			t.Fatal("stale If-Range must receive the complete new representation")
 		}
 		headers["If-Range"] = full.Header().Get("ETag")
 		headers["Range"] = "bytes=99999999-"
-		if invalid := staticRequest("GET", "/vendor/video.min.js", headers); invalid.Code != http.StatusRequestedRangeNotSatisfiable {
+		if invalid := staticRequest("GET", assetPath, headers); invalid.Code != http.StatusRequestedRangeNotSatisfiable {
 			t.Fatalf("invalid range: %d", invalid.Code)
 		}
 	}
 	for path, code := range map[string]int{
-		"/index.html": 301, "/app": 301, "/vendor/video.min.js/": 301,
+		"/index.html": 301, "/app": 301, assetPath + "/": 301,
 		"/missing.js": 404, "/src/main.tsx": 404,
 	} {
 		response := staticRequest("GET", path, map[string]string{"Accept-Encoding": "gzip"})
@@ -193,6 +204,7 @@ func TestEmbeddedRangesAndRedirects(t *testing.T) {
 }
 
 func TestEmbeddedCompressionConcurrentFirstRequests(t *testing.T) {
+	assetPath := videoJSAssetPath(t)
 	assets, err := fs.Sub(staticFiles, "assets")
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +213,7 @@ func TestEmbeddedCompressionConcurrentFirstRequests(t *testing.T) {
 	var workers sync.WaitGroup
 	for range 12 {
 		workers.Go(func() {
-			request := httptest.NewRequest("GET", "/vendor/video.min.js", nil)
+			request := httptest.NewRequest("GET", assetPath, nil)
 			request.Header.Set("Accept-Encoding", "gzip")
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, request)

@@ -1,11 +1,7 @@
 import { defineConfig } from 'vite';
-import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   root: 'web',
-  resolve: {
-    alias: [{ find: /^video\.js$/, replacement: fileURLToPath(new URL('./src/videojs.ts', import.meta.url)) }],
-  },
   build: {
     outDir: 'assets',
     emptyOutDir: false,
@@ -13,7 +9,15 @@ export default defineConfig({
     rollupOptions: {
       preserveEntrySignatures: 'strict',
       input: { index: 'web/index.html', controls: 'web/src/ui-controls.ts' },
-      output: { entryFileNames: chunk => chunk.name === 'controls' ? 'app/controls.js' : 'app/[name]-[hash].js' },
+      output: {
+        entryFileNames: chunk => chunk.name === 'controls' ? 'app/controls.js' : 'app/[name]-[hash].js',
+        manualChunks(id) {
+          if (id.includes('/node_modules/@videojs/') || id.includes('/node_modules/hls.js/')) {
+            return 'videojs';
+          }
+          return undefined;
+        },
+      },
     },
   },
   server: {

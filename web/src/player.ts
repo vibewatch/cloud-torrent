@@ -1,9 +1,4 @@
-import videojs from 'video.js';
-import type VideoJSPlayer from 'video.js/dist/types/player';
-import type Component from 'video.js/dist/types/component';
-import type VideoJSButton from 'video.js/dist/types/button';
-import type ProgressControl from 'video.js/dist/types/control-bar/progress-control/progress-control';
-import type VideoJSLiveTracker from 'video.js/dist/types/live-tracker';
+import { AdaptiveSkipButton, VideoJS10Player, type ProgressControlBridge } from './videojs.js';
 import { t, language } from './i18n.js';
 import { assToVtt, computeAutoSubtitleLayout, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
 import { element } from './dom.js';
@@ -164,7 +159,7 @@ const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
 const ASPECT_MODES: AspectMode[] = ['contain', 'cover', '16:9', '21:9', '4:3'];
 const AUDIO_PRESETS: AudioPreset[] = ['standard', 'dialogue', 'night', 'bass'];
-type CaptionElement = ReturnType<VideoJSPlayer['addRemoteTextTrack']> & { track: TextTrack };
+type CaptionElement = HTMLTrackElement & { track: TextTrack };
 interface Caption { value: string; label: string; url: string; element: CaptionElement | null }
 export interface PlaybackItem {
   itemId?: string;
@@ -200,56 +195,19 @@ const nativeMediaTypes: Record<string, string> = {
   weba: 'audio/webm', mka: 'audio/x-matroska', aiff: 'audio/aiff', aif: 'audio/aiff',
 };
 
-function componentElement(component: Component): HTMLElement {
-  const node = component.el();
-  if (!(node instanceof HTMLElement)) throw new Error('Video.js control is missing its HTML element.');
-  return node;
-}
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function errorStatus(error: unknown): unknown { return typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined; }
-
-class OnDemandTracker extends (videojs.getComponent('LiveTracker') as typeof VideoJSLiveTracker) {
-  constructor(player: VideoJSPlayer, options: NonNullable<ConstructorParameters<typeof Component>[1]> &
-    NonNullable<ConstructorParameters<typeof VideoJSLiveTracker>[1]> = {}) {
-    super(player, options);
-  }
-  // Growing conversion playlists are not broadcasts: no automatic edge jumps or time extrapolation.
-  override handlePlay(): void {}
-  override liveCurrentTime(): number { return this.seekableEnd(); }
-}
-videojs.registerComponent('LiveTracker', OnDemandTracker);
-
-class AdaptiveSkip extends (videojs.getComponent('Button') as typeof VideoJSButton) {
-  readonly value: HTMLElement;
-  constructor(player: VideoJSPlayer, readonly direction: -1 | 1, readonly jump: () => void) {
-    super(player, {});
-    this.addClass('vjs-adaptive-skip');
-    this.addClass(direction === -1 ? 'vjs-adaptive-backward' : 'vjs-adaptive-forward');
-    this.setIcon('replay');
-    this.value = element('span', { class: 'vjs-adaptive-skip-value', 'aria-hidden': 'true' });
-    componentElement(this).append(this.value);
-  }
-  update(seconds: number, available: boolean): void {
-    if (this.value.textContent !== String(seconds)) {
-      this.value.textContent = String(seconds);
-      const label = this.direction === -1 ? t`Skip backward ${seconds} seconds` : t`Skip forward ${seconds} seconds`;
-      this.controlText(label);
-    }
-    if (available) this.enable(); else this.disable();
-  }
-  override handleClick(): void { this.jump(); }
-}
 
 export class Player {
   readonly getState: () => AppState;
   readonly onVisibilityChange: (visible: boolean) => void;
   readonly video: HTMLVideoElement;
   readonly playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2];
-  readonly media: VideoJSPlayer;
+  readonly media: VideoJS10Player;
   readonly panel: HTMLElement;
   readonly heading: HTMLElement;
-  readonly progress: ProgressControl;
-  readonly skipButtons: AdaptiveSkip[];
+  readonly progress: ProgressControlBridge;
+  readonly skipButtons: AdaptiveSkipButton[];
   readonly menuObserver: MutationObserver;
   readonly menuResizeObserver: ResizeObserver;
   readonly gpu: VideoGpuRenderer;
@@ -380,33 +338,17 @@ export class Player {
   constructor(getState: () => AppState, onVisibilityChange: (visible: boolean) => void = () => {}) {
     this.getState = getState;
     this.onVisibilityChange = onVisibilityChange;
-    this.video = element('video', {
-      id: 'video', class: 'video-js vjs-big-play-centered', playsinline: true,
-      preload: 'metadata', tabindex: 0, disablepictureinpicture: true, disableremoteplayback: true,
-    });
-    requiredElement('video-host').append(this.video);
-    this.media = videojs(this.video, {
+    this.media = new VideoJS10Player(requiredElement('video-host'), {
       language: language(),
-      controls: true, fluid: true, responsive: true, liveui: true,
-      // Always render subtitles via Video.js TextTrackDisplay (including Safari/WebKit)
-      // so transparent cinema outline, responsive font size, auto positioning, and language fonts apply everywhere.
-      html5: { nativeTextTracks: false },
-      textTrackSettings: false,
-      // Keep platform/VHS defaults; report errors without hiding recovery settings.
-      errorDisplay: false, enableSmoothSeeking: true, preload: 'metadata',
-      // EVENT playlists are seekable before they reach Video.js's 20-second live threshold.
-      liveTracker: { trackingThreshold: 0 },
-      playbackRates: this.playbackRates, disablePictureInPicture: true, experimentalSvgIcons: true,
-      userActions: { hotkeys: false },
-      controlBar: { pictureInPictureToggle: false, subsCapsButton: false, audioTrackButton: false, liveDisplay: false, seekToLive: false },
+      playbackRates: this.playbackRates,
+      onTextTrackDisplayUpdate: () => this.tagActiveCuePositions(),
+      onStageClick: () => !this.suppressNextVideoClick,
     });
-    const vjsAudioTracks = (this.media as unknown as {
-      audioTracks?: () => { addEventListener?: (type: string, listener: () => void) => void };
-    }).audioTracks?.();
-    vjsAudioTracks?.addEventListener?.('addtrack', () => {
+    this.video = this.media.videoEl;
+    this.media.onAudioTracksChange(() => {
       if (this.path) this.trySwitchClientAudioTrack(false);
     });
-    const root = componentElement(this.media);
+    const root = this.media.el();
     root.tabIndex = 0;
     root.setAttribute('aria-describedby', 'player-keyboard-help');
     root.setAttribute('aria-keyshortcuts', 'Space k j l ArrowLeft ArrowRight ArrowUp ArrowDown Comma Period Shift+Comma Shift+Period BracketLeft BracketRight c a p s v r b Home End 0 1 2 3 4 5 6 7 8 9 m f Shift+/ Escape');
@@ -433,9 +375,9 @@ export class Player {
     this.applySubtitleStyle();
     $('quick-screenshot').addEventListener('click', () => this.captureScreenshot());
     $('quick-pip').addEventListener('click', () => { void this.togglePiP(); });
-    $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts($('shortcuts').hidden));
+    $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts(Boolean($('shortcuts').hidden)));
     $('shortcuts-close').addEventListener('click', () => this.showShortcuts(false));
-    $('studio-toggle').addEventListener('click', () => this.showStudio($('studio').hidden));
+    $('studio-toggle').addEventListener('click', () => this.showStudio(Boolean($('studio').hidden)));
     $('studio-close').addEventListener('click', () => this.showStudio(false));
     $('badges').addEventListener('click', () => this.showStudio(true, 'stream'));
     for (const tab of ['stream', 'audio', 'subtitles', 'chapters'] as const) {
@@ -563,7 +505,7 @@ export class Player {
       this.upNextDismissed = true;
       $('up-next').hidden = true;
     });
-    $('online-subtitles-toggle').addEventListener('click', () => this.showOnlineSubtitles($('online-subtitles').hidden));
+    $('online-subtitles-toggle').addEventListener('click', () => this.showOnlineSubtitles(Boolean($('online-subtitles').hidden)));
     $('online-subtitles-close').addEventListener('click', () => this.showOnlineSubtitles(false));
     $('online-subtitles-form').addEventListener('submit', event => {
       event.preventDefault();
@@ -576,36 +518,29 @@ export class Player {
         this.showOnlineSubtitles(false);
       }
     });
-    const controls = this.media.getChild('ControlBar');
-    if (!controls) throw new Error('Video.js control bar not found.');
-    const progress = controls.getChild('ProgressControl');
-    if (!(progress instanceof videojs.getComponent('ProgressControl'))) throw new Error('Video.js progress control not found.');
-    this.progress = progress as ProgressControl;
+    const barEl = this.media.controlBarEl;
+    this.progress = this.media.progress;
     this.chapterTicksEl = element('div', { id: 'player-chapter-ticks', class: 'player-chapter-ticks', 'aria-hidden': 'true' });
     this.loopBarEl = element('div', { id: 'player-loop-bar', class: 'player-loop-bar', 'aria-hidden': 'true', hidden: true });
-    const progressHolder = componentElement(this.progress).querySelector<HTMLElement>('.vjs-progress-holder');
-    progressHolder?.append(this.loopBarEl, this.chapterTicksEl);
-    componentElement(this.progress).addEventListener('pointermove', event => this.updateTimelineHoverChapter(event), { passive: true });
-    const playToggle = controls.getChild('PlayToggle');
-    const skipBackward = new AdaptiveSkip(this.media, -1, () => {
+    this.progress.holderEl().append(this.loopBarEl, this.chapterTicksEl);
+    this.progress.el().addEventListener('pointermove', event => this.updateTimelineHoverChapter(event), { passive: true });
+    const skipBackward = new AdaptiveSkipButton(-1, () => {
       void this.safely(() => this.seek((this.media.currentTime() ?? 0) - this.seekSeconds() * 2));
     });
-    const skipForward = new AdaptiveSkip(this.media, 1, () => {
+    const skipForward = new AdaptiveSkipButton(1, () => {
       void this.safely(() => this.seek((this.media.currentTime() ?? 0) + this.seekSeconds() * 2));
     });
-    const playIndex = playToggle ? controls.children().indexOf(playToggle) : 0;
-    controls.addChild(skipBackward, {}, Math.max(0, playIndex));
-    controls.addChild(skipForward, {}, Math.max(0, playIndex) + 2);
+    const playToggle = this.media.playButtonEl;
+    barEl.insertBefore($('prev'), playToggle);
+    barEl.insertBefore(skipBackward.el, playToggle);
+    barEl.insertBefore(skipForward.el, playToggle.nextSibling);
+    barEl.insertBefore($('next'), skipForward.el.nextSibling);
     this.skipButtons = [skipBackward, skipForward];
-    const barEl = componentElement(controls);
-    barEl.insertBefore($('prev'), componentElement(skipBackward));
-    barEl.insertBefore($('next'), componentElement(skipForward).nextSibling);
-    const fullscreen = controls.getChild('FullscreenToggle');
-    barEl.insertBefore($('tools'), fullscreen ? componentElement(fullscreen) : null);
+    barEl.insertBefore($('tools'), this.media.fullscreenButtonEl);
     const manualSeek = (): void => { if (this.progress.enabled()) this.cancelResume(); };
-    componentElement(this.progress).addEventListener('pointerdown', manualSeek);
-    componentElement(this.progress).addEventListener('touchstart', manualSeek, { passive: true });
-    componentElement(this.progress).addEventListener('keydown', event => {
+    this.progress.el().addEventListener('pointerdown', manualSeek, true);
+    this.progress.el().addEventListener('touchstart', manualSeek, { capture: true, passive: true });
+    this.progress.el().addEventListener('keydown', event => {
       if (!event.ctrlKey && !event.altKey && !event.metaKey &&
         (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key) ||
           /^[0-9]$/.test(event.key))) manualSeek();
@@ -624,21 +559,13 @@ export class Player {
     };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
-      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(componentElement(controls))) {
+      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(barEl)) {
         this.media.userActive(true); return;
       }
       if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !isKeyboardFocusIn(this.heading)) {
         this.panel.classList.add('controls-idle');
       }
     });
-    const ttDisplay = this.media.getChild('TextTrackDisplay') as (Component & { updateDisplay?: () => void }) | undefined;
-    if (ttDisplay?.updateDisplay) {
-      const origUpdateDisplay = ttDisplay.updateDisplay.bind(ttDisplay);
-      ttDisplay.updateDisplay = () => {
-        origUpdateDisplay();
-        this.tagActiveCuePositions();
-      };
-    }
     this.media.on('play', () => {
       if (this.audioGraph && this.audioGraph.ctx.state === 'suspended') {
         void this.audioGraph.ctx.resume().catch(() => {});
@@ -848,7 +775,7 @@ export class Player {
   }
 
   private syncHeadingHost(): void {
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const inFullscreen = !this.panel.hidden && (document.fullscreenElement === root || this.media.isFullscreen());
     const target = inFullscreen ? root : this.panel;
     if (this.heading.parentElement !== target) target.prepend(this.heading);
@@ -862,13 +789,8 @@ export class Player {
   }
 
   private closeControlMenus(except?: Node): void {
-    const controls = this.media.getChild('ControlBar');
-    if (!controls) return;
-    for (const control of controls.children()) {
-      if (control instanceof videojs.getComponent('MenuButton') && (!except || !control.el().contains(except)) &&
-        'unpressButton' in control && typeof control.unpressButton === 'function') {
-        control.unpressButton();
-      }
+    if (this.media.speedMenu.isOpen() && (!except || !this.media.speedMenu.root.contains(except))) {
+      this.media.speedMenu.close();
     }
   }
 
@@ -882,7 +804,7 @@ export class Player {
   positionMenus(): void {
     this.syncHeadingHost();
     if (this.panel.hidden) { this.hideMenus(); return; }
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const audioOnly = this.panel.classList.contains('audio-only');
     const tracksVisible = !$('tracks').hidden;
     const visibleTools = [
@@ -922,7 +844,7 @@ export class Player {
     if (this.sourceDuration === undefined && !this.compatible && !this.preparing && duration != null && Number.isFinite(duration) && duration > 0) this.sourceDuration = duration;
     const seconds = this.seekSeconds();
     const available = this.canSeek();
-    this.progress.getChild('SeekBar')?.options({ stepSeconds: seconds });
+    this.progress.setStepSeconds(seconds);
     for (const button of this.skipButtons) button.update(seconds * 2, available);
     const normalHelp = t`Seek ${seconds} seconds`, fastHelp = t`Seek ${seconds * 2} seconds`;
     if ($('seek-help').textContent !== normalHelp) $('seek-help').textContent = normalHelp;
@@ -931,7 +853,7 @@ export class Player {
       if (available) this.progress.enable();
       else this.progress.disable();
     }
-    componentElement(this.progress).setAttribute('aria-disabled', String(!available));
+    this.progress.el().setAttribute('aria-disabled', String(!available));
   }
 
   seekSeconds(): number {
@@ -965,19 +887,14 @@ export class Player {
     if (!$('online-subtitles').hidden) return;
     if (key === '?' || !$('shortcuts').hidden && key === 'escape') {
       event.preventDefault(); event.stopPropagation();
-      if (!event.repeat) this.showShortcuts(key === '?' && $('shortcuts').hidden);
+      if (!event.repeat) this.showShortcuts(key === '?' && Boolean($('shortcuts').hidden));
       return;
     }
     if (!$('shortcuts').hidden) return;
     if (key === 'escape') {
-      const menus = this.media.getChild('ControlBar')?.children().filter(control =>
-        control instanceof videojs.getComponent('MenuButton') &&
-        componentElement(control).querySelector('.vjs-lock-showing'));
-      if (menus?.length) {
+      if (this.media.speedMenu.isOpen()) {
         event.preventDefault(); event.stopPropagation();
-        for (const menu of menus) {
-          if ('unpressButton' in menu && typeof menu.unpressButton === 'function') menu.unpressButton();
-        }
+        this.media.speedMenu.close(true);
         return;
       }
     }
@@ -1078,7 +995,7 @@ export class Player {
     $('shortcuts-toggle').setAttribute('aria-expanded', String(open));
     this.media.userActive(true);
     if (open) $('shortcuts-close').focus({ preventScroll: true });
-    else componentElement(this.media).focus({ preventScroll: true });
+    else this.media.el().focus({ preventScroll: true });
   }
 
   showOnlineSubtitles(open: boolean, restoreFocus = true): void {
@@ -1099,7 +1016,7 @@ export class Player {
       }
     } else if (restoreFocus) {
       if (!$('studio-toggle').hidden) $('studio-toggle').focus({ preventScroll: true });
-      else componentElement(this.media).focus({ preventScroll: true });
+      else this.media.el().focus({ preventScroll: true });
     }
   }
 
@@ -1126,7 +1043,7 @@ export class Player {
     if (open) $('studio-close').focus({ preventScroll: true });
     else if (restoreFocus) {
       if (!$('studio-toggle').hidden) $('studio-toggle').focus({ preventScroll: true });
-      else componentElement(this.media).focus({ preventScroll: true });
+      else this.media.el().focus({ preventScroll: true });
     }
   }
 
@@ -1200,7 +1117,7 @@ export class Player {
   }
 
   get techVideo(): HTMLVideoElement {
-    return componentElement(this.media).querySelector<HTMLVideoElement>('video.vjs-tech') || this.video;
+    return this.media.videoEl;
   }
 
   private reportPlaybackDiagnostic(event: string, detail = ''): void {
@@ -1312,7 +1229,7 @@ export class Player {
 
   setAspect(mode: AspectMode, notify = false): void {
     this.aspectMode = mode;
-    const root = componentElement(this.media);
+    const root = this.media.el();
     if (mode === 'contain') delete root.dataset.aspect;
     else root.dataset.aspect = mode;
     this.syncPillGroup($('aspect-group'), 'aspect', mode);
@@ -1331,7 +1248,7 @@ export class Player {
 
   setPicturePreset(preset: PicturePreset, notify = false): void {
     this.picturePreset = preset;
-    const root = componentElement(this.media);
+    const root = this.media.el();
     if (preset === 'standard') delete root.dataset.picture;
     else root.dataset.picture = preset;
     this.syncPillGroup($('picture-group'), 'picture', preset);
@@ -1366,7 +1283,7 @@ export class Player {
     }
     this.syncPillGroup($('projection-group'), 'projection', mode);
     $('vr-reset').hidden = mode === 'flat';
-    const root = componentElement(this.media);
+    const root = this.media.el();
     if (mode === 'flat') delete root.dataset.vr;
     else root.dataset.vr = 'true';
     this.applyVideoVisuals();
@@ -1529,7 +1446,7 @@ export class Player {
   }
 
   private applyVideoVisuals(): void {
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const presetParams: Record<PicturePreset, { b: number; c: number; s: number; w: number }> = {
       standard: { b: 1, c: 1, s: 1, w: 0 },
       warm: { b: 1, c: 1.03, s: 1.12, w: 0.35 },
@@ -2515,16 +2432,12 @@ export class Player {
   }
 
   private refreshTextTrackDisplay(): void {
-    const tech = (this.media as unknown as {
-      tech?: (safety?: boolean) => { trigger?: (event: string) => void } | undefined;
-    }).tech?.(true);
-    tech?.trigger?.('timeupdate');
+    this.media.refreshTextTrackDisplay();
     this.media.trigger('texttrackchange');
-    this.tagActiveCuePositions();
   }
 
   private tagActiveCuePositions(): void {
-    const tracks = this.media.textTracks() as ReturnType<VideoJSPlayer['textTracks']> & ArrayLike<TextTrack>;
+    const tracks = this.media.textTracks();
     for (let i = 0; i < tracks.length; i++) {
       const track = tracks[i];
       if (!track || track.mode !== 'showing') continue;
@@ -2543,7 +2456,7 @@ export class Player {
   }
 
   private applyCueOffsets(): void {
-    const tracks = this.media.textTracks() as ReturnType<VideoJSPlayer['textTracks']> & ArrayLike<TextTrack>;
+    const tracks = this.media.textTracks();
     for (let i = 0; i < tracks.length; i++) {
       const track = tracks[i];
       const cues = track?.cues;
@@ -2585,7 +2498,7 @@ export class Player {
   }
 
   private applySubtitleStyle(): void {
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const transparentBg = this.subtitleStyle.bg === 'outline' || this.subtitleStyle.bg === 'yellow';
     root.dataset.subBg = this.subtitleStyle.bg;
     root.style.setProperty('--text-subtitle', `var(--subtitle-size-${this.subtitleStyle.size})`);
@@ -2606,7 +2519,7 @@ export class Player {
   }
 
   private updateSubtitleLayout(): void {
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const rect = root.getBoundingClientRect();
     const cw = rect.width || root.clientWidth || 0;
     const ch = rect.height || root.clientHeight || 0;
@@ -2658,7 +2571,7 @@ export class Player {
   }
 
   private updateSubtitleTypography(): void {
-    const root = componentElement(this.media);
+    const root = this.media.el();
     const primaryMeta = this.subtitleTrackMeta(this.selectedSubtitle, this.primaryCues);
     const primary = subtitleFontProfile(primaryMeta.language, primaryMeta.label, primaryMeta.sampleText);
     root.style.setProperty('--subtitle-font', `var(--font-subtitle-${primary.token})`);
@@ -2837,8 +2750,8 @@ export class Player {
   private updateTimelineHoverChapter(event: PointerEvent): void {
     const bookmarks = this.currentBookmarks();
     if (!this.chapters.length && !bookmarks.length) return;
-    const holder = componentElement(this.progress).querySelector<HTMLElement>('.vjs-progress-holder');
-    const tooltip = componentElement(this.progress).querySelector<HTMLElement>('.vjs-mouse-display .vjs-time-tooltip');
+    const holder = this.progress.holderEl();
+    const tooltip = this.progress.el().querySelector<HTMLElement>('.vjs-mouse-display .vjs-time-tooltip');
     if (!holder || !tooltip) return;
     const rect = holder.getBoundingClientRect();
     if (rect.width <= 0) return;
@@ -3048,7 +2961,7 @@ export class Player {
 
   close(restoreFocus = true): void {
     if (this.panel.hidden && !this.path) return;
-    if (document.fullscreenElement === componentElement(this.media)) void document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement === this.media.el()) void document.exitFullscreen().catch(() => {});
     else if (this.media.isFullscreen()) void Promise.resolve(this.media.exitFullscreen()).catch(() => {});
     const opener = this.opener;
     this.panel.hidden = true; this.syncHeadingHost(); this.cleanup(); this.onVisibilityChange(false);
@@ -3239,15 +3152,13 @@ export class Player {
 
   attachCaptions(): void {
     if (this.preparing) return;
-    // Video.js's declarations omit the standard numeric track-list access.
-    const tracks = this.media.textTracks() as ReturnType<VideoJSPlayer['textTracks']> & ArrayLike<TextTrack>;
+    const tracks = this.media.textTracks();
     for (let index = 0; index < tracks.length; index++) {
       const track = tracks[index];
       if (track && (track.kind === 'subtitles' || track.kind === 'captions')) track.mode = 'disabled';
     }
     for (const caption of this.captionTracks) {
       if (!caption.element) {
-        // Video.js exposes .track at runtime, but its generated declaration omits it.
         const remote = this.media.addRemoteTextTrack({ kind: 'subtitles', label: caption.label, src: caption.url }, true) as CaptionElement;
         caption.element = remote;
         remote.track.addEventListener('cuechange', () => {
@@ -3985,9 +3896,10 @@ export class Player {
     this.positionMenus();
     const inMediaLibrary = !!this.panel.closest('#media-player-slot');
     if (!inMediaLibrary || window.matchMedia('(max-width: 900px)').matches) {
-      this.panel.scrollIntoView({ behavior: 'smooth', block: inMediaLibrary ? 'start' : 'nearest' });
+      const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+      this.panel.scrollIntoView({ behavior, block: inMediaLibrary ? 'start' : 'nearest' });
     }
-    componentElement(this.media).focus({ preventScroll: true });
+    this.media.el().focus({ preventScroll: true });
     this.status(this.pendingResume ? t`Resuming at ${timeLabel(this.pendingResume)}.` : this.streamMode ? t('Streaming active download sequentially…') : '');
     // Item-ID URLs have no extension for Video.js's source-handler detection.
     const sourceType = item?.fileName ? nativeMediaTypes[extension(item.fileName)] : this.streamMode ? nativeMediaTypes[extension(path)] : undefined;

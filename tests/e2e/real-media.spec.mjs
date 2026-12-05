@@ -40,7 +40,7 @@ test.describe('real integrated media server', () => {
   }
   async function playAndAdvance(page) {
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentSrc), { timeout: 45000 }).not.toBe('');
-    await page.evaluate(() => videojs.getPlayer('video').play());
+    await page.evaluate(() => document.getElementById('video').vjs10.play());
     await expect.poll(() => mediaTech(page).evaluate(video => video.readyState), { timeout: 45000 }).toBeGreaterThanOrEqual(2);
     const start = await mediaTech(page).evaluate(video => video.currentTime);
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime), { timeout: 15000 }).toBeGreaterThan(start + 0.3);
@@ -131,13 +131,14 @@ test.describe('real integrated media server', () => {
       .map(entry => ({ name: new URL(entry.name).pathname, wire: entry.transferSize,
         encoded: entry.encodedBodySize, decoded: entry.decodedBodySize })));
     const cold = await resources();
-    const vendor = cold.find(entry => entry.name === '/vendor/video.min.js');
-    expect(vendor.decoded).toBeGreaterThan(500000);
-    expect(vendor.encoded).toBeLessThan(vendor.decoded / 2);
-    const response = await request.get(`${server}/vendor/video.min.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const runtime = cold.find(entry => /^\/app\/videojs-.*\.js$/.test(entry.name));
+    expect(runtime).toBeTruthy();
+    expect(runtime.decoded).toBeGreaterThan(500000);
+    expect(runtime.encoded).toBeLessThan(runtime.decoded / 2);
+    const response = await request.get(`${server}${runtime.name}`, { headers: { 'Accept-Encoding': 'gzip' } });
     expect(response.headers()['content-encoding']).toBe('gzip');
-    expect(response.headers()['cache-control']).toBe('no-cache');
-    const unchanged = await request.get(`${server}/vendor/video.min.js`, {
+    expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable');
+    const unchanged = await request.get(`${server}${runtime.name}`, {
       headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': response.headers().etag },
     });
     expect(unchanged.status()).toBe(304);
@@ -189,16 +190,16 @@ test.describe('real integrated media server', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('#player-dialog')).toBeVisible();
     await expect(page.locator('#video .vjs-playback-rate .vjs-menu-content')).toBeHidden();
-    expect(await page.evaluate(() => videojs.getPlayer('video').options().enableSmoothSeeking)).toBe(true);
+    expect(await page.evaluate(() => Boolean(document.querySelector('video-player #video media-time-slider')))).toBe(true);
     await playAndAdvance(page);
-    await page.evaluate(() => videojs.getPlayer('video').trigger('userinactive'));
+    await page.evaluate(() => document.getElementById('video').vjs10.trigger('userinactive'));
     await expect(page.locator('#player-dialog')).toHaveClass(/controls-idle/);
     await expect(page.locator('.player-heading')).toHaveCSS('opacity', '0');
     await expect(page.locator('.player-heading-actions')).toHaveCSS('pointer-events', 'none');
     await page.getByLabel('Close player').focus();
     await expect(page.locator('#player-dialog')).not.toHaveClass(/controls-idle/);
     await expect(page.locator('.player-heading')).toHaveCSS('opacity', '1');
-    await page.evaluate(() => videojs.getPlayer('video').trigger('useractive'));
+    await page.evaluate(() => document.getElementById('video').vjs10.trigger('useractive'));
     await expect(page.locator('.player-heading')).toHaveCSS('opacity', '1');
     await page.locator('#video').focus(); await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
@@ -214,7 +215,7 @@ test.describe('real integrated media server', () => {
     await page.locator('[data-tooltip="Skip forward 10 seconds"]').click();
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThan(11);
     await expect(page.locator('[data-tooltip="Playback Rate"]')).toBeVisible();
-    await page.evaluate(() => videojs.getPlayer('video').playbackRate(1.5));
+    await page.evaluate(() => document.getElementById('video').vjs10.playbackRate(1.5));
     expect(await mediaTech(page).evaluate(video => video.playbackRate)).toBe(1.5);
     const nativeSource = await mediaTech(page).evaluate(video => video.currentSrc);
     const nativePosition = await mediaTech(page).evaluate(video => video.currentTime);
@@ -224,7 +225,7 @@ test.describe('real integrated media server', () => {
     expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(nativePosition, 0);
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('');
-    await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
+    await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
     // Verify client GPU shader engine preserves hardware overlay when idle, renders real decoded frames on WebGPU/WebGL2 when active without technical UI clutter, and returns to overlay when disabled.
     await page.locator('#player-studio-toggle').click();
     await expect(page.locator('#player-telemetry')).toHaveCount(0);
@@ -276,7 +277,7 @@ test.describe('real integrated media server', () => {
     await page.keyboard.press('5');
     const duration = await mediaTech(page).evaluate(video => video.duration);
     await expect.poll(position).toBeCloseTo(duration / 2, 1);
-    await page.evaluate(() => videojs.getPlayer('video').volume(0.5));
+    await page.evaluate(() => document.getElementById('video').vjs10.volume(0.5));
     await page.keyboard.press('ArrowUp');
     expect(await mediaTech(page).evaluate(video => video.volume)).toBeCloseTo(0.55);
     await page.keyboard.press('m');
@@ -316,18 +317,18 @@ test.describe('real integrated media server', () => {
     }
     await expect.poll(() => prepared.length, { timeout: 45000 }).toBe(1);
     await playAndAdvance(page);
-    expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
+    expect(await page.evaluate(() => Boolean(document.querySelector('#video hlsjs-video')?.engine))).toBe(true);
     expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
     await expect(page.locator('#video .vjs-progress-control')).toHaveAttribute('aria-disabled', 'false', { timeout: 45000 });
     await page.locator('#video').focus();
     await page.keyboard.press('k');
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
     await page.keyboard.press('Home');
-    const seekableStart = await page.evaluate(() => videojs.getPlayer('video').seekable().start(0));
+    const seekableStart = await page.evaluate(() => document.getElementById('video').vjs10.seekable().start(0));
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(seekableStart, 1);
     await page.keyboard.press('ArrowRight');
     const seekableEnd = await page.evaluate(() => {
-      const ranges = videojs.getPlayer('video').seekable();
+      const ranges = document.getElementById('video').vjs10.seekable();
       return ranges.end(ranges.length - 1);
     });
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(Math.min(seekableStart + 5, seekableEnd), 1);
@@ -341,17 +342,17 @@ test.describe('real integrated media server', () => {
     await page.locator('#video').focus();
     await page.keyboard.press('Space');
     await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(false);
-    expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().src)).toMatch(/\/master\.m3u8$/);
+    expect(await page.evaluate(() => document.getElementById('video').vjs10.currentSource().src)).toMatch(/\/master\.m3u8$/);
     await expect(page.getByLabel('Audio track', { exact: true })).toContainText('French · PCM');
     await expect(page.getByLabel('Subtitles', { exact: true })).toContainText('English · SRT');
     await page.getByLabel('Audio track', { exact: true }).selectOption('2');
     await expect.poll(() => page.evaluate(() => {
-      const list = videojs.getPlayer('video').audioTracks();
+      const list = document.getElementById('video').vjs10.audioTracks();
       return list.length >= 2 && !list[0].enabled && !!list[1].enabled;
     }), { timeout: 15000 }).toBe(true);
     expect(prepared).toHaveLength(1);
     await playAndAdvance(page);
-    await page.evaluate(() => { const player = videojs.getPlayer('video'); player.pause(); player.currentTime(5); });
+    await page.evaluate(() => { const player = document.getElementById('video').vjs10; player.pause(); player.currentTime(5); });
     const subtitleSource = await mediaTech(page).evaluate(video => video.currentSrc);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
     await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent playback integration');
@@ -359,22 +360,22 @@ test.describe('real integrated media server', () => {
     expect(await mediaTech(page).evaluate(video => video.currentSrc)).toBe(subtitleSource);
     expect(await mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(5, 0);
     expect(await mediaTech(page).evaluate(video => video.paused)).toBe(true);
-    await page.evaluate(() => { window.obsoleteCaption = videojs.getPlayer('video').remoteTextTrackEls()[0]; });
+    const activeCaptionBeforeSwitch = await page.evaluate(() => document.getElementById('video').vjs10.remoteTextTrackEls()[0]?.src);
     await page.getByLabel('Audio track', { exact: true }).selectOption('1');
     await expect.poll(() => page.evaluate(() => {
-      const list = videojs.getPlayer('video').audioTracks();
+      const list = document.getElementById('video').vjs10.audioTracks();
       return list.length >= 2 && !!list[0].enabled && !list[1].enabled;
     }), { timeout: 15000 }).toBe(true);
     expect(prepared).toHaveLength(1);
     await playAndAdvance(page);
-    await page.evaluate(() => window.obsoleteCaption.dispatchEvent(new Event('error')));
+    expect(await page.evaluate(() => document.getElementById('video').vjs10.remoteTextTrackEls()[0]?.src)).toBe(activeCaptionBeforeSwitch);
     await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent playback integration');
     await page.locator('#player-caption-upload').setInputFiles({ name: 'local.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:15,000\nLocal integration captions') });
     await expect(page.getByRole('combobox', { name: /^Subtitles:/ })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
+    await expect.poll(() => page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).some(track => track.mode === 'showing' && track.cues?.length > 0))).toBe(true);
     await page.getByLabel('Subtitles', { exact: true }).selectOption('');
     expect(prepared).toHaveLength(1);
-    expect(await page.evaluate(() => Array.from(videojs.getPlayer('video').textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
+    expect(await page.evaluate(() => Array.from(document.getElementById('video').vjs10.textTracks()).every(track => track.mode !== 'showing'))).toBe(true);
     await page.screenshot({ path: test.info().outputPath('real-compatible-player.png'), fullPage: true });
     await page.getByLabel('Close player').click();
     await expect.poll(() => deleted.length).toBeGreaterThanOrEqual(prepared.length);
@@ -535,8 +536,8 @@ test.describe('real integrated media server', () => {
     await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
     await expect(page.locator('#media-preview-content')).toBeHidden();
     await playAndAdvance(page);
-    expect(await page.evaluate(() => videojs.getPlayer('video').currentSource().type)).toBe('video/mp4');
-    await page.evaluate(() => videojs.getPlayer('video').pause());
+    expect(await page.evaluate(() => document.getElementById('video').vjs10.currentSource().type)).toBe('video/mp4');
+    await page.evaluate(() => document.getElementById('video').vjs10.pause());
     const timeline = page.locator('#video .vjs-progress-holder');
     await timeline.hover();
     const seekBox = await timeline.boundingBox();
@@ -686,7 +687,7 @@ test.describe('real integrated media server', () => {
     await page.getByRole('button', { name: 'Compatible playback', exact: true }).click();
     expect((await converting).postDataJSON().itemId).toBe(item.id);
     await playAndAdvance(page);
-    expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(true);
+    expect(await page.evaluate(() => Boolean(document.querySelector('#video hlsjs-video')?.engine))).toBe(true);
     await page.locator('#player-close').click();
     const removed = await request.delete(`${server}/api/media-library/${item.id}/delete`);
     expect(removed.status()).toBe(204);
@@ -941,12 +942,12 @@ test.describe('real integrated media server', () => {
       await expect(page.locator('#player-title')).toHaveText(mkvName);
       await playAndAdvance(page);
       expect(await mediaTech(page).evaluate(video => video.videoWidth)).toBeGreaterThan(0);
-      expect(await page.evaluate(() => !!videojs.getPlayer('video').tech(true).vhs)).toBe(false);
+      expect(await page.evaluate(() => Boolean(document.querySelector('#video hlsjs-video')?.engine))).toBe(false);
       expect(prepared).toHaveLength(0);
 
       await page.getByLabel('Subtitles', { exact: true }).selectOption('3');
       await expect(page.locator('#video .vjs-text-track-display')).toContainText('Cloud Torrent native dual audio');
-      await page.evaluate(() => { videojs.getPlayer('video').currentTime(2.2); });
+      await page.evaluate(() => { document.getElementById('video').vjs10.currentTime(2.2); });
       await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(2);
 
       await page.getByLabel('Audio track', { exact: true }).selectOption('2');

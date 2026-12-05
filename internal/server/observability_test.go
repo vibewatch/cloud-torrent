@@ -217,8 +217,15 @@ func TestHTTPMiddlewarePreservesEmbeddedAssetContracts(t *testing.T) {
 	s, _ := observedServer()
 	s.static = web.FileSystemHandler()
 	handler := s.handler()
+	index := httptest.NewRecorder()
+	handler.ServeHTTP(index, httptest.NewRequest("GET", "/", nil))
+	match := regexp.MustCompile(`src="(/app/[^"]+\.js)"`).FindStringSubmatch(index.Body.String())
+	if len(match) < 2 {
+		t.Fatalf("missing embedded app script in index: %s", index.Body.String())
+	}
+	assetPath := match[1]
 	get := func(method string, headers map[string]string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "/vendor/video.min.js", nil)
+		r := httptest.NewRequest(method, assetPath, nil)
 		for name, value := range headers {
 			r.Header.Set(name, value)
 		}

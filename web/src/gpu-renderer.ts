@@ -675,7 +675,7 @@ export class VideoGpuRenderer {
   }
 
   private configureWebGpuCanvas(device: WGpuDevice, ctx: WGpuCanvasContext): string {
-    const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
+    const gpu = (navigator as unknown as { gpu?: NavigatorGpu }).gpu;
     let format = gpu ? gpu.getPreferredCanvasFormat() : 'bgra8unorm';
     const hdrDisplay = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       && window.matchMedia('(dynamic-range: high)').matches;
@@ -711,7 +711,7 @@ export class VideoGpuRenderer {
   }
 
   private async tryInitWebGpu(): Promise<boolean> {
-    const gpu = (navigator as Navigator & { gpu?: NavigatorGpu }).gpu;
+    const gpu = (navigator as unknown as { gpu?: NavigatorGpu }).gpu;
     if (!gpu || typeof gpu.requestAdapter !== 'function') return false;
     let device: WGpuDevice | null = null;
     try {

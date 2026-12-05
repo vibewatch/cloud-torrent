@@ -1,7 +1,1032 @@
-import type VideoJS from 'video.js';
+import '@videojs/html/i18n';
+import '@videojs/html/i18n/locales/zh-CN/register';
+import '@videojs/html/video/player';
+import '@videojs/html/media/hlsjs-video';
+import '@videojs/html/ui/container';
+import '@videojs/html/ui/controls';
+import '@videojs/html/ui/controls-content';
+import '@videojs/html/ui/play-button';
+import '@videojs/html/ui/mute-button';
+import '@videojs/html/ui/volume-slider';
+import '@videojs/html/ui/time-slider';
+import '@videojs/html/ui/slider-track';
+import '@videojs/html/ui/slider-buffer';
+import '@videojs/html/ui/slider-fill';
+import '@videojs/html/ui/slider-thumb';
+import '@videojs/html/ui/slider-preview';
+import '@videojs/html/ui/slider-value';
+import '@videojs/html/ui/time-group';
+import '@videojs/html/ui/time';
+import '@videojs/html/ui/time-separator';
+import '@videojs/html/ui/fullscreen-button';
+import '@videojs/html/ui/buffering-indicator';
+import { registerIcons } from '@videojs/html/icons/element/register';
+import {
+  fullscreenEnterIcon,
+  fullscreenExitIcon,
+  pauseIcon,
+  playIcon,
+  restartIcon,
+  seekIcon,
+  spinnerIcon,
+  volumeHighIcon,
+  volumeLowIcon,
+  volumeOffIcon,
+} from '@videojs/html/icons/neutral';
+import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video';
+import type { VideoPlayerElement } from '@videojs/html/video';
+import { element } from './dom';
+import { t } from './i18n';
 
-// Keep the official prebuilt player as a local script, with npm's full TS API.
-// This avoids parsing and duplicating its large codec/runtime bundle in Vite.
-const videojs = (window as Window & { videojs?: typeof VideoJS }).videojs;
-if (!videojs) throw new Error('The local Video.js runtime failed to load.');
-export default videojs;
+registerIcons('neutral', {
+  'fullscreen-enter': fullscreenEnterIcon,
+  'fullscreen-exit': fullscreenExitIcon,
+  pause: pauseIcon,
+  play: playIcon,
+  restart: restartIcon,
+  seek: seekIcon,
+  spinner: spinnerIcon,
+  'volume-high': volumeHighIcon,
+  'volume-low': volumeLowIcon,
+  'volume-off': volumeOffIcon,
+});
+
+export interface PlayerSource {
+  src: string;
+  type?: string;
+}
+
+export interface PlayerError {
+  code?: number;
+  message?: string;
+}
+
+export interface AudioTrackItem {
+  id?: string;
+  label?: string;
+  language?: string;
+  enabled: boolean;
+}
+
+export interface AudioTrackListLike extends ArrayLike<AudioTrackItem> {
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+export interface TimeSliderControlElement extends HTMLElement {
+  disabled: boolean;
+  step: number;
+  largeStep: number;
+}
+
+export interface ProgressControlBridge {
+  el(): HTMLElement;
+  holderEl(): TimeSliderControlElement;
+  enabled(): boolean;
+  enable(): void;
+  disable(): void;
+  setStepSeconds(seconds: number): void;
+}
+
+export interface ControlMenuBridge {
+  root: HTMLElement;
+  button: HTMLButtonElement;
+  menu: HTMLElement;
+  content: HTMLUListElement;
+  isOpen(): boolean;
+  open(): void;
+  close(fromKeyboard?: boolean): void;
+}
+
+const HLS_TYPES = new Set([
+  'application/x-mpegurl',
+  'application/vnd.apple.mpegurl',
+  'application/mpegurl',
+  'audio/mpegurl',
+  'audio/x-mpegurl',
+]);
+
+const MEDIA_EVENTS = new Set([
+  'abort', 'canplay', 'canplaythrough', 'durationchange', 'emptied', 'ended', 'error',
+  'loadeddata', 'loadedmetadata', 'loadstart', 'pause', 'play', 'playing', 'progress',
+  'ratechange', 'seeked', 'seeking', 'stalled', 'suspend', 'timeupdate', 'volumechange', 'waiting',
+]);
+
+function isHlsSource(src: string, type?: string): boolean {
+  if (type) return HLS_TYPES.has((type.split(';')[0] ?? '').trim().toLowerCase());
+  return /\.m3u8(?:[?#]|$)/i.test(src);
+}
+
+function mediaIcon(name: string, className: string): HTMLElement {
+  const icon = document.createElement('media-icon');
+  icon.setAttribute('family', 'neutral');
+  icon.setAttribute('name', name);
+  icon.setAttribute('aria-hidden', 'true');
+  icon.className = className;
+  return icon;
+}
+
+export class AdaptiveSkipButton {
+  readonly el: HTMLButtonElement;
+  readonly value: HTMLElement;
+  private available = true;
+
+  constructor(readonly direction: -1 | 1, readonly jump: () => void) {
+    this.el = element('button', {
+      type: 'button',
+      class: `vjs-control vjs-button vjs-adaptive-skip ${direction === -1 ? 'vjs-adaptive-backward' : 'vjs-adaptive-forward'}`,
+    });
+    this.el.append(mediaIcon('seek', 'vjs-svg-icon'));
+    this.value = element('span', { class: 'vjs-adaptive-skip-value', 'aria-hidden': 'true' });
+    this.el.append(this.value);
+    this.el.addEventListener('click', () => {
+      if (this.available) this.jump();
+    });
+  }
+
+  update(seconds: number, available: boolean): void {
+    this.available = available;
+    if (this.value.textContent !== String(seconds)) {
+      this.value.textContent = String(seconds);
+      const label = this.direction === -1 ? t`Skip backward ${seconds} seconds` : t`Skip forward ${seconds} seconds`;
+      this.el.setAttribute('aria-label', label);
+      this.el.setAttribute('data-tooltip', label);
+    }
+    this.el.disabled = !available;
+    this.el.setAttribute('aria-disabled', String(!available));
+  }
+}
+
+export interface VideoJS10Options {
+  language: string;
+  playbackRates: number[];
+  onTextTrackDisplayUpdate?: () => void;
+  onStageClick?: (event: MouseEvent) => boolean;
+}
+
+type PlayerEventHandler = (event?: Event) => void;
+
+export class VideoJS10Player {
+  readonly i18nEl: HTMLElement;
+  readonly playerEl: VideoPlayerElement;
+  readonly containerEl: HTMLElement;
+  readonly hlsjsEl: HlsJsVideoElement;
+  readonly videoEl: HTMLVideoElement;
+  readonly controlsEl: HTMLElement;
+  readonly controlBarEl: HTMLElement;
+  readonly playButtonEl: HTMLElement;
+  readonly fullscreenButtonEl: HTMLElement;
+  readonly textTrackDisplayEl: HTMLElement;
+  readonly textTrackInnerEl: HTMLElement;
+  readonly progress: ProgressControlBridge;
+  readonly speedMenu: ControlMenuBridge;
+
+  private readonly timeSliderEl: TimeSliderControlElement;
+  private readonly progressControlEl: HTMLElement;
+  private readonly speedValueEl: HTMLElement;
+  private readonly listeners = new Map<string, Set<PlayerEventHandler>>();
+  private readonly audioTrackCallbacks = new Set<() => void>();
+  private readonly boundMediaEvents = new Set<string>();
+  private readonly resizeObserver: ResizeObserver;
+  private readonly storeUnsubscribe: () => void;
+  private readonly onTextTrackDisplayUpdate?: () => void;
+  private readonly onStageClick?: (event: MouseEvent) => boolean;
+
+  private rates: number[];
+  private currentSourceState: PlayerSource = { src: '', type: '' };
+  private customError: PlayerError | null = null;
+  private audioOnly = false;
+  private userActiveState = true;
+  private fullscreenState = false;
+  private progressEnabled = true;
+  private progressStepSeconds = 5;
+  private lastRenderedCueSignature = '';
+  private wiredAudioTrackList: AudioTrackListLike | null = null;
+  private readonly handleAudioTrackAdded = (): void => {
+    for (const cb of this.audioTrackCallbacks) cb();
+  };
+
+  constructor(host: HTMLElement, options: VideoJS10Options) {
+    this.rates = [...options.playbackRates];
+    this.onTextTrackDisplayUpdate = options.onTextTrackDisplayUpdate;
+    this.onStageClick = options.onStageClick;
+
+    this.i18nEl = document.createElement('media-i18n');
+    this.i18nEl.setAttribute('lang', options.language);
+
+    this.playerEl = document.createElement('video-player') as VideoPlayerElement;
+    this.playerEl.setAttribute('keep-alive', '');
+
+    this.containerEl = document.createElement('media-container');
+    this.containerEl.id = 'video';
+    this.containerEl.className = 'video-js vjs10-player vjs-fluid vjs-paused vjs-user-active';
+    this.containerEl.tabIndex = 0;
+
+    this.hlsjsEl = document.createElement('hlsjs-video') as HlsJsVideoElement;
+    this.hlsjsEl.setAttribute('keep-alive', '');
+    this.hlsjsEl.setAttribute('preload', 'metadata');
+    this.hlsjsEl.setAttribute('stream-type', 'on-demand');
+
+    this.videoEl = element('video', {
+      slot: 'media',
+      class: 'vjs-tech',
+      playsinline: true,
+      preload: 'metadata',
+      disablepictureinpicture: true,
+      disableremoteplayback: true,
+    });
+    this.hlsjsEl.append(this.videoEl);
+
+    this.textTrackInnerEl = element('div');
+    this.textTrackDisplayEl = element('div', { class: 'vjs-text-track-display', 'aria-hidden': 'true' }, this.textTrackInnerEl);
+
+    const buffering = document.createElement('media-buffering-indicator');
+    buffering.className = 'vjs10-buffering';
+    buffering.setAttribute('aria-hidden', 'true');
+    buffering.append(mediaIcon('spinner', 'vjs10-spinner-icon'));
+
+    const bigPlay = document.createElement('media-play-button');
+    bigPlay.className = 'vjs-big-play-button';
+    bigPlay.append(
+      mediaIcon('play', 'vjs10-icon vjs10-play-icon'),
+      mediaIcon('restart', 'vjs10-icon vjs10-restart-icon'),
+    );
+
+    this.controlsEl = document.createElement('media-controls');
+    this.controlsEl.className = 'vjs10-controls';
+    this.controlBarEl = document.createElement('media-controls-content');
+    this.controlBarEl.className = 'vjs-control-bar';
+
+    this.timeSliderEl = document.createElement('media-time-slider') as TimeSliderControlElement;
+    this.timeSliderEl.className = 'vjs-progress-holder vjs-slider';
+    this.timeSliderEl.tabIndex = -1;
+    this.timeSliderEl.step = 5;
+    this.timeSliderEl.largeStep = 10;
+
+    const sliderTrack = document.createElement('media-slider-track');
+    sliderTrack.className = 'vjs10-slider-track';
+    const sliderBuffer = document.createElement('media-slider-buffer');
+    sliderBuffer.className = 'vjs-load-progress';
+    const sliderFill = document.createElement('media-slider-fill');
+    sliderFill.className = 'vjs-play-progress';
+    sliderTrack.append(sliderBuffer, sliderFill);
+
+    const sliderThumb = document.createElement('media-slider-thumb');
+    sliderThumb.className = 'vjs10-slider-thumb';
+
+    const sliderPreview = document.createElement('media-slider-preview');
+    sliderPreview.className = 'vjs-mouse-display';
+    sliderPreview.setAttribute('overflow', 'clamp');
+    const sliderValue = document.createElement('media-slider-value');
+    sliderValue.setAttribute('type', 'pointer');
+    sliderValue.className = 'vjs-time-tooltip';
+    sliderPreview.append(sliderValue);
+
+    this.timeSliderEl.append(sliderTrack, sliderThumb, sliderPreview);
+    this.progressControlEl = element('div', {
+      class: 'vjs-progress-control vjs-control',
+      'aria-disabled': 'false',
+    }, this.timeSliderEl);
+
+    const seekGrowingWindow = (clientX: number): boolean => {
+      if (!this.progressEnabled) return true;
+      const dur = this.duration();
+      if (Number.isFinite(dur) && dur > 0) return false;
+      const ranges = this.seekable();
+      let start = Infinity;
+      let end = -Infinity;
+      for (let i = 0; i < ranges.length; i++) {
+        const s = ranges.start(i);
+        const e = ranges.end(i);
+        if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+          if (s < start) start = s;
+          if (e > end) end = e;
+        }
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return true;
+      const rect = this.timeSliderEl.getBoundingClientRect();
+      if (rect.width <= 0) return true;
+      const fraction = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      this.currentTime(start + fraction * (end - start));
+      return true;
+    };
+    let growingPointerId: number | null = null;
+    this.timeSliderEl.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      if (seekGrowingWindow(event.clientX)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        growingPointerId = event.pointerId;
+        this.timeSliderEl.setPointerCapture?.(event.pointerId);
+      }
+    }, true);
+    this.timeSliderEl.addEventListener('pointermove', event => {
+      if (growingPointerId !== event.pointerId) return;
+      if (seekGrowingWindow(event.clientX)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    const endGrowingDrag = (event: PointerEvent) => {
+      if (growingPointerId === event.pointerId) {
+        growingPointerId = null;
+      }
+    };
+    this.timeSliderEl.addEventListener('pointerup', endGrowingDrag, true);
+    this.timeSliderEl.addEventListener('pointercancel', endGrowingDrag, true);
+    this.timeSliderEl.addEventListener('click', event => {
+      if (!this.progressEnabled || !Number.isFinite(this.duration())) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    this.timeSliderEl.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const step = this.progressStepSeconds > 0 ? this.progressStepSeconds : 5;
+      let delta: number | null = null;
+      let targetEdge: 'start' | 'end' | null = null;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') delta = step;
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') delta = -step;
+      else if (event.key === 'PageUp') delta = step * 2;
+      else if (event.key === 'PageDown') delta = -step * 2;
+      else if (event.key === 'Home') targetEdge = 'start';
+      else if (event.key === 'End') targetEdge = 'end';
+      else return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!this.progressEnabled) return;
+      const ranges = this.seekable();
+      let start = Infinity;
+      let end = -Infinity;
+      for (let i = 0; i < ranges.length; i++) {
+        const s = ranges.start(i);
+        const e = ranges.end(i);
+        if (Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+          if (s < start) start = s;
+          if (e > end) end = e;
+        }
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end)) {
+        const dur = this.duration();
+        if (!Number.isFinite(dur) || dur <= 0) return;
+        start = 0;
+        end = dur;
+      }
+      if (end <= start) return;
+      const current = this.currentTime();
+      const base = Number.isFinite(current) ? current : start;
+      const next = targetEdge === 'start' ? start : targetEdge === 'end' ? end : base + (delta ?? 0);
+      this.currentTime(Math.max(start, Math.min(end, next)));
+    }, true);
+
+    this.progress = {
+      el: () => this.progressControlEl,
+      holderEl: () => this.timeSliderEl,
+      enabled: () => this.progressEnabled,
+      enable: () => {
+        this.progressEnabled = true;
+        this.timeSliderEl.disabled = false;
+        this.progressControlEl.setAttribute('aria-disabled', 'false');
+      },
+      disable: () => {
+        this.progressEnabled = false;
+        this.timeSliderEl.disabled = true;
+        this.progressControlEl.setAttribute('aria-disabled', 'true');
+      },
+      setStepSeconds: (seconds: number) => {
+        this.progressStepSeconds = seconds;
+        this.timeSliderEl.step = seconds;
+        this.timeSliderEl.largeStep = seconds * 2;
+      },
+    };
+
+    this.playButtonEl = document.createElement('media-play-button');
+    this.playButtonEl.className = 'vjs-play-control vjs-control vjs-button';
+    this.playButtonEl.append(
+      mediaIcon('play', 'vjs10-icon vjs10-play-icon'),
+      mediaIcon('pause', 'vjs10-icon vjs10-pause-icon'),
+      mediaIcon('restart', 'vjs10-icon vjs10-restart-icon'),
+    );
+
+    const muteBtn = document.createElement('media-mute-button');
+    muteBtn.className = 'vjs-mute-control vjs-control vjs-button';
+    muteBtn.append(
+      mediaIcon('volume-off', 'vjs10-icon vjs10-volume-off-icon'),
+      mediaIcon('volume-low', 'vjs10-icon vjs10-volume-low-icon'),
+      mediaIcon('volume-high', 'vjs10-icon vjs10-volume-high-icon'),
+    );
+
+    const volumeSlider = document.createElement('media-volume-slider') as HTMLElement & {
+      step: number;
+      largeStep: number;
+    };
+    volumeSlider.className = 'vjs-volume-bar vjs-slider vjs-slider-horizontal';
+    volumeSlider.tabIndex = -1;
+    volumeSlider.step = 10;
+    volumeSlider.largeStep = 20;
+    volumeSlider.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      let next: number | null = null;
+      const current = this.muted() ? 0 : this.volume();
+      if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = Math.min(1, Math.round((current + 0.1) * 100) / 100);
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') next = Math.max(0, Math.round((current - 0.1) * 100) / 100);
+      else if (event.key === 'PageUp') next = Math.min(1, Math.round((current + 0.2) * 100) / 100);
+      else if (event.key === 'PageDown') next = Math.max(0, Math.round((current - 0.2) * 100) / 100);
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = 1;
+      else return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (next > 0 && this.muted()) this.muted(false);
+      this.volume(next);
+    }, true);
+    const volumeTrack = document.createElement('media-slider-track');
+    volumeTrack.className = 'vjs10-volume-track';
+    const volumeFill = document.createElement('media-slider-fill');
+    volumeFill.className = 'vjs-volume-level';
+    volumeTrack.append(volumeFill);
+    const volumeThumb = document.createElement('media-slider-thumb');
+    volumeThumb.className = 'vjs10-volume-thumb';
+    volumeSlider.append(volumeTrack, volumeThumb);
+
+    const volumeControl = element('div', { class: 'vjs-volume-control vjs-control vjs-volume-horizontal' }, volumeSlider);
+    const volumePanel = element('div', { class: 'vjs-volume-panel vjs-control vjs-volume-panel-horizontal' }, muteBtn, volumeControl);
+
+    const timeGroup = document.createElement('media-time-group');
+    timeGroup.className = 'vjs10-time-group';
+    const currentTimeEl = document.createElement('media-time');
+    currentTimeEl.setAttribute('type', 'current');
+    currentTimeEl.className = 'vjs-current-time vjs-time-control vjs-control';
+    const timeSep = document.createElement('media-time-separator');
+    timeSep.className = 'vjs-time-divider';
+    timeSep.textContent = '/';
+    const durationEl = document.createElement('media-time');
+    durationEl.setAttribute('type', 'duration');
+    durationEl.className = 'vjs-duration vjs-time-control vjs-control';
+    timeGroup.append(currentTimeEl, timeSep, durationEl);
+
+    this.speedValueEl = element('span', { class: 'vjs-playback-rate-value', 'aria-hidden': 'true' }, '1x');
+    const speedBtn = element('button', {
+      type: 'button',
+      class: 'vjs-playback-rate vjs-menu-button vjs-menu-button-popup vjs-button',
+      'aria-haspopup': 'true',
+      'aria-expanded': 'false',
+      'aria-label': t('Playback Rate'),
+      'data-tooltip': t('Playback Rate'),
+    }, this.speedValueEl);
+    const speedList = element('ul', { class: 'vjs-menu-content', role: 'menu' });
+    const speedMenuEl = element('div', { class: 'vjs-menu' }, speedList);
+    const speedRoot = element('div', {
+      class: 'vjs-playback-rate vjs-menu-button vjs-menu-button-popup vjs-control vjs-button',
+    }, speedBtn, speedMenuEl);
+
+    let speedOpenedByKeyboard = false;
+    this.speedMenu = {
+      root: speedRoot,
+      button: speedBtn,
+      menu: speedMenuEl,
+      content: speedList,
+      isOpen: () => speedMenuEl.classList.contains('vjs-lock-showing'),
+      open: () => {
+        speedOpenedByKeyboard = speedBtn.matches(':focus-visible');
+        speedMenuEl.classList.add('vjs-lock-showing');
+        speedBtn.setAttribute('aria-expanded', 'true');
+        this.userActive(true);
+      },
+      close: (fromKeyboard = false) => {
+        speedMenuEl.classList.remove('vjs-lock-showing');
+        speedBtn.setAttribute('aria-expanded', 'false');
+        if (speedList.matches(':popover-open')) speedList.hidePopover();
+        if (fromKeyboard) {
+          if (speedOpenedByKeyboard) {
+            if (speedMenuEl.contains(document.activeElement)) speedBtn.focus({ preventScroll: true });
+          } else if (speedRoot.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+        }
+        speedOpenedByKeyboard = false;
+      },
+    };
+    speedBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      if (this.speedMenu.isOpen()) this.speedMenu.close();
+      else this.speedMenu.open();
+    });
+    speedRoot.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && this.speedMenu.isOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.speedMenu.close(true);
+      }
+    });
+    this.renderSpeedMenu();
+
+    this.fullscreenButtonEl = document.createElement('media-fullscreen-button');
+    this.fullscreenButtonEl.className = 'vjs-fullscreen-control vjs-control vjs-button';
+    this.fullscreenButtonEl.append(
+      mediaIcon('fullscreen-enter', 'vjs10-icon vjs10-fs-enter-icon'),
+      mediaIcon('fullscreen-exit', 'vjs10-icon vjs10-fs-exit-icon'),
+    );
+
+    this.controlBarEl.append(
+      this.progressControlEl,
+      this.playButtonEl,
+      volumePanel,
+      timeGroup,
+      speedRoot,
+      this.fullscreenButtonEl,
+    );
+    this.controlsEl.append(this.controlBarEl);
+
+    this.containerEl.append(
+      this.hlsjsEl,
+      this.textTrackDisplayEl,
+      buffering,
+      bigPlay,
+      this.controlsEl,
+    );
+    this.playerEl.append(this.containerEl);
+    this.i18nEl.append(this.playerEl);
+    host.append(this.i18nEl);
+
+    // Expose typed reference directly on the Video.js 10 container for inspection.
+    (this.containerEl as HTMLElement & { vjs10?: VideoJS10Player }).vjs10 = this;
+
+    // Bind core playback state classes and caption refreshes.
+    this.videoEl.addEventListener('play', () => {
+      this.containerEl.classList.add('vjs-has-started', 'vjs-playing');
+      this.containerEl.classList.remove('vjs-paused', 'vjs-ended');
+    });
+    this.videoEl.addEventListener('playing', () => {
+      this.containerEl.classList.add('vjs-has-started', 'vjs-playing');
+      this.containerEl.classList.remove('vjs-paused', 'vjs-ended');
+    });
+    this.videoEl.addEventListener('pause', () => {
+      this.containerEl.classList.remove('vjs-playing');
+      this.containerEl.classList.add('vjs-paused');
+    });
+    this.videoEl.addEventListener('ended', () => {
+      this.containerEl.classList.remove('vjs-playing');
+      this.containerEl.classList.add('vjs-paused', 'vjs-ended');
+    });
+    this.videoEl.addEventListener('ratechange', () => this.renderSpeedMenu());
+    this.videoEl.addEventListener('timeupdate', () => this.refreshTextTrackDisplay());
+    this.videoEl.addEventListener('seeked', () => this.refreshTextTrackDisplay());
+    this.videoEl.addEventListener('emptied', () => {
+      this.containerEl.classList.remove('vjs-has-started', 'vjs-playing', 'vjs-ended');
+      this.containerEl.classList.add('vjs-paused');
+      this.refreshTextTrackDisplay();
+    });
+    this.videoEl.addEventListener('error', () => {
+      this.containerEl.classList.add('vjs-error');
+    });
+    this.hlsjsEl.addEventListener('error', event => {
+      this.containerEl.classList.add('vjs-error');
+      this.emit('error', event);
+    });
+    this.hlsjsEl.addEventListener('loadedmetadata', () => this.wireAudioTrackList());
+    this.hlsjsEl.addEventListener('sourcechange', () => this.wireAudioTrackList());
+
+    // Click on stage toggles playback unless handled by overlays/controls/VR/hold.
+    this.containerEl.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest('.vjs-control-bar, .vjs-big-play-button, .player-heading, #player-studio, #player-shortcuts, #player-online-subtitles, #player-skip-chapter, #player-up-next, button, a, input, select, label, [role="menu"]')) {
+        return;
+      }
+      if (this.onStageClick?.(event) === false) return;
+      if (this.paused()) void Promise.resolve(this.play()).catch(() => {});
+      else this.pause();
+    });
+
+    // Double-click on stage toggles fullscreen (except in audio-only mode).
+    this.containerEl.addEventListener('dblclick', event => {
+      if (this.audioOnly) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest('.vjs-control-bar, .vjs-big-play-button, .player-heading, #player-studio, #player-shortcuts, #player-online-subtitles, #player-skip-chapter, #player-up-next, button, a, input, select, label')) {
+        return;
+      }
+      if (this.isFullscreen()) void Promise.resolve(this.exitFullscreen()).catch(() => {});
+      else void Promise.resolve(this.requestFullscreen()).catch(() => {});
+    });
+
+    // Track Video.js 10 store user activity & fullscreen state.
+    this.storeUnsubscribe = this.playerEl.store.subscribe(() => {
+      const state = this.playerEl.store.state as {
+        userActive?: boolean;
+        isFullscreen?: boolean;
+      };
+      if (typeof state.userActive === 'boolean' && state.userActive !== this.userActiveState) {
+        this.applyUserActive(state.userActive, true);
+      }
+      if (typeof state.isFullscreen === 'boolean' && state.isFullscreen !== this.fullscreenState) {
+        this.fullscreenState = state.isFullscreen;
+        this.containerEl.classList.toggle('vjs-fullscreen', this.fullscreenState);
+        this.emit('fullscreenchange');
+      }
+    });
+
+    document.addEventListener('fullscreenchange', () => {
+      const inFs = document.fullscreenElement === this.containerEl;
+      if (inFs !== this.fullscreenState) {
+        this.fullscreenState = inFs;
+        this.containerEl.classList.toggle('vjs-fullscreen', inFs);
+        this.emit('fullscreenchange');
+      }
+    });
+
+    this.resizeObserver = new ResizeObserver(() => this.updateLayoutClasses());
+    this.resizeObserver.observe(this.containerEl);
+    this.updateLayoutClasses();
+  }
+
+  get engine(): unknown {
+    return (this.hlsjsEl as unknown as { engine?: unknown }).engine ?? null;
+  }
+
+  get engineName(): string | undefined {
+    return (this.hlsjsEl as unknown as { engineName?: string }).engineName;
+  }
+
+  el(): HTMLElement {
+    return this.containerEl;
+  }
+
+  language(): string;
+  language(lang: string): void;
+  language(lang?: string): string | void {
+    if (lang === undefined) return (this.i18nEl.getAttribute('lang') || 'en').toLowerCase();
+    this.setLanguage(lang);
+  }
+
+  setLanguage(lang: string): void {
+    this.i18nEl.setAttribute('lang', lang);
+    this.speedMenu.button.setAttribute('aria-label', t('Playback Rate'));
+    this.speedMenu.button.setAttribute('data-tooltip', t('Playback Rate'));
+  }
+
+  on(events: string | string[], handler: PlayerEventHandler): void {
+    const names = Array.isArray(events) ? events : events.split(/\s+/).filter(Boolean);
+    for (const name of names) {
+      let set = this.listeners.get(name);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(name, set);
+      }
+      set.add(handler);
+      if (MEDIA_EVENTS.has(name) && !this.boundMediaEvents.has(name)) {
+        this.boundMediaEvents.add(name);
+        this.videoEl.addEventListener(name, event => this.emit(name, event));
+      }
+    }
+  }
+
+  trigger(name: string): void {
+    if (name === 'useractive') {
+      this.applyUserActive(true, false);
+      this.emit('useractive');
+      return;
+    }
+    if (name === 'userinactive') {
+      this.applyUserActive(false, false);
+      this.emit('userinactive');
+      return;
+    }
+    if (name === 'texttrackchange') {
+      this.refreshTextTrackDisplay();
+    }
+    this.emit(name);
+  }
+
+  private emit(name: string, event?: Event): void {
+    const set = this.listeners.get(name);
+    if (!set) return;
+    for (const handler of [...set]) handler(event);
+  }
+
+  private applyUserActive(active: boolean, emitEvent: boolean): void {
+    this.userActiveState = active;
+    this.containerEl.classList.toggle('vjs-user-active', active);
+    this.containerEl.classList.toggle('vjs-user-inactive', !active);
+    if (emitEvent) this.emit(active ? 'useractive' : 'userinactive');
+  }
+
+  private updateLayoutClasses(): void {
+    const width = this.containerEl.getBoundingClientRect().width || this.containerEl.clientWidth;
+    if (!width) return;
+    const classes = ['vjs-layout-tiny', 'vjs-layout-x-small', 'vjs-layout-small', 'vjs-layout-medium', 'vjs-layout-large'];
+    let active = 'vjs-layout-large';
+    if (width <= 210) active = 'vjs-layout-tiny';
+    else if (width <= 320) active = 'vjs-layout-x-small';
+    else if (width <= 425) active = 'vjs-layout-small';
+    else if (width <= 768) active = 'vjs-layout-medium';
+    for (const cls of classes) this.containerEl.classList.toggle(cls, cls === active);
+    this.emit('playerresize');
+  }
+
+  private wireAudioTrackList(): void {
+    const list = this.audioTracks();
+    if (!list || list === this.wiredAudioTrackList) return;
+    this.wiredAudioTrackList?.removeEventListener?.('addtrack', this.handleAudioTrackAdded);
+    this.wiredAudioTrackList = list;
+    list.addEventListener?.('addtrack', this.handleAudioTrackAdded);
+    if (list.length > 0) this.handleAudioTrackAdded();
+  }
+
+  onAudioTracksChange(callback: () => void): void {
+    this.audioTrackCallbacks.add(callback);
+  }
+
+  audioTracks(): AudioTrackListLike | undefined {
+    const hlsTracks = (this.hlsjsEl as unknown as { audioTracks?: AudioTrackListLike }).audioTracks;
+    if (hlsTracks) return hlsTracks;
+    return (this.videoEl as HTMLVideoElement & { audioTracks?: AudioTrackListLike }).audioTracks;
+  }
+
+  src(source?: string | PlayerSource): string | void {
+    if (source === undefined) return this.currentSourceState.src;
+    const normalized: PlayerSource = typeof source === 'string' ? { src: source } : { src: source.src, type: source.type };
+    this.currentSourceState = { src: normalized.src, type: normalized.type ?? '' };
+    this.customError = null;
+    this.containerEl.classList.remove('vjs-error');
+
+    if (!normalized.src) {
+      this.reset();
+      return;
+    }
+
+    if (isHlsSource(normalized.src, normalized.type)) {
+      this.hlsjsEl.streamType = 'on-demand';
+      this.hlsjsEl.source = {
+        src: normalized.src,
+        type: 'application/x-mpegURL',
+        engine: {
+          hlsJs: {
+            liveDurationInfinity: false,
+            startPosition: 0,
+            // Growing FFmpeg EVENT conversion playlists are on-demand encodings,
+            // never live broadcasts; anchor liveSyncPosition to the start so
+            // playback never jumps ahead to the live edge.
+            liveSyncDuration: 1e9,
+            backBufferLength: 60,
+          },
+        },
+      };
+    } else {
+      // Force native HTMLMediaElement playback for non-HLS sources (including
+      // extensionless /api/media-library/<id>/content URLs) so HlsJsAdapter
+      // never falls back to M3U8 inference or emits unrecognized MIME warnings.
+      this.hlsjsEl.source = {
+        src: normalized.src,
+        preferPlayback: 'native',
+      };
+    }
+  }
+
+  currentSource(): PlayerSource {
+    return { ...this.currentSourceState };
+  }
+
+  load(): void {
+    void this.hlsjsEl.load();
+    this.wireAudioTrackList();
+  }
+
+  reset(): void {
+    this.pause();
+    this.currentSourceState = { src: '', type: '' };
+    this.customError = null;
+    this.containerEl.classList.remove('vjs-error', 'vjs-has-started', 'vjs-playing', 'vjs-ended');
+    this.containerEl.classList.add('vjs-paused');
+    // Switching to an empty native source tears down any active hls.js MSE instance.
+    this.hlsjsEl.source = { src: '', preferPlayback: 'native' };
+    const clearVideoAttr = () => {
+      if (this.currentSourceState.src) return;
+      this.videoEl.removeAttribute('src');
+      this.videoEl.load();
+    };
+    clearVideoAttr();
+    void this.hlsjsEl.load().then(clearVideoAttr).catch(() => {});
+    this.refreshTextTrackDisplay();
+  }
+
+  play(): Promise<void> | undefined {
+    return this.videoEl.play();
+  }
+
+  pause(): void {
+    this.videoEl.pause();
+  }
+
+  paused(): boolean {
+    return this.videoEl.paused;
+  }
+
+  ended(): boolean {
+    return this.videoEl.ended;
+  }
+
+  seeking(): boolean {
+    return this.videoEl.seeking;
+  }
+
+  readyState(): number {
+    return this.videoEl.readyState;
+  }
+
+  currentTime(): number;
+  currentTime(seconds: number): void;
+  currentTime(seconds?: number): number | void {
+    if (seconds === undefined) return this.videoEl.currentTime;
+    this.videoEl.currentTime = seconds;
+  }
+
+  duration(): number {
+    return this.videoEl.duration;
+  }
+
+  seekable(): TimeRanges {
+    return this.videoEl.seekable;
+  }
+
+  volume(): number;
+  volume(level: number): void;
+  volume(level?: number): number | void {
+    if (level === undefined) return this.videoEl.volume;
+    this.videoEl.volume = Math.max(0, Math.min(1, level));
+  }
+
+  muted(): boolean;
+  muted(muted: boolean): void;
+  muted(muted?: boolean): boolean | void {
+    if (muted === undefined) return this.videoEl.muted;
+    this.videoEl.muted = muted;
+  }
+
+  playbackRate(): number;
+  playbackRate(rate: number): void;
+  playbackRate(rate?: number): number | void {
+    if (rate === undefined) return this.videoEl.playbackRate;
+    this.videoEl.playbackRate = rate;
+    this.renderSpeedMenu();
+  }
+
+  playbackRates(rates?: number[]): number[] {
+    if (rates) {
+      this.rates = [...rates];
+      this.renderSpeedMenu();
+    }
+    return [...this.rates];
+  }
+
+  audioOnlyMode(): boolean;
+  audioOnlyMode(enabled: boolean): void;
+  audioOnlyMode(enabled?: boolean): boolean | void {
+    if (enabled === undefined) return this.audioOnly;
+    this.audioOnly = enabled;
+    this.containerEl.classList.toggle('vjs-audio-only-mode', enabled);
+    if (enabled) this.controlsEl.setAttribute('visibility', 'always');
+    else this.controlsEl.removeAttribute('visibility');
+  }
+
+  isFullscreen(): boolean {
+    if ('fullscreenElement' in document) {
+      return document.fullscreenElement === this.containerEl || document.fullscreenElement === this.playerEl;
+    }
+    return this.fullscreenState;
+  }
+
+  requestFullscreen(): Promise<void> {
+    const storeState = this.playerEl.store.state as { requestFullscreen?: () => Promise<void> };
+    if (storeState.requestFullscreen) return Promise.resolve(storeState.requestFullscreen());
+    if (this.containerEl.requestFullscreen) return Promise.resolve(this.containerEl.requestFullscreen());
+    return Promise.resolve();
+  }
+
+  exitFullscreen(): Promise<void> {
+    const storeState = this.playerEl.store.state as { exitFullscreen?: () => Promise<void> };
+    if (storeState.exitFullscreen) return Promise.resolve(storeState.exitFullscreen());
+    if (document.fullscreenElement && document.exitFullscreen) return Promise.resolve(document.exitFullscreen());
+    return Promise.resolve();
+  }
+
+  userActive(): boolean;
+  userActive(active: boolean): void;
+  userActive(active?: boolean): boolean | void {
+    if (active === undefined) return this.userActiveState;
+    const storeState = this.playerEl.store.state as { toggleControls?: (forceShow?: boolean) => boolean };
+    storeState.toggleControls?.(active);
+    if (active !== this.userActiveState) {
+      this.applyUserActive(active, true);
+    }
+  }
+
+  error(): PlayerError | null;
+  error(err: PlayerError | null): void;
+  error(err?: PlayerError | null): PlayerError | null | void {
+    if (err === undefined) {
+      if (this.customError) return this.customError;
+      const adapterErr = (this.hlsjsEl as unknown as { error?: PlayerError | null }).error;
+      if (adapterErr) return adapterErr;
+      return this.videoEl.error;
+    }
+    this.customError = err;
+    this.containerEl.classList.toggle('vjs-error', Boolean(err));
+    if (err) this.emit('error');
+  }
+
+  textTracks(): TextTrackList {
+    return this.videoEl.textTracks;
+  }
+
+  remoteTextTrackEls(): HTMLTrackElement[] {
+    return Array.from(this.videoEl.querySelectorAll<HTMLTrackElement>('track'));
+  }
+
+  addRemoteTextTrack(options: { kind: string; label: string; src: string }, _manualCleanup?: boolean): HTMLTrackElement {
+    const trackEl = document.createElement('track');
+    trackEl.kind = options.kind;
+    trackEl.label = options.label;
+    trackEl.src = options.src;
+    this.videoEl.append(trackEl);
+    trackEl.track.addEventListener('cuechange', () => this.refreshTextTrackDisplay());
+    trackEl.addEventListener('load', () => this.refreshTextTrackDisplay());
+    return trackEl;
+  }
+
+  removeRemoteTextTrack(trackEl: HTMLTrackElement): void {
+    if (trackEl.track) trackEl.track.mode = 'disabled';
+    trackEl.remove();
+    this.refreshTextTrackDisplay();
+  }
+
+  refreshTextTrackDisplay(): void {
+    const active: Array<VTTCue & { displayState?: HTMLElement }> = [];
+    const signatureParts: string[] = [];
+    const tracks = this.videoEl.textTracks;
+    for (let i = 0; i < tracks.length; i++) {
+      const track = tracks[i];
+      if (!track || track.mode !== 'showing') continue;
+      if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
+      const activeCues = track.activeCues;
+      if (!activeCues) continue;
+      for (let j = 0; j < activeCues.length; j++) {
+        const cue = activeCues[j] as VTTCue & { displayState?: HTMLElement };
+        if (!cue) continue;
+        active.push(cue);
+        signatureParts.push(`${i}:${cue.startTime}:${cue.endTime}:${String(cue.line)}:${cue.text ?? ''}`);
+      }
+    }
+    const signature = signatureParts.join('\u001f');
+    if (signature !== this.lastRenderedCueSignature) {
+      this.lastRenderedCueSignature = signature;
+      const fragment = document.createDocumentFragment();
+      for (const cue of active) {
+        const cueBox = element('div', { class: 'vjs-text-track-cue' });
+        const cueInner = element('div');
+        if (typeof cue.getCueAsHTML === 'function') {
+          cueInner.append(cue.getCueAsHTML());
+        } else {
+          cueInner.textContent = cue.text ?? '';
+        }
+        const isTop = typeof cue.line === 'number' && Number.isFinite(cue.line) && cue.line >= 0 && cue.line <= 40;
+        if (isTop) cueBox.setAttribute('data-cue-top', '1');
+        cueBox.append(cueInner);
+        cue.displayState = cueBox;
+        fragment.append(cueBox);
+      }
+      this.textTrackInnerEl.replaceChildren(fragment);
+    }
+    this.onTextTrackDisplayUpdate?.();
+  }
+
+  private renderSpeedMenu(): void {
+    const current = this.videoEl.playbackRate || 1;
+    this.speedValueEl.textContent = `${current}x`;
+    const items = this.rates.map(rate => {
+      const selected = Math.abs(rate - current) < 0.001;
+      const label = element('span', { class: 'vjs-menu-item-text' }, `${rate}x`);
+      const li = element('li', {
+        class: `vjs-menu-item${selected ? ' vjs-selected' : ''}`,
+        role: 'menuitemradio',
+        tabindex: -1,
+        'aria-checked': String(selected),
+      }, label);
+      li.addEventListener('click', event => {
+        event.stopPropagation();
+        this.playbackRate(rate);
+        this.speedMenu.close();
+        this.speedMenu.button.focus({ preventScroll: true });
+      });
+      return li;
+    });
+    this.speedMenu.content.replaceChildren(...items);
+  }
+
+  destroy(): void {
+    this.storeUnsubscribe();
+    this.resizeObserver.disconnect();
+    this.wiredAudioTrackList?.removeEventListener?.('addtrack', this.handleAudioTrackAdded);
+  }
+}
+
