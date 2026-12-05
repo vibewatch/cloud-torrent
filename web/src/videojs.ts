@@ -21,35 +21,25 @@ import '@videojs/html/ui/time-separator';
 import '@videojs/html/ui/fullscreen-button';
 import '@videojs/html/ui/buffering-indicator';
 import { registerIcons } from '@videojs/html/icons/element/register';
-import {
-  fullscreenEnterIcon,
-  fullscreenExitIcon,
-  pauseIcon,
-  playIcon,
-  restartIcon,
-  seekIcon,
-  spinnerIcon,
-  volumeHighIcon,
-  volumeLowIcon,
-  volumeOffIcon,
-} from '@videojs/html/icons/neutral';
 import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video';
 import type { VideoPlayerElement } from '@videojs/html/video';
 import { element } from './dom';
 import { t } from './i18n';
 
-registerIcons('neutral', {
-  'fullscreen-enter': fullscreenEnterIcon,
-  'fullscreen-exit': fullscreenExitIcon,
-  pause: pauseIcon,
-  play: playIcon,
-  restart: restartIcon,
-  seek: seekIcon,
-  spinner: spinnerIcon,
-  'volume-high': volumeHighIcon,
-  'volume-low': volumeLowIcon,
-  'volume-off': volumeOffIcon,
-});
+const CINEMA_ICONS = {
+  play: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.6 5.45c0-1.18 1.28-1.92 2.31-1.33l9.94 5.74c1.02.59 1.02 2.07 0 2.66l-9.94 5.74c-1.03.59-2.31-.15-2.31-1.33V5.45Z"/></svg>',
+  pause: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4.5" width="4.4" height="15" rx="1.7"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.7"/></svg>',
+  restart: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 8.9"/><path d="M4.5 4.2v4.7h4.7"/></svg>',
+  seek: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.4 11A9.5 9.5 0 1 0 14 5.5"/><path d="M16.7 2.8 13.7 5.5 16.7 8.2"/></svg>',
+  spinner: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.22"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>',
+  'volume-high': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5.6 6.7 9.2H3.8A1.3 1.3 0 0 0 2.5 10.5v3a1.3 1.3 0 0 0 1.3 1.3h2.9L11 18.4V5.6Z" fill="currentColor" stroke="none"/><path d="M15.1 8.8a4.6 4.6 0 0 1 0 6.4"/><path d="M18.1 6.1a8.4 8.4 0 0 1 0 11.8"/></svg>',
+  'volume-low': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5.6 6.7 9.2H3.8A1.3 1.3 0 0 0 2.5 10.5v3a1.3 1.3 0 0 0 1.3 1.3h2.9L11 18.4V5.6Z" fill="currentColor" stroke="none"/><path d="M15.4 8.8a4.6 4.6 0 0 1 0 6.4"/></svg>',
+  'volume-off': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5.6 6.7 9.2H3.8A1.3 1.3 0 0 0 2.5 10.5v3a1.3 1.3 0 0 0 1.3 1.3h2.9L11 18.4V5.6Z" fill="currentColor" stroke="none"/><path d="m16 9.2 5.4 5.6M21.4 9.2 16 14.8"/></svg>',
+  'fullscreen-enter': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 9V5.8A1.3 1.3 0 0 1 5.8 4.5H9"/><path d="M15 4.5h3.2a1.3 1.3 0 0 1 1.3 1.3V9"/><path d="M19.5 15v3.2a1.3 1.3 0 0 1-1.3 1.3H15"/><path d="M9 19.5H5.8a1.3 1.3 0 0 1-1.3-1.3V15"/></svg>',
+  'fullscreen-exit': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.5v3.2A1.3 1.3 0 0 1 7.7 9H4.5"/><path d="M19.5 9h-3.2A1.3 1.3 0 0 1 15 7.7V4.5"/><path d="M15 19.5v-3.2a1.3 1.3 0 0 1 1.3-1.3h3.2"/><path d="M4.5 15h3.2A1.3 1.3 0 0 1 9 16.3v3.2"/></svg>',
+} as const;
+
+registerIcons('neutral', CINEMA_ICONS);
 
 export interface PlayerSource {
   src: string;
@@ -171,6 +161,7 @@ export interface VideoJS10Options {
   playbackRates: number[];
   onTextTrackDisplayUpdate?: () => void;
   onStageClick?: (event: MouseEvent) => boolean;
+  onStageToggle?: (playing: boolean) => void;
 }
 
 type PlayerEventHandler = (event?: Event) => void;
@@ -184,7 +175,9 @@ export class VideoJS10Player {
   readonly controlsEl: HTMLElement;
   readonly controlBarEl: HTMLElement;
   readonly playButtonEl: HTMLElement;
+  readonly muteButtonEl: HTMLElement;
   readonly fullscreenButtonEl: HTMLElement;
+  readonly timeGroupEl: HTMLElement;
   readonly textTrackDisplayEl: HTMLElement;
   readonly textTrackInnerEl: HTMLElement;
   readonly progress: ProgressControlBridge;
@@ -200,6 +193,7 @@ export class VideoJS10Player {
   private readonly storeUnsubscribe: () => void;
   private readonly onTextTrackDisplayUpdate?: () => void;
   private readonly onStageClick?: (event: MouseEvent) => boolean;
+  private readonly onStageToggle?: (playing: boolean) => void;
 
   private rates: number[];
   private currentSourceState: PlayerSource = { src: '', type: '' };
@@ -227,6 +221,7 @@ export class VideoJS10Player {
     this.rates = [...options.playbackRates];
     this.onTextTrackDisplayUpdate = options.onTextTrackDisplayUpdate;
     this.onStageClick = options.onStageClick;
+    this.onStageToggle = options.onStageToggle;
 
     this.i18nEl = document.createElement('media-i18n');
     this.i18nEl.setAttribute('lang', options.language);
@@ -419,6 +414,7 @@ export class VideoJS10Player {
 
     this.playButtonEl = document.createElement('media-play-button');
     this.playButtonEl.className = 'vjs-play-control vjs-control vjs-button';
+    this.playButtonEl.setAttribute('data-tooltip', t('Play / Pause'));
     this.playButtonEl.append(
       mediaIcon('play', 'vjs10-icon vjs10-play-icon'),
       mediaIcon('pause', 'vjs10-icon vjs10-pause-icon'),
@@ -426,7 +422,9 @@ export class VideoJS10Player {
     );
 
     const muteBtn = document.createElement('media-mute-button');
+    this.muteButtonEl = muteBtn;
     muteBtn.className = 'vjs-mute-control vjs-control vjs-button';
+    muteBtn.setAttribute('data-tooltip', t('Mute / Unmute'));
     muteBtn.append(
       mediaIcon('volume-off', 'vjs10-icon vjs10-volume-off-icon'),
       mediaIcon('volume-low', 'vjs10-icon vjs10-volume-low-icon'),
@@ -470,7 +468,9 @@ export class VideoJS10Player {
     const volumePanel = element('div', { class: 'vjs-volume-panel vjs-control vjs-volume-panel-horizontal' }, muteBtn, volumeControl);
 
     const timeGroup = document.createElement('media-time-group');
+    this.timeGroupEl = timeGroup;
     timeGroup.className = 'vjs10-time-group';
+    timeGroup.setAttribute('data-tooltip', t('Click duration to toggle remaining time'));
     const currentTimeEl = document.createElement('media-time');
     currentTimeEl.setAttribute('type', 'current');
     currentTimeEl.className = 'vjs-current-time vjs-time-control vjs-control';
@@ -479,6 +479,7 @@ export class VideoJS10Player {
     timeSep.textContent = '/';
     const durationEl = document.createElement('media-time');
     durationEl.setAttribute('type', 'duration');
+    durationEl.setAttribute('toggle', '');
     durationEl.className = 'vjs-duration vjs-time-control vjs-control';
     timeGroup.append(currentTimeEl, timeSep, durationEl);
 
@@ -540,6 +541,7 @@ export class VideoJS10Player {
 
     this.fullscreenButtonEl = document.createElement('media-fullscreen-button');
     this.fullscreenButtonEl.className = 'vjs-fullscreen-control vjs-control vjs-button';
+    this.fullscreenButtonEl.setAttribute('data-tooltip', t('Fullscreen'));
     this.fullscreenButtonEl.append(
       mediaIcon('fullscreen-enter', 'vjs10-icon vjs10-fs-enter-icon'),
       mediaIcon('fullscreen-exit', 'vjs10-icon vjs10-fs-exit-icon'),
@@ -621,8 +623,13 @@ export class VideoJS10Player {
         return;
       }
       if (this.onStageClick?.(event) === false) return;
-      if (this.paused()) void Promise.resolve(this.play()).catch(() => {});
-      else this.pause();
+      if (this.paused()) {
+        this.onStageToggle?.(true);
+        void Promise.resolve(this.play()).catch(() => {});
+      } else {
+        this.onStageToggle?.(false);
+        this.pause();
+      }
     });
 
     // Double-click on stage toggles fullscreen (except in audio-only mode).
@@ -680,8 +687,12 @@ export class VideoJS10Player {
 
   setLanguage(lang: string): void {
     this.i18nEl.setAttribute('lang', lang);
+    this.playButtonEl.setAttribute('data-tooltip', t('Play / Pause'));
+    this.muteButtonEl.setAttribute('data-tooltip', t('Mute / Unmute'));
+    this.timeGroupEl.setAttribute('data-tooltip', t('Click duration to toggle remaining time'));
     this.speedMenu.button.setAttribute('aria-label', t('Playback Rate'));
     this.speedMenu.button.setAttribute('data-tooltip', t('Playback Rate'));
+    this.fullscreenButtonEl.setAttribute('data-tooltip', t('Fullscreen'));
   }
 
   on(events: string | string[], handler: PlayerEventHandler): void {
@@ -1023,6 +1034,7 @@ export class VideoJS10Player {
   private renderSpeedMenu(): void {
     const current = this.videoEl.playbackRate || 1;
     this.speedValueEl.textContent = `${current}x`;
+    this.speedMenu.root.dataset.active = String(Math.abs(current - 1) > 0.001);
     const items = this.rates.map(rate => {
       const selected = Math.abs(rate - current) < 0.001;
       const label = element('span', { class: 'vjs-menu-item-text' }, `${rate}x`);

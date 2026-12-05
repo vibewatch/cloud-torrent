@@ -6769,12 +6769,17 @@ for (const language of ['en', 'zh-CN']) test(`adaptive seeking shares duration-b
       player.currentTime = value => value === undefined ? window.seekPosition : (window.seekPosition = value);
       player.trigger('durationchange');
     }, duration);
+    const play = page.locator('#video .vjs-play-control');
     const forward = page.locator('#video .vjs-adaptive-forward'), backward = page.locator('#video .vjs-adaptive-backward');
+    const [playBox, backBox, forwardBox] = await Promise.all([play.boundingBox(), backward.boundingBox(), forward.boundingBox()]);
+    expect(playBox.x).toBeLessThan(backBox.x);
+    expect(backBox.x).toBeLessThan(forwardBox.x);
     await expect(forward).toHaveAccessibleName(language === 'en' ? `Skip forward ${step * 2} seconds` : `前进 ${step * 2} 秒`);
     await expect(forward.locator('.vjs-adaptive-skip-value')).toHaveText(String(step * 2));
     await page.locator('#video').focus();
     await page.keyboard.press('ArrowRight');
     await expect.poll(position).toBe(step);
+    await expect(page.locator('#player-action-feedback')).toHaveAttribute('data-side', 'right');
     await page.keyboard.press('ArrowLeft');
     await expect.poll(position).toBe(0);
     await page.keyboard.press('l');

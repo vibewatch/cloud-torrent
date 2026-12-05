@@ -83,8 +83,8 @@ test('setting switches retain native checkbox form semantics and label associati
 });
 
 test('all action and file SVG icon subpaths start inside the 24x24 viewBox', () => {
-  const actions = ['folder', 'browse', 'library', 'search', 'preferences', 'close', 'previous', 'next',
-    'audio', 'captions', 'addCaptions', 'compatible', 'settings', 'play', 'download', 'delete', 'pause', 'resume', 'retry', 'plus',
+  const actions = ['folder', 'browse', 'library', 'search', 'preferences', 'close', 'previous', 'next', 'prevTrack', 'nextTrack',
+    'audio', 'audioTrack', 'captions', 'addCaptions', 'compatible', 'settings', 'studio', 'play', 'download', 'delete', 'pause', 'resume', 'retry', 'plus',
     'pip', 'camera', 'help', 'sparkles', 'globe', 'picture', 'bookmark', 'rotate', 'loop',
     'back', 'up', 'checklist', 'check', 'external', 'film', 'tv', 'music', 'star', 'activity'];
   const files = ['folder', 'movie.mkv', 'song.flac', 'cover.jpg', 'pack.zip', 'sub.srt', 'item.torrent', 'readme.txt', 'data.bin'];

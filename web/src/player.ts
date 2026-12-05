@@ -73,6 +73,7 @@ interface PlayerElements {
   ambilight: HTMLCanvasElement;
   'bitmap-captions': HTMLCanvasElement;
   'secondary-captions': HTMLElement;
+  'action-feedback': HTMLElement;
   hud: HTMLElement;
   'skip-chapter': HTMLButtonElement;
   'up-next': HTMLElement;
@@ -295,6 +296,7 @@ export class Player {
   loopA: number | null = null;
   loopB: number | null = null;
   hudTimer: ReturnType<typeof setTimeout> | undefined;
+  feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   telemetryTimer: ReturnType<typeof setInterval> | undefined;
   onlineSubtitlesController: AbortController | undefined;
   onlineSubtitleDownloadController: AbortController | undefined;
@@ -343,6 +345,7 @@ export class Player {
       playbackRates: this.playbackRates,
       onTextTrackDisplayUpdate: () => this.tagActiveCuePositions(),
       onStageClick: () => !this.suppressNextVideoClick,
+      onStageToggle: playing => this.triggerActionFeedback(playing ? 'play' : 'pause'),
     });
     this.video = this.media.videoEl;
     this.media.onAudioTracksChange(() => {
@@ -370,7 +373,7 @@ export class Player {
     });
     void probeBrowserMediaCapabilities();
     root.prepend($('ambilight'));
-    root.append($('bitmap-captions'), $('secondary-captions'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
+    root.append($('bitmap-captions'), $('secondary-captions'), $('action-feedback'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
     this.loadSubtitleStyle();
     this.applySubtitleStyle();
     $('quick-screenshot').addEventListener('click', () => this.captureScreenshot());
@@ -525,16 +528,24 @@ export class Player {
     this.progress.holderEl().append(this.loopBarEl, this.chapterTicksEl);
     this.progress.el().addEventListener('pointermove', event => this.updateTimelineHoverChapter(event), { passive: true });
     const skipBackward = new AdaptiveSkipButton(-1, () => {
-      void this.safely(() => this.seek((this.media.currentTime() ?? 0) - this.seekSeconds() * 2));
+      const step = this.seekSeconds() * 2;
+      void this.safely(() => {
+        this.seek((this.media.currentTime() ?? 0) - step);
+        this.triggerActionFeedback('seek-back', `-${step}s`);
+      });
     });
     const skipForward = new AdaptiveSkipButton(1, () => {
-      void this.safely(() => this.seek((this.media.currentTime() ?? 0) + this.seekSeconds() * 2));
+      const step = this.seekSeconds() * 2;
+      void this.safely(() => {
+        this.seek((this.media.currentTime() ?? 0) + step);
+        this.triggerActionFeedback('seek-forward', `+${step}s`);
+      });
     });
     const playToggle = this.media.playButtonEl;
-    barEl.insertBefore($('prev'), playToggle);
-    barEl.insertBefore(skipBackward.el, playToggle);
-    barEl.insertBefore(skipForward.el, playToggle.nextSibling);
-    barEl.insertBefore($('next'), skipForward.el.nextSibling);
+    barEl.insertBefore(skipBackward.el, playToggle.nextSibling);
+    barEl.insertBefore(skipForward.el, skipBackward.el.nextSibling);
+    barEl.insertBefore($('prev'), skipForward.el.nextSibling);
+    barEl.insertBefore($('next'), $('prev').nextSibling);
     this.skipButtons = [skipBackward, skipForward];
     barEl.insertBefore($('tools'), this.media.fullscreenButtonEl);
     const manualSeek = (): void => { if (this.progress.enabled()) this.cancelResume(); };
@@ -915,7 +926,9 @@ export class Player {
     void this.safely(() => {
       if (key === ' ' || key === 'k') {
         this.autoplayRequested = false;
-        return this.media.paused() ? this.media.play() : this.media.pause();
+        const willPlay = this.media.paused();
+        this.triggerActionFeedback(willPlay ? 'play' : 'pause');
+        return willPlay ? this.media.play() : this.media.pause();
       }
       if (key === 'm') {
         const nextMuted = !this.media.muted();
@@ -978,7 +991,12 @@ export class Player {
         this.flashHUD(t`Volume ${Math.round(volume * 100)}%`);
         return;
       }
-      if (key in arrows) return this.seek((this.media.currentTime() ?? 0) + arrows[key]);
+      if (key in arrows) {
+        const delta = arrows[key];
+        this.seek((this.media.currentTime() ?? 0) + delta);
+        this.triggerActionFeedback(delta < 0 ? 'seek-back' : 'seek-forward', `${delta > 0 ? '+' : ''}${delta}s`);
+        return;
+      }
       if (key === 'home' || key === 'end') return this.seek(key === 'home' ? -Infinity : Infinity);
       const duration = this.media.duration();
       if (duration == null || !Number.isFinite(duration) || duration <= 0) throw new Error(t('the duration is not available yet'));
@@ -1073,6 +1091,32 @@ export class Player {
     hud.hidden = false;
     clearTimeout(this.hudTimer);
     this.hudTimer = setTimeout(() => { hud.hidden = true; }, 950);
+  }
+
+  triggerActionFeedback(kind: 'play' | 'pause' | 'seek-back' | 'seek-forward', label = ''): void {
+    if (this.panel.hidden || this.panel.classList.contains('audio-only')) return;
+    const el = $('action-feedback');
+    const iconName = kind === 'play' ? 'play' : kind === 'pause' ? 'pause' : 'seek';
+    const icon = document.createElement('media-icon');
+    icon.setAttribute('family', 'neutral');
+    icon.setAttribute('name', iconName);
+    icon.setAttribute('aria-hidden', 'true');
+    icon.className = `player-feedback-icon${kind === 'seek-forward' ? ' is-forward' : ''}`;
+    const children: HTMLElement[] = [icon];
+    if (label) {
+      children.push(element('span', { class: 'player-feedback-label' }, label));
+    }
+    el.dataset.side = kind === 'seek-back' ? 'left' : kind === 'seek-forward' ? 'right' : 'center';
+    el.replaceChildren(...children);
+    el.hidden = false;
+    el.classList.remove('is-pulsing');
+    void el.offsetWidth;
+    el.classList.add('is-pulsing');
+    clearTimeout(this.feedbackTimer);
+    this.feedbackTimer = setTimeout(() => {
+      el.hidden = true;
+      el.classList.remove('is-pulsing');
+    }, 560);
   }
 
   renderBadges(): void {
@@ -2211,7 +2255,7 @@ export class Player {
             const jump = side * this.seekSeconds() * 2;
             void this.safely(() => {
               this.seek((this.media.currentTime() ?? 0) + jump);
-              this.flashHUD(`${jump > 0 ? '+' : ''}${jump}s`);
+              this.triggerActionFeedback(jump < 0 ? 'seek-back' : 'seek-forward', `${jump > 0 ? '+' : ''}${jump}s`);
             });
             return;
           }
@@ -3763,8 +3807,11 @@ export class Player {
     this.audioMeterTimer = undefined;
     $('audio-meter-fill').style.width = '0%';
     clearTimeout(this.hudTimer);
+    clearTimeout(this.feedbackTimer);
     this.setSleepTimer('0');
     $('hud').hidden = true;
+    $('action-feedback').hidden = true;
+    $('action-feedback').classList.remove('is-pulsing');
     $('secondary-captions').hidden = true;
     $('secondary-captions').replaceChildren();
     this.pgs.clear();

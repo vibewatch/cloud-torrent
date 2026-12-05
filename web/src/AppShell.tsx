@@ -1,7 +1,7 @@
 import { t } from './i18n';
 import type { SelectHTMLAttributes } from 'react';
 import { LanguageSwitch, SwitchField } from './controls';
-import { actionIcon } from './icons';
+import { actionIcon, brandMark } from './icons';
 import { Diagnostics } from './Diagnostics';
 
 function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
@@ -16,7 +16,7 @@ export function AppShell() {
     <div className="header-inner">
       <div className="brand">
         <a className="brand-mark-link" href="/" tabIndex={-1} aria-hidden="true">
-          <span className="brand-mark">☁</span>
+          <span className="brand-mark">{brandMark()}</span>
         </a>
         <a id="instance-title" className="instance-title" href="/" aria-label={t("Cloud Torrent home")}>{t("Cloud Torrent")}</a>
       </div>
@@ -164,6 +164,7 @@ export function AppShell() {
         <canvas id="player-ambilight" className="player-ambilight player-video-only" aria-hidden="true" hidden></canvas>
         <canvas id="player-bitmap-captions" className="player-bitmap-captions player-video-only" aria-hidden="true" hidden></canvas>
         <div id="player-secondary-captions" className="player-secondary-captions player-video-only" aria-live="off" hidden></div>
+        <div id="player-action-feedback" className="player-action-feedback player-video-only" aria-hidden="true" hidden></div>
         <div id="player-hud" className="player-hud player-video-only" aria-hidden="true" hidden></div>
         <button id="player-skip-chapter" type="button" className="player-skip-chapter player-video-only" hidden></button>
         <div id="player-up-next" className="player-up-next player-video-only" role="region" aria-label={t("Up next")} hidden>
@@ -177,12 +178,12 @@ export function AppShell() {
           </div>
         </div>
         <p id="player-status" role="status"></p>
-        <button id="player-prev" className="player-tool-button player-transport-button" type="button" aria-label={t("Previous file")} title={t("Previous file")} hidden>{actionIcon('previous')}</button>
-        <button id="player-next" className="player-tool-button player-transport-button" type="button" aria-label={t("Next file")} title={t("Next file")} hidden>{actionIcon('next')}</button>
+        <button id="player-prev" className="player-tool-button player-transport-button" type="button" aria-label={t("Previous file")} title={t("Previous file")} hidden>{actionIcon('prevTrack')}</button>
+        <button id="player-next" className="player-tool-button player-transport-button" type="button" aria-label={t("Next file")} title={t("Next file")} hidden>{actionIcon('nextTrack')}</button>
         <div id="player-tools" className="player-tools" role="group" aria-label={t("Playback controls")}>
           <div id="player-tracks" className="player-track-controls">
             <div id="player-audio-option" className="player-track-option" title={t("Audio track")}>
-              <label className="sr-only" htmlFor="player-audio">{t("Audio")}</label>{actionIcon('audio')}
+              <label className="sr-only" htmlFor="player-audio">{t("Audio")}</label>{actionIcon('audioTrack')}
               <Select id="player-audio" aria-label={t("Audio track")}><option value="">{t("Original audio")}</option></Select>
             </div>
             <div id="player-subtitle-option" className="player-track-option" title={t("Subtitles")}>
@@ -190,7 +191,7 @@ export function AppShell() {
               <Select id="player-subtitle" aria-label={t("Subtitles")}><option value="">{t("Off")}</option></Select>
             </div>
           </div>
-          <button id="player-studio-toggle" className="player-tool-button" type="button" aria-label={t("Playback settings")} title={t("Playback settings")} aria-expanded="false" aria-controls="player-studio">{actionIcon('preferences')}</button>
+          <button id="player-studio-toggle" className="player-tool-button" type="button" aria-label={t("Playback settings")} title={t("Playback settings")} aria-expanded="false" aria-controls="player-studio">{actionIcon('studio')}</button>
         </div>
         <p id="player-keyboard-help" className="sr-only">{t("Space: play or pause. Arrow keys: seek or adjust volume. Comma and period step frames while paused. Bracket keys shift subtitle timing. F: fullscreen. Escape: close.")}</p>
         <div id="player-studio" className="player-shortcuts player-studio" role="region" aria-label={t("Playback settings")} tabIndex={-1} hidden>
