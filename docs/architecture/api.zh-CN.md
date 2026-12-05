@@ -1,0 +1,102 @@
+# HTTP API 与流媒体接口参考
+
+**[English](api.md)** · **[<- 系统架构总览](overview.zh-CN.md)** · **[开发与工程约束 ->](../development/setup.zh-CN.md)**
+
+所有 `/api/*` 接口均返回 `Cache-Control: no-store`，附带 `X-Request-ID` 与 W3C `traceparent` 追踪头；启用 `--auth` 时强制 HTTP 基础认证，并对非 `GET`/`HEAD` 请求执行同源校验。错误响应统一返回纯文本消息。
+
+---
+
+## 1. 健康探针与诊断
+
+| 方法与路径 | 认证 | 说明 |
+| --- | --- | --- |
+| `GET` / `HEAD /healthz` | 免认证 | HTTP 存活探针。 |
+| `GET` / `HEAD /readyz` | 免认证 | 校验传输引擎运行中且配置、下载、状态、发现目录、媒体库与预览目录均可读写（失败返回 `503`，缓存 15 秒）。 |
+| `GET /api/health` | 需认证 | 详细存储检查与低磁盘空间告警。 |
+| `GET` / `HEAD /api/diagnostics` | 需认证 | 导出脱敏 JSON 健康诊断报告（版本、运行时间、请求计数、目录新鲜度、媒体/预览/转码任务数；不含路径、片名与密钥）。 |
+| `POST /api/media/diagnostic` | 需认证 | 上报浏览器端播放管线遥测事件（`204 No Content`，服务端记录 `[playback-client]` 日志）。 |
+
+---
+
+## 2. 状态快照、配置与任务操作
+
+| 方法与路径 | 参数 / 请求体 | 说明 |
+| --- | --- | --- |
+| `GET /api/state` | — | 轮询快照：`{ Config, Storage: { ConfigDirectory }, Torrents, Stats, Media, Health }`。`Torrents` 仅包含轻量摘要（含 `RootPath` 与 `FileCount`，不含全量文件列表）。 |
+| `GET /api/torrent/files` | `?hash=<id>` | 按需拉取展开任务或待选文件任务的详细文件列表（`TorrentFile[]`）。 |
+| `POST /api/configure` | `engine.Config` JSON | 校验并持久化系统配置与存储目录（拒绝未知字段及重叠根目录）。 |
+| `POST /api/url` | 纯文本 URL（`?review=0\|1`） | 自动识别 `.torrent` 链接或 HTTP(S) 直链（返回头 `X-Transfer-Protocol: bittorrent\|http`）。 |
+| `POST /api/magnet` | 磁力链接文本（`?review=0\|1`） | 添加单条或多行 BitTorrent 磁力链接。 |
+| `POST /api/ed2k` | eD2K 链接文本（`?review=0\|1`） | 添加 `ed2k://\|file\|...`、`ed2k://\|server\|...` 或 `ed2k://\|serverlist\|...`。 |
+| `POST /api/http` | HTTP(S) 链接（`?review=0\|1`） | 显式创建支持断点续传的 HTTP(S) 下载任务。 |
+| `POST /api/torrentfile` | `.torrent` 二进制（`?review=0\|1`） | 上传本地 `.torrent` 种子文件（上限 `8 MiB`）。 |
+| `POST /api/torrent` | `<cmd>:<hash>` | 单任务控制：`start`、`stop`、`delete`（停止做种 / 保留未完成文件）、`purge`（取消并删除未共享的未完成文件）、`complete`。 |
+| `POST /api/torrents` | `<cmd>` | 批量任务控制（`startall`、`stopall`）。 |
+| `POST /api/selection` | JSON `{ hash, paths }` | 确认 `Reviewing` 状态下勾选的下载文件清单。 |
+| `POST /api/file` | `<cmd>:<path>` | 任务内单文件控制（`start`、`stop`）。 |
+
+---
+
+## 3. 统一文件树与流式传输
+
+| 方法与路径 | 参数 / 行为 | 说明 |
+| --- | --- | --- |
+| `GET /api/library` | `?path=...&q=...&sort=...&status=all\|completed\|incomplete&limit=...&cursor=...` | 游标分页的下载目录文件树，融合任务进度与根目录 `summary` 统计。 |
+| `DELETE /api/library` | `?path=<相对路径>` | 带任务所有权感知的隔离区安全删除。 |
+| `GET` / `HEAD /download/<path>` | `?audio=<streamIndex>`（可选） | 支持 `206 Partial Content` 字节范围传输与强引号 `ETag`；可选零拷贝虚拟容器音轨切换、未知长度流式传输或文件夹实时 `.zip` 打包下载。 |
+| `GET /api/stream/<path>` | Range 请求头 | 正在下载中任务的顺序分片流式播放（**立即流式播放**）。 |
+
+---
+
+## 4. 影视发现、搜索、追剧与集成
+
+| 方法与路径 | 参数 / 请求体 | 说明 |
+| --- | --- | --- |
+| `GET /api/movies` | `?q=&genre=&sort=&source=&window=&minRating=` | 当前年度电影发现目录快照与刷新状态。 |
+| `GET /api/series` | `?q=&genre=&sort=&source=&window=` | 近期剧集发现目录快照。 |
+| `POST /api/catalog/refresh` | — | 触发合并防抖的后台目录刷新（含冷却保护）。 |
+| `GET /api/movies/poster` | `?id=...&imdb=...` | 单飞合并的海报代理接口，内置校验 IMDb ID 的多源回退。 |
+| `GET /api/catalog/downloads` | `?title=&year=&imdb=&kind=` | 获取带画质评分与字幕标记的多源下载版本列表。 |
+| `GET /api/catalog/metadata` | `?kind=&imdb=&title=&year=&lang=` | 获取本地化（`en` / `zh-CN`）剧情简介、导演、演员及校验后的资料来源链接。 |
+| `GET /api/acquisitions` | — | 返回活跃下载/已完成/已入库项目与发现目录 ID 的映射。 |
+| `GET /api/search/options` | — | 返回所有聚合搜索源、频道预设、分类及健康状态。 |
+| `GET /api/search` | `?q=&channel=&category=&providers=&page=&sort=` | 去重排序后的多协议聚合搜索结果（`BitTorrent`、`eD2K`、`HTTP`）。 |
+| `POST /api/search/probe` | — | 手动触发搜索站点健康探测。 |
+| `GET` / `POST` / `DELETE /api/watchlist` | JSON / `?id=` | 查询、添加/更新或移除追剧关注与自动洗版规则。 |
+| `GET` / `POST` / `DELETE /api/watch-history` | JSON / `?id=` | 跨设备同步播放断点、总时长与所选音轨索引。 |
+| `GET` / `POST /api/integrations` | JSON 配置 | 读取（密钥脱敏）或保存 TMDB/OMDb/OpenSubtitles 密钥、镜像域名、自定义 HTML/RSS/Torznab 源、eD2K 服务器表与自动化开关。 |
+| `POST /api/integrations/test` | JSON 目标 | 即时测试 API 密钥、自定义索引源或 eD2K 列表连通性。 |
+
+---
+
+## 5. 媒体库与规范化入库
+
+| 方法与路径 | 参数 / 请求体 | 说明 |
+| --- | --- | --- |
+| `GET /api/media-library` | `?grouped=1&storage=all\|stored\|staged&location=&q=` | 列出已入库或暂存媒体条目/分组、可用媒体库位置及扫描告警。 |
+| `GET /api/media-library/{id}` | — | 获取单个媒体条目或分组详情。 |
+| `GET /api/media-library/{id}/previews` | — | 查询 12 帧预览图状态（`pending`/`running`/`ready`/`error`/`not-applicable`）与图片地址。 |
+| `POST /api/media-library/{id}/previews` | — | 重新生成失败的 12 帧预览图。 |
+| `GET /api/media-library/{id}/previews/{n}` | `n` 为 `0..11` | 获取不可变缓存的预览帧 JPEG。 |
+| `GET /api/media-library/{id}/metadata` | `?q=&year=&kind=` | 检索 TMDB/TVmaze/豆瓣候选条目用于手动绑定元数据。 |
+| `POST /api/media-library/{id}/metadata` | JSON 选项 | 为单文件或整部剧集持久化手动元数据覆盖。 |
+| `GET /api/media-library/{id}/import` | `?category=&scope=&title=&year=&season=&episode=&location=` | **只读**规范命名预览：返回目标路径、匹配字幕、排除项及确认 `token`。 |
+| `POST /api/media-library/{id}/import` | JSON `{ token, ... }` | 重算并验证预览令牌、持久化入库预留并执行无损硬链接/移动。 |
+| `DELETE /api/media-library/{id}/delete` | `?scope=file\|group` | 删除单文件（`scope=file`）或整个所有权分组（`scope=group`）；返回 `204` 或 `202`（`X-Cloud-Torrent-Cleanup: pending`）。 |
+| `DELETE /api/media-library/{id}/empty-parent` | — | 删除成员删除后残留的空父目录。 |
+| `GET /api/media-library/{id}/playlist.m3u` | — | 生成供外部播放器（`VLC`/`IINA`/`PotPlayer`）打开的 `.m3u` 播放列表。 |
+
+---
+
+## 6. 播放、HLS 与字幕
+
+| 方法与路径 | 参数 / 请求体 | 说明 |
+| --- | --- | --- |
+| `GET /api/media/info` | `?itemId=...` 或 `?path=...`（`&streamMode=1`） | 缓存式 `ffprobe` 探测，返回音视频/字幕流信息、章节、时长及同目录外挂字幕。 |
+| `POST /api/media/prepare` | JSON `{ itemId\|path, mode: "auto"\|"transcode", audio, maxHeight, multiAudio, allowHevc, allowHevc10, allowDolbyVision, allowAv1, start }` | 启动无损 fMP4 HLS 封装（`auto`）或 GPU/CPU H.264/AAC HLS 转码（`transcode`）任务。 |
+| `GET` / `DELETE /api/media/jobs/{id}` | — | 轮询 HLS 任务就绪状态/编码元数据，或立即释放任务与临时目录。 |
+| `GET /media/{jobId}/{file}` | — | 提供生成的 HLS 清单（`master.m3u8`、`index.m3u8`）与 fMP4 分片（`init*.mp4`、`seg*.m4s`）。 |
+| `GET /api/media/subtitles` | `?itemId\|path=&stream=<idx>&start=<秒>&cached=0\|1` | 按时间窗口秒级提取内嵌文本（`text/vtt`）或蓝光 PGS（`application/x-pgs-sup`），返回 `X-Subtitle-Complete: 0` 并在后台预热全片缓存。 |
+| `GET /api/media/sidecar` | `?itemId\|path=&file=<相对路径>` | 读取同目录外挂字幕（自动将 `.srt`/`.ass`/`.ssa` 中文编码转为 WebVTT，或直出原始 `.sup`）。 |
+| `GET /api/subtitles/search` | `?itemId\|path=&q=&lang=` | 基于本地 64 位 `moviehash` 与 IMDb/片名检索 OpenSubtitles 在线字幕。 |
+| `POST /api/subtitles/download` | JSON `{ fileId, itemId\|path, save }` | 下载在线字幕为 WebVTT（可选保存为同目录 `.srt`）。 |
