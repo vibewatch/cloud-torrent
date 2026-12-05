@@ -785,6 +785,92 @@ func TestSubtitleCachePruneOpenSubtitlesV1FallbackAndStreamingSidecar(t *testing
 	}
 }
 
+func TestIntegrationsTestEndpointProvidersAndErrors(t *testing.T) {
+	s := testServer(t)
+	origRemote := s.remote
+	s.remote = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host {
+			case "api.themoviedb.org":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"images":{"secure_base_url":"https://image.tmdb.org/t/p/"}}`)),
+				}, nil
+			case "www.omdbapi.com":
+				if req.URL.Query().Get("apikey") == "bad" {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"Response":"False","Error":"Invalid API key!"}`)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"Response":"True","Title":"The Matrix"}`)),
+				}, nil
+			case "api.opensubtitles.com":
+				if req.Header.Get("Api-Key") == "denied" {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{}`)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+				}, nil
+			default:
+				return nil, context.DeadlineExceeded
+			}
+		}),
+	}
+	defer func() { s.remote = origRemote }()
+
+	// Method check & malformed body.
+	if rec := request(s, http.MethodGet, "/api/integrations/test", ""); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /api/integrations/test, got %d", rec.Code)
+	}
+	if rec := request(s, http.MethodPost, "/api/integrations/test", "{bad"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON, got %d", rec.Code)
+	}
+
+	// Missing API keys return 400.
+	for _, provider := range []string{"tmdb", "omdb", "opensubtitles"} {
+		rec := request(s, http.MethodPost, "/api/integrations/test", `{"provider":"`+provider+`"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for missing %s key, got %d: %s", provider, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Valid TMDB, OMDb, and OpenSubtitles keys succeed with 200 JSON.
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"provider":"tmdb","apiKey":"k1"}`, "TMDB API v3 connected"},
+		{`{"provider":"omdb","apiKey":"k2"}`, "The Matrix"},
+		{`{"provider":"opensubtitles","apiKey":"k3"}`, "OpenSubtitles REST API v1 connected"},
+	} {
+		rec := request(s, http.MethodPost, "/api/integrations/test", tc.body)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("body %s -> got %d: %s", tc.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Upstream rejection maps to 502 with error detail.
+	if rec := request(s, http.MethodPost, "/api/integrations/test", `{"provider":"omdb","apiKey":"bad"}`); rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "Invalid API key!") {
+		t.Fatalf("expected 502 Invalid API key! for bad OMDb key, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := request(s, http.MethodPost, "/api/integrations/test", `{"provider":"opensubtitles","apiKey":"denied"}`); rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "HTTP 401") {
+		t.Fatalf("expected 502 HTTP 401 for denied OpenSubtitles key, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+
 func FuzzMediaBinaryAndSubtitleParsers(f *testing.F) {
 	f.Add([]byte("1\n00:00:01,000 --> 00:00:03,500\nHello <i>world</i>\n"), 1)
 	f.Add([]byte("[Script Info]\nPlayResY: 1080\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\pos(960,50)}Top cue\\NLine 2\n"), 2)

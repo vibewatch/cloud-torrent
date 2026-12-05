@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -961,6 +961,131 @@ test.describe('real integrated media server', () => {
     } finally {
       await unlink(mkvPath).catch(() => {});
       await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  test('real watch history and watchlist persist across browser reloads and resume playback', async ({ page, request }) => {
+    test.setTimeout(90000);
+    const state = await (await request.get(`${server}/api/state`)).json();
+    const dlDir = state.Config.DownloadDirectory;
+    const clipName = 'watch-resume-fixture.mp4';
+    const clipPath = join(dlDir, clipName);
+    await copyFile(join(dlDir, 'native movie #1.mp4'), clipPath);
+    let watchId = '';
+    try {
+      // 1. Seed watch progress on real Go server via real playback, reload browser, and verify Video.js 10 resumes cleanly.
+      await page.goto(server);
+      await expect(page.locator('#connection')).toHaveText('Connected');
+      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
+      await playAndAdvance(page);
+      await page.evaluate(() => {
+        const p = document.getElementById('video').vjs10;
+        p.pause();
+        p.currentTime(8.5);
+      });
+      await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(8.5, 0);
+      await page.getByLabel('Close player').click();
+      await expect.poll(async () => {
+        const hist = await (await request.get(`${server}/api/watch-history`)).json();
+        return (hist.items || []).find(entry => entry.path === clipName)?.position ?? 0;
+      }, { timeout: 15000 }).toBeGreaterThanOrEqual(7);
+
+      await page.reload();
+      await expect(page.locator('#connection')).toHaveText('Connected');
+      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
+      await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime), { timeout: 15000 }).toBeGreaterThanOrEqual(7);
+      await page.getByLabel('Close player').click();
+
+      // 2. Real Watchlist CRUD persists on disk across full browser reload and removes via UI.
+      const created = await request.post(`${server}/api/watchlist`, {
+        data: {
+          catalogId: 'tt0133093',
+          kind: 'movie',
+          name: 'The Matrix',
+          year: 1999,
+          minQuality: '1080p',
+          preferChineseSub: true,
+          excludeCam: true,
+          autoDownload: false,
+        },
+      });
+      expect(created.ok()).toBe(true);
+      const saved = await created.json();
+      watchId = saved.item?.id || saved.id;
+      expect(watchId).toBeTruthy();
+
+      await page.reload();
+      await expect(page.locator('#connection')).toHaveText('Connected');
+      await page.getByRole('button', { name: 'Movies & TV', exact: true }).click();
+      await page.locator('#movies-kind-watchlist').click();
+      const card = page.locator('.watchlist-card').filter({ hasText: 'The Matrix' });
+      await expect(card).toBeVisible();
+      await card.locator('.watchlist-card-remove').click();
+      await expect(card).toHaveCount(0);
+
+      const afterDelete = await (await request.get(`${server}/api/watchlist`)).json();
+      expect((afterDelete.items || []).some(item => item.id === watchId)).toBe(false);
+      watchId = '';
+    } finally {
+      if (watchId) await request.delete(`${server}/api/watchlist?id=${encodeURIComponent(watchId)}`).catch(() => {});
+      await unlink(clipPath).catch(() => {});
+    }
+  });
+
+  test('real sidecar SRT/ASS subtitles convert without transcoding and embedded MKV captions hit disk cache', async ({ page, request }) => {
+    test.setTimeout(90000);
+    const state = await (await request.get(`${server}/api/state`)).json();
+    const dlDir = state.Config.DownloadDirectory;
+    const clipName = 'sidecar-ass-fixture.mp4';
+    const clipPath = join(dlDir, clipName);
+    const assSidecar = join(dlDir, 'sidecar-ass-fixture.zh.ass');
+    const assContent = [
+      '[Script Info]',
+      'ScriptType: v4.00+',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:00.00,0:00:15.00,Default,,0,0,0,,{\\an2}真实外挂ASS中文字幕',
+      '',
+    ].join('\n');
+    await copyFile(join(dlDir, 'native movie #1.mp4'), clipPath);
+    await writeFile(assSidecar, assContent, 'utf8');
+    try {
+      const prepared = [];
+      page.on('request', req => {
+        if (req.method() === 'POST' && req.url().endsWith('/api/media/prepare')) prepared.push(req.url());
+      });
+
+      await page.goto(server);
+      await expect(page.locator('#connection')).toHaveText('Connected');
+      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
+      await playAndAdvance(page);
+      const subSelect = page.getByLabel('Subtitles', { exact: true });
+      const assValue = await subSelect.locator('option').evaluateAll(opts =>
+        opts.find(o => o.value.startsWith('sidecar:') && o.value.includes('.zh.ass'))?.value || ''
+      );
+      expect(assValue).toContain('sidecar:');
+      await subSelect.selectOption(assValue);
+      await expect(page.locator('#video .vjs-text-track-display')).toContainText('真实外挂ASS中文字幕');
+      expect(prepared).toHaveLength(0);
+      await page.getByLabel('Close player').click();
+
+      // Verify embedded MKV subtitle extraction succeeds and second request serves identical cached WebVTT cleanly.
+      const subUrl = `${server}/api/media/subtitles?path=${encodeURIComponent('compatible movie.mkv')}&stream=3`;
+      const firstSub = await request.get(subUrl);
+      expect(firstSub.ok()).toBe(true);
+      const firstBody = await firstSub.text();
+      expect(firstBody).toContain('WEBVTT');
+      expect(firstBody).toContain('Cloud Torrent playback integration');
+
+      const secondSub = await request.get(subUrl);
+      expect(secondSub.ok()).toBe(true);
+      expect(await secondSub.text()).toBe(firstBody);
+    } finally {
+      await unlink(assSidecar).catch(() => {});
+      await unlink(clipPath).catch(() => {});
     }
   });
 });

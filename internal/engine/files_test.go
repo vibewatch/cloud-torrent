@@ -201,3 +201,41 @@ func TestIncompleteLeftoverLifecycleAndRootPath(t *testing.T) {
 	}
 }
 
+func TestClearIncompleteRemovesMatchingSubtreeAndPersists(t *testing.T) {
+	cfg := testConfig(t)
+	e := testEngine(t, cfg)
+
+	e.mut.Lock()
+	e.incomplete["Show/ep1.mkv"] = true
+	e.incomplete["Show/ep2.mkv"] = true
+	e.incomplete["Keep/movie.mkv"] = true
+	requireOK(t, e.saveLocked())
+	e.mut.Unlock()
+
+	// Clearing a non-matching path is a no-op.
+	requireOK(t, e.ClearIncomplete("DoesNotExist/file.mkv"))
+	// Clearing a parent folder removes all incomplete descendants while preserving sibling trees.
+	requireOK(t, e.ClearIncomplete("Show"))
+
+	e.mut.Lock()
+	_, ep1 := e.incomplete["Show/ep1.mkv"]
+	_, ep2 := e.incomplete["Show/ep2.mkv"]
+	_, keep := e.incomplete["Keep/movie.mkv"]
+	e.mut.Unlock()
+	if ep1 || ep2 || !keep {
+		t.Fatalf("expected Show/* cleared and Keep/movie.mkv retained: ep1=%v ep2=%v keep=%v", ep1, ep2, keep)
+	}
+
+	// Reload from persisted state to confirm ClearIncomplete wrote to disk.
+	requireOK(t, e.Close())
+	reloaded := New()
+	requireOK(t, reloaded.Configure(cfg))
+	defer func() { requireOK(t, reloaded.Close()) }()
+	reloaded.mut.Lock()
+	defer reloaded.mut.Unlock()
+	if reloaded.incomplete["Show/ep1.mkv"] || !reloaded.incomplete["Keep/movie.mkv"] {
+		t.Fatalf("incomplete cleanup did not persist across reload: %+v", reloaded.incomplete)
+	}
+}
+
+

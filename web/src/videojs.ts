@@ -130,6 +130,7 @@ export class AdaptiveSkipButton {
   readonly el: HTMLButtonElement;
   readonly value: HTMLElement;
   private available = true;
+  private seconds = 0;
 
   constructor(readonly direction: -1 | 1, readonly jump: () => void) {
     this.el = element('button', {
@@ -146,14 +147,22 @@ export class AdaptiveSkipButton {
 
   update(seconds: number, available: boolean): void {
     this.available = available;
+    this.seconds = seconds;
     if (this.value.textContent !== String(seconds)) {
       this.value.textContent = String(seconds);
-      const label = this.direction === -1 ? t`Skip backward ${seconds} seconds` : t`Skip forward ${seconds} seconds`;
+    }
+    this.refreshLabel();
+    this.el.disabled = !available;
+    this.el.setAttribute('aria-disabled', String(!available));
+  }
+
+  refreshLabel(): void {
+    if (this.seconds <= 0) return;
+    const label = this.direction === -1 ? t`Skip backward ${this.seconds} seconds` : t`Skip forward ${this.seconds} seconds`;
+    if (this.el.getAttribute('aria-label') !== label) {
       this.el.setAttribute('aria-label', label);
       this.el.setAttribute('data-tooltip', label);
     }
-    this.el.disabled = !available;
-    this.el.setAttribute('aria-disabled', String(!available));
   }
 }
 
@@ -204,6 +213,14 @@ export class VideoJS10Player {
   private wiredAudioTrackList: AudioTrackListLike | null = null;
   private readonly handleAudioTrackAdded = (): void => {
     for (const cb of this.audioTrackCallbacks) cb();
+  };
+  private readonly handleDocumentFullscreenChange = (): void => {
+    const inFs = document.fullscreenElement === this.containerEl || document.fullscreenElement === this.playerEl;
+    if (inFs !== this.fullscreenState) {
+      this.fullscreenState = inFs;
+      this.containerEl.classList.toggle('vjs-fullscreen', inFs);
+      this.emit('fullscreenchange');
+    }
   };
 
   constructor(host: HTMLElement, options: VideoJS10Options) {
@@ -545,6 +562,14 @@ export class VideoJS10Player {
       bigPlay,
       this.controlsEl,
     );
+    // Prevent Video.js 10's immediate mouseleave auto-hide from dismissing
+    // sibling player overlays (such as .player-heading / #player-close) or
+    // hiding controls during smooth scrollIntoView; the 2s inactivity timer
+    // still fades controls cleanly during playback.
+    this.containerEl.addEventListener('mouseleave', event => {
+      event.stopImmediatePropagation();
+    });
+
     this.playerEl.append(this.containerEl);
     this.i18nEl.append(this.playerEl);
     host.append(this.i18nEl);
@@ -556,6 +581,7 @@ export class VideoJS10Player {
     this.videoEl.addEventListener('play', () => {
       this.containerEl.classList.add('vjs-has-started', 'vjs-playing');
       this.containerEl.classList.remove('vjs-paused', 'vjs-ended');
+      this.userActive(true);
     });
     this.videoEl.addEventListener('playing', () => {
       this.containerEl.classList.add('vjs-has-started', 'vjs-playing');
@@ -626,14 +652,7 @@ export class VideoJS10Player {
       }
     });
 
-    document.addEventListener('fullscreenchange', () => {
-      const inFs = document.fullscreenElement === this.containerEl;
-      if (inFs !== this.fullscreenState) {
-        this.fullscreenState = inFs;
-        this.containerEl.classList.toggle('vjs-fullscreen', inFs);
-        this.emit('fullscreenchange');
-      }
-    });
+    document.addEventListener('fullscreenchange', this.handleDocumentFullscreenChange);
 
     this.resizeObserver = new ResizeObserver(() => this.updateLayoutClasses());
     this.resizeObserver.observe(this.containerEl);
@@ -1026,6 +1045,7 @@ export class VideoJS10Player {
   destroy(): void {
     this.storeUnsubscribe();
     this.resizeObserver.disconnect();
+    document.removeEventListener('fullscreenchange', this.handleDocumentFullscreenChange);
     this.wiredAudioTrackList?.removeEventListener?.('addtrack', this.handleAudioTrackAdded);
   }
 }

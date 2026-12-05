@@ -29,7 +29,10 @@ function observedSearchOptions(ids = []) {
   options.categories.push(...ids.map(id => ({ id, name: `Category ${id - 18000000}`, provider: 'bitsearch' })));
   return options;
 }
+const wavFixtureCache = new Map();
 function wavFixture(seconds = 8) {
+  const cached = wavFixtureCache.get(seconds);
+  if (cached) return cached;
   const sampleRate = 8000, sampleCount = sampleRate * seconds;
   const wav = Buffer.alloc(44 + sampleCount * 2);
   wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
@@ -37,6 +40,7 @@ function wavFixture(seconds = 8) {
   wav.writeUInt32LE(sampleRate, 24); wav.writeUInt32LE(sampleRate * 2, 28);
   wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(sampleCount * 2, 40);
   for (let i = 0; i < sampleCount; i++) wav.writeInt16LE(Math.round(Math.sin(i * 440 * Math.PI * 2 / sampleRate) * 1000), 44 + i * 2);
+  wavFixtureCache.set(seconds, wav);
   return wav;
 }
 function fulfillRange(route, body, contentType) {
@@ -9305,5 +9309,184 @@ test('chunked HTTP unknown-length transfer displays Size unknown and Original/Di
 
   await page.getByLabel('Audio track', { exact: true }).selectOption('1');
   await expect.poll(() => mediaTech(page).evaluate(v => v.currentSrc || v.getAttribute('src') || '')).not.toContain('audio=');
+  expect(f.errors).toEqual([]);
+});
+
+test('Video.js 10 runtime updates locale labels, preserves caption DOM nodes across timeupdate, and resets state across video/HLS/audio transitions', async ({ page }) => {
+  const wav = wavFixture(60);
+  const state = initialState();
+  state.Downloads = {
+    Children: [
+      { Name: 'Clip.mp4', Size: wav.length },
+      { Name: 'Clip.en.srt', Size: 80 },
+      { Name: 'Track.flac', Size: wav.length },
+      { Name: 'Legacy.mkv', Size: wav.length },
+    ],
+  };
+  const f = await fixture(page, {
+    url: '/?view=library',
+    media: true,
+    state,
+    sidecar: route => route.fulfill({
+      contentType: 'text/vtt; charset=utf-8',
+      body: 'WEBVTT\n\n00:00:00.000 --> 00:00:30.000\nStable caption cue\n',
+    }),
+    mediaInfo: route => {
+      const target = new URL(route.request().url()).searchParams.get('path') || '';
+      if (target === 'Track.flac') {
+        return route.fulfill({ json: { format: 'flac', duration: 60, streams: [{ index: 0, type: 'audio', codec: 'flac', channels: 2 }] } });
+      }
+      if (target === 'Legacy.mkv') {
+        return route.fulfill({ json: { format: 'matroska', duration: 60, streams: [{ index: 0, type: 'video', codec: 'mpeg4', width: 1280, height: 720 }, { index: 1, type: 'audio', codec: 'pcm_s16le', channels: 2 }] } });
+      }
+      return route.fulfill({
+        json: {
+          format: 'mov,mp4',
+          duration: 60,
+          streams: [
+            { index: 0, type: 'video', codec: 'h264', width: 1280, height: 720 },
+            { index: 1, type: 'audio', codec: 'aac', channels: 2 },
+          ],
+          sidecars: [{ id: 'Clip.en.srt', label: 'English · SRT', language: 'en', format: 'srt' }],
+        },
+      });
+    },
+  });
+  await page.route('**/download/**', route => fulfillRange(route, wav, route.request().url().endsWith('.flac') ? 'audio/flac' : 'audio/wav'));
+  await page.route('**/api/media/prepare', route => route.fulfill({
+    json: { id: 'hls-job-1', status: 'ready', url: '/api/media/jobs/hls-job-1/master.m3u8' },
+  }));
+  await page.route('**/api/media/jobs/hls-job-1/master.m3u8', route => route.fulfill({
+    contentType: 'application/vnd.apple.mpegurl',
+    body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n',
+  }));
+  await page.route('**/api/media/jobs/**', route => route.fulfill({ status: 204, body: '' }));
+
+  // 1. Open video with sidecar captions and verify Video.js 10 custom elements & locale state.
+  await page.locator('[data-key="Clip.mp4"] .library-file-target').click();
+  await expect(page.locator('#video')).toBeVisible();
+  await expect(page.locator('media-i18n')).toHaveAttribute('lang', 'en');
+  await expect(page.locator('#video button.vjs-playback-rate')).toHaveAttribute('aria-label', 'Playback Rate');
+  await page.locator('#player-subtitle').evaluate(sel => {
+    const opt = Array.from(sel.options).find(o => o.value.includes('Clip.en.srt'));
+    if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+  });
+  await expect(page.locator('#video .vjs-text-track-display')).toContainText('Stable caption cue');
+
+  // 2. Memoized caption display preserves exact DOM element across repeated timeupdate events and clears past endTime.
+  const cuePreserved = await page.evaluate(() => {
+    const v = document.querySelector('#video video.vjs-tech');
+    const firstCue = document.querySelector('#video .vjs-text-track-cue');
+    if (!v || !firstCue) return false;
+    v.dispatchEvent(new Event('timeupdate'));
+    v.dispatchEvent(new Event('timeupdate'));
+    return document.querySelector('#video .vjs-text-track-cue') === firstCue;
+  });
+  expect(cuePreserved).toBe(true);
+
+  await page.evaluate(() => { document.getElementById('video').vjs10.currentTime(45); });
+  await expect(page.locator('#video .vjs-text-track-cue')).toHaveCount(0);
+
+  // 3. Live language setter updates media-i18n lang and reports normalized language().
+  const langState = await page.evaluate(() => {
+    const p = document.getElementById('video').vjs10;
+    p.language('zh-CN');
+    return { api: p.language(), attr: document.querySelector('media-i18n')?.getAttribute('lang') };
+  });
+  expect(langState).toEqual({ api: 'zh-cn', attr: 'zh-CN' });
+
+  // 4. Transition to audio-only mode sets vjs-audio-only-mode & always-visible controls, then returning to video clears them.
+  await page.locator('#player-close').click();
+  await page.locator('[data-key="Track.flac"] .library-file-target').click();
+  await expect(page.locator('#video')).toHaveClass(/vjs-audio-only-mode/);
+  await expect(page.locator('#video media-controls')).toHaveAttribute('visibility', 'always');
+
+  await page.locator('#player-close').click();
+  await page.locator('[data-key="Clip.mp4"] .library-file-target').click();
+  await expect(page.locator('#video')).not.toHaveClass(/vjs-audio-only-mode/);
+  await expect(page.locator('#video media-controls')).not.toHaveAttribute('visibility', 'always');
+  await page.locator('#player-close').click();
+  await expect(mediaTech(page).locator('track')).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
+
+test('Video.js 10 sliders, speed menu, and stage click guards handle keyboard and pointer interactions', async ({ page }) => {
+  const wav = wavFixture(120);
+  const state = initialState();
+  state.Downloads = { Children: [{ Name: 'SliderTest.mp4', Size: wav.length }] };
+  const f = await fixture(page, {
+    url: '/?view=library',
+    media: true,
+    state,
+    mediaInfo: route => route.fulfill({
+      json: { format: 'mov,mp4', duration: 120, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac' }] },
+    }),
+  });
+  await page.route('**/download/**', route => fulfillRange(route, wav, 'audio/wav'));
+
+  await page.locator('[data-key="SliderTest.mp4"] .library-file-target').click();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => { document.getElementById('video').vjs10.pause(); });
+
+  // 1. Time slider direct keyboard controls (Home, ArrowRight, PageUp, PageDown, End) using adaptive 5s step for 120s clip.
+  const timeSlider = page.locator('#video media-time-slider');
+  await timeSlider.focus();
+  await page.keyboard.press('Home');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(0, 1);
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(5, 1);
+  await page.keyboard.press('PageUp');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(15, 1);
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(5, 1);
+  await page.keyboard.press('End');
+  await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime)).toBeCloseTo(120, 0);
+
+  // 2. Volume slider direct keyboard controls unmute automatically and clamp to [0, 1].
+  await page.evaluate(() => {
+    const p = document.getElementById('video').vjs10;
+    p.volume(0.5);
+    p.muted(true);
+  });
+  const volSlider = page.locator('#video media-volume-slider');
+  await volSlider.focus();
+  await page.keyboard.press('ArrowUp');
+  expect(await mediaTech(page).evaluate(v => ({ muted: v.muted, vol: v.volume }))).toEqual({ muted: false, vol: 0.1 });
+  await page.keyboard.press('PageUp');
+  expect(await mediaTech(page).evaluate(v => v.volume)).toBeCloseTo(0.3, 2);
+  await page.keyboard.press('End');
+  expect(await mediaTech(page).evaluate(v => v.volume)).toBeCloseTo(1, 2);
+  await page.keyboard.press('ArrowDown');
+  expect(await mediaTech(page).evaluate(v => v.volume)).toBeCloseTo(0.9, 2);
+  await page.keyboard.press('Home');
+  expect(await mediaTech(page).evaluate(v => v.volume)).toBeCloseTo(0, 2);
+
+  // 3. Speed menu opens, selects rate, and closes with Escape without closing player dialog.
+  const speedBtn = page.locator('#video button.vjs-playback-rate');
+  await speedBtn.click();
+  await expect(speedBtn).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('#video .vjs-playback-rate .vjs-menu-item', { hasText: '1.5x' }).click();
+  expect(await mediaTech(page).evaluate(v => v.playbackRate)).toBe(1.5);
+  await expect(speedBtn).toHaveAttribute('aria-expanded', 'false');
+
+  await speedBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(speedBtn).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(speedBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#player-dialog')).toBeVisible();
+
+  // 4. Clicking control bar does not trigger stage play toggle; mouseleave on video does not hide #player-close.
+  await page.evaluate(() => { document.getElementById('video').vjs10.pause(); });
+  await page.locator('#video .vjs-control-bar').click({ position: { x: 8, y: 8 } });
+  expect(await mediaTech(page).evaluate(v => v.paused)).toBe(true);
+  await page.evaluate(async () => {
+    const p = document.getElementById('video').vjs10;
+    await p.play();
+    document.getElementById('video').dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+  });
+  await expect(page.locator('#player-dialog')).not.toHaveClass(/controls-idle/);
+  await page.locator('#player-close').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
   expect(f.errors).toEqual([]);
 });

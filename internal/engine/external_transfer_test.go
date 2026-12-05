@@ -761,6 +761,130 @@ func TestChunkedHTTPProgressiveStreamAndCrossProtocolIdentityGuard(t *testing.T)
 	}
 }
 
+func TestHTTPDispositionExtensionContiguousRangeAndStreamInfo(t *testing.T) {
+	// RFC 5987 filename*, quoted filename, and malformed Content-Disposition parsing.
+	for _, tc := range []struct {
+		header string
+		want   string
+	}{
+		{`attachment; filename="Movie.2026.mp4"`, "Movie.2026.mp4"},
+		{`attachment; filename="fallback.mp4"; filename*=UTF-8''%E4%B8%AD%E6%96%87%E7%94%B5%E5%BD%B1.mkv`, "中文电影.mkv"},
+		{`inline; filename*=utf-8'en'Space%20Name.mp4`, "Space Name.mp4"},
+		{"", ""},
+		{"not-valid;;;", ""},
+	} {
+		if got := parseContentDispositionFilename(tc.header); got != tc.want {
+			t.Fatalf("parseContentDispositionFilename(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+
+	// MIME type -> extension mapping including parameters and unknown types.
+	for _, tc := range []struct {
+		ct   string
+		want string
+	}{
+		{"video/mp4; codecs=avc1", ".mp4"},
+		{"video/x-matroska", ".mkv"},
+		{"video/webm", ".webm"},
+		{"audio/mpeg", ".mp3"},
+		{"audio/flac", ".flac"},
+		{"application/zip", ".zip"},
+		{"application/pdf", ".pdf"},
+		{"application/octet-stream", ""},
+	} {
+		if got := extensionForContentType(tc.ct); got != tc.want {
+			t.Fatalf("extensionForContentType(%q) = %q, want %q", tc.ct, got, tc.want)
+		}
+	}
+
+	// contiguousEndFrom for ranged HTTP segments, non-ranged HTTP, eD2K parts, and verified files.
+	httpSegExt := &externalTransfer{
+		protocol:      ProtocolHTTP,
+		acceptRanges:  true,
+		size:          3*httpSegmentSize + 1024,
+		completedSegs: map[int]bool{0: true, 1: true, 3: true},
+	}
+	if got := httpSegExt.contiguousEndFrom(0); got != 2*httpSegmentSize {
+		t.Fatalf("ranged HTTP contiguousEndFrom(0) = %d, want %d", got, 2*httpSegmentSize)
+	}
+	if got := httpSegExt.contiguousEndFrom(3 * httpSegmentSize); got != httpSegExt.size {
+		t.Fatalf("ranged HTTP tail contiguousEndFrom = %d, want %d", got, httpSegExt.size)
+	}
+	httpLinear := &externalTransfer{protocol: ProtocolHTTP, acceptRanges: false, size: 10 << 20, downloaded: 12345}
+	if got := httpLinear.contiguousEndFrom(0); got != 12345 {
+		t.Fatalf("linear HTTP contiguousEndFrom = %d, want 12345", got)
+	}
+	ed2kExt := &externalTransfer{
+		protocol:      ProtocolED2K,
+		size:          2*ed2k.PartSize + 512,
+		completedSegs: map[int]bool{0: true, 2: true},
+	}
+	if got := ed2kExt.contiguousEndFrom(0); got != ed2k.PartSize {
+		t.Fatalf("eD2K contiguousEndFrom(0) = %d, want %d", got, ed2k.PartSize)
+	}
+	if got := ed2kExt.contiguousEndFrom(2 * ed2k.PartSize); got != ed2kExt.size {
+		t.Fatalf("eD2K tail contiguousEndFrom = %d, want %d", got, ed2kExt.size)
+	}
+	ed2kExt.verified = true
+	if got := ed2kExt.contiguousEndFrom(0); got != ed2kExt.size {
+		t.Fatalf("verified contiguousEndFrom = %d, want %d", got, ed2kExt.size)
+	}
+
+	// StreamFileInfo & OpenStreamReader contract across missing, review-blocked, and verified transfers.
+	cfg := testConfig(t)
+	cfg.AutoStart = false
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+	if _, ok := e.StreamFileInfo(""); ok {
+		t.Fatal("empty path should not report stream info")
+	}
+	if _, _, err := e.OpenStreamReader(context.Background(), "missing.mp4"); !errors.Is(err, ErrStreamUnavailable) {
+		t.Fatalf("expected ErrStreamUnavailable for missing file, got %v", err)
+	}
+
+	payload := []byte("0123456789abcdef-stream-body")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "stream-check.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	id, err := e.NewHTTPWithOptions(srv.URL+"/stream-check.mp4", HTTPAddOptions{
+		Filename:      "stream-check.mp4",
+		Size:          int64(len(payload)),
+		MetadataKnown: true,
+		AddOptions:    AddOptions{Review: true},
+	})
+	requireOK(t, err)
+	if meta, ok := e.StreamFileInfo("stream-check.mp4"); !ok || !meta.SizeKnown || meta.Size != int64(len(payload)) || meta.Ready {
+		t.Fatalf("unexpected pre-confirmation StreamFileInfo: ok=%v meta=%+v", ok, meta)
+	}
+	// Review/stopped unverified transfer must not open a stream reader.
+	if _, _, err := e.OpenStreamReader(context.Background(), "stream-check.mp4"); !errors.Is(err, ErrStreamUnavailable) {
+		t.Fatalf("expected ErrStreamUnavailable while in review mode, got %v", err)
+	}
+
+	requireOK(t, e.ConfirmSelection(id, Selection{All: true}))
+	waitFor(t, "stream-check.mp4 verified", func() bool {
+		meta, ok := e.StreamFileInfo("stream-check.mp4")
+		return ok && meta.Ready && meta.Completed == int64(len(payload))
+	})
+	r, meta, err := e.OpenStreamReader(context.Background(), "stream-check.mp4")
+	requireOK(t, err)
+	defer r.Close()
+	if !meta.Ready || meta.Size != int64(len(payload)) {
+		t.Fatalf("unexpected verified stream meta: %+v", meta)
+	}
+	if pos, err := r.Seek(10, io.SeekStart); err != nil || pos != 10 {
+		t.Fatalf("Seek(10) = %d, %v", pos, err)
+	}
+	tail, err := io.ReadAll(r)
+	requireOK(t, err)
+	if string(tail) != string(payload[10:]) {
+		t.Fatalf("stream tail = %q, want %q", tail, payload[10:])
+	}
+}
+
+
 func TestBogusAcceptRangesFallbackMisrangedResumeAndFixedSizeSeekEnd(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.AutoStart = true

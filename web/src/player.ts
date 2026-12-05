@@ -559,7 +559,7 @@ export class Player {
     };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
-      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(barEl)) {
+      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(barEl) || this.heading.matches(':hover')) {
         this.media.userActive(true); return;
       }
       if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !isKeyboardFocusIn(this.heading)) {
@@ -3891,6 +3891,7 @@ export class Player {
     $('prev').hidden = $('next').hidden = playlist.length < 2; $('compatible').disabled = false;
     $('compatible').setAttribute('aria-pressed', 'false');
     this.panel.hidden = false; this.onVisibilityChange(true);
+    this.media.userActive(true);
     this.renderBadges();
     this.renderExternalLinks();
     this.positionMenus();

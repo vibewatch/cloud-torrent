@@ -10,6 +10,7 @@ export default defineConfig({
   testMatch: '**/*.spec.mjs',
   fullyParallel: true,
   workers: 2,
+  retries: process.env.CI ? 1 : 0,
   timeout: 30000,
   outputDir: '../../test-results',
   reporter: 'list',

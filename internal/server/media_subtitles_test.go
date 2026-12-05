@@ -475,6 +475,70 @@ func TestPruneSubtitleCacheDirEvictsBitmapBeforeText(t *testing.T) {
 	}
 }
 
+func TestSubtitleDiskCacheAndSidecarWebVTTValidation(t *testing.T) {
+	manager, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.close()
+
+	// 1. Text WebVTT disk cache round-trip and validation of invalid inputs.
+	if got := manager.subtitleCachePath("", 0); got != "" {
+		t.Fatalf("empty cache key should produce empty path, got %q", got)
+	}
+	if got := manager.subtitleCachePath("key", -1); got != "" {
+		t.Fatalf("negative index should produce empty path, got %q", got)
+	}
+	vtt := []byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nCached subtitle\n")
+	manager.writeCachedSubtitle("movie|100|200", 2, vtt)
+	gotVTT, ok := manager.readCachedSubtitle("movie|100|200", 2)
+	if !ok || string(gotVTT) != string(vtt) {
+		t.Fatalf("expected cached VTT roundtrip, ok=%v got=%q", ok, gotVTT)
+	}
+	// Non-WEBVTT payload must be rejected on write and read.
+	manager.writeCachedSubtitle("movie|100|200", 3, []byte("not-webvtt"))
+	if _, ok := manager.readCachedSubtitle("movie|100|200", 3); ok {
+		t.Fatal("invalid non-WEBVTT payload should not be cached")
+	}
+
+	// 2. PGS .sup binary disk cache round-trip and invalid magic rejection.
+	validSUP := []byte{'P', 'G', 0, 0, 0, 1, 0, 0, 0, 0, 0x80, 0, 0}
+	manager.writeCachedSubtitleFormat("movie|100|200", 4, true, validSUP)
+	gotSUP, ok := manager.readCachedSubtitleFormat("movie|100|200", 4, true)
+	if !ok || string(gotSUP) != string(validSUP) {
+		t.Fatalf("expected cached PGS .sup roundtrip, ok=%v len=%d", ok, len(gotSUP))
+	}
+	manager.writeCachedSubtitleFormat("movie|100|200", 5, true, []byte("bad-pgs"))
+	if _, ok := manager.readCachedSubtitleFormat("movie|100|200", 5, true); ok {
+		t.Fatal("invalid PGS payload should not be cached")
+	}
+
+	// 3. readSidecarSubtitleWebVTT converts UTF-8/GB18030 SRT and ASS sidecars and rejects bitmap .sup sidecars.
+	dir := t.TempDir()
+	mediaFile := dir + "/Film.2026.mkv"
+	if err := os.WriteFile(mediaFile, []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gbBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("1\n00:00:00,500 --> 00:00:02,500\n国标中文字幕\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/Film.2026.zh.srt", gbBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/Film.2026.en.sup", validSUP, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	converted, err := readSidecarSubtitleWebVTT(dir, "Film.2026.mkv", "Film.2026.zh.srt")
+	if err != nil || !strings.Contains(string(converted), "WEBVTT") || !strings.Contains(string(converted), "国标中文字幕") {
+		t.Fatalf("GB18030 sidecar WebVTT conversion failed: err=%v out=%q", err, converted)
+	}
+	if _, err := readSidecarSubtitleWebVTT(dir, "Film.2026.mkv", "Film.2026.en.sup"); err == nil {
+		t.Fatal("expected bitmap .sup sidecar to be rejected by readSidecarSubtitleWebVTT")
+	}
+}
+
+
 
 
 
