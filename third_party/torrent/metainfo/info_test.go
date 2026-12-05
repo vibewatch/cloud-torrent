@@ -1,6 +1,10 @@
 package metainfo
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,4 +111,77 @@ func TestFileTreeValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A symlink to a regular file is recorded with the target's length, which is
+// what GeneratePieces hashes; Walk's Lstat size (the link's own) must not
+// leak into the torrent.
+func TestBuildFromFilePathFollowsFileSymlinks(t *testing.T) {
+	realDir, linkDir := t.TempDir(), t.TempDir()
+	target := filepath.Join(realDir, "payload.bin")
+	if err := os.WriteFile(target, bytes.Repeat([]byte("x"), 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "payload.bin")); err != nil {
+		t.Skip(err)
+	}
+	var overLinks, overReal Info
+	if err := overLinks.BuildFromFilePath(linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := overReal.BuildFromFilePath(realDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := overLinks.UpvertedFiles()[0].Length; got != 5000 {
+		t.Fatalf("length through symlink = %d, want 5000", got)
+	}
+	if !bytes.Equal(overLinks.Pieces, overReal.Pieces) {
+		t.Fatal("pieces differ between the linked and the real tree")
+	}
+	// A symlink to a directory is refused rather than silently mis-sized.
+	if err := os.Symlink(realDir, filepath.Join(linkDir, "dir")); err == nil {
+		var info Info
+		if err := info.BuildFromFilePath(linkDir); err == nil {
+			t.Fatal("symlink to a directory accepted")
+		}
+	}
+}
+
+func TestV2SingleFileIsNotDir(t *testing.T) {
+	file := FileTree{File: FileTreeFile{Length: 3, PiecesRoot: string(make([]byte, 32))}}
+	single := Info{
+		Name:        "a.bin",
+		MetaVersion: 2,
+		PieceLength: 16 << 10,
+		FileTree:    FileTree{Dir: map[string]FileTree{"a.bin": file}},
+	}
+	qt.Check(t, qt.IsFalse(single.IsDir()))
+	files := single.UpvertedFiles()
+	qt.Assert(t, qt.HasLen(files, 1))
+	qt.Check(t, qt.HasLen(files[0].BestPath(), 0))
+	qt.Check(t, qt.Equals(files[0].Length, 3))
+	qt.Check(t, qt.IsTrue(files[0].PiecesRoot.Ok))
+	qt.Check(t, qt.Equals(files[0].DisplayPath(&single), "a.bin"))
+
+	// A hybrid single-file torrent's v1 and v2 files agree.
+	hybrid := single
+	hybrid.Length = 3
+	qt.Check(t, qt.IsFalse(hybrid.IsDir()))
+	qt.Check(t, qt.DeepEquals(
+		hybrid.UpvertedFiles()[0].BestPath(),
+		slices.Collect(hybrid.UpvertedV1Files())[0].BestPath()))
+
+	// One file under another name is a directory with that file in it.
+	otherName := single
+	otherName.Name = "dir"
+	qt.Check(t, qt.IsTrue(otherName.IsDir()))
+	qt.Check(t, qt.DeepEquals(otherName.UpvertedFiles()[0].BestPath(), []string{"a.bin"}))
+
+	// So is a directory named after the torrent.
+	nested := single
+	nested.FileTree = FileTree{Dir: map[string]FileTree{
+		"a.bin": {Dir: map[string]FileTree{"b": file}},
+	}}
+	qt.Check(t, qt.IsTrue(nested.IsDir()))
+	qt.Check(t, qt.DeepEquals(nested.UpvertedFiles()[0].BestPath(), []string{"a.bin", "b"}))
 }

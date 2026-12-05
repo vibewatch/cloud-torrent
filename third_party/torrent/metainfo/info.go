@@ -31,6 +31,30 @@ type Info struct {
 	// BEP 52 (BitTorrent v2)
 	MetaVersion int64    `bencode:"meta version,omitempty"`
 	FileTree    FileTree `bencode:"file tree,omitempty"`
+
+	v2Spans []v2PieceSpan
+}
+
+// v2PieceSpan is a v2 file's first piece and the torrent offset it ends at.
+type v2PieceSpan struct {
+	firstPiece int
+	end        int64
+}
+
+// CachePieceLengths lays out a v2 info's files once so Piece.Length doesn't walk
+// the file tree per call. Call it before the info is shared.
+func (info *Info) CachePieceLengths() {
+	if !info.HasV2() || info.PieceLength <= 0 {
+		return
+	}
+	pl := info.PieceLength
+	spans := []v2PieceSpan{}
+	var offset int64
+	for fi := range info.FileTree.upvertedFiles(pl) {
+		spans = append(spans, v2PieceSpan{firstPiece: int(offset / pl), end: offset + fi.Length})
+		offset = (offset + fi.Length + pl - 1) / pl * pl
+	}
+	info.v2Spans = spans
 }
 
 // The Info.Name field is "advisory". For multi-file torrents it's usually a suggested directory
@@ -58,6 +82,18 @@ func (info *Info) BuildFromFilePath(root string) (err error) {
 	err = filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			// Walk reports the link itself; GeneratePieces opens the path and
+			// so reads the target. Sizes must describe the bytes that get
+			// hashed, or the torrent silently records a truncated file.
+			fi, err = os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("%q: symlink to a non-regular file is not supported", path)
+			}
 		}
 		if fi.IsDir() {
 			// Directories are implicit in torrent files.
@@ -149,10 +185,27 @@ func (info *Info) NumPieces() (num int) {
 // Whether all files share the same top-level directory name. If they don't, Info.Name is usually used.
 func (info *Info) IsDir() bool {
 	if info.HasV2() {
+		if _, ok := info.v2SingleFile(); ok {
+			return false
+		}
 		return info.FileTree.IsDir()
 	}
 	// I wonder if we should check for the existence of Info.Length here instead.
 	return len(info.Files) != 0
+}
+
+// A v2 single-file torrent has a file tree with one file in it, named after the torrent (BEP 52,
+// and what libtorrent creates). It's laid out and served like a v1 single-file torrent, which hybrid
+// torrents also need so that their v1 and v2 files agree.
+func (info *Info) v2SingleFile() (ft FileTree, ok bool) {
+	if info.FileTree.NumEntries() != 1 {
+		return
+	}
+	ft, ok = info.FileTree.Dir[info.Name]
+	if !ok || ft.IsDir() {
+		return FileTree{}, false
+	}
+	return
 }
 
 // The files field, converted up from the old single-file in the parent info dict if necessary. This
@@ -165,6 +218,11 @@ func (info *Info) UpvertedFiles() (files []FileInfo) {
 // is a helper to avoid having to conditionally handle single and multi-file torrent infos.
 func (info *Info) UpvertedFilesIter() iter.Seq[FileInfo] {
 	if info.HasV2() {
+		if ft, ok := info.v2SingleFile(); ok {
+			// Like a v1 single-file torrent, the file has no path of its own: Info.Name is its
+			// name.
+			return ft.upvertedFiles(info.PieceLength)
+		}
 		return info.FileTree.upvertedFiles(info.PieceLength)
 	}
 	return info.UpvertedV1Files()

@@ -22,6 +22,7 @@ type fileTorrentImpl struct {
 	segmentLocater    segments.Index
 	infoHash          metainfo.Hash
 	io                fileIo
+	checkpoint        *torrentCheckpointBuffer
 	// Save memory by pointing to the other data.
 	client *fileClientImpl
 }
@@ -48,8 +49,18 @@ func (me *fileTorrentImpl) setPieceCompletion(p int, complete g.Option[bool]) er
 // Set piece completions based on whether all files in each piece are not .part files.
 func (me *fileTorrentImpl) setCompletionFromPartFiles() error {
 	notComplete := make([]bool, me.info.NumPieces())
+	// Whether any of the piece is stored. File names say nothing about pieces that are all padding.
+	stored := make([]bool, me.info.NumPieces())
 	for fileIndex := range me.files {
+		if me.isPadding(fileIndex) {
+			continue
+		}
 		f := me.file(fileIndex)
+		if f.length() > 0 {
+			for pieceIndex := f.beginPieceIndex(); pieceIndex < f.endPieceIndex(); pieceIndex++ {
+				stored[pieceIndex] = true
+			}
+		}
 		fi, err := os.Stat(f.safeOsPath)
 		if err == nil {
 			if fi.Size() == f.length() {
@@ -76,7 +87,7 @@ func (me *fileTorrentImpl) setCompletionFromPartFiles() error {
 					return fmt.Errorf("setting piece %v completion unknown: %w", i, err)
 				}
 			}
-		} else {
+		} else if stored[i] {
 			err := me.setPieceCompletion(i, g.Some(true))
 			if err != nil {
 				return fmt.Errorf("setting piece %v completion: %w", i, err)
@@ -116,7 +127,40 @@ func (me *fileTorrentImpl) Piece(p metainfo.Piece) PieceImpl {
 }
 
 func (me *fileTorrentImpl) Close() error {
-	return me.io.Close()
+	var err error
+	if me.checkpoint != nil {
+		err = errors.Join(err, me.checkpoint.close())
+	}
+	err = errors.Join(err, me.io.Close())
+	return err
+}
+
+func (me *fileTorrentImpl) CloseWriters() error {
+	closedPaths, remaining, err := me.io.closeWriters()
+	me.logger().Debug("closing writer cache after torrent completion", "count", len(closedPaths))
+	for _, path := range closedPaths {
+		me.logger().Debug("closed cached writer after torrent completion", "path", path)
+	}
+	me.logger().Debug(
+		"writer cache close result after torrent completion",
+		"closedCount",
+		len(closedPaths),
+		"remainingCount",
+		remaining,
+		"cleared",
+		remaining == 0,
+		"err",
+		err,
+	)
+	return err
+}
+
+// Whether the file is a BEP 47 padding file. Padding files are never stored: they read as zeroes and
+// writes to them are dropped. The torrent picks their paths and attributes, and same-length padding
+// files may share a path (see checkTorrentFilePaths), so storing them would let one file's data
+// overwrite another's, and reading them would expose whatever is already at the path.
+func (me *fileTorrentImpl) isPadding(fileIndex int) bool {
+	return isPaddingFile(&me.metainfoFileInfos[fileIndex])
 }
 
 func (me *fileTorrentImpl) file(index int) file {

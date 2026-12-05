@@ -22,22 +22,21 @@ import (
 const lockHandleOperations = false
 
 func init() {
+	// Resolve the environment variable when storage is instantiated rather than during package init,
+	// so applications can still configure it from their own init or main functions.
+	defaultFileIo = newDefaultFileIo
+}
+
+func newDefaultFileIo() fileIo {
 	s, ok := os.LookupEnv("TORRENT_STORAGE_DEFAULT_FILE_IO")
 	if !ok {
-		defaultFileIo = func() fileIo {
-			return &mmapFileIo{}
-		}
-		return
+		return &mmapFileIo{modes: defaultFileModes}
 	}
 	switch s {
 	case "mmap":
-		defaultFileIo = func() fileIo {
-			return &mmapFileIo{}
-		}
+		return &mmapFileIo{modes: defaultFileModes}
 	case "classic":
-		defaultFileIo = func() fileIo {
-			return newClassicFileIo()
-		}
+		return newClassicFileIo()
 	default:
 		panic(s)
 	}
@@ -48,7 +47,10 @@ type mmapFileIo struct {
 	paths     map[string]*fileMmap
 	completed map[string]bool
 	closed    bool
+	modes     fileModes
 }
+
+func (me *mmapFileIo) setModes(modes fileModes) { me.modes = modes }
 
 func (me *mmapFileIo) Close() error {
 	me.mu.Lock()
@@ -88,6 +90,10 @@ func (me *mmapFileIo) setFileComplete(name string, complete bool) error {
 	return v.dec()
 }
 
+func (me *mmapFileIo) closeWriters() (closedPaths []string, remaining int, err error) {
+	return nil, 0, nil
+}
+
 func (me *mmapFileIo) closedErr() error {
 	if me.closed {
 		return fs.ErrClosed
@@ -100,7 +106,7 @@ func (me *mmapFileIo) rename(from, to string) (err error) {
 	defer me.mu.Unlock()
 	me.closeName(from)
 	me.closeName(to)
-	return os.Rename(from, to)
+	return renameNoReplace(from, to)
 }
 
 func (me *mmapFileIo) closeName(name string) {
@@ -222,7 +228,7 @@ func (me *mmapFileIo) openForWrite(name string, size int64) (_ fileWriter, err e
 		}
 	}
 	// TODO: A bunch of this can be done without holding the lock.
-	f, err := openFileExtra(name, os.O_RDWR)
+	f, err := openFileExtra(name, os.O_RDWR, me.modes)
 	if err != nil {
 		return
 	}

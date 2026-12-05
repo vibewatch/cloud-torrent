@@ -18,7 +18,7 @@ func testFileIoImplementations(t *testing.T, run func(*testing.T, fileIo)) {
 		new  func() fileIo
 	}{
 		{"classic", newClassicFileIo},
-		{"mmap", func() fileIo { return &mmapFileIo{} }},
+		{"mmap", func() fileIo { return &mmapFileIo{modes: defaultFileModes} }},
 	} {
 		t.Run(impl.name, func(t *testing.T) {
 			backend := impl.new()
@@ -135,6 +135,7 @@ func TestFileIoImplementationsSeekDataDetection(t *testing.T) {
 		{"classic", newClassicFileIo()},
 		{"mmap", &mmapFileIo{}},
 	}
+
 	for _, impl := range implementations {
 		t.Run(impl.name, func(t *testing.T) {
 			// Create temporary directory and file

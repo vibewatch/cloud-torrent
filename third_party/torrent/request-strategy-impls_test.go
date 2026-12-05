@@ -2,7 +2,9 @@ package torrent
 
 import (
 	"context"
+	"runtime"
 	"testing"
+	"weak"
 
 	g "github.com/anacrolix/generics"
 	"github.com/anacrolix/missinggo/v2/iter"
@@ -75,6 +77,55 @@ func (s *storageClient) OpenTorrent(
 	}, nil
 }
 
+func TestRequestCandidateLimitSkipsRequestsHeldByOtherPeers(t *testing.T) {
+	cl := newTestingClient(t)
+	tor, new := cl.AddTorrentOpt(AddTorrentOpts{
+		InfoHash: testingTorrentInfoHash,
+		Storage:  &storageClient{},
+	})
+	qt.Assert(t, qt.IsTrue(new))
+	const (
+		pieceLength = 256 << 10
+		numPieces   = 4
+	)
+	qt.Assert(t, qt.IsNil(tor.setInfoUnlocked(&metainfo.Info{
+		Pieces:      make([]byte, numPieces*metainfo.HashSize),
+		PieceLength: pieceLength,
+		Length:      pieceLength * numPieces,
+	})))
+
+	requestingPeer := cl.newConnection(nil, newConnectionOpts{network: "test"})
+	requestingPeer.setTorrent(tor)
+	holdingPeer := cl.newConnection(nil, newConnectionOpts{network: "test"})
+	holdingPeer.setTorrent(tor)
+	requestingPeer.onPeerSentHaveAll()
+	requestingPeer.wireState.RecvUnchoke()
+
+	tor.cl.lock()
+	for i := 0; i < tor.numPieces(); i++ {
+		tor.pieces[i].priority.Raise(PiecePriorityNormal)
+		tor.updatePiecePriorityNoRequests(i)
+	}
+	tor.cl.unlock()
+
+	limit := requestingPeer.requestCandidateLimit()
+	qt.Assert(t, qt.Equals(limit, 32))
+	for req := range RequestIndex(limit) {
+		holdingPeer.wireState.SentRequest(tor.requestIndexToRequest(req))
+		holdingPeer.requestIndexes().Requests.Add(req)
+		tor.requestState[req] = requestState{peer: weak.Make(holdingPeer)}
+	}
+
+	desired := requestingPeer.getDesiredRequestState()
+	qt.Assert(t, qt.HasLen(desired.Requests.requestIndexes, limit))
+	for _, req := range desired.Requests.requestIndexes {
+		qt.Check(t, qt.IsTrue(req >= RequestIndex(limit)), qt.Commentf("request %v is already held", req))
+	}
+	// Torrent.requestState only holds weak pointers to peers. Nothing else in this test retains
+	// holdingPeer, so without this the GC can collect it before getDesiredRequestState runs.
+	runtime.KeepAlive(holdingPeer)
+}
+
 func BenchmarkRequestStrategy(b *testing.B) {
 	cl := newTestingClient(b)
 	storageClient := storageClient{}
@@ -99,14 +150,14 @@ func BenchmarkRequestStrategy(b *testing.B) {
 	peer.setTorrent(tor)
 	qt.Assert(b, qt.IsNotNil(tor.storage))
 	const chunkSize = defaultChunkSize
-	peer.onPeerHasAllPiecesNoTriggers()
+	peer.onPeerSentHaveAll()
 	tor.cl.lock()
 	for i := 0; i < tor.numPieces(); i++ {
 		tor.pieces[i].priority.Raise(PiecePriorityNormal)
 		tor.updatePiecePriorityNoRequests(i)
 	}
 	tor.cl.unlock()
-	peer.peerChoking = false
+	peer.wireState.RecvUnchoke()
 	for b.Loop() {
 		storageClient.completed = 0
 		for pieceIndex := range iter.N(numPieces) {
@@ -130,7 +181,8 @@ func BenchmarkRequestStrategy(b *testing.B) {
 			remainingChunks := (numPieces - completed) * (pieceLength / chunkSize)
 			qt.Assert(b, qt.HasLen(rs.Requests.requestIndexes, min(
 				remainingChunks,
-				int(cl.config.MaxUnverifiedBytes/chunkSize))))
+				int(cl.config.MaxUnverifiedBytes/chunkSize),
+				peer.requestCandidateLimit())))
 		}
 	}
 }

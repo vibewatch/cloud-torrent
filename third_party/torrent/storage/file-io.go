@@ -23,11 +23,13 @@ var defaultFileIo = func() fileIo {
 
 type fileIo interface {
 	Close() error
+	closeWriters() (closedPaths []string, remaining int, err error)
 
 	openForSharedRead(name string) (sharableReader, error)
 	openForRead(name string) (fileReader, error)
 	openForWrite(name string, size int64) (fileWriter, error)
 	flush(name string, offset, nbytes int64) error
+	// Renames from to to. Fails with an error matching fs.ErrExist if to already exists.
 	rename(from, to string) error
 	setFileComplete(name string, complete bool) error
 }

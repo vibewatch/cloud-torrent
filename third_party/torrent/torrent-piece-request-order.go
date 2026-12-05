@@ -46,7 +46,11 @@ func (t *Torrent) deletePieceRequestOrder() {
 	}
 	cpro := t.cl.pieceRequestOrder
 	key := t.clientPieceRequestOrderKey()
-	pro := cpro[key]
+	pro, ok := cpro[key]
+	if !ok {
+		// Setting the info failed after the storage was opened.
+		return
+	}
 	for i := range t.numPieces() {
 		pro.pieces.Delete(t.pieceRequestOrderKey(i))
 	}
@@ -59,6 +63,7 @@ func (t *Torrent) initPieceRequestOrder() {
 	if t.storage == nil {
 		return
 	}
+	t.assignLockDomain()
 	g.MakeMapIfNil(&t.cl.pieceRequestOrder)
 	key := t.clientPieceRequestOrderKey()
 	cpro := t.cl.pieceRequestOrder
@@ -108,15 +113,25 @@ func (t *Torrent) checkPendingPiecesMatchesRequestOrder() {
 	default:
 		return
 	}
+	t.assertPendingPiecesMatchRequestOrder()
+}
+
+// Panics if the pending pieces aren't the pieces wanted from the piece request order.
+func (t *Torrent) assertPendingPiecesMatchRequestOrder() {
 	if t.dataDownloadDisallowed.IsSet() {
 		// Pending pieces are tracked by priority, but dataDownloadDisallowed makes
 		// ignorePieceForRequests true for all of them, so they're dropped from the request
 		// order while staying pending. The two legitimately diverge here.
 		return
 	}
+	pro := t.getPieceRequestOrder()
+	if pro == nil {
+		// Not set up yet: v2 piece layers are applied while the info is still being set.
+		return
+	}
 	short := *t.canonicalShortInfohash()
 	var proBitmap roaring.Bitmap
-	for item := range t.getPieceRequestOrder().Iter {
+	for item := range pro.Iter {
 		if item.Key.InfoHash.Value() != short {
 			continue
 		}
@@ -128,20 +143,18 @@ func (t *Torrent) checkPendingPiecesMatchesRequestOrder() {
 		}
 		proBitmap.Add(uint32(item.Key.Index))
 	}
-	// V2 pieces awaiting their hashes are pending (we still need peers), but
-	// cannot enter the data request order until those hashes are received.
-	var pendingWithHashes roaring.Bitmap
-	pending := t._pendingPieces.Bitmap.Iterator()
-	for pending.HasNext() {
-		index := pending.Next()
-		if t.piece(int(index)).haveHash() {
-			pendingWithHashes.Add(index)
+	// Pieces without a hash stay pending so their v2 hashes are fetched, but can't be requested.
+	pending := t._pendingPieces.Clone()
+	t._pendingPieces.Iterate(func(i pieceIndex) bool {
+		if !t.piece(i).haveHash() {
+			pending.Remove(i)
 		}
-	}
-	if !proBitmap.Equals(&pendingWithHashes) {
-		intersection := roaring.And(&proBitmap, &pendingWithHashes)
+		return true
+	})
+	if !proBitmap.Equals(&pending.Bitmap) {
+		intersection := roaring.And(&proBitmap, &pending.Bitmap)
 		exclPro := roaring.AndNot(&proBitmap, intersection)
-		exclPending := roaring.AndNot(&pendingWithHashes, intersection)
+		exclPending := roaring.AndNot(&pending.Bitmap, intersection)
 		panic(fmt.Sprintf("piece request order has %v and pending pieces has %v", exclPro.String(), exclPending.String()))
 	}
 }

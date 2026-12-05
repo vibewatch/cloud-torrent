@@ -2,6 +2,7 @@ package torrent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -59,8 +60,14 @@ func (t *Torrent) trySource(source string) (retry g.Option[time.Duration], err e
 	if ctx.Err() != nil {
 		return
 	}
+	reqCtx := ctx
+	if timeout := t.cl.config.MetainfoSourcesTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	var mi metainfo.MetaInfo
-	mi, err = getTorrentSource(ctx, source, t.cl.config.MetainfoSourcesClient)
+	mi, err = getTorrentSource(reqCtx, source, t.cl.config.MetainfoSourcesClient)
 	if ctx.Err() != nil {
 		return
 	}
@@ -73,9 +80,6 @@ func (t *Torrent) trySource(source string) (retry g.Option[time.Duration], err e
 }
 
 func getTorrentSource(ctx context.Context, source string, hc *http.Client) (mi metainfo.MetaInfo, err error) {
-	const maxSourceBytes = 8 << 20
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	var req *http.Request
 	if req, err = http.NewRequestWithContext(ctx, http.MethodGet, source, nil); err != nil {
 		return
@@ -89,11 +93,43 @@ func getTorrentSource(ctx context.Context, source string, hc *http.Client) (mi m
 		err = fmt.Errorf("unexpected response status code: %v", resp.StatusCode)
 		return
 	}
-	if resp.ContentLength > maxSourceBytes {
-		return mi, fmt.Errorf("metainfo source exceeds %d bytes", maxSourceBytes)
+	if resp.ContentLength > maxMetainfoSourceSize {
+		err = fmt.Errorf("response content length %v: %w", resp.ContentLength, errMetainfoSourceTooLarge)
+		return
 	}
-	decoder := bencode.NewDecoder(io.LimitReader(resp.Body, maxSourceBytes))
-	decoder.MaxStrLen = maxSourceBytes
-	err = decoder.Decode(&mi)
+	// The body may be transparently decompressed, so the content length alone isn't enough.
+	r := &maxSizeReader{r: resp.Body, n: maxMetainfoSourceSize}
+	d := bencode.NewDecoder(r)
+	d.MaxStrLen = maxMetainfoSourceSize
+	err = d.Decode(&mi)
+	if r.exceeded {
+		err = fmt.Errorf("%w: %w", errMetainfoSourceTooLarge, err)
+	}
+	return
+}
+
+// The most metainfo bytes read from a source. Info is limited to maxMetadataSize, and v2 piece
+// layers can be about as large again.
+const maxMetainfoSourceSize = 4 * int64(maxMetadataSize)
+
+var errMetainfoSourceTooLarge = errors.New("metainfo source response too large")
+
+// Like io.LimitReader, but returns errMetainfoSourceTooLarge instead of EOF at the limit.
+type maxSizeReader struct {
+	r        io.Reader
+	n        int64
+	exceeded bool
+}
+
+func (me *maxSizeReader) Read(b []byte) (n int, err error) {
+	if me.n <= 0 {
+		me.exceeded = true
+		return 0, errMetainfoSourceTooLarge
+	}
+	if int64(len(b)) > me.n {
+		b = b[:me.n]
+	}
+	n, err = me.r.Read(b)
+	me.n -= int64(n)
 	return
 }
