@@ -748,6 +748,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 		maxHeight = options.MaxHeight
 	}
 	needsDownscale := video != nil && maxHeight > 0 && (video.Height == 0 || video.Height > maxHeight)
+	multiAudios := selectMultiAudioStreams(info, audio, video != nil && subtitle == nil && options.MultiAudio)
 
 	if video != nil {
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
@@ -795,6 +796,17 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 				rateLimit = []string{"-maxrate", "4500k", "-bufsize", "9000k"}
 			case 1080:
 				rateLimit = []string{"-maxrate", "9000k", "-bufsize", "18000k"}
+			case 2160:
+				rateLimit = []string{"-maxrate", "20000k", "-bufsize", "40000k"}
+			}
+			// FFmpeg's HLS master playlist muxer needs a non-zero video rate when CRF/CQ transcoding
+			// into multi-audio fMP4 master.m3u8; otherwise hlsenc refuses to write master.m3u8.
+			if len(rateLimit) == 0 && len(multiAudios) >= 2 {
+				if video.Height > 1080 {
+					rateLimit = []string{"-maxrate", "20000k", "-bufsize", "40000k"}
+				} else {
+					rateLimit = []string{"-maxrate", "12000k", "-bufsize", "24000k"}
+				}
 			}
 			switch options.hwEncoder {
 			case "h264_nvenc":
@@ -816,7 +828,6 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 	} else if subtitle != nil {
 		return nil, errors.New("subtitles require a video stream")
 	}
-	multiAudios := selectMultiAudioStreams(info, audio, video != nil && subtitle == nil && options.MultiAudio)
 	if len(multiAudios) >= 2 {
 		useFMP4 = true
 		allAACSameChannels := true
@@ -831,7 +842,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 			idxStr := strconv.Itoa(k)
 			args = append(args, "-map", "0:"+strconv.Itoa(a.Index))
 			if a.Codec == "aac" && (a.Channels == 0 || a.Channels <= 2 || allAACSameChannels) && options.Mode != "transcode" {
-				args = append(args, "-c:a:"+idxStr, "copy")
+				args = append(args, "-c:a:"+idxStr, "copy", "-b:a:"+idxStr, strconv.FormatInt(nominalAudioCopyBitRate(a), 10))
 			} else if a.Channels >= 6 {
 				args = append(args, "-filter:a:"+idxStr, "aresample=ocl=stereo:clev=1.0:slev=0.707", "-c:a:"+idxStr, "aac", "-b:a:"+idxStr, "256k", "-ac:a:"+idxStr, "2")
 			} else {
@@ -841,7 +852,11 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 	} else if audio != nil {
 		args = append(args, "-map", "0:"+strconv.Itoa(audio.Index))
 		if audio.Codec == "aac" && options.Mode != "transcode" {
-			args = append(args, "-c:a", "copy")
+			if useFMP4 {
+				args = append(args, "-c:a", "copy", "-b:a", strconv.FormatInt(nominalAudioCopyBitRate(audio), 10))
+			} else {
+				args = append(args, "-c:a", "copy")
+			}
 		} else if audio.Channels >= 6 {
 			args = append(args, "-af", "aresample=ocl=stereo:clev=1.0:slev=0.707", "-c:a", "aac", "-b:a", "256k", "-ac", "2")
 		} else {
@@ -914,6 +929,16 @@ func nominalVideoCopyBitRate(info mediaInfo, video *mediaStream) int64 {
 	default:
 		return 1_500_000
 	}
+}
+
+func nominalAudioCopyBitRate(audio *mediaStream) int64 {
+	if audio != nil && audio.BitRate > 0 {
+		return audio.BitRate
+	}
+	if audio != nil && audio.Channels >= 6 {
+		return 384_000
+	}
+	return 192_000
 }
 
 func selectMultiAudioStreams(info mediaInfo, primary *mediaStream, enabled bool) []*mediaStream {

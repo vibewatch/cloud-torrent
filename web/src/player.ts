@@ -1349,6 +1349,7 @@ export class Player {
     if (!this.path || this.compatible || this.preparing || this.containerAutoRemuxed || !this.getState().Media?.Available) {
       return;
     }
+    if (this.panel.classList.contains('audio-only')) return;
     if (this.videoStream?.doviProfile === 5 && !getBrowserMediaCapabilities().dolbyVision.supported) {
       this.containerAutoRemuxed = true;
       this.healthCheckAnchorTime = null;
@@ -1357,7 +1358,9 @@ export class Player {
       return;
     }
     const ext = this.sourceType === 'video/x-matroska' ? 'mkv' : extension(this.path);
-    if (!['mkv', 'ts', 'm2ts', 'avi'].includes(ext)) return;
+    const fmt = this.probedFormat.toLowerCase();
+    const isFlexContainer = ['mkv', 'ts', 'm2ts', 'avi'].includes(ext)
+      || fmt.includes('matroska') || fmt.includes('mpegts') || fmt.includes('avi');
     const el = this.techVideo as HTMLVideoElement & { webkitAudioDecodedByteCount?: number };
     if (el.paused || el.seeking || el.readyState < 2) {
       this.healthCheckAnchorTime = null;
@@ -1369,7 +1372,8 @@ export class Player {
       return;
     }
     if (now - this.healthCheckAnchorTime < 0.85) return;
-    const missingVideo = Boolean(this.videoStream) && el.videoWidth === 0;
+    const missingVideo = Boolean(this.videoStream) && el.videoWidth === 0
+      && (isFlexContainer || !this.canPlayVideoStreamNatively());
     const silentAudio = this.audioStreams.length > 0 && el.videoWidth > 0
       && typeof el.webkitAudioDecodedByteCount === 'number'
       && el.webkitAudioDecodedByteCount === 0;
@@ -1996,12 +2000,14 @@ export class Player {
   private canPlayVideoStreamNatively(): boolean {
     if (!this.videoStream) return true;
     const codec = (this.videoStream.codec || '').toLowerCase();
+    const isHighBitDepth = /(?:10|12)/.test(this.videoStream.pixelFormat || '');
     const caps = getBrowserMediaCapabilities();
     if (this.videoStream.doviProfile === 5 && !caps.dolbyVision.supported) return false;
-    if (codec === 'h264' || codec === 'avc1' || codec === 'vp8' || codec === 'vp9') return true;
+    if (codec === 'h264' || codec === 'avc1') return !isHighBitDepth;
+    if (codec === 'vp8' || codec === 'vp9') return true;
     if (codec === 'av1') return caps.av1.supported;
     if (codec === 'hevc' || codec === 'h265' || codec === 'hvc1' || codec === 'hev1') {
-      return this.videoStream.hdr ? caps.hevc10.supported : caps.hevc8.supported;
+      return (Boolean(this.videoStream.hdr) || isHighBitDepth) ? caps.hevc10.supported : caps.hevc8.supported;
     }
     return false;
   }

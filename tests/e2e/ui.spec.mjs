@@ -8337,6 +8337,56 @@ test('mkv seek/resume avoids false silent-audio remux before continuous playback
   expect(f.errors).toEqual([]);
 });
 
+test('mp4 with undecodable 10-bit HEVC video auto-escalates to compatible playback when videoWidth stays 0', async ({ page }) => {
+  const prepares = [];
+  const f = await keyboardPlayer(page, {
+    path: 'hevc10-sdr.mp4',
+    media: true,
+    mediaInfo: route => route.fulfill({
+      json: {
+        format: 'mov,mp4,m4a,3gp,3g2,mj2',
+        duration: 3600,
+        streams: [
+          { index: 0, type: 'video', codec: 'hevc', width: 1920, height: 804, pixelFormat: 'yuv420p10le' },
+          { index: 1, type: 'audio', codec: 'aac', channels: 6, language: 'chi', default: true },
+        ],
+      },
+    }),
+  });
+  await page.route('**/api/media/prepare', async route => {
+    const payload = JSON.parse(route.request().postData() || '{}');
+    prepares.push(payload);
+    await route.fulfill({
+      json: {
+        id: 'mp4-hevc-job',
+        status: 'complete',
+        url: '/download/hevc10-sdr.mp4',
+        directVideo: false,
+        videoCodec: 'H.264',
+      },
+    });
+  });
+  await page.route('**/api/media/jobs/**', route => route.fulfill({ status: 204, body: '' }));
+
+  await mediaTech(page).evaluate(video => {
+    let mockTime = 1.0;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => mockTime, set: v => { mockTime = Number(v) || 0; } });
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 0 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 0 });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'seeking', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 });
+    Object.defineProperty(video, 'webkitAudioDecodedByteCount', { configurable: true, get: () => 64000 });
+    video.dispatchEvent(new Event('timeupdate'));
+    mockTime = 2.0;
+    video.dispatchEvent(new Event('timeupdate'));
+  });
+
+  await expect.poll(() => prepares.length).toBe(1);
+  expect(prepares[0]).toMatchObject({ path: 'hevc10-sdr.mp4', mode: 'auto' });
+  expect(f.errors).toEqual([]);
+});
+
 test('windowed subtitles display immediately and upgrade from background cache while compatible button escalates cleanly', async ({ page }) => {
   const wav = wavFixture(60);
   const subtitleQueries = [];

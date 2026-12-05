@@ -488,12 +488,12 @@ func TestMultiAudioMultichannelAACAndYuvj420pZeroCopyArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := strings.Join(args, " ")
-	for _, want := range []string{"-c:v copy", "-b:v:0", "-c:a:0 copy", "-c:a:1 copy", "master.m3u8"} {
+	for _, want := range []string{"-c:v copy", "-b:v:0", "-c:a:0 copy", "-b:a:0", "-c:a:1 copy", "-b:a:1", "master.m3u8"} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("expected %q in zero-copy multichannel AAC remux args: %s", want, cmd)
 		}
 	}
-	if strings.Contains(cmd, "-b:a:") || strings.Contains(cmd, "libx264") {
+	if strings.Contains(cmd, "-c:a:0 aac") || strings.Contains(cmd, "-c:a:1 aac") || strings.Contains(cmd, "aresample") || strings.Contains(cmd, "libx264") {
 		t.Fatalf("unexpected audio/video re-encoding in zero-copy remux args: %s", cmd)
 	}
 }
@@ -578,6 +578,142 @@ func TestZeroBitrateMKVStreamCopyProducesPlayableMasterPlaylist(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for job, last status=%s", snap.Status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestMediaMultiAudioTranscodeAndFMP4CopyAudioBitrates(t *testing.T) {
+	info := mediaInfo{
+		Format:   "matroska,webm",
+		Duration: 120,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 1920, Height: 804, PixelFormat: "yuv420p10le"},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 6, Language: "chi", Default: true},
+			{Index: 2, Type: "audio", Codec: "aac", Channels: 6, Language: "chi"},
+		},
+	}
+	allowHEVC10 := false
+	args, err := mediaArgs("http://127.0.0.1/src", "/tmp/out", info, mediaOptions{
+		Mode:        "auto",
+		MultiAudio:  true,
+		AllowHEVC:   true,
+		AllowHEVC10: &allowHEVC10,
+	})
+	if err != nil {
+		t.Fatalf("mediaArgs multi-audio transcode: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-c:v libx264", "-maxrate 12000k", "-bufsize 24000k", "-c:a:0 copy -b:a:0 384000", "-c:a:1 copy -b:a:1 384000", "-master_pl_name master.m3u8"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args: %s", want, joined)
+		}
+	}
+
+	// Single-audio HEVC direct copy into fMP4 master.m3u8 must also set -b:a on copied AAC.
+	singleInfo := mediaInfo{
+		Format:   "matroska,webm",
+		Duration: 120,
+		Streams: []mediaStream{
+			{Index: 0, Type: "video", Codec: "hevc", Width: 1920, Height: 1080, PixelFormat: "yuv420p"},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 2},
+		},
+	}
+	singleArgs, err := mediaArgs("http://127.0.0.1/src", "/tmp/out", singleInfo, mediaOptions{
+		Mode:      "auto",
+		AllowHEVC: true,
+	})
+	if err != nil {
+		t.Fatalf("mediaArgs single-audio hevc copy: %v", err)
+	}
+	singleJoined := strings.Join(singleArgs, " ")
+	if !strings.Contains(singleJoined, "-c:a copy -b:a 192000") {
+		t.Fatalf("expected -c:a copy -b:a 192000 for fMP4 direct copy, got: %s", singleJoined)
+	}
+}
+
+func TestMediaMultiAudioMKVVideoTranscodeProducesMasterPlaylist(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	mgr, err := newMediaManagerWithCacheRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("newMediaManagerWithCacheRoot: %v", err)
+	}
+	t.Cleanup(mgr.close)
+
+	srcDir := t.TempDir()
+	mkvPath := filepath.Join(srcDir, "dual-aac-transcode-video.mkv")
+	// Use mpeg4 video so Mode:"auto" forces libx264 CRF transcoding while both AAC 5.1
+	// tracks are stream-copied with zero MKV bit_rate metadata (matching HEVC x265 MKVs).
+	genCmd := exec.Command(ffmpegPath,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+		"-t", "5",
+		"-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "mpeg4", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "6",
+		"-metadata:s:a:0", "language=chi", "-metadata:s:a:0", "title=Cantonese AAC 5.1",
+		"-metadata:s:a:1", "language=chi", "-metadata:s:a:1", "title=Mandarin AAC 5.1",
+		"-disposition:a:0", "default", "-disposition:a:1", "0",
+		mkvPath,
+	)
+	if out, err := genCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate dual-audio mkv: %v: %s", err, out)
+	}
+
+	f, err := os.Open(mkvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcID, err := mgr.addSource(f, mkvPath)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	info, err := mgr.probe(t.Context(), srcID)
+	if err != nil {
+		t.Fatalf("probe generated mkv: %v", err)
+	}
+	for i := range info.Streams {
+		info.Streams[i].BitRate = 0
+	}
+
+	job, err := mgr.start(t.Context(), srcID, info, mediaOptions{
+		Mode:       "auto",
+		MultiAudio: true,
+	})
+	if err != nil {
+		t.Fatalf("mgr.start multi-audio transcode: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		snap, ok := mgr.snapshot(job.ID)
+		if !ok {
+			t.Fatal("job disappeared")
+		}
+		if snap.Status == "error" {
+			t.Fatalf("expected playable multi-audio transcoded job, got error: %s", snap.Error)
+		}
+		if snap.Status == "complete" || snap.Status == "ready" {
+			master, err := os.ReadFile(filepath.Join(mgr.dir, job.ID, "master.m3u8"))
+			if err != nil || !strings.Contains(string(master), "BANDWIDTH=") {
+				t.Fatalf("expected master.m3u8 with BANDWIDTH, err=%v content=%q", err, string(master))
+			}
+			if !playlistHasPlayableSegment(filepath.Join(mgr.dir, job.ID)) {
+				t.Fatalf("job status=%s but playlistHasPlayableSegment=false", snap.Status)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for transcoded multi-audio master.m3u8, last status=%s", snap.Status)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
