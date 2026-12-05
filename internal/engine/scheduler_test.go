@@ -2,7 +2,6 @@ package engine
 
 import (
 	"crypto/sha1"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -311,36 +310,6 @@ func TestCompletedRetentionRemovesRecordButKeepsFiles(t *testing.T) {
 	}
 	if actual, err := os.ReadFile(path); err != nil || len(actual) != len(data) {
 		t.Fatalf("cleanup removed downloaded data: size=%d err=%v", len(actual), err)
-	}
-}
-
-func TestVersionOneStateMigratesQueueOrder(t *testing.T) {
-	config := testConfig(t)
-	cache, err := prepareStateDirectory(config.StateDirectory)
-	requireOK(t, err)
-	spec := singleFileSpec(t, "legacy", 3)
-	record := savedTorrent{
-		InfoHash: spec.InfoHash.HexString(), Magnet: specMagnet(spec),
-		Started: true, AllFiles: true,
-	}
-	data, err := json.Marshal(savedState{Version: 1, Torrents: []savedTorrent{record}})
-	requireOK(t, err)
-	requireOK(t, os.WriteFile(filepath.Join(cache, "state.json"), data, 0600))
-	e := New()
-	requireOK(t, e.Configure(config))
-	e.mut.Lock()
-	order := e.ts[record.InfoHash].queueOrder
-	e.mut.Unlock()
-	if order == 0 {
-		t.Fatal("legacy started torrent was not assigned a queue order")
-	}
-	requireOK(t, e.Close())
-	saved, err := os.ReadFile(filepath.Join(cache, "state.json"))
-	requireOK(t, err)
-	var migrated savedState
-	requireOK(t, json.Unmarshal(saved, &migrated))
-	if migrated.Version != 2 || migrated.Torrents[0].QueueOrder == 0 {
-		t.Fatalf("legacy state was not migrated: %+v", migrated)
 	}
 }
 

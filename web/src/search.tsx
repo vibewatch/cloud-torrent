@@ -153,11 +153,8 @@ export function sourceTransferHashes(source: string, torrents: Record<string, To
     const md4Hex = ed2kMatch[3].toLowerCase();
     const sizeStr = String(Number(ed2kMatch[2]));
     const canonicalID = sha1HexASCII(`ed2k-file\0${md4Hex}\0${sizeStr}`);
-    const legacyHash = `ed2k-${md4Hex}`;
-    const byHash = Object.entries(torrents).filter(([key, torrent]) => {
-      const id = (torrent.InfoHash || key).toLowerCase();
-      return id === canonicalID || id === legacyHash;
-    }).map(([hash]) => hash);
+    const byHash = Object.entries(torrents).filter(([key, torrent]) =>
+      (torrent.InfoHash || key).toLowerCase() === canonicalID).map(([hash]) => hash);
     if (byHash.length) return byHash;
     let expectedName = ed2kMatch[1];
     try { expectedName = decodeURIComponent(expectedName); } catch { /* keep raw */ }

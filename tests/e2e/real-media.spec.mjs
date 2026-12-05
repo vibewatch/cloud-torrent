@@ -101,7 +101,7 @@ test.describe('real integrated media server', () => {
     for (const check of ['state', 'configuration', 'catalog', 'media-library', 'previews']) expect(report.health.Checks[check]).toBe(true);
     if (process.env.E2E_SYNC_FIXTURE) {
       const { configuration } = JSON.parse(process.env.E2E_SYNC_FIXTURE);
-      const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+      const state = await (await request.get(`${server}/api/state`)).json();
       expect(state.Config.StateDirectory).toBeUndefined();
       const saved = JSON.parse(await readFile(join(configuration, 'state', 'state.json'), 'utf8'));
       expect(saved.downloadDirectory).toBe(state.Config.DownloadDirectory);
@@ -144,7 +144,7 @@ test.describe('real integrated media server', () => {
     expect((await unchanged.body()).length).toBe(0);
     const entry = await request.get(`${server}/`);
     expect(entry.headers()['cache-control']).toBe('no-cache');
-    const state = await request.get(`${server}/api/state?files=0&torrentFiles=0`);
+    const state = await request.get(`${server}/api/state`);
     expect(state.headers()['cache-control']).toBe('no-store');
     expect(state.headers()['content-encoding']).toBeUndefined();
     await page.reload();
@@ -451,11 +451,11 @@ test.describe('real integrated media server', () => {
     expect(invalidCategory.status()).toBe(400);
   });
   test('production library contract supports lightweight state, bounded pages, and folder search', async ({ page, request }) => {
-    const snapshot = await request.get(`${server}/api/state?files=0`);
+    const snapshot = await request.get(`${server}/api/state`);
     expect(snapshot.ok()).toBe(true);
     const state = await snapshot.json();
-    expect(state.Capabilities.Library).toBe(true);
-    expect(state.Downloads?.Children?.length || 0).toBe(0);
+    expect(state.Downloads).toBeUndefined();
+    expect(state.Capabilities).toBeUndefined();
     expect(['ok', 'degraded']).toContain(state.Health.Status);
     expect(Array.isArray(state.Health.Warnings)).toBe(true);
     const first = await request.get(`${server}/api/library?${new URLSearchParams({ path: '', sort: 'name', limit: '1' })}`);
@@ -607,7 +607,7 @@ test.describe('real integrated media server', () => {
     test.setTimeout(120000);
     test.skip(!process.env.E2E_ARCHIVE_FIXTURE, 'Requires isolated archive fixture');
     const fixture = JSON.parse(process.env.E2E_ARCHIVE_FIXTURE);
-    const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+    const state = await (await request.get(`${server}/api/state`)).json();
     expect(state.Config.MediaDirectories).toHaveLength(2);
     const configured = await request.post(`${server}/api/configure`, { data: {
       ...state.Config, AutoStart: true, DefaultMediaDirectory: fixture.secondLibrary,
@@ -631,9 +631,8 @@ test.describe('real integrated media server', () => {
     }, { timeout: 70000, intervals: [1000] }).toBe('ready');
     expect(item.locationId).toBe('downloads');
     expect(item.storageState).toBe('staged');
-    expect(item.decision).toBe('undecided');
     await expect.poll(async () => {
-      const current = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+      const current = await (await request.get(`${server}/api/state`)).json();
       return Boolean(current.Torrents?.[fixture.hash]);
     }, { timeout: 15000, intervals: [250, 500, 1000] }).toBe(false);
     if (process.env.E2E_SYNC_FIXTURE) {
@@ -726,8 +725,8 @@ test.describe('real integrated media server', () => {
     await editor.getByRole('button', { name: 'Confirm import', exact: true }).click();
     await expect.poll(async () => {
       const list = (await (await request.get(`${server}/api/media-library`)).json()).items;
-      return list.some(item => item.id === video.id && item.storageState === 'stored' && item.decision === 'kept') &&
-        list.some(item => item.id === audio.id && item.storageState === 'staged' && item.decision === 'undecided');
+      return list.some(item => item.id === video.id && item.storageState === 'stored') &&
+        list.some(item => item.id === audio.id && item.storageState === 'staged');
     }, { timeout: 70000, intervals: [1000] }).toBe(true);
     const movieFolder = join(fixture.library, 'Movies/Feature (2026)');
     for (const [source, target] of [
@@ -743,12 +742,12 @@ test.describe('real integrated media server', () => {
     }
     const extras = (await (await request.get(`${server}/api/media-library`)).json()).items
       .find(item => item.fileName === 'interview.mp4');
-    expect(extras).toMatchObject({ storageState: 'staged', decision: 'undecided' });
+    expect(extras).toMatchObject({ storageState: 'staged' });
     const rejected = await request.get(`${server}/api/media-library/${extras.id}/import?scope=file&category=movie&title=Feature&year=2026`);
     expect(rejected.status()).toBe(409);
     expect(await rejected.text()).toContain('featurettes stay in downloads');
-    const legacyRejected = await request.post(`${server}/api/media-library/${extras.id}/decision`, { data: { decision: 'kept' } });
-    expect(legacyRejected.status()).toBe(409);
+    const removedDecision = await request.post(`${server}/api/media-library/${extras.id}/decision`, { data: { decision: 'kept' } });
+    expect(removedDecision.status()).toBe(404);
     await expect(stat(join(movieFolder, 'notes.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     const content = await request.get(`${server}/api/media-library/${audio.id}/content`);
     expect(content.ok()).toBe(true);
@@ -813,7 +812,7 @@ test.describe('real integrated media server', () => {
     expect((await stat(join(folder, stem + '.mkv'))).size).toBeGreaterThan(0);
     expect(await readFile(join(folder, stem + '.en.srt'))).toEqual(originalSubtitle);
     const remaining = (await (await request.get(`${server}/api/media-library`)).json()).items.find(item => item.id === sibling.id);
-    expect(remaining).toMatchObject({ storageState: 'staged', decision: 'undecided' });
+    expect(remaining).toMatchObject({ storageState: 'staged' });
   });
   test('music inspection reads embedded tags and imports an album track without previews', async ({ page, request }) => {
     test.setTimeout(120000);
@@ -908,7 +907,7 @@ test.describe('real integrated media server', () => {
 
   test('browser-playable multi-audio MKV switches audio tracks natively via ?audio= without server conversion', async ({ page, request }) => {
     test.setTimeout(90000);
-    const state = await (await request.get(`${server}/api/state?files=0&torrentFiles=0`)).json();
+    const state = await (await request.get(`${server}/api/state`)).json();
     const scratch = await mkdtemp(join(tmpdir(), 'ct-dual-mkv-'));
     const mkvName = 'native dual audio.mkv';
     const mkvPath = join(state.Config.DownloadDirectory, mkvName);

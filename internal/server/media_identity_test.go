@@ -23,7 +23,7 @@ func TestReplacedArchivedCatalogMediaGetsFreshIdentity(t *testing.T) {
 	old.Origin = ""
 	old.Catalog = movieRelease{Kind: "movie", ID: "tt123", Name: "Original movie", Year: 2026}
 	m.items[old.ID] = old
-	if err := m.setDecision(old.ID, "kept"); err != nil {
+	if err := m.requestImport(old.ID); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -39,8 +39,8 @@ func TestReplacedArchivedCatalogMediaGetsFreshIdentity(t *testing.T) {
 	}
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
-	if len(items) != 1 || items[0].ID == old.ID || items[0].ContentState != "ready" || items[0].Decision != "undecided" {
-		t.Fatalf("replacement did not receive a fresh review: %+v", items)
+	if len(items) != 1 || items[0].ID == old.ID || items[0].ContentState != "ready" {
+		t.Fatalf("replacement did not receive a fresh identity: %+v", items)
 	}
 	if items[0].Catalog.ID != "" {
 		t.Fatal("replacement inherited unrelated verified metadata")
@@ -126,7 +126,7 @@ func TestArchivedCatalogMissingIsRemovedAndReappearanceGetsFreshReview(t *testin
 	item.Origin, item.AcquisitionID = "", "catalog-acquisition"
 	item.Catalog = movieRelease{Kind: "movie", Name: "Fixture film", Year: 2026}
 	m.items[item.ID] = item
-	if err := m.setDecision(item.ID, "kept"); err != nil {
+	if err := m.requestImport(item.ID); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -149,7 +149,7 @@ func TestArchivedCatalogMissingIsRemovedAndReappearanceGetsFreshReview(t *testin
 	}
 	items := discoverMedia(t, m)
 	if len(items) != 1 || items[0].ID == item.ID || items[0].ContentState != "ready" ||
-		items[0].Decision != "undecided" || items[0].Catalog.ID != "" {
-		t.Fatal("returning file did not receive a fresh review")
+		items[0].Catalog.ID != "" {
+		t.Fatal("returning file did not receive a fresh identity")
 	}
 }

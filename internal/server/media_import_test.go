@@ -17,58 +17,37 @@ func identifyImportFixtures(m *mediaLibraryManager, items ...mediaLibraryItem) {
 	}
 }
 
-func TestKeepImportCapabilityMatchesConfiguration(t *testing.T) {
-	for _, mode := range []string{"legacy", "empty", "configured"} {
+func TestImportCapabilityRequiresConfiguredMediaRoot(t *testing.T) {
+	for _, mode := range []string{"empty", "configured"} {
 		t.Run(mode, func(t *testing.T) {
 			s, m := testMediaLibrary(t)
 			if mode == "empty" {
 				configureMediaStorage(t, s)
-			} else if mode == "configured" {
+			} else {
 				configureMediaStorage(t, s, t.TempDir())
 			}
 			writeExistingVideo(t, s, "movie.mp4")
 			discoverMedia(t, m)
 			item := discoverMedia(t, m)[0]
 			identifyImportFixtures(m, item)
-			response := request(s, "GET", "/api/media-library?decision=all", "")
-			var payload struct {
-				Items []struct {
-					KeepImports *bool `json:"keepImports"`
-				} `json:"items"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if response.Code != 200 || len(payload.Items) != 1 || payload.Items[0].KeepImports == nil ||
-				*payload.Items[0].KeepImports != (mode != "legacy") {
-				t.Fatalf("incorrect import capability: %s", response.Body)
-			}
-			err := m.setDecision(item.ID, "kept")
+			err := m.requestImport(item.ID)
 			if mode == "empty" {
-				if err == nil || m.items[item.ID].Decision != "undecided" {
-					t.Fatal("missing destination must not claim successful Keep")
+				if err == nil || m.items[item.ID].ImportRequested {
+					t.Fatal("missing destination must not accept import")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.items[item.ID].ImportRequested != (mode == "configured") {
-				t.Fatal("Keep action did not match its advertised effect")
-			}
-			if mode == "legacy" {
-				if err := m.setDecision(item.ID, "undecided"); err != nil {
-					t.Fatal(err)
-				}
-				if m.items[item.ID].Decision != "undecided" {
-					t.Fatal("legacy Keep could not be undone")
-				}
+			if !m.items[item.ID].ImportRequested {
+				t.Fatal("import request was not recorded")
 			}
 		})
 	}
 }
 
-func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
+func TestImportDirectParentWithMediaOnly(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -100,13 +79,13 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(library); err != nil || len(entries) != 0 {
-		t.Fatal("undecided media moved")
+		t.Fatal("unrequested media moved")
 	}
-	if err := m.setDecision(selected.ID, "kept"); err != nil {
+	if err := m.requestImport(selected.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.setDecision(selected.ID, "kept"); err != nil {
-		t.Fatal("repeated Keep must be idempotent:", err)
+	if err := m.requestImport(selected.ID); err != nil {
+		t.Fatal("repeated import must be idempotent:", err)
 	}
 	if _, err := m.delete(selected.ID); !errors.Is(err, errDownloadBusy) {
 		t.Fatal("unfinished import was deletable:", err)
@@ -123,7 +102,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	}
 	for _, relative := range []string{"Fixture.movie.2026.mp4", "Fixture.movie.2026.en.srt"} {
 		if _, err := os.Stat(filepath.Join(library, "Movies/Fixture movie (2026)", relative)); err != nil {
-			t.Fatalf("legacy Keep did not use canonical paths: %v", err)
+			t.Fatalf("import did not use canonical paths: %v", err)
 		}
 	}
 	for _, relative := range []string{"Film/music.flac", "Film/extras/interview.mp4", "Film/readme.txt", "Film/poster.jpg", "Film/unrelated.srt", "Other/other.mp4"} {
@@ -134,15 +113,15 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(library, "category")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("import moved ancestor category instead of direct parent")
 	}
-	for _, item := range m.list("all", "") {
+	for _, item := range m.list("") {
 		if item.ID != selected.ID {
 			if item.StorageState != "staged" {
 				t.Fatal("sibling folder imported")
 			}
 			continue
 		}
-		if item.StorageState != "stored" || item.Decision != "kept" {
-			t.Fatalf("group was not kept: %+v", item)
+		if item.StorageState != "stored" {
+			t.Fatalf("group was not stored: %+v", item)
 		}
 		if item.MediaType == "audio" && (item.PreviewState != "not-applicable" || previewPending(item)) {
 			t.Fatal("audio incorrectly queued for video previews")
@@ -157,7 +136,7 @@ func TestKeepImportsDirectParentWithMediaOnly(t *testing.T) {
 	}
 }
 
-func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
+func TestImportParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -179,7 +158,7 @@ func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 	}
 	blocked := func(id string) bool {
 		t.Helper()
-		response := request(s, "GET", "/api/media-library?decision=all", "")
+		response := request(s, "GET", "/api/media-library", "")
 		var payload struct {
 			Items []mediaLibraryItem `json:"items"`
 		}
@@ -200,12 +179,11 @@ func TestKeepParentWaitsForNestedImportAndRecoversAfterCleanup(t *testing.T) {
 	if !blocked(parent.ID) || blocked(child.ID) || blocked(unrelated.ID) {
 		t.Fatal("overlap hint must affect only the unreserved parent")
 	}
-	response := request(s, "POST", "/api/media-library/"+parent.ID+"/decision", `{"decision":"kept"}`)
-	if response.Code != 409 || !strings.Contains(response.Body.String(), "Wait for it to finish") {
-		t.Fatalf("conflict must explain recovery: %d %s", response.Code, response.Body)
+	if err := m.requestImport(parent.ID); !errors.Is(err, errDownloadBusy) || !strings.Contains(err.Error(), "Wait for it to finish") {
+		t.Fatalf("conflict must explain recovery: %v", err)
 	}
-	if m.items[parent.ID].ImportRequested || m.items[parent.ID].Decision != "undecided" {
-		t.Fatal("blocked Keep changed parent ownership")
+	if m.items[parent.ID].ImportRequested {
+		t.Fatal("blocked import changed parent ownership")
 	}
 	if err := m.archiveItem(context.Background(), child.ID); err != nil {
 		t.Fatal(err)
@@ -279,7 +257,7 @@ func TestKeepStandaloneAudioAndRejectFolderCollision(t *testing.T) {
 		if item.DownloadDirectory != download {
 			continue
 		}
-		err := m.setDecision(item.ID, "kept")
+		err := m.requestImport(item.ID)
 		if item.Path != "song.flac" {
 			if err == nil || m.items[item.ID].ImportRequested {
 				t.Fatal("existing folder accepted or failed reservation persisted")
@@ -301,7 +279,7 @@ func TestKeepStandaloneAudioAndRejectFolderCollision(t *testing.T) {
 	}
 }
 
-func TestKeepGroupRetainsSourcesUntilEveryMediaPublished(t *testing.T) {
+func TestImportGroupRetainsSourcesUntilEveryMediaPublished(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -310,7 +288,7 @@ func TestKeepGroupRetainsSourcesUntilEveryMediaPublished(t *testing.T) {
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
 	identifyImportFixtures(m, items...)
-	if err := m.setDecision(items[0].ID, "kept"); err != nil {
+	if err := m.requestImport(items[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	writeMediaFixture(t, library, "Movies/Fixture b (2026)/Fixture.b.2026.mp4", "conflicting destination")
@@ -347,7 +325,7 @@ func TestStoredDeletionPreservesSiblingAndSharedSubtitle(t *testing.T) {
 	discoverMedia(t, m)
 	items := discoverMedia(t, m)
 	identifyImportFixtures(m, items...)
-	if err := m.setDecision(items[0].ID, "kept"); err != nil {
+	if err := m.requestImport(items[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

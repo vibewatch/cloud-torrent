@@ -33,12 +33,6 @@ export function fileKind(path: string) {
   return 'file';
 }
 export const isMedia = (path: string) => ['video', 'audio'].includes(fileKind(path));
-export function flattenFiles(root: LibraryFile | null | undefined, prefix = ''): (LibraryFile & { path: string })[] {
-  return (root?.Children || []).flatMap(file => {
-    const path = prefix ? `${prefix}/${file.Name}` : file.Name;
-    return file.Directory ? flattenFiles(file, path) : [{ ...file, path }];
-  });
-}
 export function fileComplete(file: TorrentFile) {
   return file.Ready === true;
 }

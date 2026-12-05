@@ -57,34 +57,33 @@ func TestMediaLibraryListOrderStableAcrossUpdatesAndReload(t *testing.T) {
 		{ID: "old", FileName: "first.mp4", CreatedAt: now.Add(-time.Hour), CompletedAt: now.Add(time.Hour)},
 		{ID: "new", FileName: "last.mp4", CreatedAt: now.Add(time.Hour)},
 	} {
-		item.Decision, item.DeleteState, item.ContentState = "undecided", "active", "ready"
+		item.DownloadDirectory = s.engine.Config().DownloadDirectory
+		item.DeleteState, item.ContentState = "active", "ready"
 		manager.items[item.ID] = item
 	}
-	check := func(manager *mediaLibraryManager, filter, want string) {
+	check := func(manager *mediaLibraryManager, want string) {
 		t.Helper()
 		for range 100 {
 			var ids []string
-			for _, item := range manager.list(filter, "") {
+			for _, item := range manager.list("") {
 				ids = append(ids, item.ID)
 			}
 			if got := strings.Join(ids, ","); got != want {
-				t.Fatalf("order for %s: got %s, want %s", filter, got, want)
+				t.Fatalf("order: got %s, want %s", got, want)
 			}
 		}
 	}
-	check(manager, "all", "new,a,b,z,old")
+	check(manager, "new,a,b,z,old")
 	item := manager.items["z"]
 	item.CompletedAt, item.UpdatedAt = now.Add(2*time.Hour), now.Add(3*time.Hour)
-	item.ContentState, item.PreviewState, item.Decision = "ready", "ready", "kept"
+	item.ContentState, item.PreviewState = "ready", "ready"
 	item.Catalog.Name = "A newly fetched localized title"
 	manager.items[item.ID] = item
-	check(manager, "all", "new,a,b,z,old")
-	check(manager, "pending", "new,a,b,old")
-	check(manager, "kept", "z")
+	check(manager, "new,a,b,z,old")
 	item = manager.items["a"]
 	item.DeleteState = "deleted"
 	manager.items[item.ID] = item
-	check(manager, "all", "new,b,z,old")
+	check(manager, "new,b,z,old")
 	manager.mu.Lock()
 	err := manager.saveLocked()
 	manager.mu.Unlock()
@@ -95,7 +94,7 @@ func TestMediaLibraryListOrderStableAcrossUpdatesAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(reloaded, "all", "new,b,z,old")
+	check(reloaded, "new,b,z,old")
 }
 
 func TestMediaLibraryHidesUnfinishedContentAcrossEntryPoints(t *testing.T) {
@@ -105,34 +104,22 @@ func TestMediaLibraryHidesUnfinishedContentAcrossEntryPoints(t *testing.T) {
 		manager.items[state] = mediaLibraryItem{
 			ID: state, FileName: state + ".mp4", Path: state + ".mp4",
 			DownloadDirectory: directory, ContentState: state, DeleteState: "active",
-			Decision: "undecided", PreviewState: "pending",
+			PreviewState: "pending",
 		}
 	}
-	for _, decision := range []string{"undecided", "kept"} {
-		for id, item := range manager.items {
-			item.Decision = decision
-			manager.items[id] = item
-		}
-		filter := "pending"
-		if decision == "kept" {
-			filter = "kept"
-		}
-		for _, scope := range []string{"all", filter} {
-			response := request(s, "GET", "/api/media-library?decision="+scope, "")
-			var payload struct {
-				Items []mediaLibraryItem `json:"items"`
-			}
-			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
-				t.Fatalf("list failed: %s", response.Body)
-			}
-			if len(payload.Items) != 2 {
-				t.Fatalf("unexpected visible items: %+v", payload.Items)
-			}
-			for _, item := range payload.Items {
-				if item.ContentState != "ready" && item.ContentState != "missing" {
-					t.Fatalf("unfinished content visible: %+v", item)
-				}
-			}
+	response := request(s, "GET", "/api/media-library", "")
+	var payload struct {
+		Items []mediaLibraryItem `json:"items"`
+	}
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
+		t.Fatalf("list failed: %s", response.Body)
+	}
+	if len(payload.Items) != 2 {
+		t.Fatalf("unexpected visible items: %+v", payload.Items)
+	}
+	for _, item := range payload.Items {
+		if item.ContentState != "ready" && item.ContentState != "missing" {
+			t.Fatalf("unfinished content visible: %+v", item)
 		}
 	}
 	files := []libraryItem{{Path: "acquiring.mp4"}, {Path: "checking.mp4"}, {Path: "ready.mp4", Ready: true}}
@@ -141,9 +128,9 @@ func TestMediaLibraryHidesUnfinishedContentAcrossEntryPoints(t *testing.T) {
 		t.Fatalf("file-manager links disagree with library visibility: %+v", files)
 	}
 	item := manager.items["acquiring"]
-	item.ContentState, item.Decision = "ready", "undecided"
+	item.ContentState = "ready"
 	manager.items[item.ID] = item
-	if items := manager.list("pending", "acquiring"); len(items) != 1 || items[0].ID != item.ID {
+	if items := manager.list("acquiring"); len(items) != 1 || items[0].ID != item.ID {
 		t.Fatalf("completed file did not become reviewable: %+v", items)
 	}
 	if len(manager.items) != 4 {
@@ -154,7 +141,8 @@ func TestMediaLibraryHidesUnfinishedContentAcrossEntryPoints(t *testing.T) {
 func TestMediaLibraryListThumbnailUsesAvailablePreview(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	manager.items["item"] = mediaLibraryItem{
-		ID: "item", FileName: "movie.mp4", DeleteState: "active", ContentState: "ready",
+		ID: "item", DownloadDirectory: s.engine.Config().DownloadDirectory,
+		FileName: "movie.mp4", DeleteState: "active", ContentState: "ready",
 		Catalog: movieRelease{Poster: "/api/movies/poster?id=movie&kind=movie"},
 	}
 	check := func(want string, count int) {
@@ -212,7 +200,7 @@ func TestMediaLibraryPersistsPrivatePathsAndExposesTwelvePreviewSlots(t *testing
 		ID:                "item", AcquisitionID: "acquisition", InfoHash: strings.Repeat("a", 40),
 		Catalog:  movieRelease{ID: "movie", Kind: "movie", Name: "Public title"},
 		FileName: "movie.mkv", Path: "private-root/movie.mkv", DeletePath: "private-root",
-		ContentState: "ready", PreviewState: "pending", Decision: "undecided",
+		ContentState: "ready", PreviewState: "pending",
 		DeleteState: "active", CreatedAt: now, UpdatedAt: now,
 	}
 	manager.mu.Lock()
@@ -278,7 +266,7 @@ func TestMediaLibraryDeleteRemovesWholeOwnershipGroup(t *testing.T) {
 		manager.items[id] = mediaLibraryItem{
 			DownloadDirectory: root,
 			ID:                id, FileName: name, Path: "pack/" + name, DeletePath: "pack",
-			ContentState: "ready", PreviewState: "ready", Decision: "undecided",
+			ContentState: "ready", PreviewState: "ready",
 			DeleteState: "active", CreatedAt: now, UpdatedAt: now,
 		}
 	}
@@ -327,7 +315,7 @@ func TestMediaLibraryGeneratesExactlyTwelvePreviews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	items := manager.list("pending", "")
+	items := manager.list("")
 	if len(items) != 1 || items[0].Origin != "library" || items[0].ContentState != "ready" {
 		t.Fatalf("existing video not enrolled: %+v", items)
 	}
@@ -417,25 +405,14 @@ func TestMediaLibraryCancelledQueueCannotRestartDeletedPreview(t *testing.T) {
 	}
 }
 
-func TestMediaLibraryProtectsKeptAndDeletingItems(t *testing.T) {
+func TestMediaLibraryProtectsDeletingItems(t *testing.T) {
 	s, manager := testMediaLibrary(t)
-	manager.items["a"] = mediaLibraryItem{ID: "a", Path: "pack/a.mp4", DeletePath: "pack", DeleteState: "active", DownloadDirectory: s.engine.Config().DownloadDirectory}
-	manager.items["b"] = mediaLibraryItem{ID: "b", Path: "pack/b.mp4", DeletePath: "pack", DeleteState: "active", Decision: "kept", DownloadDirectory: s.engine.Config().DownloadDirectory}
-	if w := request(s, "DELETE", "/api/media-library/a/delete", ""); w.Code != 409 {
-		t.Fatalf("must protect kept sibling: %d %s", w.Code, w.Body)
-	}
-	item := manager.items["a"]
-	item.DeleteState = "deleting"
-	item.ContentState = "ready"
-	manager.items["a"] = item
+	manager.items["a"] = mediaLibraryItem{ID: "a", Path: "pack/a.mp4", DeletePath: "pack", DeleteState: "deleting", ContentState: "ready", DownloadDirectory: s.engine.Config().DownloadDirectory}
 	if w := request(s, "DELETE", "/api/media-library/a/delete", ""); w.Code != 409 {
 		t.Fatalf("must reject duplicate deletion: %d", w.Code)
 	}
 	if w := request(s, "GET", "/api/media-library/a/content", ""); w.Code != 409 {
 		t.Fatalf("must block deleting content: %d", w.Code)
-	}
-	if err := manager.setDecision("a", "kept"); err == nil {
-		t.Fatal("must not keep an item during deletion")
 	}
 	if err := manager.retryPreview("a"); err == nil {
 		t.Fatal("must not retry an item during deletion")
@@ -444,25 +421,17 @@ func TestMediaLibraryProtectsKeptAndDeletingItems(t *testing.T) {
 
 func TestMediaLibraryMutationValidationAndRollback(t *testing.T) {
 	s, manager := testMediaLibrary(t)
-	manager.items["item"] = mediaLibraryItem{ID: "item", DeleteState: "active", Decision: "undecided",
+	manager.items["item"] = mediaLibraryItem{ID: "item", DeleteState: "active",
 		ContentState: "ready", PreviewState: "error", PreviewError: "original error"}
-	for _, body := range []string{`{"decision":"kept","extra":1}`, `{"decision":"kept"} {}`, `null`} {
-		if w := request(s, "POST", "/api/media-library/item/decision", body); w.Code != 400 {
-			t.Fatalf("invalid decision accepted: %d %s", w.Code, body)
-		}
-	}
-	if w := request(s, "POST", "/api/media-library/item/decision/extra", `{"decision":"kept"}`); w.Code != 404 {
+	if w := request(s, "POST", "/api/media-library/item/retry-preview/extra", ""); w.Code != 404 {
 		t.Fatalf("extra route accepted: %d", w.Code)
 	}
 	manager.path = t.TempDir() // Renaming the snapshot over a directory must fail.
-	if err := manager.setDecision("item", "kept"); err == nil {
-		t.Fatal("expected persistence failure")
-	}
 	if err := manager.retryPreview("item"); err == nil {
 		t.Fatal("expected retry persistence failure")
 	}
 	item := manager.items["item"]
-	if item.Decision != "undecided" || item.PreviewState != "error" || item.PreviewError != "original error" || len(manager.queue) != 0 {
+	if item.PreviewState != "error" || item.PreviewError != "original error" || len(manager.queue) != 0 {
 		t.Fatalf("failed mutation changed memory: %+v", item)
 	}
 }
@@ -544,7 +513,7 @@ func TestMediaLibraryReacquisitionRestoresDeletedTitle(t *testing.T) {
 	}
 	manager.reconcile(context.Background())
 	item, exists := manager.item(id)
-	if !exists || item.DeleteState != "active" || item.ContentState != "acquiring" || item.Decision != "undecided" {
+	if !exists || item.DeleteState != "active" || item.ContentState != "acquiring" {
 		t.Fatalf("re-added title is not available for review: %+v", item)
 	}
 }
@@ -850,19 +819,8 @@ func TestMediaLibraryDeletionRechecksDirectoryAfterPreviewCancellation(t *testin
 	}
 }
 
-func TestLegacyMediaOwnershipRequiresRetainedTorrentEvidence(t *testing.T) {
+func TestMediaItemWithoutDownloadDirectoryIsRejected(t *testing.T) {
 	s, manager := testMediaLibrary(t)
-	data, _ := torrentFileFixture(t)
-	meta, err := metainfo.Load(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := meta.HashInfoBytes().HexString()
-	if w := request(s, "POST", "/api/torrentfile", string(data)); w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
-	manager.acquisitions["known"] = mediaAcquisition{ID: "known", InfoHash: hash}
-	manager.items["known"] = mediaLibraryItem{ID: "known", InfoHash: hash, Path: "sample/data.bin", DeletePath: "sample", DeleteState: "active"}
 	manager.items["unknown"] = mediaLibraryItem{ID: "unknown", Path: "sample/data.bin", DeletePath: "sample", DeleteState: "active", ContentState: "ready"}
 	if err := manager.saveLocked(); err != nil {
 		t.Fatal(err)
@@ -871,21 +829,13 @@ func TestLegacyMediaOwnershipRequiresRetainedTorrentEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.items["known"].DownloadDirectory != s.engine.Config().DownloadDirectory ||
-		reloaded.acquisitions["known"].DownloadDirectory != s.engine.Config().DownloadDirectory {
-		t.Fatal("retained torrent did not establish legacy ownership")
-	}
 	if reloaded.items["unknown"].DownloadDirectory != "" {
-		t.Fatal("legacy ownership inferred from filename alone")
+		t.Fatal("ownership inferred without DownloadDirectory")
 	}
 	if _, err := reloaded.delete("unknown"); !errors.Is(err, errDownloadBusy) {
-		t.Fatalf("unowned legacy deletion was not rejected: %v", err)
+		t.Fatalf("unowned deletion was not rejected: %v", err)
 	}
 	if _, ok := reloaded.playbackPath("unknown"); ok {
-		t.Fatal("unowned legacy playback was not rejected")
-	}
-	again, err := newMediaLibraryManager(s)
-	if err != nil || again.items["known"].DownloadDirectory != reloaded.items["known"].DownloadDirectory {
-		t.Fatalf("legacy ownership was not persisted: %v", err)
+		t.Fatal("unowned playback was not rejected")
 	}
 }

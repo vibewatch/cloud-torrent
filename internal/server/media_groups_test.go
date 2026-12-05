@@ -16,7 +16,7 @@ func TestGroupedMediaListsWholeFoldersAndStandaloneFiles(t *testing.T) {
 		writeExistingVideo(t, s, name)
 	}
 	discoverMedia(t, m)
-	members := m.listGrouped("all", "")
+	members := m.listGrouped("")
 	if len(members) != 4 {
 		t.Fatalf("missing members: %+v", members)
 	}
@@ -39,18 +39,13 @@ func TestGroupedMediaListsWholeFoldersAndStandaloneFiles(t *testing.T) {
 		}
 	}
 	item := m.items[folder.ID]
-	item.Decision = "kept"
-	m.items[item.ID] = item
-	for _, decision := range []string{"pending", "kept", "all"} {
-		items := m.listGrouped(decision, "Bundle")
-		if len(items) != 2 || items[0].GroupID != folder.GroupID || items[1].GroupID != folder.GroupID {
-			t.Fatalf("%s split a folder into decisions: %+v", decision, items)
-		}
+	if items := m.listGrouped("Bundle"); len(items) != 2 || items[0].GroupID != folder.GroupID || items[1].GroupID != folder.GroupID {
+		t.Fatalf("folder search split group: %+v", items)
 	}
-	if items := m.listGrouped("kept", "two"); len(items) != 2 {
-		t.Fatalf("query and decision did not match at folder level: %+v", items)
+	if items := m.listGrouped("two"); len(items) != 2 {
+		t.Fatalf("query did not match at folder level: %+v", items)
 	}
-	response := request(s, "GET", "/api/media-library?grouped=1&decision=pending&q=two", "")
+	response := request(s, "GET", "/api/media-library?grouped=1&q=two", "")
 	var payload struct {
 		Items []mediaLibraryItem `json:"items"`
 	}
@@ -62,7 +57,7 @@ func TestGroupedMediaListsWholeFoldersAndStandaloneFiles(t *testing.T) {
 	}
 	item.ContentState = "acquiring"
 	m.items[item.ID] = item
-	if items := m.listGrouped("all", "Bundle"); len(items) != 1 || items[0].FileName != "two.flac" {
+	if items := m.listGrouped("Bundle"); len(items) != 1 || items[0].FileName != "two.flac" {
 		t.Fatalf("completed sibling must remain visible without exposing unfinished media: %+v", items)
 	}
 	files := []libraryItem{{Path: "Bundle/extras/two.flac", Ready: true}, {Path: "standalone.mp4", Ready: true}}
@@ -72,7 +67,7 @@ func TestGroupedMediaListsWholeFoldersAndStandaloneFiles(t *testing.T) {
 	}
 }
 
-func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
+func TestGroupedImportWholeRootAndPreservesNonMedia(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	download, library := s.engine.Config().DownloadDirectory, t.TempDir()
 	configureMediaStorage(t, s, library)
@@ -83,20 +78,19 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 		writeMediaFixture(t, download, name, content)
 	}
 	discoverMedia(t, m)
-	identifyImportFixtures(m, m.listGrouped("all", "")...)
+	identifyImportFixtures(m, m.listGrouped("")...)
 	var selected mediaLibraryItem
-	for _, item := range m.listGrouped("all", "") {
+	for _, item := range m.listGrouped("") {
 		if item.FileName == "main.mp4" {
 			selected = item
 		}
 	}
-	response := request(s, "POST", "/api/media-library/"+selected.ID+"/decision?scope=group", `{"decision":"kept"}`)
-	if response.Code != 200 {
-		t.Fatalf("folder Keep: %s", response.Body)
+	if err := m.requestImportUnit(selected.ID, true); err != nil {
+		t.Fatalf("folder import: %v", err)
 	}
 	for _, item := range m.items {
 		if item.ID == selected.ID &&
-			(!item.ImportRequested || item.Archive.Group != "Bundle" || item.Decision != "kept") {
+			(!item.ImportRequested || item.Archive.Group != "Bundle") {
 			t.Fatalf("folder member not reserved together: %+v", item)
 		}
 	}
@@ -107,7 +101,7 @@ func TestGroupedKeepImportsWholeRootAndPreservesNonMedia(t *testing.T) {
 	}
 	for _, name := range []string{"Movies/Fixture main (2026)/Fixture.main.2026.mp4", "Movies/Fixture main (2026)/Fixture.main.2026.en.srt"} {
 		if _, err := os.Stat(filepath.Join(library, name)); err != nil {
-			t.Fatal("legacy folder request bypassed canonical naming:", err)
+			t.Fatal("folder request bypassed canonical naming:", err)
 		}
 	}
 	for _, name := range []string{"Bundle/main.mp4", "Bundle/main.en.srt"} {
@@ -134,7 +128,7 @@ func TestGroupedDeleteDistinguishesMemberFolderAndStandalone(t *testing.T) {
 	for _, item := range m.items {
 		ids[item.FileName] = item.ID
 		if mediaUnitPath(item) == "Bundle" {
-			item.DeletePath, item.Decision = "Bundle", "kept"
+			item.DeletePath = "Bundle"
 			m.items[item.ID] = item
 		}
 	}
@@ -166,32 +160,7 @@ func TestGroupedDeleteDistinguishesMemberFolderAndStandalone(t *testing.T) {
 	}
 }
 
-func TestGroupedDecisionsPersistAllMembersAndRollbackFailures(t *testing.T) {
-	s, m := testMediaLibrary(t)
-	for _, name := range []string{"Bundle/one.mp4", "Bundle/two.mp4"} {
-		writeExistingVideo(t, s, name)
-	}
-	items := discoverMedia(t, m)
-	if err := m.setGroupDecision(items[0].ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
-	for _, member := range m.items {
-		if member.Decision != "kept" || member.ImportRequested {
-			t.Fatal("legacy group decision moved files or split decisions")
-		}
-	}
-	m.path = t.TempDir()
-	if err := m.setGroupDecision(items[0].ID, "undecided"); err == nil {
-		t.Fatal("failed persistence returned success")
-	}
-	for _, member := range m.items {
-		if member.Decision != "kept" {
-			t.Fatal("failed group decision was not rolled back")
-		}
-	}
-}
-
-func TestGroupedKeepRejectsMissingMemberAndOldNestedReservation(t *testing.T) {
+func TestGroupedImportRejectsMissingMemberAndOldNestedReservation(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	configureMediaStorage(t, s, t.TempDir())
 	for _, name := range []string{"Bundle/main.mp4", "Bundle/Related/extra.mp4"} {
@@ -209,7 +178,7 @@ func TestGroupedKeepRejectsMissingMemberAndOldNestedReservation(t *testing.T) {
 	}
 	extra.ContentState = "missing"
 	m.items[extra.ID] = extra
-	if err := m.setGroupDecision(main.ID, "kept"); err == nil || m.items[main.ID].ImportRequested {
+	if err := m.requestImportUnit(main.ID, true); err == nil || m.items[main.ID].ImportRequested {
 		t.Fatal("missing group member was silently omitted")
 	}
 	extra.ContentState = "ready"
@@ -217,7 +186,7 @@ func TestGroupedKeepRejectsMissingMemberAndOldNestedReservation(t *testing.T) {
 	if err := m.requestImport(extra.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.setGroupDecision(extra.ID, "kept"); !errors.Is(err, errDownloadBusy) {
+	if err := m.requestImportUnit(extra.ID, true); !errors.Is(err, errDownloadBusy) {
 		t.Fatalf("old nested reservation reported whole-folder success: %v", err)
 	}
 }
@@ -230,7 +199,7 @@ func TestGroupedIdentitiesAndDeletionStayWithinStorageLocation(t *testing.T) {
 		writeMediaFixture(t, root, "Bundle/video.mp4", "video")
 	}
 	discoverMedia(t, m)
-	items := m.listGrouped("all", "Bundle")
+	items := m.listGrouped("Bundle")
 	if len(items) != 3 {
 		t.Fatalf("same-named folders disappeared: %+v", items)
 	}

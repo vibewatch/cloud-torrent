@@ -74,17 +74,15 @@ export interface LibrarySummary {
   incomplete: number;
 }
 export interface LibraryFile {
-  Review?: { ID: string; State: string; Decision: string };
+  Review?: { ID: string; State: string };
   Name: string;
   Path?: string;
   path?: string;
   Directory?: boolean;
-  Children?: LibraryFile[];
   Size?: number;
   Ready?: boolean;
   Incomplete?: boolean;
   Modified?: string;
-  Truncated?: boolean;
 }
 export interface Configuration {
   DownloadDirectory?: string;
@@ -103,14 +101,12 @@ export interface Configuration {
 export interface AppState {
   Storage?: { ConfigDirectory?: string };
   Torrents: Record<string, Torrent>;
-  Downloads: LibraryFile | null;
   Config: Configuration;
   Stats: {
     Title?: string; Version?: string; Runtime?: string; Uptime?: string;
     System?: { set?: boolean; cpu?: number; diskFree?: number; diskUsed?: number; diskTotal?: number; memoryUsed?: number; memoryTotal?: number; goMemory?: number; goRoutines?: number };
   };
   Media: { Available?: boolean; ReviewRevision?: number };
-  Capabilities?: { Library?: boolean; TransferFiles?: boolean };
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
 }
 export interface MediaItem {
@@ -126,7 +122,6 @@ export interface MediaItem {
   groupName?: string;
   groupMemberName?: string;
   groupFolder?: boolean;
-  keepImports?: boolean;
   locationId?: string;
   location?: string;
   previewThumbnail?: string;
@@ -137,7 +132,6 @@ export interface MediaItem {
   contentState: string;
   previewState: string;
   previewCount?: number;
-  decision: string;
   deleteState: string;
   catalog?: Release;
 }

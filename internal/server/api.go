@@ -35,44 +35,18 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		system := s.system
 		s.statsMu.RUnlock()
 		config := s.engine.Config()
-		filesMode := r.URL.Query().Get("files")
-		if filesMode != "" && filesMode != "0" && filesMode != "1" {
-			http.Error(w, "files must be 0 or 1", http.StatusBadRequest)
-			return
-		}
-		torrentFilesMode := r.URL.Query().Get("torrentFiles")
-		if torrentFilesMode != "" && torrentFilesMode != "0" && torrentFilesMode != "1" {
-			http.Error(w, "torrentFiles must be 0 or 1", http.StatusBadRequest)
-			return
-		}
-		var files *fsNode
-		if filesMode != "0" {
-			var err error
-			files, err = listFiles(config.DownloadDirectory)
-			if err != nil {
-				http.Error(w, "Unable to list downloads: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-		}
-		var torrents map[string]*engine.Torrent
-		if torrentFilesMode == "0" {
-			torrents = s.engine.GetTorrentSummaries()
-		} else {
-			torrents = s.engine.GetTorrents()
-		}
+		torrents := s.engine.GetTorrentSummaries()
 		if s.mediaLibrary != nil {
 			s.mediaLibrary.annotateArchiveState(torrents)
 		}
 		writeJSON(w, struct {
-			Config       engine.Config
-			Storage      struct{ ConfigDirectory string }
-			Downloads    *fsNode `json:",omitempty"`
-			Torrents     map[string]*engine.Torrent
-			Stats        any
-			Media        any
-			Capabilities struct{ Library, TransferFiles bool }
-			Health       healthReport
-		}{config, struct{ ConfigDirectory string }{filepath.Dir(s.ConfigPath)}, files, torrents,
+			Config   engine.Config
+			Storage  struct{ ConfigDirectory string }
+			Torrents map[string]*engine.Torrent
+			Stats    any
+			Media    any
+			Health   healthReport
+		}{config, struct{ ConfigDirectory string }{filepath.Dir(s.ConfigPath)}, torrents,
 			struct {
 				Title, Version, Runtime string
 				Uptime                  time.Time
@@ -82,7 +56,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				Available      bool
 				ReviewRevision uint64
 			}{s.media != nil && s.media.available, s.mediaLibrary.reviewVersion()},
-			struct{ Library, TransferFiles bool }{true, true}, s.health()})
+			s.health()})
 		return
 	case action == "torrent/files":
 		if r.Method != http.MethodGet {

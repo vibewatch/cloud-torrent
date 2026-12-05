@@ -59,14 +59,13 @@ type mediaLibraryItem struct {
 	GroupName         string             `json:"groupName,omitempty"`
 	GroupMemberName   string             `json:"groupMemberName,omitempty"`
 	GroupFolder       bool               `json:"groupFolder,omitempty"`
-	KeepImports       bool               `json:"keepImports"`
 	ImportRequested   bool               `json:"-"`
 	Location          string             `json:"location,omitempty"`
 	LocationID        string             `json:"locationId,omitempty"`
 	Archive           *mediaArchive      `json:"-"`
 	Origin            string             `json:"origin,omitempty"`
 	FileModifiedAt    time.Time          `json:"-"`
-	DownloadDirectory string             `json:"-"` // Storage root; the legacy snapshot key also covers media locations.
+	DownloadDirectory string             `json:"-"`
 	ID                string             `json:"id"`
 	AcquisitionID     string             `json:"acquisitionId"`
 	InfoHash          string             `json:"infoHash"`
@@ -77,7 +76,6 @@ type mediaLibraryItem struct {
 	ContentState      string             `json:"contentState"`
 	PreviewState      string             `json:"previewState"`
 	PreviewError      string             `json:"previewError,omitempty"`
-	Decision          string             `json:"decision"`
 	DeleteState       string             `json:"deleteState"`
 	CreatedAt         time.Time          `json:"createdAt"`
 	CompletedAt       time.Time          `json:"completedAt,omitempty"`
@@ -175,14 +173,9 @@ func (m *mediaLibraryManager) load() error {
 	if snapshot.Version != mediaLibraryVersion || snapshot.Acquisitions == nil || snapshot.Items == nil {
 		return fmt.Errorf("unsupported or incomplete %s", mediaLibraryFile)
 	}
-	directory := m.server.engine.Config().DownloadDirectory
-	torrents := m.server.engine.GetTorrents()
 	for id, stored := range snapshot.Acquisitions {
 		acquisition := stored.mediaAcquisition
 		acquisition.DownloadDirectory = stored.DownloadDirectory
-		if acquisition.DownloadDirectory == "" && torrents[acquisition.InfoHash] != nil {
-			acquisition.DownloadDirectory = directory
-		}
 		m.acquisitions[id] = acquisition
 	}
 	for id, stored := range snapshot.Items {
@@ -192,19 +185,7 @@ func (m *mediaLibraryManager) load() error {
 		item.FileModifiedAt = stored.FileModifiedAt
 		item.Archive = stored.Archive
 		item.ImportRequested = stored.ImportRequested
-		if item.DownloadDirectory == "" && torrents[item.InfoHash] != nil {
-			files, err := m.server.engine.GetTorrentFiles(item.InfoHash)
-			if err != nil {
-				return fmt.Errorf("resolve legacy media ownership: %w", err)
-			}
-			for _, file := range files {
-				if file.Path == item.Path {
-					item.DownloadDirectory = directory
-					break
-				}
-			}
-		}
-		if item.DeleteState == "" || item.DeleteState == "none" {
+		if item.DeleteState == "" {
 			item.DeleteState = "active"
 		}
 		if item.DeleteState == "deleting" {
@@ -238,8 +219,7 @@ func (m *mediaLibraryManager) load() error {
 		}
 		m.items[id] = item
 	}
-	// Persist inferred legacy ownership before a later configuration change.
-	return m.saveLocked()
+	return nil
 }
 
 func (m *mediaLibraryManager) saveLocked() error {
@@ -542,7 +522,7 @@ acquisitionsLoop:
 				Catalog: acquisition.Catalog, PosterURL: acquisition.PosterURL,
 				FileName: path.Base(primary.Path), Path: primary.Path,
 				DeletePath:   torrentDeletePath(current.Name, primary.Path),
-				ContentState: "acquiring", PreviewState: "pending", Decision: "undecided",
+				ContentState: "acquiring", PreviewState: "pending",
 				DeleteState: "active", CreatedAt: now, UpdatedAt: now,
 			}
 		}
@@ -1075,10 +1055,6 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 			unlock()
 			return false, fmt.Errorf("%w: wait for library import to finish before deleting", errDownloadBusy)
 		}
-		if item.Archive != nil && item.Archive.Layout != "original" {
-			unlock()
-			return false, fmt.Errorf("%w: wait for previous imports to be restored before deleting", errDownloadBusy)
-		}
 		deletePath = item.DeletePath
 		if scope == "file" {
 			deletePath = item.Path
@@ -1091,7 +1067,7 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 		}
 		directory = item.DownloadDirectory
 	}
-	for itemID, candidate := range m.items {
+	for _, candidate := range m.items {
 		ownedPath := candidate.DeletePath
 		if scope != "" {
 			ownedPath = candidate.Path
@@ -1100,17 +1076,13 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 			(!overlapsPath(ownedPath, deletePath) && !overlapsPath(deletePath, ownedPath)) {
 			continue
 		}
-		if candidate.DeleteState == "deleting" || scope != "group" && id != "" && itemID != id && candidate.Decision == "kept" {
+		if candidate.DeleteState == "deleting" {
 			unlock()
-			return false, fmt.Errorf("%w: another title in this download is kept or being deleted", errDownloadBusy)
+			return false, fmt.Errorf("%w: another title in this download is being deleted", errDownloadBusy)
 		}
 		if candidate.ImportRequested && candidate.Archive != nil && !candidate.Archive.SourceRemoved {
 			unlock()
 			return false, fmt.Errorf("%w: wait for library import to finish before deleting", errDownloadBusy)
-		}
-		if candidate.Archive != nil && candidate.Archive.Layout != "original" {
-			unlock()
-			return false, fmt.Errorf("%w: wait for previous imports to be restored before deleting", errDownloadBusy)
 		}
 	}
 	var ids []string
@@ -1174,7 +1146,7 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 			pending, err = m.server.deleteLibraryFile(directory, deletePath)
 			if err == nil {
 				for _, copy := range copies {
-					if copy.Archive == nil || copy.Archive.Layout != "original" {
+					if copy.Archive == nil {
 						continue
 					}
 					for _, subtitle := range copy.Archive.Subtitles {
@@ -1263,7 +1235,7 @@ func (m *mediaLibraryManager) deletePathScoped(deletePath string, removeTorrents
 	return pending, err
 }
 
-func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
+func (m *mediaLibraryManager) list(query string) []mediaLibraryItem {
 	m.mu.Lock()
 	query = strings.ToLower(strings.TrimSpace(query))
 	items := make([]mediaLibraryItem, 0, len(m.items))
@@ -1278,15 +1250,14 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		}
 	}
 	for _, item := range m.items {
-		if !m.visibleInLibrary(item) || item.DeleteState == "deleted" || decision == "pending" && item.Decision != "undecided" ||
-			decision == "kept" && item.Decision != "kept" {
+		if !m.visibleInLibrary(item) || item.DeleteState == "deleted" {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(item.Catalog.Name+" "+item.FileName), query) {
 			continue
 		}
 		item = m.describeStorage(item)
-		item.ImportBlocked = item.KeepImports && m.importBlocked(item)
+		item.ImportBlocked = item.DownloadDirectory == download && m.importBlocked(item)
 		if item.DownloadDirectory == download {
 			item.ImportGroupCount = groupCounts[importGroup(item.Path)]
 		}
@@ -1320,38 +1291,6 @@ func (m *mediaLibraryManager) list(decision, query string) []mediaLibraryItem {
 		return items[i].ID < items[j].ID
 	})
 	return items
-}
-
-func (m *mediaLibraryManager) setDecision(id, decision string) error {
-	if decision == "kept" {
-		if item, exists := m.item(id); exists && item.DownloadDirectory == m.server.engine.Config().DownloadDirectory &&
-			m.server.engine.Config().MediaDirectories != nil {
-			return m.requestImport(id)
-		}
-	}
-	m.server.opMu.Lock()
-	defer m.server.opMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, exists := m.items[id]
-	if !exists || item.DeleteState != "active" {
-		return os.ErrNotExist
-	}
-	if item.Archive != nil && item.Archive.Layout != "original" {
-		return fmt.Errorf("%w: wait for previous imports to be restored", errDownloadBusy)
-	}
-	if item.ImportRequested && (item.Archive == nil || !item.Archive.SourceRemoved) {
-		return fmt.Errorf("%w: wait for library import to finish", errDownloadBusy)
-	}
-	previous := item
-	item.Decision, item.UpdatedAt = decision, time.Now().UTC()
-	m.items[id] = item
-	if err := m.saveLocked(); err != nil {
-		m.items[id] = previous
-		return err
-	}
-	m.reviewRevision++
-	return nil
 }
 
 func (m *mediaLibraryManager) previewStatus(id string) (mediaLibraryItem, []int, bool) {
@@ -1537,19 +1476,11 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			methodError(w, "GET")
 			return
 		}
-		decision := r.URL.Query().Get("decision")
-		if decision == "" {
-			decision = "all"
-		}
-		if decision != "all" && decision != "pending" && decision != "kept" {
-			http.Error(w, "Invalid media library decision filter", http.StatusBadRequest)
-			return
-		}
 		var items []mediaLibraryItem
 		if r.URL.Query().Get("grouped") == "1" {
-			items = s.mediaLibrary.listGrouped(decision, r.URL.Query().Get("q"))
+			items = s.mediaLibrary.listGrouped(r.URL.Query().Get("q"))
 		} else {
-			items = s.mediaLibrary.list(decision, r.URL.Query().Get("q"))
+			items = s.mediaLibrary.list(r.URL.Query().Get("q"))
 		}
 		if location := r.URL.Query().Get("location"); location != "" {
 			filtered := make([]mediaLibraryItem, 0, len(items))
@@ -1623,40 +1554,6 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		s.serveMediaMetadata(w, r, id)
 	case "import":
 		s.serveMediaImport(w, r, id)
-	case "decision":
-		if r.Method != http.MethodPost {
-			methodError(w, "POST")
-			return
-		}
-		var request struct {
-			Decision string `json:"decision"`
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		defer r.Body.Close()
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
-			(request.Decision != "kept" && request.Decision != "undecided") {
-			http.Error(w, "Decision must be kept or undecided", http.StatusBadRequest)
-			return
-		}
-		var decisionErr error
-		if r.URL.Query().Get("scope") == "group" {
-			decisionErr = s.mediaLibrary.setGroupDecision(id, request.Decision)
-		} else if r.URL.Query().Get("scope") == "" {
-			decisionErr = s.mediaLibrary.setDecision(id, request.Decision)
-		} else {
-			http.Error(w, "Invalid media decision scope", http.StatusBadRequest)
-			return
-		}
-		if err := decisionErr; err != nil {
-			log.Printf("Save media decision: %v", err)
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		writeJSON(w, struct {
-			Decision string `json:"decision"`
-		}{request.Decision})
 	case "delete":
 		if r.Method != http.MethodDelete {
 			methodError(w, "DELETE")

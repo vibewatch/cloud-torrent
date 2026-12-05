@@ -329,12 +329,15 @@ func (s *Server) serveMediaPlaylistM3U(w http.ResponseWriter, r *http.Request, t
 	entries := []mediaLibraryItem{target}
 	isSeries := target.LibraryCategory == "series" || target.Catalog.Kind == "series" || (target.Organization != nil && target.Organization.Category == "series")
 	if strings.EqualFold(r.URL.Query().Get("scope"), "series") && isSeries && s.mediaLibrary != nil {
-		all := s.mediaLibrary.list("kept", "")
+		all := s.mediaLibrary.list("")
 		targetSeries, _, _, _ := itemSeriesSeasonEpisode(target)
 		seriesName := strings.ToLower(strings.TrimSpace(targetSeries))
 		if seriesName != "" {
 			var siblings []mediaLibraryItem
 			for _, candidate := range all {
+				if candidate.StorageState != "stored" && candidate.DownloadDirectory != target.DownloadDirectory {
+					continue
+				}
 				candSeries, _, _, _ := itemSeriesSeasonEpisode(candidate)
 				if strings.ToLower(strings.TrimSpace(candSeries)) == seriesName && candidate.ContentState == "ready" {
 					siblings = append(siblings, candidate)

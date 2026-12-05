@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, computeAutoSubtitleLayout, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, flattenFiles, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
+import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, computeAutoSubtitleLayout, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
 import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
@@ -27,9 +27,7 @@ test('file URLs encode each segment without treating names as URLs', () => {
   assert.equal(fileURL('My album/a #1?&%.mp3'), '/download/My%20album/a%20%231%3F%26%25.mp3');
   assert.equal(fileURL(''), '/download/');
 });
-test('nested library paths omit virtual root name and readiness tracks torrent files', () => {
-  const root = { Name: 'downloads', Children: [{ Name: 'album', Directory: true, Children: [{ Name: 'a.mp3', Size: 20 }] }] };
-  assert.equal(flattenFiles(root)[0].path, 'album/a.mp3');
+test('readiness tracks torrent files', () => {
   assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3', Percent: 99 }] } }), false);
   assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3', Ready: true }] } }), true);
   assert.equal(fileReady('album/a.mp3', { x: { Files: [{ Path: 'album/a.mp3' }] } }), false);

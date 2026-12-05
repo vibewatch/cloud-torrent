@@ -197,34 +197,19 @@ func TestStorageRejectsConfigurationOverlapsWithoutChangingSavedSettings(t *test
 	}
 }
 
-func TestInitialStorageReportsLegacyLayoutInsteadOfIgnoringIt(t *testing.T) {
-	base := t.TempDir()
-	if err := os.WriteFile(filepath.Join(base, "cloud-torrent.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	s := &Server{ConfigPath: filepath.Join(base, "config", "cloud-torrent.json")}
-	if _, err := s.initialConfiguration(); err == nil || !strings.Contains(err.Error(), "legacy cloud-torrent.json") {
-		t.Fatalf("legacy settings were silently ignored: %v", err)
-	}
-}
-
 func TestExplicitMediaRootRelocationPreservesIdentityAndPreviews(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	oldRoot := filepath.Join(filepath.Dir(s.ConfigPath), "media")
 	writeMediaFixture(t, oldRoot, "film/feature.mp4", "original media")
 	writeMediaFixture(t, oldRoot, "film/notes.txt", "preserved document")
-	legacy := s.engine.Config()
-	legacy.MediaDirectories = []engine.MediaDirectory{{Name: "Media", Path: oldRoot}}
-	legacy.DefaultMediaDirectory = oldRoot
-	if err := s.engine.Configure(legacy); err != nil {
+	cfg := s.engine.Config()
+	cfg.MediaDirectories = []engine.MediaDirectory{{Name: "Media", Path: oldRoot}}
+	cfg.DefaultMediaDirectory = oldRoot
+	if err := s.engine.Configure(cfg); err != nil {
 		t.Fatal(err)
 	}
 	discoverMedia(t, manager)
 	before := discoverMedia(t, manager)[0]
-	if err := manager.setDecision(before.ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
 	for index := 1; index <= mediaPreviewCount; index++ {
 		writeMediaFixture(t, manager.previewRoot, filepath.Join(before.ID, fmt.Sprintf("%02d.webp", index)), "cached preview")
 	}
@@ -258,9 +243,9 @@ func TestExplicitMediaRootRelocationPreservesIdentityAndPreviews(t *testing.T) {
 	s.mediaLibrary = reloaded
 	discoverMedia(t, reloaded)
 	items := discoverMedia(t, reloaded)
-	if len(items) != 1 || items[0].ID != before.ID || items[0].Decision != "kept" ||
+	if len(items) != 1 || items[0].ID != before.ID ||
 		!items[0].FileModifiedAt.Equal(before.FileModifiedAt) || items[0].PreviewCount != mediaPreviewCount {
-		t.Fatalf("relocation changed media identity/review/cache: %+v", items)
+		t.Fatalf("relocation changed media identity/cache: %+v", items)
 	}
 	if response := request(s, "GET", "/api/media-library/"+before.ID+"/content", ""); response.Code != 200 || response.Body.String() != "original media" {
 		t.Fatal("relocated item no longer serves its original content")

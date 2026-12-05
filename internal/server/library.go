@@ -34,9 +34,8 @@ type libraryItem struct {
 }
 
 type libraryReview struct {
-	ID       string
-	State    string
-	Decision string
+	ID    string
+	State string
 }
 
 type librarySummary struct {
@@ -442,7 +441,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 			state = "ready"
 		}
 		if file != nil {
-			file.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+			file.Review = &libraryReview{ID: item.ID, State: state}
 		}
 		for parent := path.Dir(name); validDownloadPath(parent); parent = path.Dir(parent) {
 			folder := byPath[parent]
@@ -454,7 +453,7 @@ func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryI
 				previous = m.items[folder.Review.ID]
 			}
 			if folder.Review == nil || preferredMediaRepresentative(item, previous) {
-				folder.Review = &libraryReview{ID: item.ID, State: state, Decision: item.Decision}
+				folder.Review = &libraryReview{ID: item.ID, State: state}
 			}
 		}
 	}

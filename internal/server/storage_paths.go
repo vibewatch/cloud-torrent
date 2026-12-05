@@ -44,13 +44,6 @@ func (s *Server) initialConfiguration() (engine.Config, error) {
 		return engine.Config{}, fmt.Errorf("read configuration: %w", err)
 	}
 	base := filepath.Dir(filepath.Dir(s.ConfigPath))
-	if errors.Is(err, os.ErrNotExist) && s.ConfigPath == filepath.Join(base, "config", "cloud-torrent.json") {
-		if _, legacyErr := os.Stat(filepath.Join(base, "cloud-torrent.json")); legacyErr == nil {
-			return engine.Config{}, errors.New("legacy cloud-torrent.json found outside the configuration folder; move settings, catalogs, media-library.json and media-previews into config before starting, keeping media and downloads in separate sibling folders")
-		} else if !errors.Is(legacyErr, os.ErrNotExist) {
-			return engine.Config{}, fmt.Errorf("check legacy configuration: %w", legacyErr)
-		}
-	}
 	download := s.DownloadDirectory
 	if download == "" {
 		download = filepath.Join(base, "downloads")

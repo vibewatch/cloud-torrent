@@ -23,6 +23,76 @@ export const initialSearchOptions = () => ({
   categories: [{ id: 2000, name: 'Movies' }, { id: 3000, name: 'Audio' }, { id: 5070, name: 'Anime' }, { id: 8000, name: 'Other' }],
 });
 
+function isTorrentFinished(torrent) {
+  if (!torrent) return false;
+  if (torrent.ArchiveState === 'pending' || torrent.ArchiveState === 'error') return false;
+  if (typeof torrent.Ready === 'boolean' || typeof torrent.SelectedReady === 'boolean') {
+    return torrent.Ready === true || torrent.SelectedReady === true;
+  }
+  if (torrent.Status === 'checking') return false;
+  if (['complete', 'seeding', 'selected-complete'].includes(torrent.Status || '')) return true;
+  const size = Number(torrent.SelectedSize) > 0 ? torrent.SelectedSize : torrent.Size;
+  const downloaded = Number(torrent.SelectedSize) > 0 ? torrent.SelectedDownloaded : torrent.Downloaded;
+  return !!torrent.Loaded && Number(size) > 0 && Number(downloaded) >= Number(size);
+}
+
+function serveLibraryFromDownloads(state, url) {
+  const relPath = (url.searchParams.get('path') || '').replace(/^\/+|\/+$/g, '');
+  let node = state.Downloads || { Name: 'downloads', Directory: true, Children: [] };
+  for (const segment of relPath.split('/').filter(Boolean)) {
+    node = (node.Children || []).find(child => child.Directory && child.Name === segment);
+    if (!node) return { status: 404, body: 'Not found' };
+  }
+  const activeFileReady = new Map();
+  const activeRoots = new Set();
+  for (const torrent of Object.values(state.Torrents || {})) {
+    if (torrent.Review) continue;
+    const finished = isTorrentFinished(torrent);
+    const rootName = torrent.RootPath || (torrent.Files?.[0]?.Path ? torrent.Files[0].Path.split('/')[0] : '');
+    if (!finished && rootName) activeRoots.add(rootName);
+    for (const file of torrent.Files || []) {
+      if (!file.Path) continue;
+      activeFileReady.set(file.Path, activeFileReady.get(file.Path) !== false && file.Ready === true);
+    }
+  }
+  const rawChildren = (node.Children || []).map(child => {
+    const itemPath = child.Path ?? (relPath ? `${relPath}/${child.Name}` : child.Name);
+    const { Children: _children, ...rest } = child;
+    const ready = child.Directory ? child.Ready !== false : (activeFileReady.get(itemPath) ?? (child.Ready !== false && !child.Incomplete));
+    return { ...rest, Path: itemPath, Ready: ready };
+  });
+  let summary;
+  if (!relPath) {
+    let completed = 0, incomplete = 0;
+    for (const item of rawChildren) {
+      if (activeRoots.has(item.Name)) continue;
+      if (item.Incomplete) incomplete++;
+      else if (item.Ready !== false) completed++;
+    }
+    summary = { completed, incomplete };
+  }
+  const status = url.searchParams.get('status') || '';
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const sort = url.searchParams.get('sort') || 'name';
+  let filtered = rawChildren;
+  if (!relPath && status === 'completed') {
+    filtered = filtered.filter(item => !item.Incomplete && item.Ready !== false && !activeRoots.has(item.Name));
+  } else if (!relPath && status === 'incomplete') {
+    filtered = filtered.filter(item => !!item.Incomplete && !activeRoots.has(item.Name));
+  }
+  if (q) filtered = filtered.filter(item => item.Name.toLowerCase().includes(q));
+  const sorted = [...filtered].sort((a, b) => Number(!!b.Directory) - Number(!!a.Directory) ||
+    (sort === 'size' ? (Number(b.Size) || 0) - (Number(a.Size) || 0) :
+      sort === 'newest' ? (Date.parse(b.Modified || '') || 0) - (Date.parse(a.Modified || '') || 0) :
+        a.Name.localeCompare(b.Name, undefined, { numeric: true, sensitivity: 'base' })) ||
+    a.Name.localeCompare(b.Name, undefined, { numeric: true }));
+  const cursor = Math.max(0, Number(url.searchParams.get('cursor') || 0) || 0);
+  const limit = Math.max(1, Number(url.searchParams.get('limit') || 100) || 100);
+  const items = sorted.slice(cursor, cursor + limit);
+  const nextCursor = cursor + items.length < sorted.length ? String(cursor + items.length) : '';
+  return { json: { path: relPath, items, total: sorted.length, nextCursor, ...(summary ? { summary } : {}) } };
+}
+
 export async function fixture(page, options = {}) {
   const state = initialState(), calls = [], diagnostics = [], errors = [];
   if (options.language) await page.addInitScript(language => {
@@ -39,7 +109,22 @@ export async function fixture(page, options = {}) {
       return route.fulfill({ status: 204, body: '' });
     }
     calls.push({ path: url.pathname, query: url.search, method: req.method(), body: req.postData() });
-    if (url.pathname === '/api/state') { polls++; return route.fulfill({ json: state }); }
+    if (url.pathname === '/api/state') {
+      polls++;
+      const { Downloads: _downloads, Capabilities: _caps, Torrents: rawTorrents, ...lean } = state;
+      const Torrents = {};
+      for (const [hash, torrent] of Object.entries(rawTorrents || {})) {
+        const { Files, ...rest } = torrent;
+        const rootPath = rest.RootPath || (Array.isArray(Files) && Files[0]?.Path ? Files[0].Path.split('/')[0] : '');
+        const fileCount = rest.FileCount ?? (Array.isArray(Files) ? Files.length : undefined);
+        Torrents[hash] = {
+          ...rest,
+          ...(rootPath ? { RootPath: rootPath } : {}),
+          ...(fileCount !== undefined ? { FileCount: fileCount } : {}),
+        };
+      }
+      return route.fulfill({ json: { ...lean, Torrents } });
+    }
     if (url.pathname === '/api/acquisitions' && req.method() === 'GET') {
       return options.acquisitions ? options.acquisitions(route, url) : route.fulfill({ json: { titles: [] } });
     }
@@ -48,7 +133,9 @@ export async function fixture(page, options = {}) {
       const hash = url.searchParams.get('hash');
       return route.fulfill({ json: options.transferFiles?.[hash] || state.Torrents?.[hash]?.Files || [] });
     }
-    if (url.pathname === '/api/library' && options.library) return options.library(route, url);
+    if (url.pathname === '/api/library') {
+      return options.library ? options.library(route, url) : route.fulfill(serveLibraryFromDownloads(state, url));
+    }
     if (url.pathname === '/api/media/info') return options.mediaInfo ? options.mediaInfo(route, url) : route.fulfill({ json: { duration: 30, streams: [{ index: 0, type: 'video', codec: 'h264' }, { index: 1, type: 'audio', codec: 'aac', language: 'English' }, { index: 2, type: 'audio', codec: 'ac3', language: 'French' }, { index: 3, type: 'subtitle', codec: 'subrip', language: 'English', browserCaptions: true }] } });
     if (url.pathname === '/api/media/subtitles') return options.subtitles ? options.subtitles(route, url) :
       route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nEmbedded subtitle fixture\n' });
@@ -146,7 +233,7 @@ export async function fixture(page, options = {}) {
     return route.fulfill({ body: 'OK' });
   });
   await page.route('**/download/**', route => route.fulfill({ status: 200, body: '', contentType: 'video/mp4' }));
-  await page.goto(options.url || '/?view=overview');
+  await page.goto(options.url || '/?view=library');
   await expect(page.locator('#connection')).toHaveText(options.language === 'zh-CN' ? '已连接' : 'Connected');
   return { state, calls, diagnostics, errors, polls: () => polls };
 }

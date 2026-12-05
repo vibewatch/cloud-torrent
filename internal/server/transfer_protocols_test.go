@@ -649,19 +649,19 @@ func TestCatalogAutoImportForHTTPAndED2KAcquisitionsAndWatchlist(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		s.mediaLibrary.reconcile(context.Background())
-		stored := s.mediaLibrary.list("kept", "")
+		stored := s.mediaLibrary.list("")
 		if len(stored) == 2 && stored[0].StorageState == "stored" && stored[1].StorageState == "stored" {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for auto-imported HTTP .rmvb + eD2K TV episode: items=%+v torrents=%+v",
-				s.mediaLibrary.list("all", ""), s.engine.GetTorrents())
+				s.mediaLibrary.list(""), s.engine.GetTorrents())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
 	// Verify both files now live inside mediaDir under canonical Movies/ and TV Series/ paths and source downloads were cleaned!
-	stored := s.mediaLibrary.list("kept", "")
+	stored := s.mediaLibrary.list("")
 	for _, it := range stored {
 		if it.DownloadDirectory != mediaDir {
 			t.Fatalf("expected item %s in mediaDir %q, got %q", it.ID, mediaDir, it.DownloadDirectory)

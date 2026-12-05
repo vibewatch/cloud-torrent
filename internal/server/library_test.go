@@ -188,18 +188,15 @@ func TestLibrarySkipsUnaddressableNames(t *testing.T) {
 		}
 		query.Set("cursor", page.NextCursor)
 	}
-	tree, err := listFiles(dir)
-	if err != nil || len(tree.Children) != 2 {
-		t.Fatalf("legacy listing included unaddressable filenames: %+v %v", tree, err)
-	}
 }
 
-func TestLibraryBeyondLegacyEnumerationLimit(t *testing.T) {
+func TestLibraryLargeDirectoryPagination(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large-directory regression")
 	}
+	const count = 10005
 	dir := t.TempDir()
-	for i := 0; i < fileNumberLimit+5; i++ {
+	for i := 0; i < count; i++ {
 		file, err := os.Create(filepath.Join(dir, fmt.Sprintf("%05d.txt", i)))
 		if err != nil {
 			t.Fatal(err)
@@ -210,8 +207,8 @@ func TestLibraryBeyondLegacyEnumerationLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Total != fileNumberLimit+5 || len(page.Items) != 2 || page.Items[0].Name != "10000.txt" || page.NextCursor == "" {
-		t.Fatalf("files beyond old limit were lost: %+v", page)
+	if page.Total != count || len(page.Items) != 2 || page.Items[0].Name != "10000.txt" || page.NextCursor == "" {
+		t.Fatalf("files beyond page cursor were lost: %+v", page)
 	}
 }
 
@@ -231,25 +228,15 @@ func TestLibraryBoundsConcurrentScans(t *testing.T) {
 	<-s.librarySlots
 }
 
-func TestLibrarySnapshotSkipsFilesystemAndPreservesLegacyAPI(t *testing.T) {
+func TestStateSnapshotIsLean(t *testing.T) {
 	s := testServer(t)
-	first := request(s, "GET", "/api/state", "")
-	var legacy map[string]json.RawMessage
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &legacy) != nil || legacy["Downloads"] == nil {
-		t.Fatal("legacy file tree removed")
-	}
-	second := request(s, "GET", "/api/state?files=0&torrentFiles=0", "")
+	res := request(s, "GET", "/api/state", "")
 	var lean map[string]json.RawMessage
-	if second.Code != 200 || json.Unmarshal(second.Body.Bytes(), &lean) != nil || lean["Downloads"] != nil {
-		t.Fatalf("lean state still walks downloads: %d %s", second.Code, second.Body)
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &lean) != nil || lean["Downloads"] != nil || lean["Capabilities"] != nil {
+		t.Fatalf("state snapshot returned legacy fields: %d %s", res.Code, res.Body)
 	}
-	if !reflect.DeepEqual(legacy["Config"], lean["Config"]) ||
-		!strings.Contains(string(lean["Capabilities"]), `"Library":true`) ||
-		!strings.Contains(string(lean["Capabilities"]), `"TransferFiles":true`) {
-		t.Fatal("lean state lost configuration or capabilities")
-	}
-	if w := request(s, "GET", "/api/state?torrentFiles=all", ""); w.Code != http.StatusBadRequest {
-		t.Fatal("invalid torrent file mode accepted")
+	if lean["Config"] == nil || lean["Torrents"] == nil {
+		t.Fatal("state snapshot missing Config or Torrents")
 	}
 	if w := request(s, "GET", "/api/torrent/files?hash=missing", ""); w.Code != http.StatusNotFound {
 		t.Fatal("missing torrent file request did not return 404")

@@ -431,7 +431,6 @@ func TestPlaylistM3UHostSanitizationHeadAndSeriesAutoSidecarIMDb(t *testing.T) {
 		Path:              videoRel,
 		FileName:          videoRel,
 		DownloadDirectory: dlDir,
-		Decision:          "kept",
 		ContentState:      "ready",
 		DeleteState:       "active",
 		LibraryCategory:   "series",

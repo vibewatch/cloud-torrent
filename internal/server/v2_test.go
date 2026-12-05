@@ -18,7 +18,7 @@ func TestV2MagnetAPIAndTorrentControls(t *testing.T) {
 			t.Fatalf("adding v2-only magnet: %d %s", w.Code, w.Body)
 		}
 	}
-	w := request(s, "GET", "/api/state?files=0&torrentFiles=0", "")
+	w := request(s, "GET", "/api/state", "")
 	var state struct{ Torrents map[string]engine.Torrent }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil ||
 		len(state.Torrents) != 1 || state.Torrents[hash].InfoHash != hash {

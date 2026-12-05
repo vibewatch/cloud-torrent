@@ -92,7 +92,7 @@ func loadFullStateAll(dir, downloadDirectory string) ([]savedTorrent, []savedTra
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, nil, nil, fmt.Errorf("reading torrent state: %w", err)
 	}
-	if state.Version != 1 && state.Version != 2 {
+	if state.Version != 2 {
 		return nil, nil, nil, fmt.Errorf("unsupported torrent state version %d", state.Version)
 	}
 	if state.DownloadDirectory != "" && state.DownloadDirectory != downloadDirectory && (len(state.Torrents) != 0 || len(state.Transfers) != 0) {

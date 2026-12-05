@@ -1473,7 +1473,7 @@ test('dashboard renders safe text, preserves focus and expanded files while poll
   await expect(page.locator('#add-dialog')).toBeVisible();
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain('Mona Sans');
   await page.getByRole('button', { name: 'films', exact: true }).click();
-  await page.getByRole('searchbox', { name: 'Search this folder' }).fill('Open');
+  await page.getByRole('searchbox', { name: 'Search this folder' }).fill('film');
   await page.getByRole('searchbox', { name: 'Search this folder' }).focus();
   f.state.Torrents.abc.Percent = 70;
   await expect(page.locator('#library progress')).toHaveAttribute('value', '70', { timeout: 5000 });
@@ -1576,7 +1576,7 @@ test('transfer file refreshes stay quiet and mutations fetch fresh file state', 
       for (const record of records) for (const node of record.addedNodes) {
         if (node.textContent?.includes('Loading files')) window.loadingFlashes++;
       }
-    }).observe(document.getElementById('library'), { childList: true, subtree: true });
+    }).observe(document.querySelector('#library .torrent-files'), { childList: true, subtree: true });
   });
   await expect.poll(() => !!release).toBeTruthy();
   await expect(page.locator('.torrent-files [data-key="files-loading"]')).toHaveCount(0);
@@ -1956,7 +1956,7 @@ test('settings are a draft, survive polling, and cancel does not mutate live con
   expect(f.state.Config.DownloadDirectory).toBe('./downloads');
 });
 for (const language of ['en', 'zh-CN']) test(`quick add explains invalid input without sending a request in ${language}`, async ({ page }) => {
-  const f = await fixture(page, { language, url: '/?view=overview' });
+  const f = await fixture(page, { language, url: '/?view=library' });
   for (const source of ['not a torrent link', '   ', 'ftp://example.test/movie.torrent', 'https://user:password@example.test/movie.torrent']) {
     await page.locator('#torrent-source').fill(source);
     await page.locator('#add-submit').click();
@@ -2167,7 +2167,7 @@ for (const language of ['en', 'zh-CN']) test(`title protection opens kept conten
   await page.locator('#movie-dialog [data-action="catalog-existing"]').click();
   await expect(page.locator('#media-view')).toBeVisible();
   await expect(page.locator('#media-detail')).toContainText(movie.name);
-  expect(f.calls.some(call => call.path === '/api/media-library' && call.query.includes('decision=all'))).toBe(true);
+  expect(f.calls.some(call => call.path === '/api/media-library')).toBe(true);
   expect(f.calls.filter(call => call.path === '/api/acquisitions' && call.method === 'POST')).toHaveLength(0);
   await page.locator('.main-nav [data-view="movies"]').click();
   await page.locator('.movie-card-open').click();
@@ -2867,7 +2867,7 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
   await expect(page.locator('.preview-frame')).toHaveCount(12);
   await expect(page.locator('.preview-frame img')).toHaveCount(2);
   await expect(page.locator('[data-media-action="play"]')).toBeEnabled();
-  expect(f.calls.some(call => call.path === '/api/media-library' && call.query.includes('decision=all'))).toBe(true);
+  expect(f.calls.some(call => call.path === '/api/media-library')).toBe(true);
   item.previewState = 'ready'; item.previewCount = 12;
   f.state.Media.ReviewRevision = 1;
   await expect(page.locator('.preview-frame img')).toHaveCount(12, { timeout: 10000 });
@@ -5315,16 +5315,19 @@ test('library file details do not trigger downloads and multiselect deletion is 
   expect(f.errors).toEqual([]);
 });
 test('completed downloads remain accessible via scope filters without deleting data and verification remains visible', async ({ page }) => {
-  const f = await fixture(page, { state: { Torrents: {
-    done: { InfoHash: 'done', Name: 'Done', Loaded: true, Started: true, Ready: true, SelectedReady: true, Status: 'seeding' },
+  const state = initialState();
+  state.Downloads.Children.push({ Name: 'Done', Path: 'Done', Size: 1000, Ready: true });
+  state.Torrents = {
+    done: { InfoHash: 'done', Name: 'Done', RootPath: 'Done', Loaded: true, Started: true, Ready: true, SelectedReady: true, Status: 'seeding' },
     checking: { InfoHash: 'checking', Name: 'Checking', Loaded: true, Started: true, Ready: false, SelectedReady: false, Percent: 100, Status: 'checking' },
-  } } });
+  };
+  const f = await fixture(page, { state });
   await page.locator('[data-library-scope="downloading"]').click();
   await expect(page.locator('#library-count')).toHaveText('1');
   await expect(page.locator('#library')).not.toContainText('Done');
   await expect(page.locator('#library')).toContainText('Checking');
   await page.locator('[data-library-scope="all"]').click();
-  await expect(page.locator('#library-count')).toHaveText('5');
+  await expect(page.locator('#library-count')).toHaveText('5 / 5');
   await expect(page.locator('#library .library-entry').first()).toContainText('Checking');
   await expect(page.locator('#library')).toContainText('Done');
   await expect(page.locator('#library')).toContainText('song.mp3');
@@ -5333,7 +5336,7 @@ test('completed downloads remain accessible via scope filters without deleting d
   await expect(page.locator('#library .library-entry')).toHaveCount(0);
   await page.locator('[data-library-scope="seeding"]').click();
   await expect(page.locator('#library-count')).toHaveText('2');
-  await expect(page.locator('#library article')).toHaveCount(2);
+  await expect(page.locator('#library .library-entry')).toHaveCount(2);
   expect(f.calls.some(call => call.method === 'DELETE' || call.path === '/api/torrent')).toBe(false);
   await page.locator('[data-library-scope="completed"]').click();
   await expect(page.locator('#library')).toContainText('song.mp3');
@@ -7111,17 +7114,9 @@ test('fullscreen player keeps top heading interactive, lifts captions above cont
   expect(f.errors).toEqual([]);
 });
 
-test('subtitles force transparent emulated cues, migrate legacy dim storage, and pick language-aware fonts', async ({ page }) => {
+test('subtitles force transparent emulated cues, persist style choices, and pick language-aware fonts', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.addInitScript(() => {
-    if (!sessionStorage.getItem('seeded-legacy-sub-style')) {
-      localStorage.setItem('cloud-torrent:subtitle-style', JSON.stringify({ size: 'large', lift: 0, bg: 'dim' }));
-      sessionStorage.setItem('seeded-legacy-sub-style', '1');
-    }
-  });
   const f = await keyboardPlayer(page, { media: true });
-  const migrated = await page.evaluate(() => JSON.parse(localStorage.getItem('cloud-torrent:subtitle-style') || '{}'));
-  expect(migrated).toEqual({ size: 'large', lift: 'auto', bg: 'outline', v: 2 });
   expect(await page.evaluate(() => videojs.getPlayer('video').tech(true).featuresNativeTextTracks)).toBe(false);
 
   await page.locator('#player-caption-upload').setInputFiles({
@@ -7144,15 +7139,15 @@ test('subtitles force transparent emulated cues, migrate legacy dim storage, and
   expect(styles.bg).toBe('rgba(0, 0, 0, 0)');
   expect(styles.innerBg).toBe('rgba(0, 0, 0, 0)');
   expect(styles.fontFamily).toContain('Noto Sans SC Variable');
-  expect(styles.fontSize).toBeGreaterThanOrEqual(24);
+  expect(styles.fontSize).toBeGreaterThanOrEqual(20);
 
-  // Explicit user selection of Semi-dark persists with schema v2.
+  // Explicit user selection of Semi-dark persists cleanly.
   await page.locator('#player-studio-toggle').click();
   await page.locator('#player-studio-tab-subtitles').click();
   await page.locator('#player-sub-bg-group button[data-sub-bg="dim"]').click();
   await expect.poll(() => cueBox.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cloud-torrent:subtitle-style') || '{}'))).toEqual({
-    size: 'large', lift: 'auto', bg: 'dim', v: 2,
+    size: 'normal', lift: 'auto', bg: 'dim',
   });
   expect(f.errors).toEqual([]);
 });

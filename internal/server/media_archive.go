@@ -18,18 +18,15 @@ import (
 )
 
 type mediaArchive struct {
-	Layout            string            `json:"layout,omitempty"`
-	Group             string            `json:"group,omitempty"`
-	Restoring         bool              `json:"restoring,omitempty"`
-	RestoreModifiedAt time.Time         `json:"restoreModifiedAt,omitempty"`
-	SourceDirectory   string            `json:"sourceDirectory"`
-	SourcePath        string            `json:"sourcePath"`
-	SourceModifiedAt  time.Time         `json:"sourceModifiedAt"`
-	Directory         string            `json:"directory"`
-	Path              string            `json:"path"`
-	Temporary         string            `json:"temporary"`
-	SourceRemoved     bool              `json:"sourceRemoved,omitempty"`
-	Subtitles         []archiveSubtitle `json:"subtitles,omitempty"`
+	Group            string            `json:"group,omitempty"`
+	SourceDirectory  string            `json:"sourceDirectory"`
+	SourcePath       string            `json:"sourcePath"`
+	SourceModifiedAt time.Time         `json:"sourceModifiedAt"`
+	Directory        string            `json:"directory"`
+	Path             string            `json:"path"`
+	Temporary        string            `json:"temporary"`
+	SourceRemoved    bool              `json:"sourceRemoved,omitempty"`
+	Subtitles        []archiveSubtitle `json:"subtitles,omitempty"`
 }
 
 type archiveSubtitle struct {
@@ -45,8 +42,7 @@ func (m *mediaLibraryManager) visibleInLibrary(item mediaLibraryItem) bool {
 		return false
 	}
 	config := m.server.engine.Config()
-	// Legacy snapshots remain usable until dedicated storage is configured.
-	return config.MediaDirectories == nil || item.DownloadDirectory == config.DownloadDirectory ||
+	return item.DownloadDirectory == config.DownloadDirectory ||
 		slices.Contains(config.MediaRoots(), item.DownloadDirectory)
 }
 
@@ -487,10 +483,8 @@ func (m *mediaLibraryManager) cleanArchiveSource(item mediaLibraryItem, deleting
 			return err
 		}
 	}
-	if plan.Layout == "original" {
-		if err := pruneEmptyMediaParents(plan.SourceDirectory, plan.SourcePath); err != nil {
-			return err
-		}
+	if err := pruneEmptyMediaParents(plan.SourceDirectory, plan.SourcePath); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

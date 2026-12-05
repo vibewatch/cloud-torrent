@@ -136,7 +136,6 @@ func TestMediaMetadataBackfillAndInteractiveMatch(t *testing.T) {
 			StorageState:      "stored",
 			ContentState:      "ready",
 			DeleteState:       "active",
-			Decision:          "kept",
 			LibraryCategory:   category,
 			LibraryTitle:      title,
 			Organization:      org,

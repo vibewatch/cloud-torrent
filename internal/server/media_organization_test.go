@@ -85,7 +85,7 @@ func TestOrganizedImportPreviewCommitPreservesIdentityAndRenamesSubtitles(t *tes
 	}
 	stored := m.items[item.ID]
 	if stored.ID != item.ID || stored.LibraryCategory != "movie" || stored.LibraryGroup != "Movies/The Matrix (1999)" ||
-		stored.DownloadDirectory != library || stored.Decision != "kept" {
+		stored.DownloadDirectory != library {
 		t.Fatalf("organized import lost identity or classification: %+v", stored)
 	}
 	for _, name := range []string{
@@ -235,8 +235,8 @@ func TestOrganizedFolderLeavesExtrasMusicAndUnidentifiedVideosInDownloads(t *tes
 	if folders[0].Review == nil || folders[0].Review.ID != selected.ID {
 		t.Fatal("collapsed folder did not open its main video for inspection")
 	}
-	if err := m.setDecision(selected.ID, "kept"); err == nil {
-		t.Fatal("legacy Keep accepted an unidentified film without naming confirmation")
+	if err := m.requestImport(selected.ID); err == nil {
+		t.Fatal("automatic import accepted an unidentified film without naming confirmation")
 	}
 	plan := mediaImportPlan{Scope: "folder", Naming: mediaOrganization{Category: "movie", Title: "Film", Year: 2026}}
 	if err := m.prepareImportUnit(selected.ID, true, &plan, false, ""); err != nil {
@@ -321,7 +321,7 @@ func TestVideoImportIdentificationDoesNotTrustExtensionsDatesOrParentMetadata(t 
 	}
 }
 
-func TestExcludedVideosCannotBeImportedThroughNamingOrLegacyDecision(t *testing.T) {
+func TestExcludedVideosCannotBeImportedThroughNamingOrAutoImport(t *testing.T) {
 	for _, name := range []string{"Film.2026/Featurettes/Trailer.mp4", "Footage.26.07.23.mp4"} {
 		t.Run(name, func(t *testing.T) {
 			s, m := testMediaLibrary(t)
@@ -335,10 +335,10 @@ func TestExcludedVideosCannotBeImportedThroughNamingOrLegacyDecision(t *testing.
 					t.Fatal("known clip accepted movie naming")
 				}
 			}
-			if err := m.setDecision(item.ID, "kept"); err == nil {
-				t.Fatal("legacy decision bypassed eligibility")
+			if err := m.requestImport(item.ID); err == nil {
+				t.Fatal("auto-import bypassed eligibility")
 			}
-			if current := m.items[item.ID]; current.ImportRequested || current.Decision != "undecided" {
+			if current := m.items[item.ID]; current.ImportRequested {
 				t.Fatal("rejection mutated import state")
 			}
 			if entries, err := os.ReadDir(library); err != nil || len(entries) != 0 {

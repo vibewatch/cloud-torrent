@@ -21,13 +21,11 @@ func TestWorkflowPlainReservationNeedsCanonicalPlan(t *testing.T) {
 	if m.items[item.ID].ImportRequested {
 		t.Fatal("rejected request persisted a reservation")
 	}
-	item.Decision = "kept"
-	m.items[item.ID] = item
 	if err := m.archiveCompleted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(library); err != nil || len(entries) != 0 {
-		t.Fatal("a stored decision flag moved undecided download files")
+		t.Fatal("undecided download files were moved without reservation")
 	}
 }
 
@@ -145,16 +143,15 @@ func TestWorkflowBatchSharesOnlyIdenticalSourceSubtitle(t *testing.T) {
 	}
 }
 
-func TestWorkflowLegacyTVAndMusicUseCanonicalTargets(t *testing.T) {
+func TestWorkflowAutoImportTVAndMusicUseCanonicalTargets(t *testing.T) {
 	s, m := testMediaLibrary(t)
 	library := t.TempDir()
 	configureMediaStorage(t, s, library)
 	writeExistingVideo(t, s, "Show.S00E01.1080p.mp4")
 	writeMediaFixture(t, s.engine.Config().DownloadDirectory, "Song.flac", "audio")
 	for _, item := range discoverMedia(t, m) {
-		response := request(s, "POST", "/api/media-library/"+item.ID+"/decision", `{"decision":"kept"}`)
-		if response.Code != 200 {
-			t.Fatal(response.Body.String())
+		if err := m.requestImport(item.ID); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for range 2 {
@@ -164,7 +161,7 @@ func TestWorkflowLegacyTVAndMusicUseCanonicalTargets(t *testing.T) {
 	}
 	for _, target := range []string{"TV/Show/Season 00/Show.S00E01.1080p.mp4", "Music/Unknown Artist/Singles/Song.flac"} {
 		if _, err := os.Stat(filepath.Join(library, target)); err != nil {
-			t.Fatalf("legacy request used noncanonical destination: %s %v", target, err)
+			t.Fatalf("import request used noncanonical destination: %s %v", target, err)
 		}
 	}
 }

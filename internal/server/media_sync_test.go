@@ -22,8 +22,8 @@ func TestMissingMediaCleanupRemovesRecordsAndPreviewsWithoutTouchingSiblings(t *
 	}{
 		{"download-local", false, false, "ready"},
 		{"download-catalog", false, true, "ready"},
-		{"kept-library-catalog", true, true, "ready"},
-		{"legacy-missing-library", true, false, "missing"},
+		{"stored-library-catalog", true, true, "ready"},
+		{"missing-library", true, false, "missing"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			s, m := testMediaLibrary(t)
@@ -46,7 +46,7 @@ func TestMissingMediaCleanupRemovesRecordsAndPreviewsWithoutTouchingSiblings(t *
 			if item.ID == "" {
 				t.Fatal("fixture was not discovered")
 			}
-			item.ContentState, item.Decision = fixture.state, "kept"
+			item.ContentState = fixture.state
 			if fixture.catalog {
 				item.Origin, item.AcquisitionID = "", "catalog"
 				item.Catalog = movieRelease{Kind: "movie", ID: "tt123"}
@@ -58,7 +58,7 @@ func TestMissingMediaCleanupRemovesRecordsAndPreviewsWithoutTouchingSiblings(t *
 			if fixture.library && fixture.catalog {
 				item.Archive = &mediaArchive{
 					Directory: library, Path: item.Path, SourceDirectory: s.engine.Config().DownloadDirectory,
-					SourcePath: item.Path, SourceRemoved: true, Layout: "original",
+					SourcePath: item.Path, SourceRemoved: true,
 				}
 			}
 			m.items[item.ID] = item
@@ -226,8 +226,8 @@ func TestMissingMediaCleanupRollsBackFailedSaveBeforeCancellingWork(t *testing.T
 	}
 	delete(m.jobs, item.ID)
 	m.removePreviewCacheLocked(item.ID)
-	if items := discoverMedia(t, m); len(items) != 1 || items[0].Decision != "undecided" || items[0].PreviewCount != 0 {
-		t.Fatal("returning media reused a removed review or stale previews")
+	if items := discoverMedia(t, m); len(items) != 1 || items[0].PreviewCount != 0 {
+		t.Fatal("returning media reused stale previews")
 	}
 }
 

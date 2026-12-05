@@ -991,8 +991,8 @@ func (e *Engine) deleteTorrentsUsing(path string, completedOnly bool) (bool, err
 		path = filepath.Join(e.config.DownloadDirectory, path)
 	}
 	path = filepath.Clean(path)
-	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
-	if containsPath(path, e.config.DownloadDirectory) || containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
+	internalDir := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
+	if containsPath(path, e.config.DownloadDirectory) || containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, internalDir) || containsPath(internalDir, path) {
 		e.mut.Unlock()
 		return true, nil
 	}
@@ -1121,8 +1121,8 @@ func (e *Engine) FileBusy(path string) bool {
 		path = filepath.Join(e.config.DownloadDirectory, path)
 	}
 	path = filepath.Clean(path)
-	legacy := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
-	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, legacy) || containsPath(legacy, path) {
+	internalDir := filepath.Join(e.config.DownloadDirectory, ".cloud-torrent")
+	if containsPath(path, e.cacheDir) || containsPath(e.cacheDir, path) || containsPath(path, internalDir) || containsPath(internalDir, path) {
 		return true
 	}
 	if len(e.ts) > 0 && containsPath(path, e.config.DownloadDirectory) {

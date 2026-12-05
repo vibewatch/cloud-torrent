@@ -186,19 +186,6 @@ func TestDirectoryListingAndZIP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tree, err := listFiles(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var collection *fsNode
-	for _, node := range tree.Children {
-		if node.Name == "collection" {
-			collection = node
-		}
-	}
-	if collection == nil || !collection.Directory || collection.Size != 7 || len(collection.Children) != 2 {
-		t.Fatalf("unexpected tree: %+v", collection)
-	}
 	w := request(s, "GET", "/download/collection", "")
 	if w.Code != 200 {
 		t.Fatalf("archive: %d %s", w.Code, w.Body)
@@ -636,29 +623,6 @@ func TestFailedReconfigureRestoresConfigurationFile(t *testing.T) {
 	current, err := os.ReadFile(s.ConfigPath)
 	if err != nil || !bytes.Equal(previous, current) || !s.engine.Config().Equal(before) {
 		t.Fatal("failed reconfiguration changed the saved or running configuration")
-	}
-}
-
-func TestDirectoryEnumerationBudget(t *testing.T) {
-	for _, prefix := range []string{"file", ".hidden"} {
-		t.Run(prefix, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, suffix := range []string{"a", "b", "c", "d", "e"} {
-				if err := os.WriteFile(filepath.Join(dir, prefix+suffix), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			tree, err := listFilesWithin(dir, 3)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !tree.Truncated || len(tree.Children) > 3 {
-				t.Fatalf("directory budget was not enforced: %+v", tree)
-			}
-			if prefix == ".hidden" && len(tree.Children) != 0 {
-				t.Fatal("hidden files were exposed")
-			}
-		})
 	}
 }
 

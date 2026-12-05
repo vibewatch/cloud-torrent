@@ -142,16 +142,14 @@ func TestAcquisitionTitleIdentityIsMovieOrEpisodeNotName(t *testing.T) {
 }
 
 func TestAcquisitionTitleAvailabilityUsesOwnedExistingFiles(t *testing.T) {
-	for _, mode := range []string{"ready", "kept", "missing", "deleted", "partial", "truncated", "replaced", "symlink", "unknown-directory", "other-directory", "other-directory-missing", "unidentified", "deleting"} {
+	for _, mode := range []string{"ready", "missing", "deleted", "partial", "truncated", "replaced", "symlink", "unknown-directory", "other-directory", "other-directory-missing", "unidentified", "deleting"} {
 		t.Run(mode, func(t *testing.T) {
 			s, m := testMediaLibrary(t)
 			release := movieRelease{ID: "tt1", Kind: "movie", Name: "Movie"}
 			item := seedOwnedMedia(t, s, m, "item", "private-title/Movie.mp4")
-			item.Catalog, item.Size, item.Decision = release, 4, "undecided"
+			item.Catalog, item.Size = release, 4
 			item.InfoHash = strings.Repeat("a", 40)
 			switch mode {
-			case "kept":
-				item.Decision = "kept"
 			case "missing":
 				if err := os.Remove(filepath.Join(item.DownloadDirectory, item.Path)); err != nil {
 					t.Fatal(err)

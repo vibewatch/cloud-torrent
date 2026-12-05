@@ -151,7 +151,7 @@ export function LibraryTree(props: Props) {
     const review = file.Incomplete ? undefined : file.Review;
     const childTransfer = !fusedTorrent ? props.activeFile?.(itemPath) : undefined;
     const parentUnfinished = !!(fusedTorrent ? !finished : childTransfer && !downloadFinished(childTransfer.torrent));
-    const importReady = isReady && !parentUnfinished && !!review && review.Decision !== 'kept' && review.State === 'ready';
+    const importReady = isReady && !parentUnfinished && !!review && review.State === 'ready';
     const status = fusedTorrent ? torrentStatusCode(fusedTorrent, config) : '';
     const archiveOnly = fusedTorrent ? awaitingArchive(fusedTorrent) : false;
     const retryable = fusedTorrent ? (!!fusedTorrent.Error || fusedTorrent.Status === 'error') : false;
@@ -172,7 +172,6 @@ export function LibraryTree(props: Props) {
     const size = file.Directory ? (folderBytes > 0 ? bytes(folderBytes) : '—') : bytes(file.Size);
 
     const reviewLabel = !isReady || parentUnfinished ? '' :
-      review?.Decision === 'kept' ? t('Kept') :
       fileType === 'audio' ? '' :
       review?.State === 'error' ? t('Preview failed') :
       review && review.State !== 'ready' ? t('Previews not ready') : '';

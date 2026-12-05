@@ -21,21 +21,11 @@ import (
 	"time"
 )
 
-const fileNumberLimit = 10000
 const deletingDirectory = ".cloud-torrent/deleting"
 const cleanupRetryAttempts = 6
 const cleanupRetryDelay = 500 * time.Millisecond
 
 var errInvalidDownload = errors.New("download is not a regular file or directory")
-
-type fsNode struct {
-	Name      string
-	Size      int64
-	Modified  time.Time
-	Directory bool
-	Children  []*fsNode
-	Truncated bool `json:",omitempty"`
-}
 
 func validDownloadPath(name string) bool {
 	if name == "." || !fs.ValidPath(name) || strings.Contains(name, "\\") {
@@ -73,74 +63,6 @@ func openDownloadRoot(directory, name string) (*os.Root, error) {
 		}
 	}
 	return root, nil
-}
-
-func listFiles(directory string) (*fsNode, error) {
-	return listFilesWithin(directory, fileNumberLimit)
-}
-
-func listFilesWithin(directory string, budget int) (*fsNode, error) {
-	root, err := os.OpenRoot(directory)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	remaining := budget
-	truncated := false
-	var walk func(string) (*fsNode, error)
-	walk = func(name string) (*fsNode, error) {
-		file, err := root.Open(name)
-		if err != nil {
-			return nil, err
-		}
-		defer file.Close()
-		info, err := file.Stat()
-		if err != nil {
-			return nil, err
-		}
-		node := &fsNode{Name: info.Name(), Size: info.Size(), Modified: info.ModTime(), Directory: info.IsDir()}
-		if !info.IsDir() {
-			return node, nil
-		}
-		node.Size = 0
-		node.Children = []*fsNode{}
-		for {
-			if remaining <= 0 {
-				truncated = true
-				break
-			}
-			entries, err := file.ReadDir(min(128, remaining))
-			if err != nil && !errors.Is(err, io.EOF) {
-				return nil, err
-			}
-			// Include hidden and skipped entries in the enumeration budget.
-			remaining -= len(entries)
-			for _, entry := range entries {
-				if !validDownloadPath(entry.Name()) || entry.Type()&os.ModeSymlink != 0 ||
-					(!entry.IsDir() && !entry.Type().IsRegular()) {
-					continue
-				}
-				child, err := walk(path.Join(name, entry.Name()))
-				if errors.Is(err, os.ErrNotExist) {
-					continue // A completed deletion can race the read-only listing.
-				}
-				if err != nil {
-					return nil, err
-				}
-				node.Size += child.Size
-				node.Children = append(node.Children, child)
-			}
-			if errors.Is(err, io.EOF) {
-				break
-			}
-		}
-		return node, nil
-	}
-	result, err := walk(".")
-	if result != nil {
-		result.Truncated = truncated
-	}
-	return result, err
 }
 
 func overlapsPath(file, name string) bool {

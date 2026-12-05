@@ -23,7 +23,7 @@ func importGroup(name string) string {
 	return name
 }
 
-var errMediaImportBlocked = fmt.Errorf("%w: Another import or deletion is using this folder. Wait for it to finish, then choose Keep & import again.", errDownloadBusy)
+var errMediaImportBlocked = fmt.Errorf("%w: Another import or deletion is using this folder. Wait for it to finish, then retry the import.", errDownloadBusy)
 
 // Caller holds m.mu. Published sources still belong to their import until cleanup.
 func (m *mediaLibraryManager) importBlocked(item mediaLibraryItem) bool {
@@ -99,11 +99,6 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 	item, exists := m.items[id]
 	if !exists || item.DeleteState != "active" {
 		return os.ErrNotExist
-	}
-	for _, previous := range m.items {
-		if previous.Archive != nil && previous.Archive.Layout != "original" && previous.DeleteState != "deleted" {
-			return errors.New("wait for previous automatic imports to be restored before keeping media")
-		}
 	}
 	if item.ImportRequested {
 		if organized != nil {
@@ -258,7 +253,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 			ID: current.ID, Source: name, Target: target, Category: naming.Category,
 		})
 		plan := &mediaArchive{
-			Layout: "original", Group: group, SourceDirectory: config.DownloadDirectory, SourcePath: name,
+			Group: group, SourceDirectory: config.DownloadDirectory, SourcePath: name,
 			SourceModifiedAt: info.ModTime(), Directory: config.DefaultMediaDirectory, Path: target,
 			Temporary: path.Join(path.Dir(target), ".archive-"+randomID()),
 		}
@@ -305,7 +300,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 				}
 			}
 		}
-		current.Archive, current.ImportRequested, current.Decision = plan, true, "kept"
+		current.Archive, current.ImportRequested = plan, true
 		current.StorageError, current.UpdatedAt = "", now
 		reserved[current.ID] = current
 		return nil
@@ -448,7 +443,6 @@ func pruneEmptyMediaParents(directory, name string) error {
 func (m *mediaLibraryManager) describeStorage(item mediaLibraryItem) mediaLibraryItem {
 	config := m.server.engine.Config()
 	item.LibraryCategory = storedMediaCategory(item)
-	item.KeepImports = item.DownloadDirectory == config.DownloadDirectory && config.MediaDirectories != nil
 	item.MediaType = "video"
 	if isAudioVideoPath(item.Path) && !isVideoPath(item.Path) {
 		item.MediaType, item.PreviewState = "audio", "not-applicable"

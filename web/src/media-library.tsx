@@ -220,7 +220,6 @@ export function validItem(value: unknown): value is LibraryItem {
     (value.mediaType == null || value.mediaType === 'audio' || value.mediaType === 'video') &&
     (value.storageState == null || typeof value.storageState === 'string' && ['staged', 'importing', 'stored', 'error'].includes(value.storageState)) &&
     (value.storageError == null || typeof value.storageError === 'string') &&
-    (value.keepImports == null || typeof value.keepImports === 'boolean') &&
     (value.importBlocked == null || typeof value.importBlocked === 'boolean') &&
     (value.groupFolder == null || typeof value.groupFolder === 'boolean') &&
     (!value.groupFolder || typeof value.groupId === 'string' && !!value.groupId && typeof value.groupName === 'string' && !!value.groupName) &&
@@ -229,7 +228,7 @@ export function validItem(value: unknown): value is LibraryItem {
     ['locationId', 'location'].every(key => value[key] == null || typeof value[key] === 'string') &&
     (value.origin == null || typeof value.origin === 'string') &&
     (value.previewThumbnail == null || typeof value.previewThumbnail === 'string') &&
-    ['id', 'fileName', 'contentState', 'previewState', 'decision', 'deleteState'].every(key => typeof value[key] === 'string') &&
+    ['id', 'fileName', 'contentState', 'previewState', 'deleteState'].every(key => typeof value[key] === 'string') &&
     ['size', 'previewCount'].every(key => value[key] == null || typeof value[key] === 'number') &&
     (value.catalog == null || validCatalog(value.catalog));
 }
@@ -239,8 +238,7 @@ export function mediaIsAudio(item: LibraryItem): boolean {
 }
 
 export function mediaImportPending(item: LibraryItem): boolean {
-  return item.storageState === 'importing' ||
-    item.decision === 'kept' && item.storageState === 'error';
+  return item.storageState === 'importing' || item.storageState === 'error';
 }
 
 export type MediaStatusTone = 'new' | 'ready' | 'active' | 'watched' | 'warning' | 'danger' | 'neutral';
@@ -290,20 +288,6 @@ export function mediaStorageStatus(item: LibraryItem): string {
     case 'error': return t('Import failed');
     default: return '';
   }
-}
-
-export function mediaKeepImports(item: LibraryItem): boolean {
-  return item.keepImports ?? (!!item.storageState && item.storageState !== 'stored');
-}
-
-export function mediaKeepDecision(item: LibraryItem): 'kept' | 'undecided' {
-  return item.decision === 'kept' && !(mediaKeepImports(item) && item.storageState === 'staged') ? 'undecided' : 'kept';
-}
-
-export function mediaKeepLabel(item: LibraryItem): string {
-  if (mediaImportPending(item)) return item.storageState === 'error' ? t('Waiting to retry') : t('Importing…');
-  if (mediaKeepDecision(item) === 'undecided') return t('Review again');
-  return mediaKeepImports(item) ? t('Keep & import') : t('Mark as kept');
 }
 
 export function validMediaLocations(value: unknown): value is MediaLocation[] {
@@ -473,7 +457,7 @@ export class MediaLibraryView {
       this.render();
     }
     try {
-      const response = await request(`/api/media-library?decision=all&grouped=1&storage=${this.inspection ? 'all' : 'stored'}`, {
+      const response = await request(`/api/media-library?grouped=1&storage=${this.inspection ? 'all' : 'stored'}`, {
         cache: 'no-store',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
@@ -955,13 +939,13 @@ export class MediaLibraryView {
     const audio = mediaIsAudio(item);
     const storageStatus = mediaStorageStatus(item);
     const importing = mediaImportPending(item);
-    const keepImports = mediaKeepImports(item);
+    const canImport = !!item.storageState && item.storageState !== 'stored';
     const group = mediaGroups(this.items).find(group => group.members.some(member => member.id === item.id));
     const folder = !!group?.folder;
     const multiMember = !!group && group.members.length > 1;
     const groupPending = !!group?.members.some(mediaImportPending);
     const groupBlocked = !!group?.members.some(member => member.importBlocked || member.deleteState !== 'active');
-    const groupUnready = keepImports && !!group?.members.some(member => member.contentState !== 'ready');
+    const groupUnready = canImport && !!group?.members.some(member => member.contentState !== 'ready');
     const groupDeleteArmed = this.armedGroupDelete === group?.id;
     const fileDeleteBlocked = cannotMutate || importing || groupPending;
     const folderDeleteBlocked = cannotMutate || groupPending || groupBlocked;
@@ -1009,7 +993,7 @@ export class MediaLibraryView {
           importing ? t('Import requested. Files remain available while they are moved to the library.') :
           t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
         </p>
-        {keepImports && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
+        {canImport && <p id="media-storage-move-help" className="muted">{t('After the move succeeds, associated seeding stops and completed torrent records are removed. Only empty download folders are pruned.')}</p>}
       </details>
     </div>;
     renderInto(this.content, <Fragment key={group?.id || item.id}>

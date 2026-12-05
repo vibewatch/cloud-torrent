@@ -98,7 +98,11 @@ async function waitForServer(url) {
       if (response.ok) {
         const state = await response.json();
         if (!state.Media?.Available) throw new Error('FFmpeg and ffprobe must be installed for media integration');
-        if (state.Downloads?.Children?.length >= 3) return;
+        const libraryResponse = await fetch(`${url}/api/library?limit=10`, { signal: AbortSignal.timeout(1000) });
+        if (libraryResponse.ok) {
+          const listing = await libraryResponse.json();
+          if (listing.items?.length >= 3) return;
+        }
       }
     } catch (error) {
       if (error.message.includes('must be installed')) throw error;
@@ -191,7 +195,7 @@ try {
     version: 1, acquisitions: {}, items: { 'title-fixture': {
       id: 'title-fixture', catalog: title, downloadDirectory: library, path: titleFile, deletePath: titleFile,
       fileName: titleFile, size: (await stat(join(downloads, titleFile))).size, contentState: 'ready',
-      previewState: 'pending', decision: 'undecided', deleteState: 'active', createdAt: now, updatedAt: now,
+      previewState: 'pending', deleteState: 'active', createdAt: now, updatedAt: now,
     } },
   }), { mode: 0o600 });
   environment.E2E_TITLE_FIXTURE = JSON.stringify({ id: titleID, itemId: 'title-fixture', hashes: titleHashes });

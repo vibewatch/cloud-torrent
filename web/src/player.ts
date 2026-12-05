@@ -160,7 +160,6 @@ interface PlayerElements {
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = (): string => t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 const SUBTITLE_STYLE_KEY = 'cloud-torrent:subtitle-style';
-const SUBTITLE_STYLE_VERSION = 2;
 const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
 const ASPECT_MODES: AspectMode[] = ['contain', 'cover', '16:9', '21:9', '4:3'];
@@ -2569,23 +2568,19 @@ export class Player {
     const raw = this.storage(() => localStorage.getItem(SUBTITLE_STYLE_KEY));
     if (!raw) return;
     try {
-      const parsed = JSON.parse(raw) as Partial<SubtitleStyle> & { v?: number };
+      const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
       if (parsed.size && ['small', 'normal', 'large', 'xlarge'].includes(parsed.size)) this.subtitleStyle.size = parsed.size;
-      const legacy = parsed.v !== SUBTITLE_STYLE_VERSION;
       if (parsed.lift === 'auto' || (typeof parsed.lift === 'number' && [0, 36, 76].includes(parsed.lift))) {
-        this.subtitleStyle.lift = legacy && parsed.lift === 0 ? 'auto' : parsed.lift;
+        this.subtitleStyle.lift = parsed.lift;
       }
       if (parsed.bg && ['dim', 'outline', 'solid', 'yellow'].includes(parsed.bg)) {
-        this.subtitleStyle.bg = legacy && parsed.bg === 'dim' ? 'outline' : parsed.bg;
-      }
-      if (legacy) {
-        this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify({ ...this.subtitleStyle, v: SUBTITLE_STYLE_VERSION })));
+        this.subtitleStyle.bg = parsed.bg;
       }
     } catch { /* ignore invalid json */ }
   }
 
   private saveAndApplySubtitleStyle(): void {
-    this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify({ ...this.subtitleStyle, v: SUBTITLE_STYLE_VERSION })));
+    this.storage(() => localStorage.setItem(SUBTITLE_STYLE_KEY, JSON.stringify(this.subtitleStyle)));
     this.applySubtitleStyle();
   }
 

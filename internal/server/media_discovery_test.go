@@ -31,7 +31,7 @@ func discoverMedia(t *testing.T, manager *mediaLibraryManager) []mediaLibraryIte
 			t.Fatal(err)
 		}
 	}
-	return manager.list("all", "")
+	return manager.list("")
 }
 
 func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) {
@@ -48,13 +48,13 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 	}
 	manager.items["catalog"] = mediaLibraryItem{
 		ID: "catalog", DownloadDirectory: root, Path: "catalog.mp4",
-		DeleteState: "active", Decision: "kept", ContentState: "ready",
+		DeleteState: "active", ContentState: "ready",
 		Catalog: movieRelease{ID: "tt123", Kind: "movie", Name: "Verified title"},
 	}
 	if err := manager.discoverExisting(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if items := manager.list("all", ""); len(items) != 1 || items[0].ID != "catalog" {
+	if items := manager.list(""); len(items) != 1 || items[0].ID != "catalog" {
 		t.Fatalf("unstable files entered the public library: %+v", items)
 	}
 	if len(manager.items) != 4 {
@@ -68,7 +68,7 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 		if !isVideoPath(item.Path) {
 			previewState = "not-applicable"
 		}
-		if item.ContentState != "checking" || item.PreviewState != previewState || item.Decision != "undecided" ||
+		if item.ContentState != "checking" || item.PreviewState != previewState ||
 			item.Origin != "library" || item.Path != item.DeletePath || item.Catalog.ID != "" {
 			t.Fatalf("incorrect imported review: %+v", item)
 		}
@@ -83,9 +83,6 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 			t.Fatalf("stable file not ready: %+v", item)
 		}
 	}
-	if err := manager.setDecision(items[0].ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
 	reloaded, err := newMediaLibraryManager(s)
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +91,8 @@ func TestExistingMediaDiscoveryPersistsAndDoesNotDuplicateCatalog(t *testing.T) 
 	if len(again) != 4 {
 		t.Fatalf("restart duplicated imports: %+v", again)
 	}
-	kept, ok := reloaded.item(items[0].ID)
-	if !ok || kept.Decision != "kept" {
-		t.Fatal("rescan or restart lost review decision")
+	if _, ok := reloaded.item(items[0].ID); !ok {
+		t.Fatal("rescan or restart lost item identity")
 	}
 	response := request(s, "GET", "/api/media-library", "")
 	if response.Code != 200 || strings.Contains(response.Body.String(), root) || strings.Contains(response.Body.String(), "series/two.mkv") {
@@ -142,14 +138,11 @@ func TestExistingMediaRespectsTorrentVerificationAndEmptyFiles(t *testing.T) {
 	}
 }
 
-func TestExistingMediaReplacementGetsNewReviewAndCancelsOldWork(t *testing.T) {
+func TestExistingMediaReplacementGetsNewIdentityAndCancelsOldWork(t *testing.T) {
 	s, manager := testMediaLibrary(t)
 	writeExistingVideo(t, s, "video.mp4")
 	discoverMedia(t, manager)
 	old := discoverMedia(t, manager)[0]
-	if err := manager.setDecision(old.ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
 	preview := filepath.Join(manager.previewRoot, old.ID, "01.webp")
 	if err := os.MkdirAll(filepath.Dir(preview), 0700); err != nil {
 		t.Fatal(err)
@@ -169,8 +162,8 @@ func TestExistingMediaReplacementGetsNewReviewAndCancelsOldWork(t *testing.T) {
 	}
 	delete(manager.jobs, old.ID)
 	items := discoverMedia(t, manager)
-	if len(items) != 1 || items[0].ID == old.ID || items[0].Decision != "undecided" || items[0].PreviewState != "pending" {
-		t.Fatalf("replacement reused old review/cache: %+v", items)
+	if len(items) != 1 || items[0].ID == old.ID || items[0].PreviewState != "pending" {
+		t.Fatalf("replacement reused old identity/cache: %+v", items)
 	}
 	if _, err := os.Stat(preview); !os.IsNotExist(err) {
 		t.Fatalf("old previews remain: %v", err)
@@ -197,9 +190,6 @@ func TestExistingMediaDeletePreservesSiblingAndDoesNotResurrect(t *testing.T) {
 	writeExistingVideo(t, s, "pack/one.mp4")
 	writeExistingVideo(t, s, "pack/two.mp4")
 	items := discoverMedia(t, manager)
-	if err := manager.setDecision(items[1].ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := manager.delete(items[0].ID); err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +197,8 @@ func TestExistingMediaDeletePreservesSiblingAndDoesNotResurrect(t *testing.T) {
 		t.Fatalf("deletion affected sibling: %v", err)
 	}
 	remaining := discoverMedia(t, manager)
-	if len(remaining) != 1 || remaining[0].ID != items[1].ID || remaining[0].Decision != "kept" {
-		t.Fatalf("deleted video resurrected or sibling decision lost: %+v", remaining)
+	if len(remaining) != 1 || remaining[0].ID != items[1].ID {
+		t.Fatalf("deleted video resurrected or sibling lost: %+v", remaining)
 	}
 }
 
@@ -275,9 +265,6 @@ func TestExistingMediaCatalogAcquisitionReusesImportedReview(t *testing.T) {
 	}
 	discoverMedia(t, manager)
 	old := discoverMedia(t, manager)[0]
-	if err := manager.setDecision(old.ID, "kept"); err != nil {
-		t.Fatal(err)
-	}
 	data, _ := torrentFileFixture(t)
 	data = bytes.ReplaceAll(data, []byte("data.bin"), []byte("film.mp4"))
 	if response := request(s, "POST", "/api/torrentfile", string(data)); response.Code != 200 {
@@ -298,7 +285,7 @@ func TestExistingMediaCatalogAcquisitionReusesImportedReview(t *testing.T) {
 	}
 	manager.reconcile(context.Background())
 	items := discoverMedia(t, manager)
-	if len(items) != 1 || items[0].ID != old.ID || items[0].Decision != "kept" ||
+	if len(items) != 1 || items[0].ID != old.ID ||
 		items[0].Catalog.Name != "Verified film" || items[0].DeletePath != old.Path {
 		t.Fatalf("catalog acquisition duplicated or changed imported ownership: %+v", items)
 	}
@@ -352,15 +339,15 @@ func TestActiveDownloadChurnDoesNotAccumulateEphemeralTombstones(t *testing.T) {
 		t.Fatalf("expected 0 pending ready previews and 0 deleted tombstones, got %+v", diag.Library)
 	}
 
-	// Inject legacy ephemeral churn tombstones and verify reload compacts them while preserving completed tombstones.
-	manager.items["legacy-ephemeral-tombstone"] = mediaLibraryItem{
-		ID: "legacy-ephemeral-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
-		Path: "sample/old.mp4", DeletePath: "sample/old.mp4", Decision: "undecided",
+	// Inject ephemeral churn tombstones and verify reload compacts them while preserving completed tombstones.
+	manager.items["ephemeral-tombstone"] = mediaLibraryItem{
+		ID: "ephemeral-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
+		Path: "sample/old.mp4", DeletePath: "sample/old.mp4",
 		DeleteState: "deleted", ContentState: "deleted", PreviewState: "deleted",
 	}
-	manager.items["kept-completed-tombstone"] = mediaLibraryItem{
-		ID: "kept-completed-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
-		Path: "sample/completed.mp4", DeletePath: "sample/completed.mp4", Decision: "kept",
+	manager.items["completed-tombstone"] = mediaLibraryItem{
+		ID: "completed-tombstone", Origin: "library", DownloadDirectory: s.engine.Config().DownloadDirectory,
+		Path: "sample/completed.mp4", DeletePath: "sample/completed.mp4",
 		CompletedAt: time.Now().UTC(), DeleteState: "deleted", ContentState: "deleted", PreviewState: "deleted",
 	}
 	if err := manager.saveLocked(); err != nil {
@@ -370,11 +357,11 @@ func TestActiveDownloadChurnDoesNotAccumulateEphemeralTombstones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := reloaded.items["legacy-ephemeral-tombstone"]; exists {
-		t.Fatal("legacy ephemeral churn tombstone was not compacted on load")
+	if _, exists := reloaded.items["ephemeral-tombstone"]; exists {
+		t.Fatal("ephemeral churn tombstone was not compacted on load")
 	}
-	if _, exists := reloaded.items["kept-completed-tombstone"]; !exists {
-		t.Fatal("completed kept tombstone was unexpectedly removed")
+	if _, exists := reloaded.items["completed-tombstone"]; !exists {
+		t.Fatal("completed tombstone was unexpectedly removed")
 	}
 
 	// Orphaned uncompleted library file removed before second scan must be cleaned up.

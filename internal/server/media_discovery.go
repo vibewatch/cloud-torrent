@@ -169,7 +169,6 @@ func isEphemeralLibraryItem(item mediaLibraryItem) bool {
 		item.AcquisitionID == "" &&
 		item.InfoHash == "" &&
 		item.Archive == nil &&
-		item.Decision == "undecided" &&
 		item.CompletedAt.IsZero()
 }
 
@@ -339,7 +338,7 @@ func (m *mediaLibraryManager) importExisting(ctx context.Context, directory stri
 				ID: id, Origin: "library", DownloadDirectory: directory,
 				Path: file.Path, DeletePath: file.Path, FileName: path.Base(file.Path), Size: info.Size(),
 				FileModifiedAt: info.ModTime(), ContentState: "checking", PreviewState: "pending",
-				Decision: "undecided", DeleteState: "active", CreatedAt: now, UpdatedAt: now,
+				DeleteState: "active", CreatedAt: now, UpdatedAt: now,
 			}
 			created = append(created, id)
 		}
