@@ -2000,7 +2000,7 @@ export class Player {
   private canPlayVideoStreamNatively(): boolean {
     if (!this.videoStream) return true;
     const codec = (this.videoStream.codec || '').toLowerCase();
-    const isHighBitDepth = /(?:10|12)/.test(this.videoStream.pixelFormat || '');
+    const isHighBitDepth = /(?:p10|p12|10le|10be|12le|12be|p010|p012)/i.test(this.videoStream.pixelFormat || '');
     const caps = getBrowserMediaCapabilities();
     if (this.videoStream.doviProfile === 5 && !caps.dolbyVision.supported) return false;
     if (codec === 'h264' || codec === 'avc1') return !isHighBitDepth;

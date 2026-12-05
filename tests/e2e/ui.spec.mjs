@@ -9540,3 +9540,49 @@ test('Video.js 10 sliders, speed menu, and stage click guards handle keyboard an
   await expect(page.locator('#player-dialog')).toBeHidden();
   expect(f.errors).toEqual([]);
 });
+
+test('Video.js 10 emits media errors once and clears video src synchronously on reset', async ({ page }) => {
+  const wav = wavFixture(6);
+  const state = initialState();
+  state.Downloads = {
+    Children: [
+      { Name: 'Good.mp4', Size: wav.length },
+      { Name: 'Broken.mp4', Size: 128 },
+    ],
+  };
+  const f = await fixture(page, {
+    url: '/?view=library',
+    media: false,
+    state,
+    mediaInfo: route => route.fulfill({
+      json: { format: 'mov,mp4', duration: 6, streams: [{ index: 0, type: 'video', codec: 'h264', pixelFormat: 'yuv420p' }] },
+    }),
+  });
+  await page.route('**/download/Good.mp4*', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.route('**/download/Broken.mp4*', route => route.fulfill({ status: 404, body: 'missing' }));
+
+  // 1. Open valid file, attach error counter, then call reset() and verify src attribute clears synchronously.
+  await page.locator('[data-key="Good.mp4"] .library-file-target').click();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2);
+  const resetResult = await page.evaluate(() => {
+    const p = document.getElementById('video').vjs10;
+    window.__vjsErrorCount = 0;
+    p.on('error', () => { window.__vjsErrorCount += 1; });
+    p.reset();
+    return {
+      hasSrcAttr: p.videoEl.hasAttribute('src'),
+      currentSrcProp: p.src(),
+    };
+  });
+  expect(resetResult).toEqual({ hasSrcAttr: false, currentSrcProp: '' });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.__vjsErrorCount)).toBe(0);
+  await page.locator('#player-close').click();
+
+  // 2. Open broken file and verify error fires exactly once (not duplicated by videoEl + hlsjsEl).
+  await page.locator('[data-key="Broken.mp4"] .library-file-target').click();
+  await expect(page.locator('#player-status')).toContainText('cannot play this file');
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.__vjsErrorCount)).toBe(1);
+  expect(f.errors).toEqual([]);
+});

@@ -53,7 +53,7 @@ type mediaStream struct {
 	ChannelLayout   string  `json:"channelLayout,omitempty"`
 	Default         bool    `json:"default,omitempty"`
 	Forced          bool    `json:"forced,omitempty"`
-	PixelFormat     string  `json:"-"`
+	PixelFormat     string  `json:"pixelFormat,omitempty"`
 	ColorTransfer   string  `json:"-"`
 	ColorSpace      string  `json:"-"`
 	ColorPrimaries  string  `json:"-"`
@@ -129,13 +129,13 @@ type mediaInfo struct {
 }
 
 type mediaOptions struct {
-	Path        string  `json:"path,omitempty"`
-	ItemID      string  `json:"itemId,omitempty"`
-	Audio       *int    `json:"audio,omitempty"`
-	Subtitle    *int    `json:"subtitle,omitempty"`
-	Mode        string  `json:"mode"`
-	MaxHeight   int     `json:"maxHeight,omitempty"`
-	Start       float64 `json:"start,omitempty"`
+	Path             string  `json:"path,omitempty"`
+	ItemID           string  `json:"itemId,omitempty"`
+	Audio            *int    `json:"audio,omitempty"`
+	Subtitle         *int    `json:"subtitle,omitempty"`
+	Mode             string  `json:"mode"`
+	MaxHeight        int     `json:"maxHeight,omitempty"`
+	Start            float64 `json:"start,omitempty"`
 	AllowHEVC        bool    `json:"allowHevc,omitempty"`
 	AllowHEVC10      *bool   `json:"allowHevc10,omitempty"`
 	AllowDolbyVision bool    `json:"allowDolbyVision,omitempty"`
@@ -580,7 +580,7 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 			Channels       int             `json:"channels"`
 			ChannelLayout  string          `json:"channel_layout"`
 			SideDataList   []probeSideData `json:"side_data_list"`
-			Tags struct {
+			Tags           struct {
 				Language string `json:"language"`
 				Title    string `json:"title"`
 			} `json:"tags"`
@@ -636,19 +636,19 @@ func (m *mediaManager) probe(ctx context.Context, sourceID string) (mediaInfo, e
 				fps = parseProbeFrameRate(stream.RFrameRate)
 			}
 			item := mediaStream{
-				Index:         stream.Index,
-				Type:          stream.CodecType,
-				Codec:         stream.CodecName,
-				Language:      stream.Tags.Language,
-				Title:         stream.Tags.Title,
-				Width:         max(stream.Width, 0),
-				Height:        max(stream.Height, 0),
-				FrameRate:     fps,
-				BitRate:       streamBitRate,
-				Channels:      max(stream.Channels, 0),
-				ChannelLayout: boundedSearchValue(stream.ChannelLayout, 32),
-				Default:       stream.Disposition.Default != 0,
-				Forced:        stream.Disposition.Forced != 0,
+				Index:          stream.Index,
+				Type:           stream.CodecType,
+				Codec:          stream.CodecName,
+				Language:       stream.Tags.Language,
+				Title:          stream.Tags.Title,
+				Width:          max(stream.Width, 0),
+				Height:         max(stream.Height, 0),
+				FrameRate:      fps,
+				BitRate:        streamBitRate,
+				Channels:       max(stream.Channels, 0),
+				ChannelLayout:  boundedSearchValue(stream.ChannelLayout, 32),
+				Default:        stream.Disposition.Default != 0,
+				Forced:         stream.Disposition.Forced != 0,
 				PixelFormat:    stream.PixelFormat,
 				ColorTransfer:  stream.ColorTransfer,
 				ColorSpace:     stream.ColorSpace,
@@ -752,7 +752,7 @@ func mediaArgs(source, directory string, info mediaInfo, options mediaOptions) (
 
 	if video != nil {
 		args = append(args, "-map", "0:"+strconv.Itoa(video.Index))
-		is10Bit := strings.Contains(video.PixelFormat, "10") || strings.Contains(video.PixelFormat, "12")
+		is10Bit := isHighBitDepthPixelFormat(video.PixelFormat)
 		hevcBitDepthOK := !is10Bit || options.AllowHEVC10 == nil || *options.AllowHEVC10
 		proprietaryDoVi := video.isProprietaryDoVi()
 		hevcColorOK := !proprietaryDoVi || options.AllowDolbyVision
@@ -1040,30 +1040,6 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 	if !directVideo {
 		hwUsed = options.hwEncoder
 	}
-	var videoCodec, audioCodec, resolution string
-	for _, st := range info.Streams {
-		if st.Type == "video" && videoCodec == "" {
-			if directVideo {
-				videoCodec = strings.ToUpper(st.Codec)
-			} else {
-				videoCodec = "H.264"
-			}
-			if options.MaxHeight > 0 && (st.Height == 0 || st.Height > options.MaxHeight) {
-				resolution = fmt.Sprintf("%dp", options.MaxHeight)
-			} else if st.Height > 0 && st.Width > 0 {
-				resolution = fmt.Sprintf("%dx%d", st.Width, st.Height)
-			}
-		}
-		if st.Type == "audio" && (options.Audio == nil && audioCodec == "" || options.Audio != nil && st.Index == *options.Audio) {
-			if st.Codec == "aac" && options.Mode != "transcode" {
-				audioCodec = "AAC Copy"
-			} else if st.Channels >= 6 {
-				audioCodec = "AAC Cinema Stereo"
-			} else {
-				audioCodec = "AAC Stereo"
-			}
-		}
-	}
 	var videoStreamPtr, primaryAudioPtr, subtitlePtr *mediaStream
 	for i := range info.Streams {
 		st := &info.Streams[i]
@@ -1082,11 +1058,54 @@ func (m *mediaManager) start(parent context.Context, source string, info mediaIn
 			}
 		}
 	}
+	multi := selectMultiAudioStreams(info, primaryAudioPtr, videoStreamPtr != nil && subtitlePtr == nil && options.MultiAudio)
 	var audioTracks []int
-	if multi := selectMultiAudioStreams(info, primaryAudioPtr, videoStreamPtr != nil && subtitlePtr == nil && options.MultiAudio); len(multi) >= 2 {
+	if len(multi) >= 2 {
 		audioTracks = make([]int, 0, len(multi))
 		for _, a := range multi {
 			audioTracks = append(audioTracks, a.Index)
+		}
+	}
+	primaryAudioCopyFlag := "-c:a"
+	if len(multi) >= 2 {
+		primaryOrdinal := 0
+		if primaryAudioPtr != nil {
+			for k, a := range multi {
+				if a.Index == primaryAudioPtr.Index {
+					primaryOrdinal = k
+					break
+				}
+			}
+		}
+		primaryAudioCopyFlag = "-c:a:" + strconv.Itoa(primaryOrdinal)
+	}
+	directAudio := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == primaryAudioCopyFlag {
+			directAudio = args[i+1] == "copy"
+			break
+		}
+	}
+	var videoCodec, audioCodec, resolution string
+	if videoStreamPtr != nil {
+		if directVideo {
+			videoCodec = strings.ToUpper(videoStreamPtr.Codec)
+		} else {
+			videoCodec = "H.264"
+		}
+		if options.MaxHeight > 0 && (videoStreamPtr.Height == 0 || videoStreamPtr.Height > options.MaxHeight) {
+			resolution = fmt.Sprintf("%dp", options.MaxHeight)
+		} else if videoStreamPtr.Height > 0 && videoStreamPtr.Width > 0 {
+			resolution = fmt.Sprintf("%dx%d", videoStreamPtr.Width, videoStreamPtr.Height)
+		}
+	}
+	if primaryAudioPtr != nil {
+		if directAudio {
+			audioCodec = "AAC Copy"
+		} else if primaryAudioPtr.Channels >= 6 {
+			audioCodec = "AAC Cinema Stereo"
+		} else {
+			audioCodec = "AAC Stereo"
 		}
 	}
 	playlistEntry := "index.m3u8"
@@ -1145,22 +1164,13 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 			budgetLimit = maxDirectMediaBytes
 		}
 		needsMaster := strings.HasSuffix(job.URL, "/master.m3u8")
-		jobPlaylistReady := func() bool {
-			if needsMaster {
-				st, err := os.Stat(filepath.Join(job.dir, "master.m3u8"))
-				if err != nil || st.Size() <= 0 {
-					return false
-				}
-			}
-			return playlistHasPlayableSegment(job.dir)
-		}
 		playlistReady := false
 		for {
 			select {
 			case err := <-finished:
 				return playlistReady, err, stderr.data
 			case <-ticker.C:
-				if !playlistReady && jobPlaylistReady() {
+				if !playlistReady && jobPlaylistReady(job.dir, needsMaster) {
 					playlistReady = true
 					m.mu.Lock()
 					if job.Status == "starting" {
@@ -1205,7 +1215,7 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 		m.fail(job, err.Error())
 		return
 	}
-	if !playlistHasPlayableSegment(job.dir) {
+	if !jobPlaylistReady(job.dir, strings.HasSuffix(job.URL, "/master.m3u8")) {
 		log.Printf("[playback] job-empty job=%s source=%q elapsed=%s stderr=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond), bytes.TrimSpace(stderrData))
 		m.fail(job, "Conversion produced no playable media")
 		return
@@ -1215,6 +1225,26 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 	m.mu.Unlock()
 	log.Printf("[playback] job-complete job=%s source=%q directVideo=%v hw=%q elapsed=%s", job.ID, job.name, job.DirectVideo, job.HWAccel, time.Since(startedAt).Round(time.Millisecond))
 	_ = ready
+}
+
+func isHighBitDepthPixelFormat(pixFmt string) bool {
+	lower := strings.ToLower(strings.TrimSpace(pixFmt))
+	for _, token := range []string{"p10", "p12", "10le", "10be", "12le", "12be", "p010", "p012"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func jobPlaylistReady(directory string, needsMaster bool) bool {
+	if needsMaster {
+		st, err := os.Stat(filepath.Join(directory, "master.m3u8"))
+		if err != nil || st.Size() <= 0 {
+			return false
+		}
+	}
+	return playlistHasPlayableSegment(directory)
 }
 
 func cleanMediaJobDir(directory string) {

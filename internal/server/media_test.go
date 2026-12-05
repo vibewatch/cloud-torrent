@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -856,4 +857,136 @@ func TestVirtualContainerAudioTrackSelectionServesSelectedTrackAndRanges(t *test
 	}
 }
 
+func TestMediaStreamPixelFormatJSONAndBitDepthDetection(t *testing.T) {
+	raw, err := json.Marshal(mediaStream{
+		Index:       0,
+		Type:        "video",
+		Codec:       "hevc",
+		PixelFormat: "yuv420p10le",
+	})
+	if err != nil {
+		t.Fatalf("marshal mediaStream: %v", err)
+	}
+	if !strings.Contains(string(raw), `"pixelFormat":"yuv420p10le"`) {
+		t.Fatalf("expected pixelFormat in JSON, got %s", raw)
+	}
+	rawEmpty, err := json.Marshal(mediaStream{Index: 0, Type: "video", Codec: "h264"})
+	if err != nil {
+		t.Fatalf("marshal empty pixelFormat: %v", err)
+	}
+	if strings.Contains(string(rawEmpty), `"pixelFormat"`) {
+		t.Fatalf("expected empty pixelFormat to be omitted, got %s", rawEmpty)
+	}
 
+	for _, high := range []string{"yuv420p10le", "yuv420p10be", "yuv422p10le", "p010le", "yuv420p12le", "p012le"} {
+		if !isHighBitDepthPixelFormat(high) {
+			t.Fatalf("expected %q to be detected as high bit depth", high)
+		}
+	}
+	for _, eightBit := range []string{"", "yuv420p", "yuvj420p", "nv12", "nv21", "yuv410p", "yuv411p"} {
+		if isHighBitDepthPixelFormat(eightBit) {
+			t.Fatalf("expected 8-bit format %q not to be detected as high bit depth", eightBit)
+		}
+	}
+}
+
+func TestJobPlaylistReadyRequiresMasterWhenExpected(t *testing.T) {
+	dir := t.TempDir()
+	playlist := "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.0,\n000000.m4s\n"
+	if err := os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte(playlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init.mp4"), []byte("ftyp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "000000.m4s"), []byte("moof"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !jobPlaylistReady(dir, false) {
+		t.Fatal("expected index.m3u8 job to be ready when master is not required")
+	}
+	if jobPlaylistReady(dir, true) {
+		t.Fatal("expected master.m3u8 job not to be ready when master.m3u8 is missing")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "master.m3u8"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if jobPlaylistReady(dir, true) {
+		t.Fatal("expected master.m3u8 job not to be ready when master.m3u8 is empty")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "master.m3u8"), []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.m3u8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !jobPlaylistReady(dir, true) {
+		t.Fatal("expected master.m3u8 job to be ready once master.m3u8 is populated")
+	}
+}
+
+func TestMediaStartMixedMultiAudioCodecLabel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub test")
+	}
+	stubFFmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(stubFFmpeg, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &mediaManager{
+		available: true,
+		ffmpeg:    stubFFmpeg,
+		dir:       t.TempDir(),
+		baseURL:   "http://127.0.0.1:0",
+		jobs:      make(map[string]*mediaJob),
+		sources:   make(map[string]*mediaSource),
+		stop:      make(chan struct{}),
+	}
+	defer mgr.close()
+
+	sampleFile := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(sampleFile, []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	startJob := func(streams []mediaStream) mediaJob {
+		f, err := os.Open(sampleFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srcID, err := mgr.addSource(f, "movie.mkv")
+		if err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		job, err := mgr.start(t.Context(), srcID, mediaInfo{
+			Format:   "matroska",
+			Duration: 60,
+			Streams:  streams,
+		}, mediaOptions{
+			Mode:       "auto",
+			MultiAudio: true,
+		})
+		if err != nil {
+			t.Fatalf("mgr.start: %v", err)
+		}
+		mgr.release(job.ID)
+		return job
+	}
+
+	mixed := startJob([]mediaStream{
+		{Index: 0, Type: "video", Codec: "h264", PixelFormat: "yuv420p", Width: 1920, Height: 1080},
+		{Index: 1, Type: "audio", Codec: "aac", Channels: 6, Language: "zho"},
+		{Index: 2, Type: "audio", Codec: "ac3", Channels: 6, Language: "eng"},
+	})
+	if mixed.AudioCodec != "AAC Cinema Stereo" {
+		t.Fatalf("mixed multi-audio AudioCodec = %q, want %q", mixed.AudioCodec, "AAC Cinema Stereo")
+	}
+
+	uniform := startJob([]mediaStream{
+		{Index: 0, Type: "video", Codec: "h264", PixelFormat: "yuv420p", Width: 1920, Height: 1080},
+		{Index: 1, Type: "audio", Codec: "aac", Channels: 6, Language: "zho"},
+		{Index: 2, Type: "audio", Codec: "aac", Channels: 6, Language: "eng"},
+	})
+	if uniform.AudioCodec != "AAC Copy" {
+		t.Fatalf("uniform AAC multi-audio AudioCodec = %q, want %q", uniform.AudioCodec, "AAC Copy")
+	}
+}

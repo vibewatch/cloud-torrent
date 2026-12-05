@@ -107,7 +107,7 @@ const HLS_TYPES = new Set([
 ]);
 
 const MEDIA_EVENTS = new Set([
-  'abort', 'canplay', 'canplaythrough', 'durationchange', 'emptied', 'ended', 'error',
+  'abort', 'canplay', 'canplaythrough', 'durationchange', 'emptied', 'ended',
   'loadeddata', 'loadedmetadata', 'loadstart', 'pause', 'play', 'playing', 'progress',
   'ratechange', 'seeked', 'seeking', 'stalled', 'suspend', 'timeupdate', 'volumechange', 'waiting',
 ]);
@@ -824,8 +824,9 @@ export class VideoJS10Player {
       this.videoEl.removeAttribute('src');
       this.videoEl.load();
     };
+    const loadPromise = this.hlsjsEl.load();
     clearVideoAttr();
-    void this.hlsjsEl.load().then(clearVideoAttr).catch(() => {});
+    void loadPromise.then(clearVideoAttr).catch(() => {});
     this.refreshTextTrackDisplay();
   }
 

@@ -114,16 +114,16 @@ type previewJob struct {
 }
 
 type mediaLibraryManager struct {
-	server         *Server
-	path           string
-	previewRoot    string
-	mu             sync.Mutex
-	acquisitions   map[string]mediaAcquisition
-	items          map[string]mediaLibraryItem
-	queue          chan string
-	queued         map[string]struct{}
-	jobs           map[string]*previewJob
-	archiveJobs    map[string]*previewJob
+	server             *Server
+	path               string
+	previewRoot        string
+	mu                 sync.Mutex
+	acquisitions       map[string]mediaAcquisition
+	items              map[string]mediaLibraryItem
+	queue              chan string
+	queued             map[string]struct{}
+	jobs               map[string]*previewJob
+	archiveJobs        map[string]*previewJob
 	discoveryWake      chan struct{}
 	reconcileWake      chan struct{}
 	metadataWake       chan struct{}
@@ -1624,7 +1624,11 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 				return
 			}
 			defer file.Close()
-			info, _ := file.Stat()
+			info, err := file.Stat()
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "image/webp")
 			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 			http.ServeContent(w, r, info.Name(), info.ModTime(), file)
