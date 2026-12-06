@@ -466,3 +466,84 @@ func TestAcquisitionTitleStatusesBridgeDoubanAndIMDbMovies(t *testing.T) {
 	}
 }
 
+func TestAcquisitionTitleStatusesBridgeDoubanAndIMDbSeries(t *testing.T) {
+	s, _ := testMediaLibrary(t)
+	dir := s.engine.Config().DownloadDirectory
+	writeFile := func(rel string) (string, os.FileInfo) {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rel, info
+	}
+	p1, i1 := writeFile("TV/Lanxiang.S01E03.mkv")
+	p2, i2 := writeFile("TV/Other.S01E03.mkv")
+
+	s.series = []movieRelease{
+		{ID: "tt32500958:1:3", Kind: "series", Name: "The Heir", Year: 2026, Season: 1, Episode: 3},
+		{ID: "tt32500958:1:4", Kind: "series", Name: "The Heir", Year: 2026, Season: 1, Episode: 4},
+		{ID: "tt99999902:1:3", Kind: "series", Name: "Twin Show", Year: 2026, Season: 1, Episode: 3},
+	}
+	s.chineseMetadata = &chineseMetadataCache{
+		entries: map[string]chineseMetadataEntry{
+			"tt32500958": {Metadata: localizedMetadata{Name: "兰香如故"}},
+		},
+	}
+
+	s.mediaLibrary.mu.Lock()
+	s.mediaLibrary.items["ep-db"] = mediaLibraryItem{
+		ID:                "ep-db",
+		Path:              p1,
+		DownloadDirectory: dir,
+		Origin:            "library",
+		DeleteState:       "active",
+		ContentState:      "ready",
+		Size:              i1.Size(),
+		FileModifiedAt:    i1.ModTime(),
+		LibraryTitle:      "兰香如故",
+		Catalog:           movieRelease{ID: "db36449295:1:3", Kind: "series", Name: "兰香如故", Year: 2026, Season: 1, Episode: 3},
+	}
+	s.mediaLibrary.items["ep-tt"] = mediaLibraryItem{
+		ID:                "ep-tt",
+		Path:              p2,
+		DownloadDirectory: dir,
+		Origin:            "library",
+		DeleteState:       "active",
+		ContentState:      "ready",
+		Size:              i2.Size(),
+		FileModifiedAt:    i2.ModTime(),
+		LibraryTitle:      "Twin Show",
+		Catalog:           movieRelease{ID: "tt99999901:1:3", Kind: "series", Name: "Twin Show", Year: 2026, Season: 1, Episode: 3},
+	}
+	s.mediaLibrary.mu.Unlock()
+
+	byID := make(map[string]acquisitionTitleStatus)
+	for _, st := range titleStatuses(t, s) {
+		byID[st.CatalogID] = st
+	}
+	if st, ok := byID["tt32500958:1:3"]; !ok || st.State != "library" || st.ItemID != "ep-db" {
+		t.Fatalf("expected Douban episode db36449295:1:3 to bridge to IMDb tt32500958:1:3, got %+v", byID)
+	}
+	if _, ok := byID["tt32500958:1:4"]; ok {
+		t.Fatalf("different episode tt32500958:1:4 must not be bridged from S01E03: %+v", byID["tt32500958:1:4"])
+	}
+	if _, ok := byID["tt99999902:1:3"]; ok {
+		t.Fatalf("distinct IMDb series tt99999902 must not be conflated with tt99999901: %+v", byID["tt99999902:1:3"])
+	}
+
+	s.mediaLibrary.mu.Lock()
+	filtered, err := s.mediaLibrary.titleStatusesLocked("series:tt32500958:1:3")
+	s.mediaLibrary.mu.Unlock()
+	if err != nil || len(filtered) != 1 || filtered[0].CatalogID != "tt32500958:1:3" || filtered[0].ItemID != "ep-db" {
+		t.Fatalf("expected filtered bridge for series:tt32500958:1:3, got %+v err=%v", filtered, err)
+	}
+}
+
+

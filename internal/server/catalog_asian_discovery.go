@@ -1190,49 +1190,325 @@ func isAsianRelease(release movieRelease) bool {
 	return hasChineseText(release.Name)
 }
 
-func mergeAsianMoviesIntoCatalog(candidates []movieRelease, asian []movieRelease) []movieRelease {
-	byID := make(map[string]int, len(candidates))
-	byNormTitle := make(map[string]int, len(candidates))
-	for i, c := range candidates {
-		byID[c.ID] = i
-		if n := normalizeMovieTitle(c.Name); n != "" {
-			byNormTitle[n] = i
+type crossProviderMerge struct {
+	CanonicalID string
+	Kind        string
+	Douban      movieRelease
+}
+
+func isAsianRegionCode(region string) bool {
+	return region == "zh" || region == "kr" || region == "jp"
+}
+
+func mergeDoubanMetadataIntoCanonical(dst *movieRelease, db movieRelease) {
+	if isAsianRegionCode(db.Region) || dst.Region == "" {
+		if db.Region != "" {
+			dst.Region = db.Region
 		}
 	}
-	for _, item := range asian {
-		matchIdx := -1
-		if idx, ok := byID[item.ID]; ok {
-			matchIdx = idx
-		} else if item.OriginalName != "" {
-			if idx, ok := byNormTitle[normalizeMovieTitle(item.OriginalName)]; ok && candidates[idx].Year == item.Year {
-				matchIdx = idx
-			}
-		}
-		if matchIdx >= 0 {
-			existing := &candidates[matchIdx]
-			if existing.Region == "" {
-				existing.Region = item.Region
-			}
-			if existing.OriginalName == "" && item.OriginalName != "" {
-				existing.OriginalName = item.OriginalName
-			}
-			for _, src := range item.Sources {
-				existing.Sources = addMovieSource(existing.Sources, src)
-			}
-			existing.Torrents = rankedMovieTorrents(append(existing.Torrents, item.Torrents...), 8)
-			existing.Variants = max(existing.Variants, len(existing.Torrents))
-			if item.Published > existing.Published {
-				existing.Published = item.Published
-			}
+	if dst.OriginalName == "" && db.OriginalName != "" && !strings.EqualFold(db.OriginalName, dst.Name) {
+		dst.OriginalName = db.OriginalName
+	}
+	if dst.Summary == "" && db.Summary != "" {
+		dst.Summary = db.Summary
+	}
+	if len(dst.Genres) == 0 && len(db.Genres) > 0 {
+		dst.Genres = append([]string(nil), db.Genres...)
+	}
+	if len(dst.Director) == 0 && len(db.Director) > 0 {
+		dst.Director = append([]string(nil), db.Director...)
+	}
+	if len(dst.Stars) == 0 && len(db.Stars) > 0 {
+		dst.Stars = append([]string(nil), db.Stars...)
+	}
+	if dst.Rating <= 0 && db.Rating > 0 {
+		dst.Rating = db.Rating
+	}
+	if dst.Runtime <= 0 && db.Runtime > 0 {
+		dst.Runtime = db.Runtime
+	}
+	for _, src := range db.Sources {
+		dst.Sources = addMovieSource(dst.Sources, src)
+	}
+	dst.Torrents = rankedMovieTorrents(append(append([]movieTorrent(nil), dst.Torrents...), db.Torrents...), 8)
+	dst.Variants = max(dst.Variants, db.Variants, len(dst.Torrents))
+	if db.Published > dst.Published {
+		dst.Published = db.Published
+	}
+}
+
+func dedupeCrossProviderMovies(releases []movieRelease, zhNames map[string]string) ([]movieRelease, []crossProviderMerge) {
+	if len(releases) < 2 {
+		return releases, nil
+	}
+	out := make([]movieRelease, 0, len(releases))
+	ttByNorm := make(map[string][]int)
+	var dbItems []movieRelease
+	for _, item := range releases {
+		if isDoubanCatalogID(item.ID) {
+			dbItems = append(dbItems, item)
 			continue
 		}
-		byID[item.ID] = len(candidates)
-		if n := normalizeMovieTitle(item.Name); n != "" {
-			byNormTitle[n] = len(candidates)
+		idx := len(out)
+		out = append(out, item)
+		if isIMDbCatalogID(item.ID) {
+			titles, _ := releaseTitlesAndYear(item, nil, 0, zhNames)
+			for _, norm := range titles {
+				ttByNorm[norm] = append(ttByNorm[norm], idx)
+			}
 		}
-		candidates = append(candidates, item)
 	}
-	return candidates
+	if len(dbItems) == 0 {
+		return releases, nil
+	}
+	var merges []crossProviderMerge
+	for _, db := range dbItems {
+		titles, dbYear := releaseTitlesAndYear(db, nil, 0, zhNames)
+		matched := make(map[int]struct{})
+		if dbYear > 0 {
+			for _, norm := range titles {
+				for _, idx := range ttByNorm[norm] {
+					if out[idx].Year > 0 && absInt(out[idx].Year-dbYear) <= 1 {
+						matched[idx] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(matched) == 1 {
+			var targetIdx int
+			for idx := range matched {
+				targetIdx = idx
+			}
+			mergeDoubanMetadataIntoCanonical(&out[targetIdx], db)
+			merges = append(merges, crossProviderMerge{
+				CanonicalID: out[targetIdx].ID,
+				Kind:        "movie",
+				Douban:      db,
+			})
+			continue
+		}
+		out = append(out, db)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Published != out[j].Published {
+			return out[i].Published > out[j].Published
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, merges
+}
+
+func dedupeCrossProviderSeries(releases []movieRelease, zhNames map[string]string) ([]movieRelease, []crossProviderMerge) {
+	if len(releases) < 2 {
+		return releases, nil
+	}
+	type ttShowInfo struct {
+		baseID  string
+		year    int
+		sample  movieRelease
+		indices []int
+	}
+	out := make([]movieRelease, 0, len(releases))
+	epIndex := make(map[string]int, len(releases))
+	ttShows := make(map[string]*ttShowInfo)
+	ttTitles := make(map[string][]string)
+	var dbOrder []string
+	dbGroups := make(map[string][]movieRelease)
+
+	for _, item := range releases {
+		base := catalogBaseID(item.ID)
+		if isDoubanCatalogID(base) {
+			if _, exists := dbGroups[base]; !exists {
+				dbOrder = append(dbOrder, base)
+			}
+			dbGroups[base] = append(dbGroups[base], item)
+			continue
+		}
+		idx := len(out)
+		out = append(out, item)
+		epIndex[item.ID] = idx
+		if isIMDbCatalogID(base) {
+			show := ttShows[base]
+			if show == nil {
+				show = &ttShowInfo{baseID: base, sample: item}
+				ttShows[base] = show
+			}
+			show.indices = append(show.indices, idx)
+			titles, yr := releaseTitlesAndYear(item, nil, 0, zhNames)
+			if show.year <= 0 && yr > 0 {
+				show.year = yr
+			}
+			ttTitles[base] = append(ttTitles[base], titles...)
+		}
+	}
+	if len(dbOrder) == 0 || len(ttShows) == 0 {
+		return releases, nil
+	}
+	ttByNorm := make(map[string][]string, len(ttShows)*2)
+	for base := range ttShows {
+		for _, norm := range normalizedAliasTitles(ttTitles[base]...) {
+			ttByNorm[norm] = append(ttByNorm[norm], base)
+		}
+	}
+
+	var merges []crossProviderMerge
+	for _, dbBase := range dbOrder {
+		eps := dbGroups[dbBase]
+		var allTitles []string
+		dbYear := 0
+		dbRegion := ""
+		for _, ep := range eps {
+			t, yr := releaseTitlesAndYear(ep, nil, 0, zhNames)
+			allTitles = append(allTitles, t...)
+			if dbYear <= 0 && yr > 0 {
+				dbYear = yr
+			}
+			if !isAsianRegionCode(dbRegion) && ep.Region != "" {
+				dbRegion = ep.Region
+			}
+		}
+		matched := make(map[string]struct{})
+		for _, norm := range normalizedAliasTitles(allTitles...) {
+			for _, ttBase := range ttByNorm[norm] {
+				if aliasYearsCompatible(dbYear, ttShows[ttBase].year, true) {
+					matched[ttBase] = struct{}{}
+				}
+			}
+		}
+		if len(matched) != 1 {
+			out = append(out, eps...)
+			continue
+		}
+		var ttBase string
+		for k := range matched {
+			ttBase = k
+		}
+		targetShow := ttShows[ttBase]
+		if isAsianRegionCode(dbRegion) {
+			for _, idx := range targetShow.indices {
+				out[idx].Region = dbRegion
+			}
+		}
+		for _, ep := range eps {
+			_, s, e := parseSeriesCatalogCoords(ep.ID, ep.Season, ep.Episode)
+			rekeyedID := ttBase + ":" + strconv.Itoa(s) + ":" + strconv.Itoa(e)
+			if existingIdx, ok := epIndex[rekeyedID]; ok {
+				mergeDoubanMetadataIntoCanonical(&out[existingIdx], ep)
+				if out[existingIdx].EpisodeName == "" && ep.EpisodeName != "" {
+					out[existingIdx].EpisodeName = ep.EpisodeName
+				}
+				continue
+			}
+			cloned := ep
+			cloned.ID = rekeyedID
+			cloned.Season = s
+			cloned.Episode = e
+			if targetShow.sample.Name != "" {
+				cloned.Name = targetShow.sample.Name
+			}
+			if cloned.Year <= 0 {
+				cloned.Year = targetShow.year
+			}
+			if isAsianRegionCode(dbRegion) {
+				cloned.Region = dbRegion
+			}
+			if targetShow.sample.Poster != "" || cloned.Poster != "" {
+				cloned.Poster = "/api/movies/poster?id=" + url.QueryEscape(cloned.ID) + "&kind=series"
+			}
+			if cloned.posterURL == "" {
+				cloned.posterURL = targetShow.sample.posterURL
+			}
+			idx := len(out)
+			out = append(out, cloned)
+			epIndex[cloned.ID] = idx
+			targetShow.indices = append(targetShow.indices, idx)
+		}
+		merges = append(merges, crossProviderMerge{
+			CanonicalID: ttBase,
+			Kind:        "series",
+			Douban:      eps[0],
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Published != out[j].Published {
+			return out[i].Published > out[j].Published
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, merges
+}
+
+func (s *Server) seedChineseMetadataFromMerges(merges []crossProviderMerge) {
+	if s == nil || len(merges) == 0 {
+		return
+	}
+	s.chineseMetadataMu.Lock()
+	defer s.chineseMetadataMu.Unlock()
+	cache, err := s.chineseMetadataCacheLocked()
+	if err != nil || cache == nil {
+		return
+	}
+	now := time.Now()
+	changed := false
+	entries := make(map[string]chineseMetadataEntry, len(cache.entries)+len(merges))
+	for k, v := range cache.entries {
+		entries[k] = v
+	}
+	for _, m := range merges {
+		key := catalogBaseID(m.CanonicalID)
+		if key == "" || !hasChineseText(m.Douban.Name) {
+			continue
+		}
+		if existing, ok := entries[key]; ok && strings.TrimSpace(existing.Metadata.Name) != "" {
+			continue
+		}
+		meta := localizedMetadata{
+			Name:       strings.TrimSpace(m.Douban.Name),
+			Summary:    strings.TrimSpace(m.Douban.Summary),
+			Director:   append([]string(nil), m.Douban.Director...),
+			Stars:      append([]string(nil), m.Douban.Stars...),
+			SourceName: "Douban",
+			SourceURL:  m.Douban.SourceURL,
+		}
+		if m.Douban.SourceURL != "" {
+			meta.Sources = []metadataSource{{Name: "Douban", URL: m.Douban.SourceURL}}
+		}
+		entries[key] = chineseMetadataEntry{
+			Metadata:  meta,
+			FetchedAt: now,
+		}
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	data, err := json.Marshal(chineseMetadataSnapshot{Version: 1, Entries: entries})
+	if err != nil {
+		return
+	}
+	if err := writePrivateFileAtomic(cache.path, data); err != nil {
+		return
+	}
+	cache.entries = entries
+}
+
+func mergeAsianMoviesIntoCatalog(candidates []movieRelease, asian []movieRelease) []movieRelease {
+	combined := make([]movieRelease, 0, len(candidates)+len(asian))
+	byID := make(map[string]int, len(candidates))
+	for _, c := range candidates {
+		byID[c.ID] = len(combined)
+		combined = append(combined, c)
+	}
+	for _, item := range asian {
+		if idx, ok := byID[item.ID]; ok {
+			mergeDoubanMetadataIntoCanonical(&combined[idx], item)
+			continue
+		}
+		byID[item.ID] = len(combined)
+		combined = append(combined, item)
+	}
+	deduped, _ := dedupeCrossProviderMovies(combined, nil)
+	return deduped
 }
 
 // isWesternOnlySearchProvider reports providers that cannot handle CJK queries

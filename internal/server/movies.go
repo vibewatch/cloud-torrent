@@ -226,11 +226,16 @@ func (s *Server) recentMovies(ctx context.Context) ([]movieRelease, time.Time, e
 		return nil, time.Time{}, err
 	}
 	updated := time.Now()
+	zhNames := s.snapshotChineseNames()
 	s.moviesMu.Lock()
-	s.movies = mergeYearMovies(s.movies, movies, updated)
+	var movieMerges []crossProviderMerge
+	s.movies, movieMerges = dedupeCrossProviderMovies(mergeYearMovies(s.movies, movies, updated), zhNames)
 	movies = append([]movieRelease(nil), s.movies...)
 	s.moviesUpdated = updated
 	s.moviesMu.Unlock()
+	if len(movieMerges) > 0 {
+		s.seedChineseMetadataFromMerges(movieMerges)
+	}
 	if err := s.saveReleaseCatalog(); err != nil {
 		return nil, time.Time{}, err
 	}

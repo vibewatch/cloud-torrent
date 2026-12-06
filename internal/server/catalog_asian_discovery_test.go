@@ -275,3 +275,84 @@ func TestLiveCatalogDownloadsRoutesAsianSafely(t *testing.T) {
 		t.Fatalf("expected both CJK TorrentsCSV magnet and genuine eD2K link, got %+v", downloads)
 	}
 }
+
+func TestDedupeCrossProviderMoviesAndSeries(t *testing.T) {
+	zhNames := map[string]string{
+		"tt34386754": "欢迎来龙餐馆",
+		"tt32500958": "兰香如故",
+	}
+	moviesIn := []movieRelease{
+		{
+			ID: "tt34386754", Kind: "movie", Name: "Once Upon a Time in the Middle East", Year: 2026,
+			Sources: []string{"TorrentsCSV"},
+			Torrents: []movieTorrent{{
+				Name: "Once.Upon.2026.1080p", Magnet: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111", Seeders: 10,
+			}},
+		},
+		{
+			ID: "db35811064", Kind: "movie", Name: "欢迎来龙餐馆", Year: 2026, Region: "zh",
+			Summary: "豆瓣简介", Sources: []string{"eD2K"},
+			Torrents: []movieTorrent{{
+				Name: "欢迎来龙餐馆.2026.1080p.mkv", ED2K: "ed2k://|file|long.mkv|1500000000|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|/", Seeders: 12,
+			}},
+		},
+		{
+			ID: "tt41605854", Kind: "movie", Name: "The Odyssey", Year: 2026,
+			Torrents: []movieTorrent{{Name: "Odyssey.2026", Magnet: "magnet:?xt=urn:btih:2222222222222222222222222222222222222222", Seeders: 5}},
+		},
+		{
+			ID: "tt33764258", Kind: "movie", Name: "The Odyssey", Year: 2026,
+			Torrents: []movieTorrent{{Name: "Odyssey.Other.2026", Magnet: "magnet:?xt=urn:btih:3333333333333333333333333333333333333333", Seeders: 8}},
+		},
+	}
+	moviesOut, movieMerges := dedupeCrossProviderMovies(moviesIn, zhNames)
+	if len(moviesOut) != 3 {
+		t.Fatalf("expected 3 deduplicated movies (db merged into tt, two distinct tt preserved), got %d: %+v", len(moviesOut), moviesOut)
+	}
+	if len(movieMerges) != 1 || movieMerges[0].CanonicalID != "tt34386754" {
+		t.Fatalf("expected 1 merge into tt34386754, got %+v", movieMerges)
+	}
+	byMovieID := map[string]movieRelease{}
+	for _, m := range moviesOut {
+		byMovieID[m.ID] = m
+	}
+	if merged, ok := byMovieID["tt34386754"]; !ok || merged.Region != "zh" || len(merged.Torrents) != 2 {
+		t.Fatalf("expected merged tt34386754 to keep region=zh and both BT+eD2K torrents, got %+v", merged)
+	}
+	if _, ok := byMovieID["db35811064"]; ok {
+		t.Fatalf("expected duplicate Douban entry db35811064 to be merged away, got %+v", byMovieID)
+	}
+
+	seriesIn := []movieRelease{
+		{
+			ID: "tt32500958:1:1", Kind: "series", Name: "The Heir", Year: 2026, Season: 1, Episode: 1,
+			Torrents: []movieTorrent{{Name: "The.Heir.S01E01.1080p", Magnet: "magnet:?xt=urn:btih:4444444444444444444444444444444444444444", Seeders: 15}},
+		},
+		{
+			ID: "db36449295:1:1", Kind: "series", Name: "兰香如故", Year: 2026, Region: "zh", Season: 1, Episode: 1,
+			Torrents: []movieTorrent{{Name: "兰香如故.S01E01.mkv", ED2K: "ed2k://|file|lx1.mkv|1200000000|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|/", Seeders: 8}},
+		},
+		{
+			ID: "db36449295:1:0", Kind: "series", Name: "兰香如故", Year: 2026, Region: "zh", Season: 1, Episode: 0,
+			Torrents: []movieTorrent{{Name: "兰香如故.S01.全集.1080p", Magnet: "magnet:?xt=urn:btih:5555555555555555555555555555555555555555", Seeders: 20}},
+		},
+	}
+	seriesOut, seriesMerges := dedupeCrossProviderSeries(seriesIn, zhNames)
+	if len(seriesOut) != 2 {
+		t.Fatalf("expected 2 deduplicated series entries (S01E01 merged, S01 pack re-keyed to tt32500958:1:0), got %d: %+v", len(seriesOut), seriesOut)
+	}
+	if len(seriesMerges) != 1 || seriesMerges[0].CanonicalID != "tt32500958" {
+		t.Fatalf("expected 1 series merge into tt32500958, got %+v", seriesMerges)
+	}
+	byID := map[string]movieRelease{}
+	for _, ep := range seriesOut {
+		byID[ep.ID] = ep
+	}
+	if ep, ok := byID["tt32500958:1:1"]; !ok || ep.Region != "zh" || len(ep.Torrents) != 2 {
+		t.Fatalf("expected merged tt32500958:1:1 with region=zh and 2 torrents, got %+v", ep)
+	}
+	if pack, ok := byID["tt32500958:1:0"]; !ok || pack.Region != "zh" {
+		t.Fatalf("expected season pack re-keyed to tt32500958:1:0, got %+v", byID)
+	}
+}
+

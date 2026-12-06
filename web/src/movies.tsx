@@ -131,6 +131,33 @@ function titleStatusLabel(status: AcquisitionTitleStatus): string {
     status.state === 'other-directory' ? t('Unmounted') : t('Downloading');
 }
 
+function statusPriority(status: AcquisitionTitleStatus): number {
+  if (status.state === 'deleting') return 4;
+  if (status.state === 'library') return status.storageState === 'staged' ? 2.5 : 3;
+  if (status.state === 'downloading') return 2;
+  return 1;
+}
+
+export function seasonTitleStatus(
+  season: Pick<Season, 'episodes'>,
+  titles: ReadonlyMap<string, AcquisitionTitleStatus>,
+): { status: AcquisitionTitleStatus; label: string } | undefined {
+  let best: AcquisitionTitleStatus | undefined;
+  let libraryCount = 0;
+  for (const episode of season.episodes) {
+    const epStatus = titles.get(releaseKey(episode));
+    if (!epStatus) continue;
+    if (epStatus.state === 'library') libraryCount++;
+    if (!best || statusPriority(epStatus) > statusPriority(best)) best = epStatus;
+  }
+  if (!best) return undefined;
+  const baseLabel = titleStatusLabel(best);
+  if (best.state === 'library' && season.episodes.length > 1 && libraryCount > 0 && libraryCount < season.episodes.length) {
+    return { status: best, label: `${baseLabel} ${libraryCount}/${season.episodes.length}` };
+  }
+  return { status: best, label: baseLabel };
+}
+
 function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
   return isRecord(movie) && typeof movie.id === 'string' && typeof movie.name === 'string' &&
     Number.isInteger(movie.year) && typeof movie.published === 'string' &&
@@ -952,10 +979,12 @@ export class MovieView {
       if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
       if (movie.runtime && movie.runtime > 0) facts.push(t`${movie.runtime}m`);
       const season = isSeason(movie) ? movie : undefined;
-      const titleStatus = !season ? this.titles.get(releaseKey(movie)) : undefined;
+      const seasonBadge = season ? seasonTitleStatus(season, this.titles) : undefined;
+      const titleStatus = season ? seasonBadge?.status : this.titles.get(releaseKey(movie));
+      const titleLabel = season ? seasonBadge?.label : (titleStatus ? titleStatusLabel(titleStatus) : undefined);
       const poster = this.poster(movie, true, <>
         <div className="movie-card-badges">
-          {titleStatus ? <span className={`movie-new${titleStatus.state === 'library' && titleStatus.storageState !== 'staged' ? ' movie-owned' : ''}`} data-tone={titleStatusTone(titleStatus)}>{titleStatusLabel(titleStatus)}</span> :
+          {titleStatus && titleLabel ? <span className={`movie-new${titleStatus.state === 'library' && titleStatus.storageState !== 'staged' ? ' movie-owned' : ''}`} data-tone={titleStatusTone(titleStatus)}>{titleLabel}</span> :
             Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new" data-tone="new">{t('New')}</span>}
           {!titleStatus && <span className="movie-published">{movieDate(movie.published)}</span>}
         </div>
@@ -968,7 +997,7 @@ export class MovieView {
         </div>
       </>);
       const label = `${movie.name}${movie.kind === 'series' ? ` ${seasonLabel(movie)}` : ` (${movie.year})`}`;
-      const statusSuffix = titleStatus ? ` · ${titleStatusLabel(titleStatus)}` : '';
+      const statusSuffix = titleLabel ? ` · ${titleLabel}` : '';
       return <article className="movie-card" data-key={releaseKey(movie)} key={releaseKey(movie)}>
         {this.button(poster, movie.kind === 'series' ? 'catalog-season' : 'catalog-details', { id: movie.id, kind: movie.kind }, 'movie-card-open',
           { 'aria-label': `${movie.kind === 'series' ? t('Episodes for') : t('Details for')} ${label}${statusSuffix}`, 'aria-haspopup': 'dialog' })}
@@ -1017,7 +1046,7 @@ export class MovieView {
     const items = entries.filter(({ item, cardRelease }) =>
       !query || item.name.toLowerCase().includes(query) ||
       cardRelease.name.toLowerCase().includes(query) ||
-      (item.imdbId || '').toLowerCase().includes(query));
+      (item.catalogId || item.imdbId || '').toLowerCase().includes(query));
     this.wall.setAttribute('aria-busy', String(this.watchlistLoading && !this.watchlistLoaded));
     requiredElement('movies-description').textContent = t('Tracked movies & series · auto-grabs verified HD releases');
     requiredElement('movies-updated').textContent = '';
@@ -1040,12 +1069,27 @@ export class MovieView {
       : t('Open any movie or TV series and add it to your watchlist to automatically grab verified HD releases.');
 
     renderInto(this.wall, items.map(({ item, inFeed, cardRelease }) => {
-      const facts = [item.year ? String(item.year) : '', item.minQuality || '1080p', item.preferChineseSub ? t('Chinese subs') : ''].filter(Boolean);
-      const statusBadge = item.status === 'acquired' ? t('Acquired') : t('Watching');
+      const qualityText = item.minQuality === 'any' ? t('Any quality') : (item.minQuality || '1080p');
+      const facts = [item.year ? String(item.year) : '', qualityText, item.preferChineseSub ? t('Chinese subs') : ''].filter(Boolean);
+      let liveStatus: AcquisitionTitleStatus | undefined;
+      if (item.kind === 'movie') {
+        liveStatus = this.titles.get(`movie:${item.catalogId}`);
+      } else {
+        const prefix = `series:${item.catalogId}:`;
+        for (const [k, st] of this.titles) {
+          if ((k === `series:${item.catalogId}` || k.startsWith(prefix)) && (!liveStatus || statusPriority(st) > statusPriority(liveStatus))) {
+            liveStatus = st;
+          }
+        }
+      }
+      const acquired = Boolean(item.bestQualityGrab || item.grabbedEpisodes?.length || item.status === 'acquired');
+      const statusBadge = liveStatus ? titleStatusLabel(liveStatus) : acquired ? t('Acquired') : t('Watching');
+      const statusTone: StatusTone = liveStatus ? titleStatusTone(liveStatus) : acquired ? 'ready' : 'active';
+      const isOwned = liveStatus ? (liveStatus.state === 'library' && liveStatus.storageState !== 'staged') : acquired;
       const poster = this.poster(cardRelease, true, <>
         <div className="movie-card-badges">
-          <span className={`movie-new${item.status === 'acquired' ? ' movie-owned' : ''}`} data-tone={item.status === 'acquired' ? 'ready' : 'active'}>{statusBadge}</span>
-          {item.minQuality && <span className="movie-published">{item.minQuality}</span>}
+          <span className={`movie-new${isOwned ? ' movie-owned' : ''}`} data-tone={statusTone}>{statusBadge}</span>
+          {item.minQuality && <span className="movie-published">{qualityText}</span>}
         </div>
         <div className="movie-overlay">
           <h3>{cardRelease.name}</h3>

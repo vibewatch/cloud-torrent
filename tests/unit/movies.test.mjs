@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { episodeLabel, filterReleases, groupSeasons, releaseBadges, seasonLabel, validTitleStatus } from '../../web/src/movies.tsx';
+import { episodeLabel, filterReleases, groupSeasons, releaseBadges, seasonLabel, seasonTitleStatus, validTitleStatus } from '../../web/src/movies.tsx';
 import { forgetRemovedSources, sourceTransferHashes } from '../../web/src/search.tsx';
 
 const now = Date.parse('2026-09-24T12:00:00Z');
@@ -149,3 +149,34 @@ test('release quality badges highlight CAM warnings, Chinese subtitles, HDR, and
     { label: 'CAM / Telesync', tone: 'cam' },
   ]);
 });
+
+test('seasonTitleStatus aggregates episode library and downloading statuses for TV season cards', () => {
+  const season = {
+    episodes: [
+      { id: 'tt1:1:1', kind: 'series' },
+      { id: 'tt1:1:2', kind: 'series' },
+    ],
+  };
+  assert.equal(seasonTitleStatus(season, new Map()), undefined);
+
+  const partial = new Map([
+    ['series:tt1:1:1', { catalogId: 'tt1:1:1', kind: 'series', state: 'library', itemId: 'ep1' }],
+  ]);
+  const partialResult = seasonTitleStatus(season, partial);
+  assert.equal(partialResult?.status.state, 'library');
+  assert.equal(partialResult?.label, 'In library 1/2');
+
+  const full = new Map([
+    ['series:tt1:1:1', { catalogId: 'tt1:1:1', kind: 'series', state: 'library', itemId: 'ep1' }],
+    ['series:tt1:1:2', { catalogId: 'tt1:1:2', kind: 'series', state: 'library', itemId: 'ep2' }],
+  ]);
+  assert.equal(seasonTitleStatus(season, full)?.label, 'In library');
+
+  const mixed = new Map([
+    ['series:tt1:1:1', { catalogId: 'tt1:1:1', kind: 'series', state: 'downloading', infoHash: 'a'.repeat(40) }],
+    ['series:tt1:1:2', { catalogId: 'tt1:1:2', kind: 'series', state: 'library', itemId: 'ep2' }],
+  ]);
+  assert.equal(seasonTitleStatus(season, mixed)?.status.state, 'library');
+  assert.equal(seasonTitleStatus(season, mixed)?.label, 'In library 1/2');
+});
+

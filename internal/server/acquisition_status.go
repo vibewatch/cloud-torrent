@@ -44,11 +44,39 @@ func itemAliasExtras(it mediaLibraryItem) ([]string, int) {
 	}
 	return titles, year
 }
-func isDoubanCatalogID(id string) bool { return strings.HasPrefix(id, "db") && len(id) > 2 }
-func isIMDbCatalogID(id string) bool   { return strings.HasPrefix(id, "tt") && len(id) > 2 }
+func catalogBaseID(id string) string {
+	base, _, _ := strings.Cut(strings.TrimSpace(id), ":")
+	return base
+}
 
-func oppositeMovieProvider(a, b string) bool {
+func isDoubanCatalogID(id string) bool {
+	base := catalogBaseID(id)
+	return strings.HasPrefix(base, "db") && len(base) > 2
+}
+
+func isIMDbCatalogID(id string) bool {
+	base := catalogBaseID(id)
+	return strings.HasPrefix(base, "tt") && len(base) > 2
+}
+
+func oppositeCatalogProvider(a, b string) bool {
 	return (isDoubanCatalogID(a) && isIMDbCatalogID(b)) || (isIMDbCatalogID(a) && isDoubanCatalogID(b))
+}
+
+func parseSeriesCatalogCoords(id string, fallbackSeason, fallbackEpisode int) (base string, season, episode int) {
+	parts := strings.Split(strings.TrimSpace(id), ":")
+	base = parts[0]
+	season, episode = fallbackSeason, fallbackEpisode
+	if len(parts) == 3 {
+		var s, e int
+		if _, err := fmt.Sscanf(parts[1], "%d", &s); err == nil {
+			season = s
+		}
+		if _, err := fmt.Sscanf(parts[2], "%d", &e); err == nil {
+			episode = e
+		}
+	}
+	return base, season, episode
 }
 
 func normalizedAliasTitles(values ...string) []string {
@@ -65,44 +93,66 @@ func normalizedAliasTitles(values ...string) []string {
 	return out
 }
 
-func (s *Server) snapshotMovieAliasCatalog() ([]movieRelease, map[string]string) {
+func (s *Server) snapshotChineseNames() map[string]string {
 	if s == nil {
-		return nil, nil
+		return nil
+	}
+	s.chineseMetadataMu.Lock()
+	defer s.chineseMetadataMu.Unlock()
+	cache, err := s.chineseMetadataCacheLocked()
+	if err != nil || cache == nil || len(cache.entries) == 0 {
+		return nil
+	}
+	zhNames := make(map[string]string, len(cache.entries))
+	for id, entry := range cache.entries {
+		if name := strings.TrimSpace(entry.Metadata.Name); name != "" {
+			zhNames[id] = name
+		}
+	}
+	return zhNames
+}
+
+func (s *Server) snapshotAliasCatalog() ([]movieRelease, []movieRelease, map[string]string) {
+	if s == nil {
+		return nil, nil, nil
 	}
 	s.moviesMu.Lock()
-	var catalog []movieRelease
+	var movies []movieRelease
 	if len(s.movies) > 0 {
-		catalog = make([]movieRelease, 0, len(s.movies))
+		movies = make([]movieRelease, 0, len(s.movies))
 		for _, m := range s.movies {
 			if m.Kind == "movie" && (isDoubanCatalogID(m.ID) || isIMDbCatalogID(m.ID)) {
-				catalog = append(catalog, m)
+				movies = append(movies, m)
+			}
+		}
+	}
+	var series []movieRelease
+	if len(s.series) > 0 {
+		series = make([]movieRelease, 0, len(s.series))
+		for _, ep := range s.series {
+			if ep.Kind == "series" && (isDoubanCatalogID(ep.ID) || isIMDbCatalogID(ep.ID)) {
+				series = append(series, ep)
 			}
 		}
 	}
 	s.moviesMu.Unlock()
-	if len(catalog) == 0 {
-		return nil, nil
+	if len(movies) == 0 && len(series) == 0 {
+		return nil, nil, nil
 	}
-
-	s.chineseMetadataMu.Lock()
-	var zhNames map[string]string
-	if cache, err := s.chineseMetadataCacheLocked(); err == nil && cache != nil && len(cache.entries) > 0 {
-		zhNames = make(map[string]string, len(cache.entries))
-		for id, entry := range cache.entries {
-			if name := strings.TrimSpace(entry.Metadata.Name); name != "" {
-				zhNames[id] = name
-			}
-		}
-	}
-	s.chineseMetadataMu.Unlock()
-	return catalog, zhNames
+	return movies, series, s.snapshotChineseNames()
 }
 
-func movieTitlesAndYear(release movieRelease, extraTitles []string, extraYear int, zhNames map[string]string) ([]string, int) {
-	vals := make([]string, 0, 3+len(extraTitles))
+func releaseTitlesAndYear(release movieRelease, extraTitles []string, extraYear int, zhNames map[string]string) ([]string, int) {
+	vals := make([]string, 0, 4+len(extraTitles))
 	vals = append(vals, release.Name, release.OriginalName)
-	if zh := zhNames[release.ID]; zh != "" {
+	baseID := catalogBaseID(release.ID)
+	if zh := zhNames[baseID]; zh != "" {
 		vals = append(vals, zh)
+	}
+	if release.ID != baseID {
+		if zh := zhNames[release.ID]; zh != "" {
+			vals = append(vals, zh)
+		}
 	}
 	vals = append(vals, extraTitles...)
 	year := release.Year
@@ -112,37 +162,68 @@ func movieTitlesAndYear(release movieRelease, extraTitles []string, extraYear in
 	return normalizedAliasTitles(vals...), year
 }
 
+func aliasYearsCompatible(a, b int, allowMissing bool) bool {
+	if a > 0 && b > 0 {
+		return absInt(a-b) <= 1
+	}
+	return allowMissing
+}
+
 // The caller holds mu (and opMu for HTTP operations). A filtered lookup and the
 // subsequent durable reservation/engine add must share the same critical section.
 func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTitleStatus, error) {
 	directory := m.server.engine.Config().DownloadDirectory
 	torrents := m.server.engine.GetTorrentSummaries()
-	catalogMovies, zhNames := m.server.snapshotMovieAliasCatalog()
+	catalogMovies, catalogSeries, zhNames := m.server.snapshotAliasCatalog()
 
-	// If filtering to a single movie (db* or tt*), also allow cross-provider matches
-	// (e.g. checking IMDb tt* when the library item was saved under Douban db*).
+	// If filtering to a single movie or series episode (db* or tt*), also allow
+	// cross-provider matches (e.g. checking IMDb tt* when saved under Douban db*).
 	var onlyMatchKeys map[string]bool
-	if only != "" && strings.HasPrefix(only, "movie:") && len(catalogMovies) > 0 {
-		targetID := strings.TrimPrefix(only, "movie:")
-		if isDoubanCatalogID(targetID) || isIMDbCatalogID(targetID) {
-			for _, cm := range catalogMovies {
-				if cm.ID != targetID {
-					continue
+	if only != "" {
+		targetKind, targetID, hasKind := strings.Cut(only, ":")
+		if hasKind && (targetKind == "movie" || targetKind == "series") &&
+			(isDoubanCatalogID(targetID) || isIMDbCatalogID(targetID)) {
+			targetBase, targetSeason, targetEpisode := parseSeriesCatalogCoords(targetID, 0, 0)
+			var targetTitles []string
+			var targetYear int
+			if targetKind == "movie" {
+				for _, cm := range catalogMovies {
+					if cm.ID == targetID {
+						targetTitles, targetYear = releaseTitlesAndYear(cm, nil, 0, zhNames)
+						break
+					}
 				}
-				targetTitles, targetYear := movieTitlesAndYear(cm, nil, 0, zhNames)
-				if len(targetTitles) == 0 || targetYear <= 0 {
-					break
+			} else {
+				var collected []string
+				for _, ep := range catalogSeries {
+					if catalogBaseID(ep.ID) != targetBase {
+						continue
+					}
+					t, yr := releaseTitlesAndYear(ep, nil, 0, zhNames)
+					collected = append(collected, t...)
+					if targetYear <= 0 && yr > 0 {
+						targetYear = yr
+					}
 				}
+				targetTitles = normalizedAliasTitles(collected...)
+			}
+			if len(targetTitles) > 0 && (targetKind == "series" || targetYear > 0) {
 				targetSet := make(map[string]bool, len(targetTitles))
 				for _, t := range targetTitles {
 					targetSet[t] = true
 				}
 				addIfAlias := func(rel movieRelease, extraTitles []string, extraYear int) {
-					if rel.Kind != "movie" || !oppositeMovieProvider(rel.ID, targetID) {
+					if rel.Kind != targetKind || !oppositeCatalogProvider(rel.ID, targetID) {
 						return
 					}
-					titles, yr := movieTitlesAndYear(rel, extraTitles, extraYear, zhNames)
-					if yr <= 0 || absInt(yr-targetYear) > 1 {
+					if targetKind == "series" {
+						_, s, e := parseSeriesCatalogCoords(rel.ID, rel.Season, rel.Episode)
+						if s != targetSeason || e != targetEpisode {
+							return
+						}
+					}
+					titles, yr := releaseTitlesAndYear(rel, extraTitles, extraYear, zhNames)
+					if !aliasYearsCompatible(yr, targetYear, targetKind == "series") {
 						return
 					}
 					for _, t := range titles {
@@ -162,7 +243,6 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 				for _, acq := range m.acquisitions {
 					addIfAlias(acq.Catalog, nil, 0)
 				}
-				break
 			}
 		}
 	}
@@ -318,62 +398,139 @@ func (m *mediaLibraryManager) titleStatusesLocked(only string) ([]acquisitionTit
 		put(acquisition.Catalog, "downloading", "", acquisition.InfoHash)
 	}
 
-	// Bridge cross-provider movie IDs (Douban db* <-> IMDb tt*) when normalized title
-	// and release year (±1) match, so a movie stored under db* still shows In library on
-	// its matching tt* Discovery card (and vice versa) without conflating distinct tt* films.
-	if len(statuses) > 0 && len(catalogMovies) > 0 {
-		type catalogIndexEntry struct {
-			release movieRelease
-			year    int
-		}
-		byNorm := make(map[string][]catalogIndexEntry, len(catalogMovies)*2)
-		for _, cm := range catalogMovies {
-			if only != "" && "movie:"+cm.ID != only {
-				continue
-			}
-			titles, yr := movieTitlesAndYear(cm, nil, 0, zhNames)
-			if yr <= 0 {
-				continue
-			}
-			for _, norm := range titles {
-				byNorm[norm] = append(byNorm[norm], catalogIndexEntry{release: cm, year: yr})
-			}
-		}
+	// Bridge cross-provider movie and series IDs (Douban db* <-> IMDb tt*) when
+	// normalized title and release year (±1) match, so a title stored under db* still
+	// shows In library on its matching tt* Discovery card (and vice versa) without
+	// conflating distinct tt* films or shows.
+	if len(statuses) > 0 && (len(catalogMovies) > 0 || len(catalogSeries) > 0) {
 		projected := make(map[string]acquisitionTitleStatus)
-		for key, st := range statuses {
-			if st.Kind != "movie" || (!isDoubanCatalogID(st.CatalogID) && !isIMDbCatalogID(st.CatalogID)) {
-				continue
+		putProjected := func(aliasKey, aliasID string, st acquisitionTitleStatus) {
+			if _, exactExists := statuses[aliasKey]; exactExists {
+				return
 			}
-			meta := statusMeta[key]
-			titles, yr := movieTitlesAndYear(meta.release, meta.extraTitles, meta.extraYear, zhNames)
-			if yr <= 0 || len(titles) == 0 {
-				continue
+			next := st
+			next.CatalogID = aliasID
+			old, exists := projected[aliasKey]
+			if !exists || rank[next.State] > rank[old.State] ||
+				rank[next.State] == rank[old.State] && next.ItemID+"\x00"+next.InfoHash < old.ItemID+"\x00"+old.InfoHash {
+				projected[aliasKey] = next
 			}
-			matchedIDs := make(map[string]movieRelease)
-			for _, norm := range titles {
-				for _, cand := range byNorm[norm] {
-					if !oppositeMovieProvider(st.CatalogID, cand.release.ID) {
-						continue
-					}
-					if absInt(yr-cand.year) <= 1 {
-						matchedIDs[cand.release.ID] = cand.release
-					}
-				}
+		}
+
+		if len(catalogMovies) > 0 {
+			type catalogIndexEntry struct {
+				release movieRelease
+				year    int
 			}
-			for aliasID := range matchedIDs {
-				aliasKey := "movie:" + aliasID
-				if _, exactExists := statuses[aliasKey]; exactExists {
+			byNorm := make(map[string][]catalogIndexEntry, len(catalogMovies)*2)
+			for _, cm := range catalogMovies {
+				if only != "" && "movie:"+cm.ID != only {
 					continue
 				}
-				next := st
-				next.CatalogID = aliasID
-				old, exists := projected[aliasKey]
-				if !exists || rank[next.State] > rank[old.State] ||
-					rank[next.State] == rank[old.State] && next.ItemID+"\x00"+next.InfoHash < old.ItemID+"\x00"+old.InfoHash {
-					projected[aliasKey] = next
+				titles, yr := releaseTitlesAndYear(cm, nil, 0, zhNames)
+				if yr <= 0 {
+					continue
+				}
+				for _, norm := range titles {
+					byNorm[norm] = append(byNorm[norm], catalogIndexEntry{release: cm, year: yr})
+				}
+			}
+			for key, st := range statuses {
+				if st.Kind != "movie" || (!isDoubanCatalogID(st.CatalogID) && !isIMDbCatalogID(st.CatalogID)) {
+					continue
+				}
+				meta := statusMeta[key]
+				titles, yr := releaseTitlesAndYear(meta.release, meta.extraTitles, meta.extraYear, zhNames)
+				if yr <= 0 || len(titles) == 0 {
+					continue
+				}
+				matchedIDs := make(map[string]movieRelease)
+				for _, norm := range titles {
+					for _, cand := range byNorm[norm] {
+						if !oppositeCatalogProvider(st.CatalogID, cand.release.ID) {
+							continue
+						}
+						if absInt(yr-cand.year) <= 1 {
+							matchedIDs[cand.release.ID] = cand.release
+						}
+					}
+				}
+				for aliasID := range matchedIDs {
+					putProjected("movie:"+aliasID, aliasID, st)
 				}
 			}
 		}
+
+		if len(catalogSeries) > 0 {
+			type seriesShowIndex struct {
+				baseID   string
+				year     int
+				episodes []movieRelease
+			}
+			showsByBase := make(map[string]*seriesShowIndex)
+			showTitles := make(map[string][]string)
+			for _, ep := range catalogSeries {
+				if only != "" && "series:"+ep.ID != only {
+					continue
+				}
+				base := catalogBaseID(ep.ID)
+				if base == "" {
+					continue
+				}
+				show := showsByBase[base]
+				if show == nil {
+					show = &seriesShowIndex{baseID: base}
+					showsByBase[base] = show
+				}
+				show.episodes = append(show.episodes, ep)
+				titles, yr := releaseTitlesAndYear(ep, nil, 0, zhNames)
+				if show.year <= 0 && yr > 0 {
+					show.year = yr
+				}
+				showTitles[base] = append(showTitles[base], titles...)
+			}
+			seriesByNorm := make(map[string][]*seriesShowIndex, len(showsByBase)*2)
+			for base, show := range showsByBase {
+				for _, norm := range normalizedAliasTitles(showTitles[base]...) {
+					seriesByNorm[norm] = append(seriesByNorm[norm], show)
+				}
+			}
+			for key, st := range statuses {
+				if st.Kind != "series" || (!isDoubanCatalogID(st.CatalogID) && !isIMDbCatalogID(st.CatalogID)) {
+					continue
+				}
+				meta := statusMeta[key]
+				_, stSeason, stEpisode := parseSeriesCatalogCoords(st.CatalogID, meta.release.Season, meta.release.Episode)
+				titles, yr := releaseTitlesAndYear(meta.release, meta.extraTitles, meta.extraYear, zhNames)
+				if len(titles) == 0 {
+					continue
+				}
+				matchedShows := make(map[string]*seriesShowIndex)
+				for _, norm := range titles {
+					for _, cand := range seriesByNorm[norm] {
+						if !oppositeCatalogProvider(st.CatalogID, cand.baseID) {
+							continue
+						}
+						if aliasYearsCompatible(yr, cand.year, true) {
+							matchedShows[cand.baseID] = cand
+						}
+					}
+				}
+				// Guard against ambiguous title-only matches when years are missing.
+				if len(matchedShows) > 1 && yr <= 0 {
+					continue
+				}
+				for _, show := range matchedShows {
+					for _, ep := range show.episodes {
+						_, epSeason, epEpisode := parseSeriesCatalogCoords(ep.ID, ep.Season, ep.Episode)
+						if epSeason == stSeason && epEpisode == stEpisode {
+							putProjected("series:"+ep.ID, ep.ID, st)
+						}
+					}
+				}
+			}
+		}
+
 		for k, v := range projected {
 			statuses[k] = v
 		}

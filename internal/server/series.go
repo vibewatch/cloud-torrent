@@ -71,11 +71,16 @@ func (s *Server) recentSeries(ctx context.Context) ([]movieRelease, time.Time, e
 		return nil, time.Time{}, err
 	}
 	updated := time.Now()
+	zhNames := s.snapshotChineseNames()
 	s.moviesMu.Lock()
-	s.series = mergeRecentSeries(s.series, series, updated)
+	var seriesMerges []crossProviderMerge
+	s.series, seriesMerges = dedupeCrossProviderSeries(mergeRecentSeries(s.series, series, updated), zhNames)
 	series = append([]movieRelease{}, s.series...)
 	s.seriesUpdated = updated
 	s.moviesMu.Unlock()
+	if len(seriesMerges) > 0 {
+		s.seedChineseMetadataFromMerges(seriesMerges)
+	}
 	if err := s.saveReleaseCatalog(); err != nil {
 		return nil, time.Time{}, err
 	}

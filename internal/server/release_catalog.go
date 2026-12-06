@@ -66,11 +66,17 @@ func (s *Server) loadReleaseCatalog() error {
 	for i := range series {
 		setEpisodeID(&series[i])
 	}
+	zhNames := s.snapshotChineseNames()
+	movies, movieMerges := dedupeCrossProviderMovies(movies, zhNames)
+	series, seriesMerges := dedupeCrossProviderSeries(series, zhNames)
 	s.moviesMu.Lock()
 	s.movies, s.series = movies, series
 	s.moviesUpdated, s.seriesUpdated = snapshot.MoviesUpdated, snapshot.SeriesUpdated
 	s.seriesNextPage = normalizeSeriesNextPage(snapshot.SeriesNextPage)
 	s.moviesMu.Unlock()
+	if len(movieMerges) > 0 || len(seriesMerges) > 0 {
+		s.seedChineseMetadataFromMerges(append(movieMerges, seriesMerges...))
+	}
 	return nil
 }
 
@@ -152,21 +158,32 @@ func (s *Server) refreshReleaseCatalog(parent context.Context) (result catalogRe
 	workers.Go(func() { movies, result.movies = s.loadRecentMovies(ctx, now) })
 	workers.Go(func() { series, result.series = s.loadRecentSeries(ctx, now) })
 	workers.Wait()
+	zhNames := s.snapshotChineseNames()
+	var merges []crossProviderMerge
 	if result.movies != nil {
 		log.Printf("Refresh local movie catalog: %v", result.movies)
 	} else {
 		s.moviesMu.Lock()
-		s.movies = mergeYearMovies(s.movies, movies, now)
+		mergedMovies := mergeYearMovies(s.movies, movies, now)
+		var movieMerges []crossProviderMerge
+		s.movies, movieMerges = dedupeCrossProviderMovies(mergedMovies, zhNames)
 		s.moviesUpdated = time.Now()
 		s.moviesMu.Unlock()
+		merges = append(merges, movieMerges...)
 	}
 	if result.series != nil {
 		log.Printf("Refresh local TV catalog: %v", result.series)
 	} else {
 		s.moviesMu.Lock()
-		s.series = mergeRecentSeries(s.series, series, now)
+		mergedSeries := mergeRecentSeries(s.series, series, now)
+		var seriesMerges []crossProviderMerge
+		s.series, seriesMerges = dedupeCrossProviderSeries(mergedSeries, zhNames)
 		s.seriesUpdated = time.Now()
 		s.moviesMu.Unlock()
+		merges = append(merges, seriesMerges...)
+	}
+	if len(merges) > 0 {
+		s.seedChineseMetadataFromMerges(merges)
 	}
 	if result.movies != nil && result.series != nil && !s.catalogSavePending {
 		return

@@ -223,8 +223,15 @@ export interface WatchlistItem {
   preferChineseSub?: boolean;
   excludeCam?: boolean;
   autoDownload?: boolean;
+  startSeason?: number;
+  startEpisode?: number;
   lastSeason?: number;
   lastEpisode?: number;
+  bestQualityGrab?: string;
+  bestHasChsGrab?: boolean;
+  grabbedEpisodes?: string[];
+  lastGrabbedName?: string;
+  lastGrabbedAt?: string;
   acquiredQuality?: string;
   acquiredHasZhSub?: boolean;
   status?: string;

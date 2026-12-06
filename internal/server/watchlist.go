@@ -115,6 +115,8 @@ func normalizeWatchlistQuality(raw string) string {
 		return "2160p"
 	case "720p":
 		return "720p"
+	case "any":
+		return "any"
 	case "1080p", "":
 		return "1080p"
 	default:
@@ -127,6 +129,9 @@ func canonicalWatchlistCatalogID(rawID, kind string) (baseID string, season int,
 	if kind == "series" {
 		parts := strings.Split(rawID, ":")
 		base := canonicalCatalogIMDb(parts[0])
+		if base == "" && isDoubanCatalogID(parts[0]) {
+			base = parts[0]
+		}
 		if len(parts) == 3 {
 			fmt.Sscanf(parts[1], "%d", &season)
 			fmt.Sscanf(parts[2], "%d", &episode)
@@ -178,7 +183,7 @@ func (s *Server) serveWatchlist(w http.ResponseWriter, r *http.Request) {
 		}
 		minQual := normalizeWatchlistQuality(req.MinQuality)
 		if minQual == "" {
-			http.Error(w, "minQuality must be 720p, 1080p, or 2160p", http.StatusBadRequest)
+			http.Error(w, "minQuality must be any, 720p, 1080p, or 2160p", http.StatusBadRequest)
 			return
 		}
 		baseID, startSeason, startEp := canonicalWatchlistCatalogID(req.CatalogID, req.Kind)
@@ -421,6 +426,7 @@ func (s *Server) evaluateWatchlist(ctx context.Context) {
 	rules := s.sortedWatchlistLocked()
 	s.watchlistMu.Unlock()
 
+	zhNames := s.snapshotChineseNames()
 	s.moviesMu.Lock()
 	moviesSnap := append([]movieRelease(nil), s.movies...)
 	seriesSnap := append([]movieRelease(nil), s.series...)
@@ -439,6 +445,25 @@ func (s *Server) evaluateWatchlist(ctx context.Context) {
 				if moviesSnap[i].ID == rule.CatalogID {
 					matched = &moviesSnap[i]
 					break
+				}
+			}
+			if matched == nil && (isDoubanCatalogID(rule.CatalogID) || isIMDbCatalogID(rule.CatalogID)) {
+				ruleTitles := normalizedAliasTitles(rule.Name, zhNames[rule.CatalogID])
+				for i := range moviesSnap {
+					if !oppositeCatalogProvider(moviesSnap[i].ID, rule.CatalogID) {
+						continue
+					}
+					candTitles, candYear := releaseTitlesAndYear(moviesSnap[i], nil, 0, zhNames)
+					if !aliasYearsCompatible(rule.Year, candYear, true) {
+						continue
+					}
+					if slices.ContainsFunc(ruleTitles, func(t string) bool { return slices.Contains(candTitles, t) }) {
+						if matched != nil {
+							matched = nil
+							break
+						}
+						matched = &moviesSnap[i]
+					}
 				}
 			}
 			if matched == nil {
@@ -470,10 +495,40 @@ func (s *Server) evaluateWatchlist(ctx context.Context) {
 		}
 
 		if rule.Kind == "series" {
+			targetBaseID := rule.CatalogID
+			hasExact := false
+			for i := range seriesSnap {
+				if catalogBaseID(seriesSnap[i].ID) == targetBaseID {
+					hasExact = true
+					break
+				}
+			}
+			if !hasExact && (isDoubanCatalogID(rule.CatalogID) || isIMDbCatalogID(rule.CatalogID)) {
+				ruleTitles := normalizedAliasTitles(rule.Name, zhNames[rule.CatalogID])
+				matchedBases := make(map[string]struct{})
+				for i := range seriesSnap {
+					candBase := catalogBaseID(seriesSnap[i].ID)
+					if !oppositeCatalogProvider(candBase, rule.CatalogID) {
+						continue
+					}
+					candTitles, candYear := releaseTitlesAndYear(seriesSnap[i], nil, 0, zhNames)
+					if !aliasYearsCompatible(rule.Year, candYear, true) {
+						continue
+					}
+					if slices.ContainsFunc(ruleTitles, func(t string) bool { return slices.Contains(candTitles, t) }) {
+						matchedBases[candBase] = struct{}{}
+					}
+				}
+				if len(matchedBases) == 1 {
+					for b := range matchedBases {
+						targetBaseID = b
+					}
+				}
+			}
 			for i := range seriesSnap {
 				ep := seriesSnap[i]
 				imdb, _, _ := strings.Cut(ep.ID, ":")
-				if imdb != rule.CatalogID {
+				if imdb != targetBaseID {
 					continue
 				}
 				if rule.StartSeason > 0 || rule.StartEpisode > 0 {

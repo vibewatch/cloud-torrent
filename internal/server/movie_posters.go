@@ -187,7 +187,11 @@ func (s *Server) loadMoviePoster(ctx context.Context, key, imdb, kind, primary s
 	}
 	var errs []error
 	if primary != "" {
-		primaryContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+		primaryTimeout := 3 * time.Second
+		if !metadataIMDbID.MatchString(imdb) {
+			primaryTimeout = 8 * time.Second
+		}
+		primaryContext, cancel := context.WithTimeout(ctx, primaryTimeout)
 		data, headers, primaryErr := s.fetchPosterImage(primaryContext, primary)
 		cancel()
 		if primaryErr == nil {

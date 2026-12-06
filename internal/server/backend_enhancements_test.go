@@ -531,6 +531,61 @@ func TestWatchlistRollbackOnSaveFailure(t *testing.T) {
 	}
 }
 
+func TestWatchlistSupportsDoubanSeriesAndAnyQuality(t *testing.T) {
+	s := testServer(t)
+	now := time.Now().UTC()
+
+	// Seed IMDb series in catalog with Chinese metadata matching Douban series db36449295.
+	s.moviesMu.Lock()
+	s.series = []movieRelease{{
+		ID:      "tt32500958:1:1",
+		Kind:    "series",
+		Name:    "The Heir",
+		Year:    now.Year(),
+		Season:  1,
+		Episode: 1,
+		Torrents: []movieTorrent{{
+			Name:    "The.Heir.S01E01.720p.WEB-DL",
+			Magnet:  "magnet:?xt=urn:btih:dddd111122223333444455556666777788880001",
+			Quality: "720p",
+			Seeders: 25,
+		}},
+	}}
+	s.seriesUpdated = now
+	s.moviesMu.Unlock()
+
+	s.chineseMetadataMu.Lock()
+	s.chineseMetadata = &chineseMetadataCache{
+		entries: map[string]chineseMetadataEntry{
+			"tt32500958": {Metadata: localizedMetadata{Name: "兰香如故"}},
+		},
+	}
+	s.chineseMetadataMu.Unlock()
+
+	// POST Douban series ID with minQuality="any" must succeed and cross-provider evaluate against tt32500958.
+	body := `{"catalogId":"db36449295:1:1","kind":"series","name":"兰香如故","year":2026,"minQuality":"any","excludeCam":true,"autoDownload":true,"startSeason":1,"startEpisode":1}`
+	rec := httptest.NewRecorder()
+	s.serveAPI(rec, httptest.NewRequest(http.MethodPost, "/api/watchlist", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST Douban series /api/watchlist returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	s.watchlistMu.Lock()
+	entry, ok := s.watchlist["series:db36449295"]
+	s.watchlistMu.Unlock()
+	if !ok {
+		t.Fatalf("expected watchlist entry keyed as series:db36449295")
+	}
+	if entry.MinQuality != "any" {
+		t.Fatalf("expected MinQuality=any, got %q", entry.MinQuality)
+	}
+	if len(entry.GrabbedEpisodes) != 1 || entry.GrabbedEpisodes[0] != "S01E01" {
+		t.Fatalf("expected cross-provider watchlist evaluation to grab S01E01, got %+v", entry)
+	}
+	_ = s.engine.DeleteTorrent("dddd111122223333444455556666777788880001")
+}
+
+
 func mustParseURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
 	parsed, err := url.Parse(raw)
