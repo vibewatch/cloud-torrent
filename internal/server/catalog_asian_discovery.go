@@ -31,6 +31,8 @@ var (
 	asianCJKSingleEpPattern = regexp.MustCompile(`(?i)(?:第\s*(\d{1,3})\s*集|\bEP(\d{1,3})\b|\bE(\d{1,3})\b)`)
 	asianSeasonNumPattern   = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
 	asianYearPattern        = regexp.MustCompile(`(?:^|[\s._\-\[\]()/])((?:19|20)\d{2})(?:[\s._\-\[\]()/]|$)`)
+	asianNonVideoExtPattern = regexp.MustCompile(`(?i)\.(?:pdf|epub|mobi|azw3|txt|docx|xlsx|pptx|zip|rar|7z|tar|gz|exe|dmg|apk|deb|rpm|jpg|jpeg|png|gif|webp|mp3|flac|aac|wav|m4a|ogg|ape|wma|srt|ass|ssa|idx|nfo|torrent)$`)
+	asianAdultBlockPattern  = regexp.MustCompile(`(?i)(?:\b(?:ipzz|ipx|ssis|ssni|sone|midv|mide|pred|jul|juq|abp|abw|stars|sdde|fc2|heyzo|carib|1pondo|mkmp|roe|miaa|cawd|fpre|ebwh|dldss|fsdss|jur)[-\s_]?\d{3,6}\b|三级片|无码破解|步兵无码|流出无码|异常性欲|成人影片)`)
 	asianTechSplitPattern   = regexp.MustCompile(`(?i)(?:[\s._\-]+(?:(?:19|20)\d{2}|2160p|1080p|720p|480p|4k|hd\d*p?|web[\s._\-]?dl|webrip|bluray|bdrip|hdtv|remux|hc\d*p?|h\.?26[45]|x26[45]|hevc|avc|aac|ddp|dts|atmos|hdr|dv|s\d{1,2}e\d{1,3}|ep?\d{1,3}|国语|粤语|国粤|韩语|日语|中字|中英|简繁|双语|高码版|杜比|未删减|完整版|导演剪辑版|全\d+集|第\d+(?:-\d+)?集)\b)`)
 )
 
@@ -82,6 +84,18 @@ func isED2KPseudoTorrentEntry(name string) bool {
 	return strings.EqualFold(path.Ext(trimmed), ".torrent")
 }
 
+func ed2kLinkSize(uri string) int64 {
+	parts := strings.Split(strings.TrimSpace(uri), "|")
+	if len(parts) < 5 {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(parts[3]), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 func isGenuineED2KVideoResult(res searchResult, kind string) bool {
 	if isED2KPseudoTorrentEntry(res.Name) {
 		return false
@@ -92,15 +106,23 @@ func isGenuineED2KVideoResult(res searchResult, kind string) bool {
 	if res.Seeders == nil || *res.Seeders <= 0 {
 		return false
 	}
-	ext := strings.ToLower(path.Ext(strings.TrimSpace(res.Name)))
-	minSize := int64(150 << 20)
+	trimmed := strings.TrimSpace(res.Name)
+	if asianAdultBlockPattern.MatchString(trimmed) {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(trimmed))
+	if !isVideoExtForED2K(ext) {
+		return false
+	}
+	size := res.Size
+	if size <= 0 {
+		size = ed2kLinkSize(res.ED2K)
+	}
+	minSize := int64(200 << 20)
 	if kind == "series" {
-		minSize = 50 << 20
+		minSize = 80 << 20
 	}
-	if isVideoExtForED2K(ext) {
-		return res.Size >= minSize/3
-	}
-	return res.Size >= minSize
+	return size >= minSize
 }
 
 func inferRegionFromCountries(values ...string) string {
@@ -640,7 +662,32 @@ func firstNonEmpty(values ...string) string {
 }
 
 func matchesAsianDownloadName(resName string, title, originalName string, year int, kind string) bool {
-	cleaned := stripAsianReleasePrefixes(resName)
+	rawTrimmed := strings.TrimSpace(resName)
+	if rawTrimmed == "" {
+		return false
+	}
+	if asianNonVideoExtPattern.MatchString(rawTrimmed) || asianAdultBlockPattern.MatchString(rawTrimmed) {
+		return false
+	}
+	// Validate years against the raw filename BEFORE stripping leading brackets
+	// so old releases like "[2018] ..." or "...2015.epub" cannot match a 2026 title.
+	if year > 0 {
+		years := extractYearsFromFilename(rawTrimmed)
+		if len(years) > 0 {
+			anyCompatible := false
+			for _, parsedYear := range years {
+				if absInt(parsedYear-year) <= 1 {
+					anyCompatible = true
+					break
+				}
+			}
+			if !anyCompatible {
+				return false
+			}
+		}
+	}
+
+	cleaned := stripAsianReleasePrefixes(rawTrimmed)
 	if cleaned == "" {
 		return false
 	}
@@ -648,31 +695,83 @@ func matchesAsianDownloadName(resName string, title, originalName string, year i
 	if kind == "movie" && isSeries {
 		return false
 	}
+	parsedTitle, _, _, _, _, _ := parseAsianTorrentInfo(rawTrimmed)
+	normParsed := normalizeMovieTitle(parsedTitle)
 	normRes := normalizeMovieTitle(cleaned)
 	if normRes == "" {
 		return false
 	}
+
+	// Require the release to start with (or parse cleanly to) the target title,
+	// preventing incidental substring collisions such as "绝密 档案" matching "密档".
 	matchedTitle := false
 	for _, candidateTitle := range []string{title, originalName} {
 		normCand := normalizeMovieTitle(candidateTitle)
-		if len([]rune(normCand)) < 2 {
+		candRunes := len([]rune(normCand))
+		if candRunes < 2 {
 			continue
 		}
-		if strings.Contains(normRes, normCand) {
+		if normParsed != "" && normParsed == normCand {
+			matchedTitle = true
+			break
+		}
+		if strings.HasPrefix(normRes, normCand) {
+			// For short 2-3 char CJK titles (e.g. "密档", "希望"), require a token
+			// boundary immediately after the title in the cleaned string.
+			if candRunes <= 3 && hasChineseText(candidateTitle) {
+				if hasCleanAsianTitleBoundary(cleaned, candidateTitle) {
+					matchedTitle = true
+					break
+				}
+				continue
+			}
 			matchedTitle = true
 			break
 		}
 	}
-	if !matchedTitle {
-		return false
-	}
-	if year > 0 {
-		if ym := asianYearPattern.FindStringSubmatch(cleaned); len(ym) == 2 {
-			parsedYear, _ := strconv.Atoi(ym[1])
-			if parsedYear > 0 && absInt(parsedYear-year) > 1 {
-				return false
+	return matchedTitle
+}
+
+func extractYearsFromFilename(name string) []int {
+	var years []int
+	for i := 0; i < len(name); {
+		if name[i] < '0' || name[i] > '9' {
+			i++
+			continue
+		}
+		start := i
+		for i < len(name) && name[i] >= '0' && name[i] <= '9' {
+			i++
+		}
+		run := name[start:i]
+		// Standalone 4-digit year (e.g. 2026, 1994) or 8-digit YYYYMMDD date (e.g. 20250807).
+		if len(run) == 4 || len(run) == 8 {
+			if y, err := strconv.Atoi(run[:4]); err == nil && y >= 1900 && y <= 2099 {
+				if len(run) == 8 {
+					m, _ := strconv.Atoi(run[4:6])
+					d, _ := strconv.Atoi(run[6:8])
+					if m < 1 || m > 12 || d < 1 || d > 31 {
+						continue
+					}
+				}
+				years = append(years, y)
 			}
 		}
+	}
+	return years
+}
+
+func hasCleanAsianTitleBoundary(cleaned, title string) bool {
+	trimmedTitle := strings.TrimSpace(title)
+	if !strings.HasPrefix(cleaned, trimmedTitle) {
+		return false
+	}
+	rest := cleaned[len(trimmedTitle):]
+	if rest == "" {
+		return true
+	}
+	for _, r := range rest {
+		return unicode.IsSpace(r) || r == '.' || r == '_' || r == '-' || r == '[' || r == '(' || r == '【' || r == '（' || r == ':' || r == '：' || r == '/' || (r >= '0' && r <= '9')
 	}
 	return true
 }

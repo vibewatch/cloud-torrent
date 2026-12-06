@@ -60,6 +60,44 @@ func TestED2KPseudoTorrentFilteringAndParsing(t *testing.T) {
 	if r := inferRegionFromCountries("美国"); r != "west" {
 		t.Fatalf("expected west region, got %q", r)
 	}
+
+	// Regression checks from real-world eD2K noise:
+	// 1) Non-video extensions (.pdf/.epub) must be rejected even if large.
+	pdfRes := searchResult{
+		Name:    "密档.2026.合集.pdf",
+		ED2K:    "ed2k://|file|midang.pdf|350000000|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|/",
+		Size:    350000000,
+		Seeders: &seeders,
+	}
+	if isGenuineED2KVideoResult(pdfRes, "movie") {
+		t.Fatalf("PDF file must never pass as a genuine eD2K video")
+	}
+	// 2) Short CJK title must not match incidental substrings, JAV codes, or old years.
+	for _, bad := range []string{
+		"世界 间谍 绝密 档案（第1-4卷） 陈玉明.pdf",
+		"IPZZ629 异常性欲治疗中心秘密档案 20250807(中字)(720p).x265.mkv",
+		"[2018]三级片：香港剥削电影不为人知的故事.mp4",
+		"时间和导航：从这里到那里的不为人知的故事Smithsonian Books2015.epub",
+		"密档解密.2026.1080p.mkv",
+	} {
+		if matchesAsianDownloadName(bad, "密档", "Hideaway: The Dossiers", 2026, "movie") ||
+			matchesAsianDownloadName(bad, "不为人知的故事", "", 2026, "series") {
+			t.Fatalf("false-positive download name should be rejected: %q", bad)
+		}
+	}
+	// 3) Valid CJK & bilingual filenames still match cleanly.
+	for _, good := range []struct {
+		name, title, orig, kind string
+	}{
+		{"敦煌英雄.2160p.HD国语中字无水印.mkv", "敦煌英雄", "", "movie"},
+		{"Once.Upon.a.Time.in.the.Middle.East.2026.1080p.iQIYI.WEB-DL.H264.AAC-QuickI", "欢迎来龙餐馆", "Once Upon a Time in the Middle East", "movie"},
+		{"密档.2026.1080p.WEB-DL.国语中字.mkv", "密档", "Hideaway: The Dossiers", "movie"},
+		{"两京十五日.River.of.No.Return.S01E01.2026.2160p.IQ.WEB-DL.H265.mkv", "两京十五日", "River of No Return", "series"},
+	} {
+		if !matchesAsianDownloadName(good.name, good.title, good.orig, 2026, good.kind) {
+			t.Fatalf("expected valid release %q to match %q", good.name, good.title)
+		}
+	}
 }
 
 func TestAsianCatalogDiscoveryMergesDoubanAndED2K(t *testing.T) {

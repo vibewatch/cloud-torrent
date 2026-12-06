@@ -266,7 +266,7 @@ func (s *Server) fetchLiveReleaseSupplements(ctx context.Context, release movieR
 				}
 				magnet := validMagnet(res.Magnet)
 				ed2kURI := validED2KLink(res.ED2K)
-				if ed2kURI != "" && isED2KPseudoTorrentEntry(res.Name) {
+				if ed2kURI != "" && !isGenuineED2KVideoResult(res, release.Kind) {
 					ed2kURI = ""
 				}
 				torrentURL := ""
