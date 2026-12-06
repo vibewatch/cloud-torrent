@@ -172,6 +172,10 @@ func TestCompletedArchivePreservesIdentityAndSubtitles(t *testing.T) {
 	if len(manager.list("")) != 1 {
 		t.Fatal("staged content missing from review")
 	}
+	sourceBefore, sourceErr := os.Stat(filepath.Join(download, before.Path))
+	if sourceErr != nil {
+		t.Fatal(sourceErr)
+	}
 	if err := manager.archiveCompleted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +184,9 @@ func TestCompletedArchivePreservesIdentityAndSubtitles(t *testing.T) {
 		t.Fatalf("archive lost identity: %+v", item)
 	}
 	if runtime.GOOS == "linux" {
-		source, sourceErr := os.Stat(filepath.Join(download, before.Path))
 		target, targetErr := os.Stat(filepath.Join(root, item.Path))
-		if sourceErr != nil || targetErr != nil || !os.SameFile(source, target) {
-			t.Fatal("same-volume import did not use the hardlink fast path", sourceErr, targetErr)
+		if targetErr != nil || !os.SameFile(sourceBefore, target) {
+			t.Fatal("same-volume import did not use the hardlink fast path", targetErr)
 		}
 	}
 	if response := request(s, "GET", "/api/media-library/"+item.ID+"/content", ""); response.Code != 200 || response.Body.String() != "verified video content" {
@@ -400,3 +403,85 @@ func TestArchiveCandidateDoesNotMistakeTypeScriptForTransportVideo(t *testing.T)
 		}
 	}
 }
+
+func TestPublishArchivedVideoSameFilesystemHardlinks(t *testing.T) {
+	base := t.TempDir()
+	sourceDir := filepath.Join(base, "downloads")
+	targetDir := filepath.Join(base, "media")
+	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeMediaFixture(t, sourceDir, "release/movie.mp4", strings.Repeat("fast-move", 4096))
+	source, info, err := openMediaFile(sourceDir, "release/movie.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if err := publishArchivedVideo(context.Background(), sourceDir, "release/movie.mp4", source, info, targetDir, "Movies/Movie.mp4", "Movies/.archive-tmp"); err != nil {
+		t.Fatalf("publishArchivedVideo failed: %v", err)
+	}
+	destInfo, err := os.Stat(filepath.Join(targetDir, "Movies/Movie.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "linux" && !os.SameFile(info, destInfo) {
+		t.Fatal("expected same-filesystem Linux archive to hardlink without copying bytes")
+	}
+}
+
+func TestCopyArchivedVideoRejectsDifferentExistingContent(t *testing.T) {
+	sourceDir, targetDir := t.TempDir(), t.TempDir()
+	writeMediaFixture(t, sourceDir, "movie.mp4", strings.Repeat("A", 4096))
+	writeMediaFixture(t, targetDir, "title/movie.mp4", strings.Repeat("B", 4096))
+	source, info, err := openMediaFile(sourceDir, "movie.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	err = copyArchivedVideo(context.Background(), source, info, targetDir, "title/movie.mp4", "title/.archive-reserved")
+	if err == nil || !strings.Contains(err.Error(), "different data") {
+		t.Fatalf("expected collision error for same-size different content, got: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(targetDir, "title/movie.mp4"))
+	if err != nil || string(got) != strings.Repeat("B", 4096) {
+		t.Fatal("existing destination file was modified on collision")
+	}
+}
+
+func TestArchiveCompletedReclaimsSourceInSinglePass(t *testing.T) {
+	s, manager := testMediaLibrary(t)
+	mediaRoot := filepath.Join(filepath.Dir(s.engine.Config().DownloadDirectory), "media")
+	if err := os.MkdirAll(mediaRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configureMediaStorage(t, s, mediaRoot)
+	writeExistingVideo(t, s, "Instant.2026.1080p.mp4")
+	items := discoverMedia(t, manager)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 discovered item, got %d", len(items))
+	}
+	item := items[0]
+	if err := manager.requestImport(item.ID); err != nil {
+		t.Fatalf("requestImport failed: %v", err)
+	}
+	// requestImport must signal archiveWake immediately.
+	select {
+	case <-manager.archiveWake:
+	default:
+		t.Fatal("expected requestImport to signal archiveWake")
+	}
+	if err := manager.archiveCompleted(context.Background()); err != nil {
+		t.Fatalf("archiveCompleted failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.engine.Config().DownloadDirectory, "Instant.2026.1080p.mp4")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source link to be reclaimed in the same pass, stat err: %v", err)
+	}
+	updated := manager.list("")
+	if len(updated) != 1 || updated[0].StorageState != "stored" {
+		t.Fatalf("expected stored item after single archive pass, got: %+v", updated)
+	}
+}
+

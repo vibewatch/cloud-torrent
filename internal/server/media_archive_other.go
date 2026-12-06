@@ -4,7 +4,7 @@ package server
 
 import "os"
 
-func linkArchivedVideo(source *os.File, root *os.Root, name string) (bool, error) {
+func linkArchivedVideo(sourceDirectory, sourceName string, sourceInfo os.FileInfo, root *os.Root, name string) (bool, error) {
 	return false, nil
 }
 

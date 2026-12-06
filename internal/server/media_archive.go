@@ -46,6 +46,16 @@ func (m *mediaLibraryManager) visibleInLibrary(item mediaLibraryItem) bool {
 		slices.Contains(config.MediaRoots(), item.DownloadDirectory)
 }
 
+func (m *mediaLibraryManager) wakeArchive() {
+	if m == nil || m.archiveWake == nil {
+		return
+	}
+	select {
+	case m.archiveWake <- struct{}{}:
+	default:
+	}
+}
+
 func (m *mediaLibraryManager) archiveWorker(ctx context.Context) {
 	for {
 		err := m.archiveCompleted(ctx)
@@ -68,6 +78,8 @@ func (m *mediaLibraryManager) archiveWorker(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-m.archiveWake:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -91,16 +103,11 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	var ids []string
-	var archived []mediaLibraryItem
 	var aborted []string
 	for id, item := range m.items {
 		if item.DownloadDirectory == config.DownloadDirectory && item.DeleteState == "active" &&
 			item.ContentState == "ready" && item.Size > 0 && item.ImportRequested {
 			ids = append(ids, id)
-		}
-		if item.Archive != nil && !item.Archive.SourceRemoved && item.DownloadDirectory == item.Archive.Directory &&
-			item.DeleteState == "active" && slices.Contains(config.MediaRoots(), item.DownloadDirectory) {
-			archived = append(archived, item)
 		}
 		if item.Archive != nil && !item.Archive.SourceRemoved && item.DeleteState == "deleted" &&
 			item.DownloadDirectory == item.Archive.SourceDirectory && slices.Contains(config.MediaRoots(), item.Archive.Directory) {
@@ -122,6 +129,17 @@ func (m *mediaLibraryManager) archiveCompleted(ctx context.Context) error {
 			m.wakeMetadata()
 		}
 	}
+	// Collect archived items after publishing so newly moved files reclaim their
+	// download source link in the same pass instead of waiting for the next tick.
+	m.mu.Lock()
+	var archived []mediaLibraryItem
+	for _, item := range m.items {
+		if item.Archive != nil && !item.Archive.SourceRemoved && item.DownloadDirectory == item.Archive.Directory &&
+			item.DeleteState == "active" && slices.Contains(config.MediaRoots(), item.DownloadDirectory) {
+			archived = append(archived, item)
+		}
+	}
+	m.mu.Unlock()
 	for _, item := range archived {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -205,7 +223,7 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 			return err
 		}
 	}
-	err = publishArchivedVideo(ctx, file, info, plan.Directory, plan.Path, plan.Temporary)
+	err = publishArchivedVideo(ctx, plan.SourceDirectory, plan.SourcePath, file, info, plan.Directory, plan.Path, plan.Temporary)
 	if err != nil {
 		return err
 	}
@@ -326,8 +344,7 @@ func copyArchivedVideo(ctx context.Context, source *os.File, before os.FileInfo,
 			err = errors.Join(err, fmt.Errorf("remove archive temporary file: %w", cleanup))
 		}
 	}()
-	hash := sha256.New()
-	size, err := io.CopyBuffer(io.MultiWriter(target, hash), archiveReader{ctx, source}, make([]byte, 1<<20))
+	size, err := copyArchivedChunks(ctx, target, source)
 	if err != nil {
 		return err
 	}
@@ -351,12 +368,17 @@ func copyArchivedVideo(ctx context.Context, source *os.File, before os.FileInfo,
 			return err
 		}
 		defer existing.Close()
-		other := sha256.New()
-		_, err = io.Copy(other, archiveReader{ctx, existing})
+		if info.Size() != size {
+			return errors.New("archive destination contains different data; it was not overwritten")
+		}
+		if _, err := source.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		same, err := equalFileContents(ctx, source, existing)
 		if err != nil {
 			return err
 		}
-		if info.Size() != size || !slices.Equal(hash.Sum(nil), other.Sum(nil)) {
+		if !same {
 			return errors.New("archive destination contains different data; it was not overwritten")
 		}
 	} else if err != nil {
@@ -368,6 +390,37 @@ func copyArchivedVideo(ctx context.Context, source *os.File, before os.FileInfo,
 	}
 	defer folder.Close()
 	return folder.Sync()
+}
+
+const archiveCopyChunkSize = 32 << 20
+
+func copyArchivedChunks(ctx context.Context, target, source *os.File) (int64, error) {
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		// Passing *io.LimitedReader directly to target.ReadFrom preserves Linux copy_file_range(2).
+		n, err := io.CopyN(target, source, archiveCopyChunkSize)
+		total += n
+		if errors.Is(err, io.EOF) {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+}
+
+func equalFileContents(ctx context.Context, leftFile, rightFile *os.File) (bool, error) {
+	left, right := sha256.New(), sha256.New()
+	if _, err := io.CopyBuffer(left, archiveReader{ctx, leftFile}, make([]byte, 1<<20)); err != nil {
+		return false, err
+	}
+	if _, err := io.CopyBuffer(right, archiveReader{ctx, rightFile}, make([]byte, 1<<20)); err != nil {
+		return false, err
+	}
+	return slices.Equal(left.Sum(nil), right.Sum(nil)), nil
 }
 
 func (s *Server) deleteLibraryFile(directory, name string) (bool, error) {
@@ -537,7 +590,7 @@ func sourceSubtitleShared(directory, name string) (bool, error) {
 	}
 }
 
-func publishArchivedVideo(ctx context.Context, source *os.File, info os.FileInfo, directory, name, temporary string) error {
+func publishArchivedVideo(ctx context.Context, sourceDirectory, sourceName string, source *os.File, info os.FileInfo, directory, name, temporary string) error {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return err
@@ -560,14 +613,14 @@ func publishArchivedVideo(ctx context.Context, source *os.File, info os.FileInfo
 	if existingErr == nil {
 		defer existing.Close()
 		if !os.SameFile(info, existingInfo) {
-			left, right := sha256.New(), sha256.New()
-			if _, err := io.Copy(left, archiveReader{ctx, source}); err != nil {
+			if info.Size() != existingInfo.Size() {
+				return errors.New("archive destination contains different data; it was not overwritten")
+			}
+			same, err := equalFileContents(ctx, source, existing)
+			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(right, archiveReader{ctx, existing}); err != nil {
-				return err
-			}
-			if info.Size() != existingInfo.Size() || !slices.Equal(left.Sum(nil), right.Sum(nil)) {
+			if !same {
 				return errors.New("archive destination contains different data; it was not overwritten")
 			}
 		}
@@ -579,7 +632,7 @@ func publishArchivedVideo(ctx context.Context, source *os.File, info os.FileInfo
 	if !errors.Is(existingErr, os.ErrNotExist) {
 		return existingErr
 	}
-	linked, err := linkArchivedVideo(source, root, name)
+	linked, err := linkArchivedVideo(sourceDirectory, sourceName, info, root, name)
 	if err != nil {
 		return err
 	}
@@ -650,7 +703,7 @@ func (m *mediaLibraryManager) publishSubtitle(ctx context.Context, plan *mediaAr
 	if info.Size() != subtitle.Size || !info.ModTime().Equal(subtitle.ModifiedAt) {
 		return errors.New("subtitle changed during archiving")
 	}
-	return publishArchivedVideo(ctx, file, info, plan.Directory, subtitle.Path, subtitle.Temporary)
+	return publishArchivedVideo(ctx, plan.SourceDirectory, subtitle.SourcePath, file, info, plan.Directory, subtitle.Path, subtitle.Temporary)
 }
 
 func (m *mediaLibraryManager) cleanAbortedArchive(id string) error {

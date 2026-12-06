@@ -126,6 +126,7 @@ type mediaLibraryManager struct {
 	archiveJobs        map[string]*previewJob
 	discoveryWake      chan struct{}
 	reconcileWake      chan struct{}
+	archiveWake        chan struct{}
 	metadataWake       chan struct{}
 	metadataAttempts   map[string]metadataAttempt
 	autoImportAttempts map[string]time.Time
@@ -145,6 +146,7 @@ func newMediaLibraryManager(server *Server) (*mediaLibraryManager, error) {
 		archiveJobs:        make(map[string]*previewJob),
 		discoveryWake:      make(chan struct{}, 1),
 		reconcileWake:      make(chan struct{}, 1),
+		archiveWake:        make(chan struct{}, 1),
 		metadataWake:       make(chan struct{}, 1),
 		metadataAttempts:   make(map[string]metadataAttempt),
 		autoImportAttempts: make(map[string]time.Time),

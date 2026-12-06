@@ -360,6 +360,7 @@ func (m *mediaLibraryManager) prepareImportUnit(id string, wholeUnit bool, organ
 		return err
 	}
 	m.reviewRevision++
+	m.wakeArchive()
 	return nil
 }
 
