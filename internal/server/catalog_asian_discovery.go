@@ -1,0 +1,1216 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	doubanMovieHotLimit       = 30
+	doubanMovieNewLimit       = 20
+	doubanTVHotLimit          = 25
+	maxED2KDiscoverTitles     = 32
+	maxAsianCatalogCandidates = 60
+	asianDownloadWorkers      = 4
+)
+
+var (
+	ed2kPseudoPrefixPattern = regexp.MustCompile(`(?i)^\s*\[(?:torrent|kad)\s+emule-qt\.org\]\s*`)
+	asianAdBracketPattern   = regexp.MustCompile(`(?:【[^】]{1,80}】|\[[^\]]{1,80}\])`)
+	asianCJKRangeEpPattern  = regexp.MustCompile(`(?:第\s*(\d{1,3})\s*[-~至到]\s*(\d{1,3})\s*集|全\s*(\d{1,3})\s*集|共\s*(\d{1,3})\s*集|更新至第?\s*(\d{1,3})\s*集|EP?\s*(\d{1,3})\s*[-~]\s*EP?\s*(\d{1,3}))`)
+	asianCJKSingleEpPattern = regexp.MustCompile(`(?i)(?:第\s*(\d{1,3})\s*集|\bEP(\d{1,3})\b|\bE(\d{1,3})\b)`)
+	asianSeasonNumPattern   = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
+	asianYearPattern        = regexp.MustCompile(`(?:^|[\s._\-\[\]()/])((?:19|20)\d{2})(?:[\s._\-\[\]()/]|$)`)
+	asianTechSplitPattern   = regexp.MustCompile(`(?i)(?:[\s._\-]+(?:(?:19|20)\d{2}|2160p|1080p|720p|480p|4k|hd\d*p?|web[\s._\-]?dl|webrip|bluray|bdrip|hdtv|remux|hc\d*p?|h\.?26[45]|x26[45]|hevc|avc|aac|ddp|dts|atmos|hdr|dv|s\d{1,2}e\d{1,3}|ep?\d{1,3}|国语|粤语|国粤|韩语|日语|中字|中英|简繁|双语|高码版|杜比|未删减|完整版|导演剪辑版|全\d+集|第\d+(?:-\d+)?集)\b)`)
+)
+
+type doubanHotFeedItem struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	CardSubtitle string `json:"card_subtitle"`
+	Rating       struct {
+		Value float64 `json:"value"`
+	} `json:"rating"`
+	Pic struct {
+		Normal string `json:"normal"`
+		Large  string `json:"large"`
+	} `json:"pic"`
+}
+
+type asianDiscoveryCandidate struct {
+	ID           string
+	Kind         string // "movie" or "series"
+	Title        string
+	OriginalName string
+	Year         int
+	Region       string
+	Rating       float64
+	Runtime      int
+	Genres       []string
+	Director     []string
+	Stars        []string
+	Summary      string
+	Released     string
+	PosterURL    string
+	SourceURL    string
+	Sources      []string
+	SeedED2K     []movieTorrent
+}
+
+// isED2KPseudoTorrentEntry reports whether an eD2K search entry is an
+// emule-qt.org BT/Kad bridge listing whose MD4 hash cannot be fetched from
+// standard eD2K peers. These entries are still valuable for title discovery,
+// but must never be attached as downloadable ED2K links.
+func isED2KPseudoTorrentEntry(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return true
+	}
+	if ed2kPseudoPrefixPattern.MatchString(trimmed) {
+		return true
+	}
+	return strings.EqualFold(path.Ext(trimmed), ".torrent")
+}
+
+func isGenuineED2KVideoResult(res searchResult, kind string) bool {
+	if isED2KPseudoTorrentEntry(res.Name) {
+		return false
+	}
+	if validED2KLink(res.ED2K) == "" {
+		return false
+	}
+	if res.Seeders == nil || *res.Seeders <= 0 {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(res.Name)))
+	minSize := int64(150 << 20)
+	if kind == "series" {
+		minSize = 50 << 20
+	}
+	if isVideoExtForED2K(ext) {
+		return res.Size >= minSize/3
+	}
+	return res.Size >= minSize
+}
+
+func inferRegionFromCountries(values ...string) string {
+	joined := strings.ToLower(strings.Join(values, " "))
+	if joined == "" {
+		return ""
+	}
+	for _, token := range []string{"中国大陆", "中国香港", "中国台湾", "中国", "香港", "台湾", "china", "hong kong", "taiwan", "mandarin", "cantonese", "国语", "粤语", "华语"} {
+		if strings.Contains(joined, token) {
+			return "zh"
+		}
+	}
+	for _, token := range []string{"韩国", "南韩", "korea", "korean", "韩语"} {
+		if strings.Contains(joined, token) {
+			return "kr"
+		}
+	}
+	for _, token := range []string{"日本", "japan", "japanese", "日语"} {
+		if strings.Contains(joined, token) {
+			return "jp"
+		}
+	}
+	for _, token := range []string{"美国", "英国", "法国", "德国", "加拿大", "澳大利亚", "西班牙", "意大利", "usa", "united states", "united kingdom", "france", "germany", "canada", "australia"} {
+		if strings.Contains(joined, token) {
+			return "west"
+		}
+	}
+	return ""
+}
+
+func inferRegionFromED2KQuery(query string) string {
+	switch {
+	case strings.Contains(query, "韩语"):
+		return "kr"
+	case strings.Contains(query, "日语"):
+		return "jp"
+	default:
+		return "zh"
+	}
+}
+
+func stripAsianReleasePrefixes(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = ed2kPseudoPrefixPattern.ReplaceAllString(s, "")
+	for range 4 {
+		trimmed := strings.TrimSpace(s)
+		loc := asianAdBracketPattern.FindStringIndex(trimmed)
+		if loc == nil || loc[0] != 0 {
+			break
+		}
+		block := trimmed[loc[0]:loc[1]]
+		// Keep leading bracket if it's purely a short title with no URL/site ad markers and nothing else follows cleanly.
+		rest := strings.TrimSpace(trimmed[loc[1]:])
+		if rest == "" {
+			s = strings.Trim(block, "[]【】 ")
+			break
+		}
+		s = rest
+	}
+	return strings.TrimSpace(s)
+}
+
+func parseAsianEpisodeInfo(raw string) (season int, episode int, packLabel string, isSeries bool) {
+	cleaned := stripAsianReleasePrefixes(raw)
+	if _, s, e, ok := parseTorrentEpisodeTitle(cleaned); ok {
+		return max(s, 1), e, "", true
+	}
+	season = 1
+	if sm := asianSeasonNumPattern.FindStringSubmatch(cleaned); len(sm) == 2 {
+		if n, err := strconv.Atoi(sm[1]); err == nil && n > 0 {
+			season = n
+		}
+	}
+	if m := asianCJKRangeEpPattern.FindStringSubmatch(cleaned); len(m) > 0 {
+		label := strings.TrimSpace(m[0])
+		return season, 0, label, true
+	}
+	if m := asianCJKSingleEpPattern.FindStringSubmatch(cleaned); len(m) > 0 {
+		for _, g := range m[1:] {
+			if g != "" {
+				if ep, err := strconv.Atoi(g); err == nil && ep > 0 {
+					return season, ep, "", true
+				}
+			}
+		}
+	}
+	return 0, 0, "", false
+}
+
+func parseAsianTorrentInfo(raw string) (title string, year int, season int, episode int, packLabel string, isSeries bool) {
+	cleaned := stripAsianReleasePrefixes(raw)
+	if cleaned == "" {
+		return "", 0, 0, 0, "", false
+	}
+	// Drop file extension if present.
+	if ext := strings.ToLower(path.Ext(cleaned)); isVideoExtForED2K(ext) || ext == ".torrent" {
+		cleaned = strings.TrimSuffix(cleaned, path.Ext(cleaned))
+	}
+	season, episode, packLabel, isSeries = parseAsianEpisodeInfo(cleaned)
+	if ym := asianYearPattern.FindStringSubmatch(cleaned); len(ym) == 2 {
+		year, _ = strconv.Atoi(ym[1])
+	}
+	// Extract the leading clean title before inline brackets or technical tags.
+	candidate := cleaned
+	if idx := strings.IndexAny(candidate, "【["); idx > 0 {
+		candidate = candidate[:idx]
+	}
+	if loc := asianTechSplitPattern.FindStringIndex(candidate); loc != nil && loc[0] > 0 {
+		candidate = candidate[:loc[0]]
+	}
+	candidate = strings.NewReplacer(".", " ", "_", " ").Replace(candidate)
+	candidate = strings.TrimSpace(strings.Trim(candidate, "-–—|/()[]【】 "))
+	// If the title begins with Chinese characters followed by an English subtitle
+	// (e.g. "欢迎来龙餐馆 Once Upon a Time"), extract the Chinese head for Douban lookup.
+	if hasChineseText(candidate) {
+		if head := leadingChineseTitle(candidate); head != "" {
+			candidate = head
+		}
+	}
+	if len([]rune(candidate)) < 2 {
+		return "", year, season, episode, packLabel, isSeries
+	}
+	return candidate, year, season, episode, packLabel, isSeries
+}
+
+func leadingChineseTitle(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	var kept []string
+	for _, field := range fields {
+		if hasChineseText(field) {
+			kept = append(kept, field)
+			continue
+		}
+		if len(kept) > 0 {
+			// Allow short numeric sequel suffixes like "寒战 1994" or "老千 4", stop on English translation words.
+			allDigits := true
+			for _, r := range field {
+				if !unicode.IsDigit(r) {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits && len(field) <= 4 {
+				kept = append(kept, field)
+				continue
+			}
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(kept, " "))
+}
+
+func parseDoubanCardSubtitle(subtitle string) (year int, region string, genres, directors, stars []string) {
+	parts := strings.Split(subtitle, "/")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	if len(parts) >= 1 {
+		if y, err := strconv.Atoi(parts[0]); err == nil && y >= 1900 && y <= 2100 {
+			year = y
+		}
+	}
+	if len(parts) >= 2 {
+		region = inferRegionFromCountries(parts[1])
+	}
+	if len(parts) >= 3 && parts[2] != "" {
+		genres = boundedMovieValues(strings.Fields(parts[2]), 6)
+	}
+	if len(parts) >= 4 && parts[3] != "" {
+		directors = boundedMovieValues(strings.Fields(parts[3]), 4)
+	}
+	if len(parts) >= 5 && parts[4] != "" {
+		stars = boundedMovieValues(strings.Fields(parts[4]), 5)
+	}
+	return year, region, genres, directors, stars
+}
+
+func (s *Server) fetchDoubanHotFeed(ctx context.Context, kind, category, feedType string, limit int) ([]doubanHotFeedItem, error) {
+	endpoint := "movie"
+	if kind == "series" {
+		endpoint = "tv"
+	}
+	params := url.Values{
+		"start":    {"0"},
+		"limit":    {strconv.Itoa(limit)},
+		"category": {category},
+		"type":     {feedType},
+	}
+	target := "https://m.douban.com/rexxar/api/v2/subject/recent_hot/" + endpoint + "?" + params.Encode()
+	data, err := s.fetchProviderBytes(ctx, target, maxSearchResponseBytes, "m.douban.com")
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Items []doubanHotFeedItem `json:"items"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Items, nil
+}
+
+func (s *Server) resolveTitleViaDoubanSuggest(ctx context.Context, title string, targetYear int, kind string) (asianDiscoveryCandidate, bool) {
+	trimmed := strings.TrimSpace(title)
+	if len([]rune(trimmed)) < 2 {
+		return asianDiscoveryCandidate{}, false
+	}
+	suggestURL := "https://movie.douban.com/j/subject_suggest?q=" + url.QueryEscape(trimmed)
+	data, err := s.fetchProviderBytes(ctx, suggestURL, maxSearchResponseBytes, "movie.douban.com")
+	if err != nil {
+		return asianDiscoveryCandidate{}, false
+	}
+	var hits []struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		SubTitle string `json:"sub_title"`
+		Year     string `json:"year"`
+		Img      string `json:"img"`
+		Type     string `json:"type"`
+		Episode  string `json:"episode"`
+	}
+	if err := json.Unmarshal(data, &hits); err != nil || len(hits) == 0 {
+		return asianDiscoveryCandidate{}, false
+	}
+	normQuery := normalizeMovieTitle(trimmed)
+	for _, hit := range hits {
+		if !isNumericID(hit.ID) {
+			continue
+		}
+		hitYear, _ := strconv.Atoi(strings.TrimSpace(hit.Year))
+		if targetYear > 0 && hitYear > 0 && absInt(hitYear-targetYear) > 1 {
+			continue
+		}
+		isTV := hit.Type == "tv" || strings.TrimSpace(hit.Episode) != ""
+		if kind == "movie" && isTV {
+			continue
+		}
+		if kind == "series" && hit.Type == "movie" && strings.TrimSpace(hit.Episode) == "" {
+			continue
+		}
+		normTitle := normalizeMovieTitle(hit.Title)
+		normSub := normalizeMovieTitle(hit.SubTitle)
+		if normTitle != normQuery && normSub != normQuery &&
+			!strings.Contains(normTitle, normQuery) && !strings.Contains(normQuery, normTitle) {
+			continue
+		}
+		posterURL := ""
+		if exactProviderURL(hit.Img, doubanPosterHosts...) {
+			posterURL = hit.Img
+		}
+		origName := ""
+		if sub := strings.TrimSpace(hit.SubTitle); sub != "" && !hasChineseText(sub) {
+			origName = sub
+		}
+		return asianDiscoveryCandidate{
+			ID:           "db" + hit.ID,
+			Kind:         kind,
+			Title:        boundedSearchValue(strings.TrimSpace(hit.Title), 300),
+			OriginalName: boundedSearchValue(origName, 300),
+			Year:         hitYear,
+			PosterURL:    posterURL,
+			SourceURL:    "https://movie.douban.com/subject/" + hit.ID + "/",
+			Sources:      []string{"eD2K", "Douban"},
+		}, true
+	}
+	return asianDiscoveryCandidate{}, false
+}
+
+func isNumericID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) discoverAsianCandidatesViaED2K(ctx context.Context, kind string, now time.Time, existingTitles map[string]struct{}) ([]asianDiscoveryCandidate, map[string][]movieTorrent) {
+	yearStr := strconv.Itoa(now.UTC().Year())
+	queries := []string{
+		"国语 " + yearStr,
+		"粤语 " + yearStr,
+		"中字 " + yearStr,
+		"韩语中字 " + yearStr,
+	}
+	type discoveredTitle struct {
+		title  string
+		year   int
+		region string
+	}
+	discovered := make(map[string]discoveredTitle)
+	genuineByTitle := make(map[string][]movieTorrent)
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, q := range queries {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			qCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			results, _, err := s.searchED2K(qCtx, q, 1)
+			if err != nil || len(results) == 0 {
+				return
+			}
+			defaultRegion := inferRegionFromED2KQuery(q)
+			nowFormatted := now.UTC().Format(time.RFC3339)
+			mu.Lock()
+			defer mu.Unlock()
+			for _, res := range results {
+				title, year, _, _, _, isSeries := parseAsianTorrentInfo(res.Name)
+				if title == "" {
+					continue
+				}
+				if kind == "movie" && isSeries {
+					continue
+				}
+				if kind == "series" && !isSeries {
+					continue
+				}
+				if year != 0 && (year < now.UTC().Year()-1 || year > now.UTC().Year()) {
+					continue
+				}
+				norm := normalizeMovieTitle(title)
+				if norm == "" {
+					continue
+				}
+				if isGenuineED2KVideoResult(res, kind) {
+					seeders := 0
+					if res.Seeders != nil {
+						seeders = max(*res.Seeders, 0)
+					}
+					leechers := 0
+					if res.Leechers != nil {
+						leechers = max(*res.Leechers, 0)
+					}
+					genuineByTitle[norm] = append(genuineByTitle[norm], enrichMovieTorrent(movieTorrent{
+						Name:      boundedSearchValue(res.Name, 200),
+						ED2K:      validED2KLink(res.ED2K),
+						Provider:  "eD2K Network",
+						Size:      max(res.Size, 0),
+						Seeders:   seeders,
+						Leechers:  leechers,
+						Published: nowFormatted,
+					}))
+				}
+				if _, known := existingTitles[norm]; known {
+					continue
+				}
+				if _, exists := discovered[norm]; !exists && len(discovered) < maxED2KDiscoverTitles {
+					yr := year
+					if yr == 0 {
+						yr = now.UTC().Year()
+					}
+					discovered[norm] = discoveredTitle{title: title, year: yr, region: defaultRegion}
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	if len(discovered) == 0 {
+		return nil, genuineByTitle
+	}
+	var resolved []asianDiscoveryCandidate
+	var resolveMu sync.Mutex
+	sem := make(chan struct{}, 3)
+	var rwg sync.WaitGroup
+	for norm, item := range discovered {
+		if ctx.Err() != nil {
+			break
+		}
+		rwg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			cand, ok := s.resolveTitleViaDoubanSuggest(ctx, item.title, item.year, kind)
+			if !ok {
+				return
+			}
+			if cand.Region == "" {
+				cand.Region = item.region
+			}
+			if cand.Year == 0 {
+				cand.Year = item.year
+			}
+			if genuine := genuineByTitle[norm]; len(genuine) > 0 {
+				cand.SeedED2K = append(cand.SeedED2K, genuine...)
+			}
+			resolveMu.Lock()
+			resolved = append(resolved, cand)
+			resolveMu.Unlock()
+		})
+	}
+	rwg.Wait()
+	return resolved, genuineByTitle
+}
+
+func (s *Server) collectDoubanCandidates(ctx context.Context, kind string, now time.Time) []asianDiscoveryCandidate {
+	type feedSpec struct {
+		category string
+		feedType string
+		region   string
+		limit    int
+	}
+	var feeds []feedSpec
+	if kind == "movie" {
+		feeds = []feedSpec{
+			{"热门", "华语", "zh", doubanMovieHotLimit},
+			{"最新", "华语", "zh", doubanMovieNewLimit},
+			{"热门", "韩国", "kr", 25},
+			{"热门", "日本", "jp", 20},
+		}
+	} else {
+		feeds = []feedSpec{
+			{"tv", "tv_domestic", "zh", doubanTVHotLimit},
+			{"tv", "tv_korean", "kr", 20},
+			{"tv", "tv_japanese", "jp", 15},
+		}
+	}
+
+	byID := make(map[string]*asianDiscoveryCandidate)
+	var order []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	for _, feed := range feeds {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			items, err := s.fetchDoubanHotFeed(ctx, kind, feed.category, feed.feedType, feed.limit)
+			if err != nil || len(items) == 0 {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, item := range items {
+				if !isNumericID(item.ID) || strings.TrimSpace(item.Title) == "" {
+					continue
+				}
+				year, parsedRegion, genres, directors, stars := parseDoubanCardSubtitle(item.CardSubtitle)
+				if kind == "movie" && year != now.UTC().Year() {
+					continue
+				}
+				if kind == "series" && year > 0 && year < now.UTC().Year()-1 {
+					continue
+				}
+				id := "db" + item.ID
+				if existing, ok := byID[id]; ok {
+					if existing.Region == "" {
+						existing.Region = firstNonEmpty(parsedRegion, feed.region)
+					}
+					continue
+				}
+				posterURL := ""
+				for _, candidateURL := range []string{item.Pic.Large, item.Pic.Normal} {
+					if exactProviderURL(candidateURL, doubanPosterHosts...) {
+						posterURL = candidateURL
+						break
+					}
+				}
+				cand := &asianDiscoveryCandidate{
+					ID:        id,
+					Kind:      kind,
+					Title:     boundedSearchValue(strings.TrimSpace(item.Title), 300),
+					Year:      year,
+					Region:    firstNonEmpty(parsedRegion, feed.region),
+					Rating:    item.Rating.Value,
+					Genres:    genres,
+					Director:  directors,
+					Stars:     stars,
+					PosterURL: posterURL,
+					SourceURL: "https://movie.douban.com/subject/" + item.ID + "/",
+					Sources:   []string{"Douban"},
+				}
+				byID[id] = cand
+				order = append(order, id)
+			}
+		})
+	}
+	wg.Wait()
+
+	existingTitles := make(map[string]struct{}, len(byID))
+	for _, c := range byID {
+		if n := normalizeMovieTitle(c.Title); n != "" {
+			existingTitles[n] = struct{}{}
+		}
+	}
+
+	ed2kDiscovered, genuineByTitle := s.discoverAsianCandidatesViaED2K(ctx, kind, now, existingTitles)
+	for _, c := range byID {
+		if n := normalizeMovieTitle(c.Title); n != "" {
+			if genuine := genuineByTitle[n]; len(genuine) > 0 {
+				c.SeedED2K = append(c.SeedED2K, genuine...)
+				c.Sources = addMovieSource(c.Sources, "eD2K")
+			}
+		}
+	}
+	for _, item := range ed2kDiscovered {
+		if kind == "movie" && item.Year != now.UTC().Year() {
+			continue
+		}
+		if existing, ok := byID[item.ID]; ok {
+			existing.SeedED2K = append(existing.SeedED2K, item.SeedED2K...)
+			existing.Sources = addMovieSource(existing.Sources, "eD2K")
+			continue
+		}
+		copyItem := item
+		byID[item.ID] = &copyItem
+		order = append(order, item.ID)
+	}
+
+	out := make([]asianDiscoveryCandidate, 0, min(len(order), maxAsianCatalogCandidates))
+	for _, id := range order {
+		out = append(out, *byID[id])
+		if len(out) >= maxAsianCatalogCandidates {
+			break
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func matchesAsianDownloadName(resName string, title, originalName string, year int, kind string) bool {
+	cleaned := stripAsianReleasePrefixes(resName)
+	if cleaned == "" {
+		return false
+	}
+	_, _, _, isSeries := parseAsianEpisodeInfo(cleaned)
+	if kind == "movie" && isSeries {
+		return false
+	}
+	normRes := normalizeMovieTitle(cleaned)
+	if normRes == "" {
+		return false
+	}
+	matchedTitle := false
+	for _, candidateTitle := range []string{title, originalName} {
+		normCand := normalizeMovieTitle(candidateTitle)
+		if len([]rune(normCand)) < 2 {
+			continue
+		}
+		if strings.Contains(normRes, normCand) {
+			matchedTitle = true
+			break
+		}
+	}
+	if !matchedTitle {
+		return false
+	}
+	if year > 0 {
+		if ym := asianYearPattern.FindStringSubmatch(cleaned); len(ym) == 2 {
+			parsedYear, _ := strconv.Atoi(ym[1])
+			if parsedYear > 0 && absInt(parsedYear-year) > 1 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Server) searchAsianCandidateDownloads(ctx context.Context, cand asianDiscoveryCandidate, now time.Time) []movieTorrent {
+	collected := append([]movieTorrent(nil), cand.SeedED2K...)
+	categoryID := 2000
+	if cand.Kind == "series" {
+		categoryID = 5000
+	}
+	searchCtx := context.WithValue(ctx, searchCategoriesContextKey{}, []int{categoryID})
+	nowISO := now.UTC().Format(time.RFC3339)
+
+	// 1. TorrentsCSV: fast CJK-capable BT indexer.
+	queryTorrentsCSV := func(q string) {
+		if len([]rune(strings.TrimSpace(q))) < 2 {
+			return
+		}
+		csvCtx, cancelCSV := context.WithTimeout(searchCtx, 6*time.Second)
+		csvResults, _, csvErr := s.searchTorrentsCSV(csvCtx, q, 1)
+		cancelCSV()
+		if csvErr != nil {
+			return
+		}
+		for _, res := range csvResults {
+			if !matchesAsianDownloadName(res.Name, cand.Title, cand.OriginalName, cand.Year, cand.Kind) {
+				continue
+			}
+			magnet := validMagnet(res.Magnet)
+			if magnet == "" {
+				continue
+			}
+			seeders := 0
+			if res.Seeders != nil {
+				seeders = max(*res.Seeders, 0)
+			}
+			leechers := 0
+			if res.Leechers != nil {
+				leechers = max(*res.Leechers, 0)
+			}
+			if seeders <= 0 {
+				continue
+			}
+			pub := res.Published
+			if pub == "" {
+				pub = nowISO
+			}
+			collected = append(collected, enrichMovieTorrent(movieTorrent{
+				Name:      boundedSearchValue(res.Name, 200),
+				Magnet:    magnet,
+				Provider:  firstNonEmpty(res.Provider, "TorrentsCSV"),
+				Size:      max(res.Size, 0),
+				Seeders:   seeders,
+				Leechers:  leechers,
+				Published: pub,
+			}))
+		}
+	}
+	queryTorrentsCSV(cand.Title)
+	if len(collected) == 0 && cand.OriginalName != "" {
+		altQ := cand.OriginalName
+		if cand.Kind == "movie" && cand.Year > 0 {
+			altQ = strings.TrimSpace(altQ + " " + strconv.Itoa(cand.Year))
+		}
+		queryTorrentsCSV(altQ)
+	}
+
+	// 2. Genuine eD2K video files (skipping [torrent emule-qt.org] pseudo-bridge items).
+	if len(collected) < 4 {
+		ed2kCtx, cancelED2K := context.WithTimeout(searchCtx, 12*time.Second)
+		ed2kResults, _, ed2kErr := s.searchED2K(ed2kCtx, cand.Title, 1)
+		cancelED2K()
+		if ed2kErr == nil {
+			for _, res := range ed2kResults {
+				if !isGenuineED2KVideoResult(res, cand.Kind) {
+					continue
+				}
+				if !matchesAsianDownloadName(res.Name, cand.Title, cand.OriginalName, cand.Year, cand.Kind) {
+					continue
+				}
+				seeders := max(*res.Seeders, 0)
+				leechers := 0
+				if res.Leechers != nil {
+					leechers = max(*res.Leechers, 0)
+				}
+				collected = append(collected, enrichMovieTorrent(movieTorrent{
+					Name:      boundedSearchValue(res.Name, 200),
+					ED2K:      validED2KLink(res.ED2K),
+					Provider:  "eD2K Network",
+					Size:      max(res.Size, 0),
+					Seeders:   seeders,
+					Leechers:  leechers,
+					Published: nowISO,
+				}))
+			}
+		}
+	}
+
+	return collected
+}
+
+func (s *Server) enrichAsianCandidateDetail(ctx context.Context, cand *asianDiscoveryCandidate) {
+	subjectID := strings.TrimPrefix(cand.ID, "db")
+	if !isNumericID(subjectID) {
+		return
+	}
+	targetType := "movie"
+	if cand.Kind == "series" {
+		targetType = "tv"
+	}
+	detailCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	detail, err := s.fetchDoubanSubjectDetail(detailCtx, subjectID, targetType)
+	if err != nil {
+		return
+	}
+	if cand.Year == 0 {
+		cand.Year, _ = strconv.Atoi(strings.TrimSpace(detail.Year))
+	}
+	if region := inferRegionFromCountries(detail.Countries...); region != "" {
+		cand.Region = region
+	}
+	if cand.Summary == "" {
+		cand.Summary = boundedSearchValue(strings.TrimSpace(detail.Intro), 2000)
+	}
+	if len(cand.Genres) == 0 {
+		cand.Genres = boundedMovieValues(detail.Genres, 6)
+	}
+	if len(cand.Director) == 0 {
+		for _, d := range detail.Directors {
+			if n := strings.TrimSpace(d.Name); n != "" {
+				cand.Director = append(cand.Director, n)
+				if len(cand.Director) == 4 {
+					break
+				}
+			}
+		}
+	}
+	if len(cand.Stars) == 0 {
+		for _, a := range detail.Actors {
+			if n := strings.TrimSpace(a.Name); n != "" {
+				cand.Stars = append(cand.Stars, n)
+				if len(cand.Stars) == 5 {
+					break
+				}
+			}
+		}
+	}
+	if cand.Rating == 0 {
+		cand.Rating = detail.Rating.Value
+	}
+	if cand.Runtime == 0 {
+		for _, dur := range detail.Durations {
+			if m := doubanDurationMinutes.FindStringSubmatch(dur); len(m) >= 2 {
+				cand.Runtime, _ = strconv.Atoi(m[1])
+				if cand.Runtime > 0 {
+					break
+				}
+			}
+		}
+	}
+	if cand.OriginalName == "" {
+		for _, aka := range detail.AKA {
+			trimmed := strings.TrimSpace(aka)
+			if isLatinTitle(trimmed) {
+				cand.OriginalName = boundedSearchValue(trimmed, 300)
+				break
+			}
+		}
+	}
+	if cand.PosterURL == "" {
+		for _, u := range []string{detail.Pic.Large, detail.Pic.Normal} {
+			if exactProviderURL(u, doubanPosterHosts...) {
+				cand.PosterURL = u
+				break
+			}
+		}
+	}
+	if cand.Released == "" && len(detail.Pubdate) > 0 {
+		rawDate := strings.TrimSpace(detail.Pubdate[0])
+		if idx := strings.IndexByte(rawDate, '('); idx > 0 {
+			rawDate = strings.TrimSpace(rawDate[:idx])
+		}
+		if parsed := parseMovieTime(rawDate); !parsed.IsZero() {
+			cand.Released = parsed.Format(time.RFC3339)
+		}
+	}
+}
+
+func (s *Server) loadAsianCatalogMovies(ctx context.Context, now time.Time) []movieRelease {
+	if !s.multiSourceCatalog {
+		return nil
+	}
+	candidates := s.collectDoubanCandidates(ctx, "movie", now)
+	if len(candidates) == 0 {
+		return nil
+	}
+	var mu sync.Mutex
+	var releases []movieRelease
+	sem := make(chan struct{}, asianDownloadWorkers)
+	var wg sync.WaitGroup
+	nowISO := now.UTC().Format(time.RFC3339)
+
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			downloads := s.searchAsianCandidateDownloads(ctx, cand, now)
+			detailFetched := false
+			if len(downloads) == 0 && cand.OriginalName == "" {
+				s.enrichAsianCandidateDetail(ctx, &cand)
+				detailFetched = true
+				if cand.OriginalName != "" {
+					downloads = s.searchAsianCandidateDownloads(ctx, cand, now)
+				}
+			}
+			if len(downloads) == 0 {
+				return
+			}
+			if !detailFetched {
+				s.enrichAsianCandidateDetail(ctx, &cand)
+			}
+			if cand.Year != now.UTC().Year() {
+				return
+			}
+			ranked := rankedMovieTorrents(downloads, 8)
+			published := nowISO
+			for _, dl := range ranked {
+				if dl.Published != "" && dl.Published > published {
+					published = dl.Published
+				}
+			}
+			sources := append([]string(nil), cand.Sources...)
+			for _, dl := range ranked {
+				if dl.ED2K != "" {
+					sources = addMovieSource(sources, "eD2K")
+				} else if dl.Provider != "" {
+					sources = addMovieSource(sources, dl.Provider)
+				}
+			}
+			rel := movieRelease{
+				ID:           cand.ID,
+				Kind:         "movie",
+				Name:         cand.Title,
+				OriginalName: cand.OriginalName,
+				Year:         cand.Year,
+				Region:       firstNonEmpty(cand.Region, "zh"),
+				Rating:       cand.Rating,
+				Runtime:      cand.Runtime,
+				Genres:       cand.Genres,
+				Summary:      cand.Summary,
+				posterURL:    cand.PosterURL,
+				Director:     cand.Director,
+				Stars:        cand.Stars,
+				Metadata:     true,
+				Released:     cand.Released,
+				Published:    published,
+				SearchQuery:  strings.TrimSpace(cand.Title + " " + strconv.Itoa(cand.Year)),
+				Variants:     len(ranked),
+				Sources:      sources,
+				SourceURL:    cand.SourceURL,
+				Torrents:     ranked,
+			}
+			if cand.PosterURL != "" {
+				rel.Poster = "/api/movies/poster?id=" + url.QueryEscape(rel.ID) + "&kind=movie"
+			}
+			mu.Lock()
+			releases = append(releases, rel)
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	sort.SliceStable(releases, func(i, j int) bool {
+		return releases[i].Published > releases[j].Published
+	})
+	return releases
+}
+
+func (s *Server) loadAsianCatalogSeries(ctx context.Context, now time.Time) []movieRelease {
+	if !s.multiSourceCatalog {
+		return nil
+	}
+	candidates := s.collectDoubanCandidates(ctx, "series", now)
+	if len(candidates) == 0 {
+		return nil
+	}
+	var mu sync.Mutex
+	var releases []movieRelease
+	sem := make(chan struct{}, asianDownloadWorkers)
+	var wg sync.WaitGroup
+	nowISO := now.UTC().Format(time.RFC3339)
+
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			downloads := s.searchAsianCandidateDownloads(ctx, cand, now)
+			detailFetched := false
+			if len(downloads) == 0 && cand.OriginalName == "" {
+				s.enrichAsianCandidateDetail(ctx, &cand)
+				detailFetched = true
+				if cand.OriginalName != "" {
+					downloads = s.searchAsianCandidateDownloads(ctx, cand, now)
+				}
+			}
+			if len(downloads) == 0 {
+				return
+			}
+			if !detailFetched {
+				s.enrichAsianCandidateDetail(ctx, &cand)
+			}
+
+			type epBucket struct {
+				season    int
+				episode   int
+				packLabel string
+				torrents  []movieTorrent
+				published string
+			}
+			buckets := make(map[string]*epBucket)
+			for _, dl := range downloads {
+				season, episode, packLabel, isSeries := parseAsianEpisodeInfo(dl.Name)
+				if !isSeries {
+					season, episode, packLabel = 1, 0, "全集 / 合集"
+				}
+				key := strconv.Itoa(season) + ":" + strconv.Itoa(episode)
+				b := buckets[key]
+				if b == nil {
+					b = &epBucket{season: season, episode: episode, packLabel: packLabel, published: nowISO}
+					buckets[key] = b
+				}
+				if b.packLabel == "" && packLabel != "" {
+					b.packLabel = packLabel
+				}
+				if dl.Published != "" && dl.Published > b.published {
+					b.published = dl.Published
+				}
+				b.torrents = append(b.torrents, dl)
+			}
+
+			var built []movieRelease
+			for _, b := range buckets {
+				ranked := rankedMovieTorrents(b.torrents, 8)
+				sources := append([]string(nil), cand.Sources...)
+				for _, dl := range ranked {
+					if dl.ED2K != "" {
+						sources = addMovieSource(sources, "eD2K")
+					} else if dl.Provider != "" {
+						sources = addMovieSource(sources, dl.Provider)
+					}
+				}
+				searchQuery := cand.Title
+				if b.episode > 0 {
+					searchQuery = strings.TrimSpace(cand.Title + " S" + fmtEpisodeNumber(b.season) + "E" + fmtEpisodeNumber(b.episode))
+				}
+				rel := movieRelease{
+					ID:           cand.ID,
+					Kind:         "series",
+					Name:         cand.Title,
+					OriginalName: cand.OriginalName,
+					Year:         cand.Year,
+					Region:       firstNonEmpty(cand.Region, "zh"),
+					Rating:       cand.Rating,
+					Runtime:      cand.Runtime,
+					Genres:       cand.Genres,
+					Summary:      cand.Summary,
+					posterURL:    cand.PosterURL,
+					Director:     cand.Director,
+					Stars:        cand.Stars,
+					Metadata:     true,
+					Released:     cand.Released,
+					Published:    b.published,
+					Season:       b.season,
+					Episode:      b.episode,
+					EpisodeName:  b.packLabel,
+					SearchQuery:  searchQuery,
+					Variants:     len(ranked),
+					Sources:      sources,
+					SourceURL:    cand.SourceURL,
+					Torrents:     ranked,
+				}
+				if cand.PosterURL != "" {
+					rel.Poster = "/api/movies/poster?id=" + url.QueryEscape(rel.ID) + "&kind=series"
+				}
+				setEpisodeID(&rel)
+				built = append(built, rel)
+			}
+			if len(built) > 0 {
+				mu.Lock()
+				releases = append(releases, built...)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	sort.SliceStable(releases, func(i, j int) bool {
+		return releases[i].Published > releases[j].Published
+	})
+	return releases
+}
+
+func isAsianRelease(release movieRelease) bool {
+	if release.Region == "zh" || release.Region == "kr" || release.Region == "jp" {
+		return true
+	}
+	baseID, _, _ := strings.Cut(release.ID, ":")
+	if strings.HasPrefix(baseID, "db") {
+		return true
+	}
+	return hasChineseText(release.Name)
+}
+
+func mergeAsianMoviesIntoCatalog(candidates []movieRelease, asian []movieRelease) []movieRelease {
+	byID := make(map[string]int, len(candidates))
+	byNormTitle := make(map[string]int, len(candidates))
+	for i, c := range candidates {
+		byID[c.ID] = i
+		if n := normalizeMovieTitle(c.Name); n != "" {
+			byNormTitle[n] = i
+		}
+	}
+	for _, item := range asian {
+		matchIdx := -1
+		if idx, ok := byID[item.ID]; ok {
+			matchIdx = idx
+		} else if item.OriginalName != "" {
+			if idx, ok := byNormTitle[normalizeMovieTitle(item.OriginalName)]; ok && candidates[idx].Year == item.Year {
+				matchIdx = idx
+			}
+		}
+		if matchIdx >= 0 {
+			existing := &candidates[matchIdx]
+			if existing.Region == "" {
+				existing.Region = item.Region
+			}
+			if existing.OriginalName == "" && item.OriginalName != "" {
+				existing.OriginalName = item.OriginalName
+			}
+			for _, src := range item.Sources {
+				existing.Sources = addMovieSource(existing.Sources, src)
+			}
+			existing.Torrents = rankedMovieTorrents(append(existing.Torrents, item.Torrents...), 8)
+			existing.Variants = max(existing.Variants, len(existing.Torrents))
+			if item.Published > existing.Published {
+				existing.Published = item.Published
+			}
+			continue
+		}
+		byID[item.ID] = len(candidates)
+		if n := normalizeMovieTitle(item.Name); n != "" {
+			byNormTitle[n] = len(candidates)
+		}
+		candidates = append(candidates, item)
+	}
+	return candidates
+}
+
+// isWesternOnlySearchProvider reports providers that cannot handle CJK queries
+// reliably (for example APIBay returns unrelated top English torrents when
+// queried with Chinese characters).
+func isWesternOnlySearchProvider(providerID string) bool {
+	switch providerID {
+	case "apibay", "yts", "eztv", "1337x", "limetorrents", "torrentgalaxy", "therarbg":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNonASCII(s string) bool {
+	for _, r := range s {
+		if r > 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func isLatinTitle(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 2 {
+		return false
+	}
+	hasLetter := false
+	for _, r := range trimmed {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hangul, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			return false
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+		}
+	}
+	return hasLetter
+}
+
+func selectCatalogQueryForProvider(specID string, release movieRelease, imdb, defaultQuery string) (string, bool) {
+	if imdb != "" && (specID == "yts" || specID == "eztv") {
+		return imdb, true
+	}
+	if isAsianRelease(release) && (specID == "torrentscsv" || specID == "ed2k" || specID == "52bt") && hasChineseText(release.Name) {
+		return strings.TrimSpace(release.Name), true
+	}
+	if isWesternOnlySearchProvider(specID) && hasNonASCII(defaultQuery) {
+		alt := strings.TrimSpace(release.OriginalName)
+		if alt == "" || hasNonASCII(alt) {
+			if imdb != "" && (specID == "therarbg" || specID == "apibay") {
+				return imdb, true
+			}
+			return "", false
+		}
+		if release.Kind == "series" && (release.Season > 0 || release.Episode > 0) {
+			return strings.TrimSpace(alt + " S" + fmtEpisodeNumber(release.Season) + "E" + fmtEpisodeNumber(release.Episode)), true
+		}
+		if release.Year > 0 {
+			return strings.TrimSpace(alt + " " + strconv.Itoa(release.Year)), true
+		}
+		return alt, true
+	}
+	return defaultQuery, true
+}
+
+func ensureDefaultCatalogRegion(release *movieRelease) {
+	if release == nil || release.Region != "" {
+		return
+	}
+	if hasChineseText(release.Name) {
+		release.Region = "zh"
+		return
+	}
+	if slices.ContainsFunc(release.Sources, func(src string) bool {
+		return src == "YTS" || src == "EZTV" || src == "TheRARBG" || src == "Knaben"
+	}) {
+		release.Region = "west"
+	}
+}

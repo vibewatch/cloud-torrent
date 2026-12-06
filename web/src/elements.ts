@@ -140,6 +140,7 @@ interface Elements {
   'movies-description': HTMLElementTagNameMap['p'];
   'movies-kind-movie': HTMLElementTagNameMap['button'];
   'movies-kind-series': HTMLElementTagNameMap['button'];
+  'movies-region-pills': HTMLElementTagNameMap['div'];
   'movies-refresh': HTMLElementTagNameMap['button'];
   'movies-filter-query': HTMLElementTagNameMap['input'];
   'movies-filter-genre': HTMLElementTagNameMap['select'];

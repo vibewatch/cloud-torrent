@@ -12,6 +12,7 @@ export interface Release {
   kind: ReleaseKind;
   name: string;
   year: number;
+  region?: string;
   searchQuery: string;
   published: string;
   released?: string;

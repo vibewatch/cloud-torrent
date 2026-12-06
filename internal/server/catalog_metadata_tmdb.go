@@ -421,6 +421,7 @@ type doubanSubjectDetail struct {
 	Year      string   `json:"year"`
 	Type      string   `json:"type"`
 	Subtype   string   `json:"subtype"`
+	Countries []string `json:"countries"`
 	Genres    []string `json:"genres"`
 	Intro     string   `json:"intro"`
 	Durations []string `json:"durations"`

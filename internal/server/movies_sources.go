@@ -232,33 +232,38 @@ func (s *Server) loadSupplementalSeries(ctx context.Context, now time.Time) []mo
 	if !s.multiSourceCatalog {
 		return nil
 	}
-	var rarbgItems, knabenItems []movieRelease
+	var rarbgItems, knabenItems, asianItems []movieRelease
 	var wg sync.WaitGroup
 	wg.Go(func() { rarbgItems, _ = s.loadRecentTheRARBGSeries(ctx, now) })
 	wg.Go(func() { knabenItems, _ = s.loadRecentKnabenSeries(ctx, now) })
+	wg.Go(func() { asianItems = s.loadAsianCatalogSeries(ctx, now) })
 	wg.Wait()
 
 	combined := append(rarbgItems, knabenItems...)
-	if len(combined) == 0 {
-		return nil
-	}
-	for start := 0; start < len(combined) && ctx.Err() == nil; start += 8 {
-		s.enrichReleaseMetadata(ctx, combined[start:min(start+8, len(combined))], "series")
-	}
-	verified := combined[:0]
-	for _, item := range combined {
-		if !item.Metadata {
-			continue
+	var verified []movieRelease
+	if len(combined) > 0 {
+		for start := 0; start < len(combined) && ctx.Err() == nil; start += 8 {
+			s.enrichReleaseMetadata(ctx, combined[start:min(start+8, len(combined))], "series")
 		}
-		if item.Season == 0 && item.Episode == 0 {
-			item.SearchQuery = strings.TrimSpace(item.Name)
-		} else {
-			item.SearchQuery = strings.TrimSpace(item.Name + " S" + fmtEpisodeNumber(item.Season) + "E" + fmtEpisodeNumber(item.Episode))
+		verified = combined[:0]
+		for _, item := range combined {
+			if !item.Metadata {
+				continue
+			}
+			ensureDefaultCatalogRegion(&item)
+			if item.Season == 0 && item.Episode == 0 {
+				item.SearchQuery = strings.TrimSpace(item.Name)
+			} else {
+				item.SearchQuery = strings.TrimSpace(item.Name + " S" + fmtEpisodeNumber(item.Season) + "E" + fmtEpisodeNumber(item.Episode))
+			}
+			item.Torrents = rankedMovieTorrents(item.Torrents, 8)
+			item.Variants = max(item.Variants, len(item.Torrents))
+			setEpisodeID(&item)
+			verified = append(verified, item)
 		}
-		item.Torrents = rankedMovieTorrents(item.Torrents, 8)
-		item.Variants = max(item.Variants, len(item.Torrents))
-		setEpisodeID(&item)
-		verified = append(verified, item)
+	}
+	if len(asianItems) > 0 {
+		verified = append(verified, asianItems...)
 	}
 	return verified
 }

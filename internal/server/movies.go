@@ -20,11 +20,13 @@ const (
 )
 
 type movieRelease struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Name        string   `json:"name"`
-	Year        int      `json:"year"`
-	Rating      float64  `json:"rating,omitempty"`
+	ID           string   `json:"id"`
+	Kind         string   `json:"kind"`
+	Name         string   `json:"name"`
+	OriginalName string   `json:"originalName,omitempty"`
+	Year         int      `json:"year"`
+	Region       string   `json:"region,omitempty"`
+	Rating       float64  `json:"rating,omitempty"`
 	Runtime     int      `json:"runtime,omitempty"`
 	Genres      []string `json:"genres,omitempty"`
 	Summary     string   `json:"summary,omitempty"`
@@ -366,10 +368,15 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 	rarbg, rarbgErr := s.loadRecentTheRARBGMovies(ctx, now)
 	mergeDiscoveredMovies(rarbg, "TheRARBG")
 
-	if len(candidates) == 0 && ytsErr != nil && knabenErr != nil && (!s.multiSourceCatalog || rarbgErr != nil) {
+	asianMovies := s.loadAsianCatalogMovies(ctx, now)
+
+	if len(candidates) == 0 && len(asianMovies) == 0 && ytsErr != nil && knabenErr != nil && (!s.multiSourceCatalog || rarbgErr != nil) {
 		return nil, errors.Join(ytsErr, knabenErr, rarbgErr)
 	}
 	s.enrichReleaseMetadata(ctx, candidates, "movie")
+	if len(asianMovies) > 0 {
+		candidates = mergeAsianMoviesIntoCatalog(candidates, asianMovies)
+	}
 	metadataAvailable := false
 	movies := candidates[:0]
 	for _, movie := range candidates {
@@ -377,6 +384,7 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 		if !movie.Metadata || !isCurrentYearMovie(movie, now) {
 			continue
 		}
+		ensureDefaultCatalogRegion(&movie)
 		movie.Torrents = rankedMovieTorrents(movie.Torrents, 8)
 		movies = append(movies, movie)
 	}
@@ -422,10 +430,17 @@ func mergeYearMovies(previous, incoming []movieRelease, now time.Time) []movieRe
 				movie.Sources = addMovieSource(movie.Sources, source)
 			}
 			movie.Variants = max(movie.Variants, old.Variants)
+			if movie.Region == "" {
+				movie.Region = old.Region
+			}
+			if movie.OriginalName == "" {
+				movie.OriginalName = old.OriginalName
+			}
 			if old.Published > movie.Published {
 				movie.Published = old.Published
 			}
 		}
+		ensureDefaultCatalogRegion(&movie)
 		byID[movie.ID] = movie
 	}
 	movies := make([]movieRelease, 0, len(byID))

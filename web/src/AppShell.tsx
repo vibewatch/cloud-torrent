@@ -610,6 +610,13 @@ export function AppShell() {
           <button id="movies-more-filters" type="button" className="movie-tool-button icon-button secondary" aria-expanded="false" aria-controls="movies-filter-options" title={t("Filters")}>{actionIcon('settings')}<span id="movies-filter-label" className="sr-only">{t("Filters")}</span><span id="movies-filter-badge" className="filter-count-badge" aria-hidden="true" hidden></span></button>
           <button id="movies-filter-reset" type="button" className="movie-tool-button secondary" aria-label={t("Reset filters")} title={t("Reset filters")} hidden disabled>{actionIcon('close')}</button>
         </div>
+        <div id="movies-region-pills" className="movie-region-pills" role="group" aria-label={t("Region")}>
+          <button type="button" className="small active" data-region="" aria-pressed="true">{t("All regions")}</button>
+          <button type="button" className="small" data-region="zh" aria-pressed="false">{t("Chinese")}</button>
+          <button type="button" className="small" data-region="kr" aria-pressed="false">{t("Korea")}</button>
+          <button type="button" className="small" data-region="jp" aria-pressed="false">{t("Japan")}</button>
+          <button type="button" className="small" data-region="west" aria-pressed="false">{t("Europe & US")}</button>
+        </div>
         <div id="movies-filter-options" className="movie-filter-extra" hidden>
           <label>{t("Genre")}<Select id="movies-filter-genre" /></label>
           <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>

@@ -70,7 +70,7 @@ export function localizedRelease<T extends MetadataRelease | undefined | null>(r
   if (!release || language() !== 'zh-CN') return release;
   const metadata = entries.get(keyFor(release))?.metadata;
   if (!metadata) return release;
-  const result = { ...release, originalName: release.name,
+  const result = { ...release, originalName: release.originalName || release.name,
     originalCredits: [...(release.director || []), ...(release.stars || [])],
     localizedSummary: Boolean(metadata.summary) };
   if (metadata.name?.length) result.name = metadata.name;
@@ -105,7 +105,7 @@ export function loadChineseMetadata(releases: (SeasonCandidate | undefined | nul
   }
   for (const candidate of releases) {
     const release = candidate?.episodes?.at(-1) || candidate;
-    if (!release?.id || release.kind !== 'movie' && release.kind !== 'series') continue;
+    if (!release?.id || release.id.startsWith('db') || release.kind !== 'movie' && release.kind !== 'series') continue;
     const key = keyFor(release, episode);
     let entry = entries.get(key);
     let nextRetryCount = 0;

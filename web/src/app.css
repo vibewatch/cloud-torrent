@@ -540,6 +540,10 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .movies-view .catalog-warning { margin: 0 var(--browse-gutter) var(--space-5); border-left: 2px solid var(--orange); padding: var(--space-4) var(--space-5); color: var(--orange); background: var(--surface-warm); border-radius: var(--radius-control); }
 .movie-filters { padding: 0 var(--browse-gutter) var(--space-5); }
 .movie-filter-bar { display: flex; align-items: center; gap: var(--space-4); }
+.movie-region-pills { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.movie-region-pills button.small { border-radius: var(--radius-pill); background: var(--surface-soft); border-color: transparent; color: var(--muted); }
+.movie-region-pills button.small:hover { color: var(--ink); border-color: var(--line); }
+.movie-region-pills button.small.active { background: var(--ink); color: var(--page); border-color: var(--ink); }
 .movie-filter-query { flex: 1; }
 .movie-tool-button { flex: 0 0 var(--control-height); width: var(--control-height); padding: 0; }
 #movies-more-filters { flex-shrink: 0; }

@@ -135,13 +135,18 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 	}
 
 	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "ed2k", "torrentscsv"}
+	if isAsianRelease(release) {
+		preferred = []string{"torrentscsv", "ed2k", "52bt", "knaben", "bitsearch", "therarbg"}
+	}
 	for _, custom := range s.enabledCustomIndexers() {
 		preferred = append([]string{custom.providerID()}, preferred...)
 	}
-	if release.Kind == "series" {
-		preferred = append([]string{"eztv"}, preferred...)
-	} else {
-		preferred = append([]string{"yts"}, preferred...)
+	if !isAsianRelease(release) {
+		if release.Kind == "series" {
+			preferred = append([]string{"eztv"}, preferred...)
+		} else {
+			preferred = append([]string{"yts"}, preferred...)
+		}
 	}
 	if isAnime {
 		preferred = append([]string{"nyaa", "animetosho", "subsplease", "mikan"}, preferred...)
@@ -165,6 +170,14 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		status, _, _, effective := s.providerStatusAndWeight(spec.id, []int{categoryID})
 		if strings.HasPrefix(spec.id, "custom-") {
 			effective *= 1.65
+		}
+		if isAsianRelease(release) {
+			switch spec.id {
+			case "torrentscsv", "ed2k":
+				effective *= 1.6
+			case "52bt":
+				effective *= 1.4
+			}
 		}
 		if status == "unavailable" || status == "down" {
 			fallbackPool = append(fallbackPool, candidate{spec: spec, weight: effective})
@@ -230,9 +243,9 @@ func (s *Server) fetchLiveReleaseSupplements(ctx context.Context, release movieR
 
 	for _, spec := range providers {
 		wg.Go(func() {
-			q := query
-			if imdb != "" && (spec.id == "yts" || spec.id == "eztv") {
-				q = imdb
+			q, ok := selectCatalogQueryForProvider(spec.id, release, imdb, query)
+			if !ok {
+				return
 			}
 			results, _, err := spec.search(searchCtx, q, 1)
 			if err != nil || len(results) == 0 {
@@ -253,6 +266,9 @@ func (s *Server) fetchLiveReleaseSupplements(ctx context.Context, release movieR
 				}
 				magnet := validMagnet(res.Magnet)
 				ed2kURI := validED2KLink(res.ED2K)
+				if ed2kURI != "" && isED2KPseudoTorrentEntry(res.Name) {
+					ed2kURI = ""
+				}
 				torrentURL := ""
 				if magnet == "" && ed2kURI == "" {
 					torrentURL = validHTTPSource(res.Torrent)
@@ -291,20 +307,40 @@ func matchesCatalogRelease(res searchResult, target movieRelease, targetIMDb str
 	if target.Kind == "series" {
 		showTitle, season, episode, ok := parseTorrentEpisodeTitle(res.Name)
 		if !ok {
+			if isAsianRelease(target) {
+				if !matchesAsianDownloadName(res.Name, target.Name, target.OriginalName, target.Year, "series") {
+					return false
+				}
+				aSeason, aEpisode, _, isEp := parseAsianEpisodeInfo(res.Name)
+				if target.Episode == 0 {
+					return true
+				}
+				return isEp && aSeason == target.Season && aEpisode == target.Episode
+			}
 			if target.Season == 0 && target.Episode == 0 {
 				return normalizeMovieTitle(res.Name) == normalizeMovieTitle(target.Name)
 			}
 			return false
 		}
-		if season != target.Season || episode != target.Episode {
+		if target.Episode > 0 && (season != target.Season || episode != target.Episode) {
 			return false
 		}
 		if targetIMDb != "" && strings.Contains(strings.ToLower(res.URL+" "+res.Name), targetIMDb) {
 			return true
 		}
 		normShow := normalizeMovieTitle(showTitle)
-		normTarget := normalizeMovieTitle(target.Name)
-		return normShow != "" && normShow == normTarget
+		if normShow != "" {
+			if normShow == normalizeMovieTitle(target.Name) {
+				return true
+			}
+			if target.OriginalName != "" && normShow == normalizeMovieTitle(target.OriginalName) {
+				return true
+			}
+		}
+		if isAsianRelease(target) {
+			return matchesAsianDownloadName(res.Name, target.Name, target.OriginalName, target.Year, "series")
+		}
+		return false
 	}
 
 	// Movie matching: must not be an episode and must match (title, year) or exact IMDb.
@@ -314,9 +350,16 @@ func matchesCatalogRelease(res searchResult, target movieRelease, targetIMDb str
 	if targetIMDb != "" && strings.Contains(strings.ToLower(res.URL+" "+res.Name), targetIMDb) {
 		return true
 	}
+	if isAsianRelease(target) && matchesAsianDownloadName(res.Name, target.Name, target.OriginalName, target.Year, "movie") {
+		return true
+	}
 	parsedTitle, parsedYear := parseTorrentMovieTitle(res.Name)
 	if parsedTitle == "" || parsedYear != target.Year {
 		return false
 	}
-	return normalizeMovieTitle(parsedTitle) == normalizeMovieTitle(target.Name)
+	normParsed := normalizeMovieTitle(parsedTitle)
+	if normParsed == normalizeMovieTitle(target.Name) {
+		return true
+	}
+	return target.OriginalName != "" && normParsed == normalizeMovieTitle(target.OriginalName)
 }

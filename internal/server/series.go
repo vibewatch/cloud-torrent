@@ -289,10 +289,17 @@ func mergeRecentSeries(previous, incoming []movieRelease, now time.Time) []movie
 					item.Sources = addMovieSource(item.Sources, source)
 				}
 				item.Variants = max(item.Variants, old.Variants, len(item.Torrents))
+				if item.Region == "" {
+					item.Region = old.Region
+				}
+				if item.OriginalName == "" {
+					item.OriginalName = old.OriginalName
+				}
 				if old.Published > item.Published {
 					item.Published = old.Published
 				}
 			}
+			ensureDefaultCatalogRegion(&item)
 			byID[item.ID] = item
 		}
 	}

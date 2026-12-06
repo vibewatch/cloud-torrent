@@ -119,6 +119,21 @@ test('unnumbered TV specials format cleanly without undefined labels and align s
   assert.equal(seasons[1].poster, '/api/movies/poster?id=tt1%3A1%3A3&kind=series');
 });
 
+test('region filters separate Chinese, Korean, Japanese, and Western titles with fallback inference', () => {
+  const regional = [
+    { id: 'db1', kind: 'movie', name: '寒战1994', originalName: 'Cold War 1994', region: 'zh', published: '2026-09-23' },
+    { id: 'db2', kind: 'movie', name: '帕凡舞曲', originalName: 'Pavana', region: 'kr', published: '2026-09-22' },
+    { id: 'db3', kind: 'movie', name: '秒速5厘米', region: 'jp', published: '2026-09-21' },
+    { id: 'tt1', kind: 'movie', name: 'Alpha', published: '2026-09-20' },
+    { id: 'db4', kind: 'movie', name: '欢迎来龙餐馆', published: '2026-09-19' },
+  ];
+  assert.deepEqual(filterReleases(regional, { ...defaults, region: '' }, now).map(m => m.id), ['db1', 'db2', 'db3', 'tt1', 'db4']);
+  assert.deepEqual(filterReleases(regional, { ...defaults, region: 'zh' }, now).map(m => m.id), ['db1', 'db4']);
+  assert.deepEqual(filterReleases(regional, { ...defaults, region: 'kr' }, now).map(m => m.id), ['db2']);
+  assert.deepEqual(filterReleases(regional, { ...defaults, region: 'jp' }, now).map(m => m.id), ['db3']);
+  assert.deepEqual(filterReleases(regional, { ...defaults, region: 'west' }, now).map(m => m.id), ['tt1']);
+});
+
 test('release quality badges highlight CAM warnings, Chinese subtitles, HDR, and audio formats', () => {
   assert.deepEqual(releaseBadges({
     name: 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1.Atmos.HEVC.简繁中字',

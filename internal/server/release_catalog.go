@@ -80,6 +80,7 @@ func restoreStoredReleases(stored []storedRelease, kind string) []movieRelease {
 		item.Release.posterURL = item.PosterURL
 		item.Release.Torrents = append([]movieTorrent(nil), item.Downloads...)
 		ensureIMDbPosterPath(&item.Release, kind)
+		ensureDefaultCatalogRegion(&item.Release)
 		releases = append(releases, item.Release)
 	}
 	return releases

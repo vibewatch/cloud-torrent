@@ -11,7 +11,7 @@ import { CatalogRefresh } from './catalog-refresh';
 const REFRESH_INTERVAL = 5 * 60 * 1000;
 const SEEN_KEY = 'cloud-torrent.movies.seen';
 const RELEASE_BATCH_SIZE = 24;
-interface Filters { query: string; genre: string; source: string; period: string; runtime: string; sort: string }
+interface Filters { query: string; region?: string; genre: string; source: string; period: string; runtime: string; sort: string }
 interface CatalogRelease extends Release { variants?: number }
 interface Season extends CatalogRelease { episodes: CatalogRelease[] }
 interface DownloadOption {
@@ -34,7 +34,7 @@ interface DownloadOption {
 interface DownloadState { loading: boolean; items: DownloadOption[]; error: string }
 export type MovieButton = (label: ReactNode, action: string, data?: ActionData, className?: string,
   props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
-const filterDefaults = (): Filters => ({ query: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' });
+const filterDefaults = (): Filters => ({ query: '', region: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' });
 const filterKeys: (keyof Filters)[] = ['query', 'genre', 'source', 'period', 'runtime', 'sort'];
 const releaseKinds: ReleaseKind[] = ['movie', 'series'];
 const releaseKey = (movie: Release) => `${movie.kind}:${movie.id}`;
@@ -64,12 +64,19 @@ export function groupSeasons(episodes: CatalogRelease[]): Season[] {
   return [...seasons.values()];
 }
 
+export function releaseRegion(movie: Pick<Release, 'region' | 'name'>): string {
+  if (movie.region) return movie.region;
+  return /[\u3400-\u9fff]/.test(movie.name || '') ? 'zh' : 'west';
+}
+
 export function filterReleases<T extends Release>(movies: T[], filters: Filters, now = Date.now()): T[] {
   const query = filters.query.trim().toLocaleLowerCase();
+  const region = filters.region || '';
   const result = movies.filter(movie => {
     const searchable = [movie.name, movie.originalName, movie.episodeName, ...(movie.originalCredits || []),
       ...(movie.director || []), ...(movie.stars || [])].join(' ').toLocaleLowerCase();
     if (query && !searchable.includes(query)) return false;
+    if (region && releaseRegion(movie) !== region) return false;
     if (filters.genre && !movie.genres?.includes(filters.genre)) return false;
     if (filters.source && !movie.sources?.includes(filters.source)) return false;
     if (filters.period && !(Date.parse(movie.published) >= now - Number(filters.period) * 86400000)) return false;
@@ -131,7 +138,7 @@ function validMovie(movie: unknown): movie is Omit<CatalogRelease, 'kind'> {
     ['genres', 'sources', 'director', 'stars'].every(key => movie[key] == null ||
       Array.isArray(movie[key]) && movie[key].every((value: unknown) => typeof value === 'string')) &&
     ['rating', 'runtime', 'season', 'episode', 'variants'].every(key => movie[key] == null || typeof movie[key] === 'number') &&
-    ['released', 'episodeName', 'summary', 'poster', 'sourceUrl'].every(key => movie[key] == null || typeof movie[key] === 'string');
+    ['released', 'episodeName', 'summary', 'poster', 'sourceUrl', 'region', 'originalName'].every(key => movie[key] == null || typeof movie[key] === 'string');
 }
 
 function validDownload(option: unknown): option is DownloadOption {
@@ -238,6 +245,16 @@ export class MovieView {
       requiredElement(`movies-kind-${kind}`).addEventListener('click', () => this.setKind(kind));
     }
     requiredElement('movies-kind-watchlist').addEventListener('click', () => this.setWatchlistMode());
+    requiredElement('movies-region-pills').addEventListener('click', event => {
+      const button = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-region]');
+      if (!button) return;
+      const nextRegion = button.dataset.region || '';
+      if ((this.filters[this.kind].region || '') === nextRegion) return;
+      this.filters[this.kind].region = nextRegion;
+      this.visible[this.kind] = RELEASE_BATCH_SIZE;
+      this.syncRegionPills();
+      this.render();
+    });
     for (const key of filterKeys) {
       const control = requiredElement<HTMLInputElement | HTMLSelectElement>(`movies-filter-${key}`);
       control.addEventListener(key === 'query' ? 'input' : 'change', () => {
@@ -335,8 +352,19 @@ export class MovieView {
           {[...values].sort().map(name => <option key={name} value={name}>{key === 'genre' ? t(name) : name}</option>)}
         </>);
       }
-      control.value = value;
+      control.value = value || '';
       control.dispatchEvent(new Event('custom-select-sync'));
+    }
+    this.syncRegionPills();
+  }
+
+  private syncRegionPills(): void {
+    const selected = this.filters[this.kind].region || '';
+    const container = requiredElement('movies-region-pills');
+    for (const button of container.querySelectorAll<HTMLButtonElement>('button[data-region]')) {
+      const active = (button.dataset.region || '') === selected;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
     }
   }
 
@@ -879,6 +907,7 @@ export class MovieView {
     const watchlistBtn = requiredElement('movies-kind-watchlist');
     watchlistBtn.classList.toggle('active', this.watchlistActive);
     watchlistBtn.setAttribute('aria-pressed', String(this.watchlistActive));
+    requiredElement('movies-region-pills').hidden = this.watchlistActive;
     if (this.watchlistActive) {
       this.renderWatchlist();
       return;
@@ -903,7 +932,8 @@ export class MovieView {
     requiredElement('movies-retry').hidden = !error;
     requiredElement('movies-posters-feedback').hidden = !this.failedPosters.size || this.dialog.open;
     requiredElement('movies-cover-credit').hidden = this.kind !== 'series' || !filtered.length;
-    const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]);
+    const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]) ||
+      (this.filters[this.kind].region || '') !== '';
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
     const filterLabel = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
     requiredElement('movies-filter-label').textContent = filterLabel;
