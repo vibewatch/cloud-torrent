@@ -115,7 +115,7 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 	var rawServers []ed2k.ServerEntry
 	var listenPort uint16 = 4662
 	if s.engine != nil {
-		rawServers = s.engine.ED2KServers()
+		rawServers = s.engine.ED2KServersForQuery(16)
 		if p := s.engine.ED2KListenPort(); p > 0 && p <= 65535 {
 			listenPort = uint16(p)
 		}
@@ -148,7 +148,9 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 	userHash := s.ed2kClientUserHash()
 
 	type srvOutcome struct {
+		addr  string
 		files []ed2k.SearchFile
+		rtt   time.Duration
 		err   error
 	}
 	ch := make(chan srvOutcome, len(servers))
@@ -158,10 +160,11 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 		go func(entry ed2k.ServerEntry) {
 			defer wg.Done()
 			// Public lugdunum eD2K servers perform a ~6.5-8.5s TCP callback probe for NAT/LowID clients before OP_IDCHANGE.
+			started := time.Now()
 			sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			defer cancel()
 			files, err := ed2k.SearchServerTCPWithPort(sCtx, dial, entry.Addr, userHash, listenPort, query)
-			ch <- srvOutcome{files: files, err: err}
+			ch <- srvOutcome{addr: entry.Addr, files: files, rtt: time.Since(started), err: err}
 		}(srv)
 	}
 	wg.Wait()
@@ -177,8 +180,14 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 
 	for out := range ch {
 		if out.err != nil {
+			if s.engine != nil && ctx.Err() == nil {
+				s.engine.RecordED2KServerOutcome(out.addr, false, 0, false)
+			}
 			lastErr = out.err
 			continue
+		}
+		if s.engine != nil {
+			s.engine.RecordED2KServerOutcome(out.addr, true, out.rtt, false)
 		}
 		anySuccess = true
 		for _, f := range out.files {

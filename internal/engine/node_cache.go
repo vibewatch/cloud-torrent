@@ -23,15 +23,81 @@ import (
 )
 
 const (
-	p2pIdentityFilename  = "p2p-identity.json"
-	btDHTCacheFilename   = "bt-dht-nodes.json"
-	kadCacheFilename     = "kad-nodes.json"
-	ed2kServersFilename  = "ed2k-servers.json"
-	maxCachedBTDHTNodes  = 256
-	maxCachedKADContacts = 512
-	nodeCacheFlushPeriod = 5 * time.Minute
-	remoteNodeSyncPeriod = 24 * time.Hour
+	p2pIdentityFilename      = "p2p-identity.json"
+	btDHTCacheFilename       = "bt-dht-nodes.json"
+	kadCacheFilename         = "kad-nodes.json"
+	ed2kServersFilename      = "ed2k-servers.json"
+	maxCachedBTDHTNodes      = 256
+	maxCachedKADContacts     = 512
+	nodeCacheFlushPeriod     = 5 * time.Minute
+	remoteNodeSyncPeriod     = 24 * time.Hour
+	kadMaintenancePeriod     = 30 * time.Minute
+	ed2kServerFailBackoffMin = 5 * time.Minute
+	ed2kServerFailBackoffMax = 6 * time.Hour
 )
+
+func ed2kServerBackoff(failCount int) time.Duration {
+	if failCount < 3 {
+		return 0
+	}
+	shift := min(failCount-3, 7)
+	d := ed2kServerFailBackoffMin << shift
+	if d > ed2kServerFailBackoffMax {
+		return ed2kServerFailBackoffMax
+	}
+	return d
+}
+
+func ed2kServerCoolingDown(s ed2k.ServerEntry, now time.Time) bool {
+	if s.FailCount < 3 || s.LastTried <= 0 {
+		return false
+	}
+	backoff := ed2kServerBackoff(s.FailCount)
+	return now.Sub(time.Unix(s.LastTried, 0)) < backoff
+}
+
+// selectActiveED2KServers returns healthy/untested servers plus at most one backoff-expired
+// probe server so permanently dead servers are not hammered on every lookup cycle.
+func selectActiveED2KServers(servers []ed2k.ServerEntry, now time.Time) []ed2k.ServerEntry {
+	if len(servers) == 0 {
+		return nil
+	}
+	ready := make([]ed2k.ServerEntry, 0, len(servers))
+	var bestProbe *ed2k.ServerEntry
+	for i := range servers {
+		s := servers[i]
+		if s.FailCount < 3 {
+			ready = append(ready, s)
+			continue
+		}
+		if ed2kServerCoolingDown(s, now) {
+			continue
+		}
+		if bestProbe == nil || s.LastTried < bestProbe.LastTried {
+			candidate := s
+			bestProbe = &candidate
+		}
+	}
+	if bestProbe != nil {
+		ready = append(ready, *bestProbe)
+	}
+	if len(ready) > 0 {
+		return ready
+	}
+	// All servers are currently cooling down (e.g. after a transient network outage):
+	// fall back to up to 4 servers with the oldest LastTried so recovery isn't stalled.
+	fallback := append([]ed2k.ServerEntry(nil), servers...)
+	sort.SliceStable(fallback, func(i, j int) bool {
+		if fallback[i].LastTried != fallback[j].LastTried {
+			return fallback[i].LastTried < fallback[j].LastTried
+		}
+		return fallback[i].FailCount < fallback[j].FailCount
+	})
+	if len(fallback) > 4 {
+		fallback = fallback[:4]
+	}
+	return fallback
+}
 
 type p2pIdentityState struct {
 	ED2KUserHash      string `json:"ed2kUserHash"`
@@ -413,6 +479,38 @@ func (e *Engine) sortED2KServersLocked() {
 	})
 }
 
+// RecordED2KServerOutcome updates health, RTT, and HighID stats for an eD2K server
+// from external callers (such as interactive eD2K search).
+func (e *Engine) RecordED2KServerOutcome(addr string, ok bool, rtt time.Duration, highID bool) {
+	e.mut.Lock()
+	if e.closed || e.client == nil || e.cancel == nil {
+		e.mut.Unlock()
+		return
+	}
+	engineCancel := e.cancel
+	e.mut.Unlock()
+	e.recordED2KServerOutcome(engineCancel, addr, ok, rtt, highID)
+}
+
+// ED2KServersForQuery returns active (non-cooling-down) eD2K servers ordered by health/RTT.
+func (e *Engine) ED2KServersForQuery(limit int) []ed2k.ServerEntry {
+	e.mut.Lock()
+	var list []ed2k.ServerEntry
+	if !e.closed && e.client != nil && len(e.ed2kServers) > 0 {
+		e.sortED2KServersLocked()
+		list = append([]ed2k.ServerEntry(nil), e.ed2kServers...)
+	}
+	e.mut.Unlock()
+	if len(list) == 0 {
+		list = append([]ed2k.ServerEntry(nil), ed2k.DefaultBootstrapServers...)
+	}
+	active := selectActiveED2KServers(list, time.Now())
+	if limit > 0 && len(active) > limit {
+		active = active[:limit]
+	}
+	return active
+}
+
 func (e *Engine) recordED2KServerOutcome(engineCancel chan struct{}, addr string, ok bool, rtt time.Duration, highID bool) {
 	if addr == "" || !e.lockIfActive(engineCancel) {
 		return
@@ -502,6 +600,7 @@ func (e *Engine) StartP2PBootstrap() {
 		}
 
 		// 2. Sync server.met if server list is small or last sync > 24h ago.
+		persisted := false
 		needServers := serverCount < 12 || (now-lastServers) > int64(remoteNodeSyncPeriod.Seconds())
 		if needServers && ctx.Err() == nil {
 			if servers, err := fetchRemoteServerMet(ctx, client, ed2k.DefaultServerMetURL); err == nil && len(servers) > 0 {
@@ -511,15 +610,43 @@ func (e *Engine) StartP2PBootstrap() {
 					_ = e.saveP2PIdentityLocked()
 					e.persistNodeCachesLocked()
 					e.mut.Unlock()
+					persisted = true
 					log.Printf("[p2p-ed2k] synced %d servers from server.met", len(servers))
 				}
-				return
 			}
 		}
 
-		if e.lockIfActive(engineCancel) {
+		if !persisted && e.lockIfActive(engineCancel) {
 			e.persistNodeCachesLocked()
 			e.mut.Unlock()
+		}
+
+		// 3. Periodic lightweight maintenance: keep KAD routing table & external IP fresh
+		// across multi-day uptime and auto-detect when inbound firewall ports open.
+		ticker := time.NewTicker(kadMaintenancePeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if kad != nil {
+					st := kad.Stats()
+					if st.VerifiedContacts < 16 {
+						bCtx, bCancel := context.WithTimeout(ctx, 5*time.Second)
+						_ = kad.Bootstrap(bCtx)
+						bCancel()
+					} else if st.ExternalIP == "" || st.Firewalled {
+						fCtx, fCancel := context.WithTimeout(ctx, 3*time.Second)
+						_ = kad.ProbeFirewall(fCtx)
+						fCancel()
+					}
+				}
+				if e.lockIfActive(engineCancel) {
+					e.persistNodeCachesLocked()
+					e.mut.Unlock()
+				}
+			}
 		}
 	}()
 }

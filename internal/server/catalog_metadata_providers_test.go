@@ -658,6 +658,39 @@ func TestOpenSubtitlesUsesProviderHostCooldown(t *testing.T) {
 	}
 }
 
+func TestCinemetaAllowsLive307RedirectAndBlocksUntrustedHost(t *testing.T) {
+	s := metadataTestServer(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "v3-cinemeta.strem.io":
+			if strings.Contains(r.URL.Path, "tt45726477") {
+				return &http.Response{
+					StatusCode: http.StatusTemporaryRedirect,
+					Header:     http.Header{"Location": []string{"https://cinemeta-live.strem.io/meta/movie/tt45726477.json"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     http.Header{"Location": []string{"https://evil.example.com/meta/movie/tt9999999.json"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		case "cinemeta-live.strem.io":
+			return searchHTTPResponse(`{"meta":{"id":"tt45726477","imdb_id":"tt45726477","type":"movie","name":"Live Redirect Movie","year":"2026","description":"Served via live redirect"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected host %s", r.URL.Host)
+		}
+	})
+
+	rel, _, ok := s.fetchCinemetaMovieMeta(context.Background(), "tt45726477")
+	if !ok || rel.Name != "Live Redirect Movie" || rel.Summary != "Served via live redirect" {
+		t.Fatalf("expected 307 redirect to cinemeta-live.strem.io to succeed, got ok=%v rel=%+v", ok, rel)
+	}
+	if _, _, ok := s.fetchCinemetaMovieMeta(context.Background(), "tt9999999"); ok {
+		t.Fatal("expected redirect to untrusted host evil.example.com to be rejected")
+	}
+}
+
+
 
 
 

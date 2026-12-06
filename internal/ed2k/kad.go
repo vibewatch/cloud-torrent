@@ -672,7 +672,7 @@ func (n *KadNode) handlePacket(from *net.UDPAddr, opcode byte, body []byte) {
 	case OpKad2Ping:
 		n.recordInboundTraffic()
 		var resp [2]byte
-		binary.LittleEndian.PutUint16(resp[:], uint16(n.port))
+		binary.LittleEndian.PutUint16(resp[:], uint16(from.Port))
 		_ = n.sendKad(from, OpKad2Pong, resp[:])
 
 	case OpKad2Pong:
@@ -781,7 +781,18 @@ func (n *KadNode) handlePacket(from *net.UDPAddr, opcode byte, body []byte) {
 				n.broadcastFirewalled(kadEvent{opcode: opcode, from: from, extIP: extIP.String()})
 			}
 		}
+
+	case OpKad2FirewalledAck:
+		n.MarkTCPReachable()
 	}
+}
+
+// MarkTCPReachable marks the local node as externally reachable on its eD2K TCP port
+// (e.g. after receiving a KADEMLIA_FIREWALLED_ACK_RES or a valid inbound TCP OP_HELLO).
+func (n *KadNode) MarkTCPReachable() {
+	n.mu.Lock()
+	n.firewalled = false
+	n.mu.Unlock()
 }
 
 func (n *KadNode) recordInboundTraffic() {
@@ -1122,24 +1133,67 @@ finish:
 	}
 	n.markContactsFailed(failed)
 
-	// Probe external IP from a couple of live verified peers.
+	// Probe external IP & TCP firewall reachability from live responsive peers.
+	// Official eMule/aMule KADEMLIA_FIREWALLED_REQ (0x50) expects an exact 2-byte [tcpPort] payload.
 	if len(responded) > 0 && n.tcpPort > 0 {
-		var fwPayload [19]byte
-		binary.LittleEndian.PutUint16(fwPayload[0:2], n.tcpPort)
-		copy(fwPayload[2:18], n.id[:])
-		fwPayload[18] = 0
-		probed := 0
+		var peers []*net.UDPAddr
 		for k := range responded {
-			if probed >= 3 {
+			if len(peers) >= 4 {
 				break
 			}
 			if ua, err := net.ResolveUDPAddr("udp4", k); err == nil {
-				_ = n.sendKad(ua, OpKad2FirewalledReq, fwPayload[:])
-				probed++
+				peers = append(peers, ua)
+			}
+		}
+		n.probeFirewallPeers(ctx, peers, 900*time.Millisecond)
+	}
+	return len(responded)
+}
+
+// ProbeFirewall sends KADEMLIA_FIREWALLED_REQ (2-byte TCP port) and KADEMLIA2_PING to up to 4
+// verified KAD contacts to detect or refresh external IP and TCP reachability.
+func (n *KadNode) ProbeFirewall(ctx context.Context) string {
+	if n.tcpPort == 0 {
+		return ""
+	}
+	contacts := n.ExportContacts(16)
+	var peers []*net.UDPAddr
+	for _, c := range contacts {
+		if !c.Verified {
+			continue
+		}
+		if ip := net.ParseIP(c.IP); ip != nil && c.UDPPort > 0 {
+			peers = append(peers, &net.UDPAddr{IP: ip, Port: int(c.UDPPort)})
+			if len(peers) >= 4 {
+				break
 			}
 		}
 	}
-	return len(responded)
+	return n.probeFirewallPeers(ctx, peers, 1200*time.Millisecond)
+}
+
+func (n *KadNode) probeFirewallPeers(ctx context.Context, peers []*net.UDPAddr, wait time.Duration) string {
+	if len(peers) == 0 || n.tcpPort == 0 {
+		return ""
+	}
+	fwWaiter, fwDone := n.addFirewalledWaiter()
+	defer fwDone()
+
+	var fwPayload [2]byte
+	binary.LittleEndian.PutUint16(fwPayload[0:2], n.tcpPort)
+	for _, ua := range peers {
+		_ = n.sendKad(ua, OpKad2FirewalledReq, fwPayload[:])
+		_ = n.sendKad(ua, OpKad2Ping, nil)
+	}
+	wCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	select {
+	case ev := <-fwWaiter.ch:
+		return ev.extIP
+	case <-wCtx.Done():
+	case <-n.stopCh:
+	}
+	return n.Stats().ExternalIP
 }
 
 // FindSources performs an iterative Kademlia v2 routing traversal toward the file hash

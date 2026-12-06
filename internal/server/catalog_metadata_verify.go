@@ -307,7 +307,7 @@ func (s *Server) resolveMovieTitleToIMDb(ctx context.Context, title string, targ
 		return "", "", false
 	}
 	address := "https://v3-cinemeta.strem.io/catalog/movie/top/search=" + url.PathEscape(title) + ".json"
-	if data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, "v3-cinemeta.strem.io"); err == nil {
+	if data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, cinemetaAllowedHosts...); err == nil {
 		var response struct {
 			Metas []struct {
 				ID          string `json:"id"`
@@ -385,7 +385,7 @@ func (s *Server) resolveSeriesTitleToIMDb(ctx context.Context, showTitle string)
 		return "", "", false
 	}
 	address := "https://v3-cinemeta.strem.io/catalog/series/top/search=" + url.PathEscape(showTitle) + ".json"
-	if data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, "v3-cinemeta.strem.io"); err == nil {
+	if data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, cinemetaAllowedHosts...); err == nil {
 		var response struct {
 			Metas []struct {
 				ID   string `json:"id"`

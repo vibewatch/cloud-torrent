@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/html"
 )
 
+var cinemetaAllowedHosts = []string{"v3-cinemeta.strem.io", "cinemeta-live.strem.io"}
+
 // Credentials stay on the server; public sources still work without a TMDB key.
 func (s *Server) fetchChineseMetadataWithFallback(ctx context.Context, imdb, kind string) (chineseMetadataEntry, error) {
 	if metadataDoubanID.MatchString(imdb) {
@@ -356,7 +358,7 @@ func (s *Server) fetchPublicTMDBChineseMetadata(ctx context.Context, imdb, kind 
 	var lastErr error
 	for _, candidate := range candidates {
 		address := "https://v3-cinemeta.strem.io/meta/" + candidate + "/" + url.PathEscape(imdb) + ".json"
-		data, err := s.fetchProviderBytes(ctx, address, 2<<20, "v3-cinemeta.strem.io")
+		data, err := s.fetchProviderBytes(ctx, address, 2<<20, cinemetaAllowedHosts...)
 		if err != nil {
 			lastErr = fmt.Errorf("v3-cinemeta.strem.io: %w", err)
 			continue

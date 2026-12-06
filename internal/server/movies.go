@@ -490,7 +490,7 @@ func (s *Server) enrichReleaseMetadata(ctx context.Context, movies []movieReleas
 		go func(index int) {
 			item := result{index: index}
 			address := "https://v3-cinemeta.strem.io/meta/" + kind + "/" + url.PathEscape(movies[index].ID) + ".json"
-			data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, "v3-cinemeta.strem.io")
+			data, err := s.fetchProviderBytes(ctx, address, maxSearchResponseBytes, cinemetaAllowedHosts...)
 			if err == nil {
 				var response struct {
 					Meta json.RawMessage `json:"meta"`

@@ -365,3 +365,104 @@ func TestAcquisitionAnotherVersionStrictBoolean(t *testing.T) {
 		t.Fatalf("unavailable manager: %d", response.Code)
 	}
 }
+
+func TestAcquisitionTitleStatusesBridgeDoubanAndIMDbMovies(t *testing.T) {
+	s, _ := testMediaLibrary(t)
+	dir := s.engine.Config().DownloadDirectory
+	writeFile := func(rel string) (string, os.FileInfo) {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("video-data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rel, info
+	}
+
+	p1, i1 := writeFile("Movies/欢迎来龙餐馆.2026.mkv")
+	p2, i2 := writeFile("Movies/Kung.Fu.Soccer.2026.mkv")
+	p3, i3 := writeFile("Movies/The.Odyssey.2026.mkv")
+
+	s.movies = []movieRelease{
+		{ID: "tt34386754", Kind: "movie", Name: "Once Upon a Time in the Middle East", Year: 2026},
+		{ID: "db36452545", Kind: "movie", Name: "功夫女足", Year: 2026},
+		{ID: "tt41605854", Kind: "movie", Name: "The Odyssey", Year: 2026},
+		{ID: "db99999999", Kind: "movie", Name: "欢迎来龙餐馆", Year: 2019}, // year mismatch -> must not match
+	}
+	s.chineseMetadata = &chineseMetadataCache{
+		entries: map[string]chineseMetadataEntry{
+			"tt34386754": {Metadata: localizedMetadata{Name: "欢迎来龙餐馆"}},
+			"tt36103784": {Metadata: localizedMetadata{Name: "功夫女足"}},
+		},
+	}
+
+	s.mediaLibrary.mu.Lock()
+	s.mediaLibrary.items["item-db"] = mediaLibraryItem{
+		ID:                "item-db",
+		Path:              p1,
+		DownloadDirectory: dir,
+		Origin:            "library",
+		DeleteState:       "active",
+		ContentState:      "ready",
+		Size:              i1.Size(),
+		FileModifiedAt:    i1.ModTime(),
+		LibraryTitle:      "欢迎来龙餐馆",
+		Catalog:           movieRelease{ID: "db35811064", Kind: "movie", Name: "欢迎来龙餐馆", Year: 2026},
+	}
+	s.mediaLibrary.items["item-tt"] = mediaLibraryItem{
+		ID:                "item-tt",
+		Path:              p2,
+		DownloadDirectory: dir,
+		Origin:            "library",
+		DeleteState:       "active",
+		ContentState:      "ready",
+		Size:              i2.Size(),
+		FileModifiedAt:    i2.ModTime(),
+		LibraryTitle:      "Kung Fu Soccer",
+		Catalog:           movieRelease{ID: "tt36103784", Kind: "movie", Name: "Kung Fu Soccer", Year: 2026},
+	}
+	s.mediaLibrary.items["item-odyssey"] = mediaLibraryItem{
+		ID:                "item-odyssey",
+		Path:              p3,
+		DownloadDirectory: dir,
+		Origin:            "library",
+		DeleteState:       "active",
+		ContentState:      "ready",
+		Size:              i3.Size(),
+		FileModifiedAt:    i3.ModTime(),
+		LibraryTitle:      "The Odyssey",
+		Catalog:           movieRelease{ID: "tt33764258", Kind: "movie", Name: "The Odyssey", Year: 2026},
+	}
+	s.mediaLibrary.mu.Unlock()
+
+	byID := make(map[string]acquisitionTitleStatus)
+	for _, st := range titleStatuses(t, s) {
+		byID[st.CatalogID] = st
+	}
+	if st, ok := byID["tt34386754"]; !ok || st.State != "library" || st.ItemID != "item-db" {
+		t.Fatalf("expected Douban library movie to bridge to IMDb tt34386754, got %+v", byID)
+	}
+	if st, ok := byID["db36452545"]; !ok || st.State != "library" || st.ItemID != "item-tt" {
+		t.Fatalf("expected IMDb library movie to bridge to Douban db36452545, got %+v", byID)
+	}
+	if _, ok := byID["tt41605854"]; ok {
+		t.Fatalf("distinct IMDb movie tt41605854 must not be conflated with tt33764258: %+v", byID["tt41605854"])
+	}
+	if _, ok := byID["db99999999"]; ok {
+		t.Fatalf("mismatched-year movie db99999999 must not be bridged: %+v", byID["db99999999"])
+	}
+
+	// Filtered single-title lookup (used by POST /api/acquisitions duplicate check) must also see the bridge.
+	s.mediaLibrary.mu.Lock()
+	filtered, err := s.mediaLibrary.titleStatusesLocked("movie:tt34386754")
+	s.mediaLibrary.mu.Unlock()
+	if err != nil || len(filtered) != 1 || filtered[0].CatalogID != "tt34386754" || filtered[0].ItemID != "item-db" {
+		t.Fatalf("expected filtered bridge for movie:tt34386754, got %+v err=%v", filtered, err)
+	}
+}
+

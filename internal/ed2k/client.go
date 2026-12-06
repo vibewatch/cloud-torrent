@@ -949,6 +949,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 	}
 
 	accepted := false
+	inUploadQueue := false
 	queueDeadline := time.Now().Add(45 * time.Second)
 	queuePackets := 0
 	for !accepted {
@@ -959,7 +960,13 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		if queuePackets > 128 {
 			return errors.New("excessive packets while waiting in ed2k upload queue")
 		}
-		_ = conn.SetReadDeadline(minTime(queueDeadline, time.Now().Add(20*time.Second)))
+		readDeadline := minTime(queueDeadline, time.Now().Add(20*time.Second))
+		if inUploadQueue {
+			// Once the peer confirms we are in its upload queue, wait until queueDeadline
+			// instead of aborting idle queued connections prematurely after 20s.
+			readDeadline = queueDeadline
+		}
+		_ = conn.SetReadDeadline(readDeadline)
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
 			return err
@@ -996,6 +1003,13 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 		if (proto == ProtoEDonkey && opcode == OpQueueRank) || (proto == ProtoEMule && opcode == OpQueueRanking) {
 			// Peer placed us in its upload queue; keep waiting until queueDeadline or ctx cancellation.
+			if !inUploadQueue {
+				inUploadQueue = true
+				extended := time.Now().Add(60 * time.Second)
+				if extended.After(queueDeadline) {
+					queueDeadline = extended
+				}
+			}
 			if time.Now().After(queueDeadline) {
 				return errors.New("ed2k peer upload queue wait timed out")
 			}

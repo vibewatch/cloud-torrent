@@ -338,6 +338,141 @@ func TestKadBootstrapFindSourcesAndBuddyCallback(t *testing.T) {
 	}
 }
 
+func TestKadFirewalledReqExact2BytesAndPingEchoesSenderPort(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	// Peer responder validating official eMule KADEMLIA_FIREWALLED_REQ (exact 2 bytes: tcpPort)
+	// and answering KADEMLIA2_BOOTSTRAP_RES, KADEMLIA_FIREWALLED_RES, and KADEMLIA_FIREWALLED_ACK_RES.
+	pcPeer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen peer: %v", err)
+	}
+	defer pcPeer.Close()
+	peerPort := uint16(pcPeer.LocalAddr().(*net.UDPAddr).Port)
+	var peerRawID [16]byte
+	peerRawID[0] = 0xAA
+	peerID := KadIDFromHash(peerRawID)
+
+	fwReqLenCh := make(chan int, 2)
+	fwReqPortCh := make(chan uint16, 2)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			_ = pcPeer.SetReadDeadline(time.Now().Add(5 * time.Second))
+			n, from, err := pcPeer.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 2 || buf[0] != ProtoKad {
+				continue
+			}
+			body := buf[2:n]
+			switch buf[1] {
+			case OpKad2BootstrapReq:
+				var resp bytes.Buffer
+				resp.Write(peerID[:])
+				binary.Write(&resp, binary.LittleEndian, uint16(4662))
+				resp.WriteByte(kadProtocolVersion)
+				binary.Write(&resp, binary.LittleEndian, uint16(0))
+				pkt := append([]byte{ProtoKad, OpKad2BootstrapRes}, resp.Bytes()...)
+				_, _ = pcPeer.WriteTo(pkt, from)
+
+			case OpKad2FirewalledReq:
+				fwReqLenCh <- len(body)
+				if len(body) == 2 {
+					fwReqPortCh <- binary.LittleEndian.Uint16(body[0:2])
+					// Reply KADEMLIA_FIREWALLED_RES with 4-byte external IP (127.0.0.1) + ACK.
+					var res [6]byte
+					res[0] = ProtoKad
+					res[1] = OpKad2FirewalledRes
+					binary.LittleEndian.PutUint32(res[2:6], 0x7F000001)
+					_, _ = pcPeer.WriteTo(res[:], from)
+					_, _ = pcPeer.WriteTo([]byte{ProtoKad, OpKad2FirewalledAck}, from)
+				}
+			}
+		}
+	}()
+
+	var nodeRawID [16]byte
+	nodeRawID[0] = 0x11
+	node, err := StartKadNode(KadNodeConfig{
+		ListenAddr:    "127.0.0.1:0",
+		ID:            KadIDFromHash(nodeRawID),
+		TCPPort:       50008,
+		AllowLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("StartKadNode: %v", err)
+	}
+	defer node.Close()
+
+	node.AddContacts([]KadContact{{
+		ID:      peerID,
+		IP:      "127.0.0.1",
+		UDPPort: peerPort,
+		TCPPort: 4662,
+		Version: 8,
+	}})
+
+	if replied := node.Bootstrap(ctx); replied != 1 {
+		t.Fatalf("expected 1 bootstrap reply, got %d", replied)
+	}
+	select {
+	case gotLen := <-fwReqLenCh:
+		if gotLen != 2 {
+			t.Fatalf("KADEMLIA_FIREWALLED_REQ payload must be exactly 2 bytes, got %d", gotLen)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for KADEMLIA_FIREWALLED_REQ")
+	}
+	if gotPort := <-fwReqPortCh; gotPort != 50008 {
+		t.Fatalf("expected TCP port 50008 in KADEMLIA_FIREWALLED_REQ, got %d", gotPort)
+	}
+
+	// Wait briefly for ACK processing.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := node.Stats()
+		if st.ExternalIP == "127.0.0.1" && !st.Firewalled {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st := node.Stats()
+	if st.ExternalIP != "127.0.0.1" {
+		t.Fatalf("expected externalIP=127.0.0.1 after Bootstrap, got %q", st.ExternalIP)
+	}
+	if st.Firewalled {
+		t.Fatal("expected Firewalled=false after OpKad2FirewalledAck")
+	}
+
+	// Verify OpKad2Ping echoes the sender's UDP port (not the receiver's own port).
+	pcPing, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ping socket: %v", err)
+	}
+	defer pcPing.Close()
+	pingPort := uint16(pcPing.LocalAddr().(*net.UDPAddr).Port)
+	nodeAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: node.UDPPort()}
+	if _, err := pcPing.WriteTo([]byte{ProtoKad, OpKad2Ping}, nodeAddr); err != nil {
+		t.Fatalf("send ping: %v", err)
+	}
+	_ = pcPing.SetReadDeadline(time.Now().Add(2 * time.Second))
+	respBuf := make([]byte, 64)
+	n, _, err := pcPing.ReadFrom(respBuf)
+	if err != nil {
+		t.Fatalf("read pong: %v", err)
+	}
+	if n != 4 || respBuf[0] != ProtoKad || respBuf[1] != OpKad2Pong {
+		t.Fatalf("unexpected pong packet: len=%d bytes=%x", n, respBuf[:n])
+	}
+	if echoed := binary.LittleEndian.Uint16(respBuf[2:4]); echoed != pingPort {
+		t.Fatalf("OpKad2Pong must echo sender UDP port %d, got %d", pingPort, echoed)
+	}
+}
+
+
 func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

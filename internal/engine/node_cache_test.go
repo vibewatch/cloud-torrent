@@ -160,3 +160,39 @@ func TestED2KAlwaysOnInboundTCPAndKADUDPWhenUploadDisabled(t *testing.T) {
 		t.Fatalf("P2PStats port mismatch: %+v", stats)
 	}
 }
+
+func TestSelectActiveED2KServersExponentialBackoff(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	servers := []ed2k.ServerEntry{
+		{Addr: "1.1.1.1:4661", SuccessCount: 10, FailCount: 0, RTTMs: 25, LastTried: now.Add(-1 * time.Minute).Unix()},
+		{Addr: "2.2.2.2:4661", SuccessCount: 0, FailCount: 1, LastTried: now.Add(-1 * time.Minute).Unix()},
+		// Cooling down: FailCount=3 -> 5m backoff, tried 2m ago -> must be skipped.
+		{Addr: "3.3.3.3:4661", SuccessCount: 0, FailCount: 3, LastTried: now.Add(-2 * time.Minute).Unix()},
+		// Backoff expired: FailCount=3 -> 5m backoff, tried 10m ago -> eligible probe.
+		{Addr: "4.4.4.4:4661", SuccessCount: 0, FailCount: 3, LastTried: now.Add(-10 * time.Minute).Unix()},
+		// Backoff expired too, older LastTried -> should win the single probe slot over 4.4.4.4!
+		{Addr: "5.5.5.5:4661", SuccessCount: 0, FailCount: 4, LastTried: now.Add(-20 * time.Minute).Unix()},
+		// Heavily dead: FailCount=10 -> capped at 6h backoff, tried 1h ago -> must be skipped.
+		{Addr: "6.6.6.6:4661", SuccessCount: 0, FailCount: 10, LastTried: now.Add(-1 * time.Hour).Unix()},
+	}
+
+	got := selectActiveED2KServers(servers, now)
+	if len(got) != 3 {
+		t.Fatalf("expected 2 healthy/active + 1 oldest expired probe = 3 servers, got %d: %+v", len(got), got)
+	}
+	if got[0].Addr != "1.1.1.1:4661" || got[1].Addr != "2.2.2.2:4661" || got[2].Addr != "5.5.5.5:4661" {
+		t.Fatalf("unexpected selected server order: %+v", got)
+	}
+
+	// When every server is cooling down, fallback returns up to 4 oldest-tried so recovery never stalls.
+	allDead := []ed2k.ServerEntry{
+		{Addr: "a:4661", FailCount: 5, LastTried: now.Add(-1 * time.Minute).Unix()},
+		{Addr: "b:4661", FailCount: 5, LastTried: now.Add(-3 * time.Minute).Unix()},
+		{Addr: "c:4661", FailCount: 5, LastTried: now.Add(-2 * time.Minute).Unix()},
+	}
+	fb := selectActiveED2KServers(allDead, now)
+	if len(fb) != 3 || fb[0].Addr != "b:4661" {
+		t.Fatalf("expected oldest-tried fallback first, got %+v", fb)
+	}
+}
+

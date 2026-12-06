@@ -1219,7 +1219,7 @@ func parseCinemetaMinutes(runtime string) int {
 
 func (s *Server) fetchCinemetaMovieMeta(ctx context.Context, imdb string) (movieRelease, string, bool) {
 	metaURL := "https://v3-cinemeta.strem.io/meta/movie/" + url.PathEscape(imdb) + ".json"
-	data, err := s.fetchProviderBytes(ctx, metaURL, 2<<20, "v3-cinemeta.strem.io")
+	data, err := s.fetchProviderBytes(ctx, metaURL, 2<<20, cinemetaAllowedHosts...)
 	if err != nil {
 		return movieRelease{}, "", false
 	}
@@ -1257,7 +1257,7 @@ func (s *Server) fetchCinemetaMovieMeta(ctx context.Context, imdb string) (movie
 
 func (s *Server) fetchCinemetaSeriesMeta(ctx context.Context, imdb string) (movieRelease, string, map[[2]int]string, bool) {
 	metaURL := "https://v3-cinemeta.strem.io/meta/series/" + url.PathEscape(imdb) + ".json"
-	data, err := s.fetchProviderBytes(ctx, metaURL, 4<<20, "v3-cinemeta.strem.io")
+	data, err := s.fetchProviderBytes(ctx, metaURL, 4<<20, cinemetaAllowedHosts...)
 	if err != nil {
 		return movieRelease{}, "", nil, false
 	}
@@ -1522,7 +1522,7 @@ func (s *Server) searchMetadataCandidates(
 		}
 		for _, k := range kinds {
 			searchURL := "https://v3-cinemeta.strem.io/catalog/" + k + "/top/search=" + url.QueryEscape(q) + ".json"
-			data, err := s.fetchProviderBytes(ctx, searchURL, maxSearchResponseBytes, "v3-cinemeta.strem.io")
+			data, err := s.fetchProviderBytes(ctx, searchURL, maxSearchResponseBytes, cinemetaAllowedHosts...)
 			if err != nil {
 				continue
 			}

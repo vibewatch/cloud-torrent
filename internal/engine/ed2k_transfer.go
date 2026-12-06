@@ -1103,11 +1103,15 @@ func (e *Engine) ed2kServersForWorker(engineCancel chan struct{}) []ed2k.ServerE
 	if !e.lockIfActive(engineCancel) {
 		return nil
 	}
-	defer e.mut.Unlock()
+	var list []ed2k.ServerEntry
 	if len(e.ed2kServers) == 0 {
-		return append([]ed2k.ServerEntry(nil), ed2k.DefaultBootstrapServers...)
+		list = append([]ed2k.ServerEntry(nil), ed2k.DefaultBootstrapServers...)
+	} else {
+		e.sortED2KServersLocked()
+		list = append([]ed2k.ServerEntry(nil), e.ed2kServers...)
 	}
-	return append([]ed2k.ServerEntry(nil), e.ed2kServers...)
+	e.mut.Unlock()
+	return selectActiveED2KServers(list, time.Now())
 }
 
 // ED2KListenPort returns the TCP port currently bound for inbound eD2K peer seeding,
@@ -1320,6 +1324,13 @@ func (e *Engine) startED2KPeerListenerLocked() {
 				}
 
 				onCallbackPeer := func(wrapped net.Conn, remoteHash [16]byte) bool {
+					if kad := e.KADNode(); kad != nil && wrapped != nil {
+						if ra, ok := wrapped.RemoteAddr().(*net.TCPAddr); ok && ra != nil {
+							if _, _, pub := isPublicUDPEndpoint(ra.IP.String(), max(ra.Port, 1)); pub {
+								kad.MarkTCPReachable()
+							}
+						}
+					}
 					now := time.Now()
 					var targetHook *ed2kTransferHook
 					var fallbackHooks []*ed2kTransferHook

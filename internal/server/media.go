@@ -1206,6 +1206,10 @@ func (m *mediaManager) run(ctx context.Context, job *mediaJob, source string, ar
 		ready, err, stderrData = runAttempt(fallbackArgs)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			log.Printf("[playback] job-canceled job=%s source=%q elapsed=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond))
+			return
+		}
 		log.Printf("[playback] job-failed job=%s source=%q elapsed=%s err=%v stderr=%s", job.ID, job.name, time.Since(startedAt).Round(time.Millisecond), err, bytes.TrimSpace(stderrData))
 		m.fail(job, "Media conversion failed. Try another track, or download the original for an external player.")
 		return
