@@ -91,6 +91,10 @@ func (e *Engine) startMaintenanceLocked() {
 					}
 					e.maintenanceErr = message
 				}
+				if now.Sub(e.lastNodeCacheFlush) >= nodeCacheFlushPeriod {
+					e.persistNodeCachesLocked()
+					e.lastNodeCacheFlush = now
+				}
 				e.mut.Unlock()
 			}
 		}

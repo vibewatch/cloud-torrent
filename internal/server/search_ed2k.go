@@ -67,6 +67,9 @@ func isAudioExtForED2K(ext string) bool {
 }
 
 func (s *Server) ed2kClientUserHash() [16]byte {
+	if s.engine != nil {
+		return s.engine.ED2KUserHash()
+	}
 	seed := "cloud-torrent-ed2k-search:" + s.ConfigPath
 	sum := sha256.Sum256([]byte(seed))
 	var id [16]byte

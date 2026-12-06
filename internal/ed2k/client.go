@@ -61,7 +61,7 @@ func buildLoginPacket(userHash [16]byte, listenPort uint16) []byte {
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(4)) // 4 tags
 	WriteTagString(&buf, CTName, "CloudTorrent")
 	WriteTagUint32(&buf, CTVersion, 0x3C)
-	WriteTagUint32(&buf, CTServerFlags, SrvCapZlib|SrvCapNewTags|SrvCapUnicode|SrvCapLargeFiles)
+	WriteTagUint32(&buf, CTServerFlags, SrvCapZlib|SrvCapNewTags|SrvCapUnicode|SrvCapLargeFiles|SrvCapSupportCrypt)
 	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
 	WriteTagUint32(&buf, CTEMuleVersion, emuleVer)
 	return buf.Bytes()
@@ -80,8 +80,8 @@ func buildHelloPayload(userHash [16]byte, listenPort uint16, includeHashSize boo
 	WriteTagUint32(&buf, CTVersion, 0x3C)
 	// MiscOptions1: DataCompVer v1 (bits 20..23 = 1), UnicodeSupport (bit 16), SourceExchange1 v3 (bits 12..15 = 3), ExtendedRequests v2 (bits 8..11 = 2)
 	misc1 := uint32((1 << 20) | (1 << 16) | (3 << 12) | (2 << 8))
-	// MiscOptions2: LargeFiles = 1 (bit 4)
-	misc2 := uint32(1 << 4)
+	// MiscOptions2: KadVersion=8 (bits 0..3), LargeFiles (bit 4), CryptLayerSupported (bit 7), CryptLayerRequested (bit 8), SourceEx2 (bit 10)
+	misc2 := uint32(kadProtocolVersion | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10))
 	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
 	WriteTagUint32(&buf, CTEMuleMiscOpts1, misc1)
 	WriteTagUint32(&buf, CTEMuleMiscOpts2, misc2)
@@ -90,6 +90,15 @@ func buildHelloPayload(userHash [16]byte, listenPort uint16, includeHashSize boo
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
 	return buf.Bytes()
+}
+
+// ServerQueryResult captures the full outcome of an eD2K server TCP source query,
+// including assigned ClientID/HighID status, measured RTT, and rich PeerSource metadata.
+type ServerQueryResult struct {
+	ClientID uint32
+	HighID   bool
+	RTT      time.Duration
+	Sources  map[[16]byte][]PeerSource
 }
 
 func bindConnContext(ctx context.Context, conn net.Conn) func() {
@@ -106,9 +115,36 @@ func bindConnContext(ctx context.Context, conn net.Conn) func() {
 
 // QueryServerSourcesTCP logs into an eD2K server over TCP and requests peer sources for files.
 func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string, userHash [16]byte, listenPort uint16, queries []SourceQuery) (map[[16]byte][]string, error) {
+	res, err := QueryServerSourcesRichTCP(ctx, dial, serverAddr, userHash, listenPort, queries, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || len(res.Sources) == 0 {
+		return make(map[[16]byte][]string), nil
+	}
+	out := make(map[[16]byte][]string, len(res.Sources))
+	for h, srcs := range res.Sources {
+		var addrs []string
+		for _, s := range srcs {
+			if s.IsHighID() && s.Addr != "" {
+				addrs = append(addrs, s.Addr)
+			}
+		}
+		if len(addrs) > 0 {
+			out[h] = appendUniqueAddrs(nil, addrs)
+		}
+	}
+	return out, nil
+}
+
+// QueryServerSourcesRichTCP logs into an eD2K server over TCP, requests obfuscation-aware
+// sources (OP_GETSOURCES_OBFU when supported), preserves UserHash/CryptOptions metadata,
+// and triggers OP_CALLBACKREQUEST for LowID peers whenever the server assigns us a HighID.
+func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr string, userHash [16]byte, listenPort uint16, queries []SourceQuery, onLowIDCallback func(fileHash [16]byte, src PeerSource)) (*ServerQueryResult, error) {
 	if len(queries) == 0 {
 		return nil, nil
 	}
+	start := time.Now()
 	conn, err := dial(ctx, "tcp", serverAddr)
 	if err != nil {
 		return nil, err
@@ -128,6 +164,8 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 
 	loggedIn := false
 	largeFiles := true
+	supportCrypt := false
+	var clientID uint32
 	for range 8 {
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
@@ -140,9 +178,13 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 			return nil, errors.New("ed2k server rejected login")
 		}
 		if opcode == OpIDChange {
+			if len(payload) >= 4 {
+				clientID = binary.LittleEndian.Uint32(payload[0:4])
+			}
 			if len(payload) >= 8 {
 				flags := binary.LittleEndian.Uint32(payload[4:8])
 				largeFiles = flags&SrvCapLargeFiles != 0
+				supportCrypt = flags&SrvCapSupportCrypt != 0
 			}
 			loggedIn = true
 			break
@@ -151,8 +193,18 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 	if !loggedIn {
 		return nil, errors.New("ed2k server did not complete login handshake")
 	}
+	result := &ServerQueryResult{
+		ClientID: clientID,
+		HighID:   clientID >= 16777216,
+		RTT:      time.Since(start),
+		Sources:  make(map[[16]byte][]PeerSource),
+	}
 
 	pending := make(map[[16]byte]bool, len(queries))
+	queryOpcode := OpGetSources
+	if supportCrypt {
+		queryOpcode = OpGetSourcesObfu
+	}
 	for _, q := range queries {
 		var req bytes.Buffer
 		req.Write(q.Hash[:])
@@ -165,22 +217,22 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		} else {
 			_ = binary.Write(&req, binary.LittleEndian, uint32(q.Size))
 		}
-		if err := WritePacket(conn, ProtoEDonkey, OpGetSources, req.Bytes()); err != nil {
-			return nil, err
+		if err := WritePacket(conn, ProtoEDonkey, queryOpcode, req.Bytes()); err != nil {
+			return result, err
 		}
 		pending[q.Hash] = true
 	}
 	if len(pending) == 0 {
-		return nil, nil
+		return result, nil
 	}
 
-	found := make(map[[16]byte][]string)
 	readDeadline := time.Now().Add(2500 * time.Millisecond)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
 		readDeadline = deadline
 	}
 	_ = conn.SetReadDeadline(readDeadline)
 	maxPackets := max(32, len(pending)*8)
+	lowIDCallbacksSent := 0
 	for range maxPackets {
 		_, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
@@ -189,9 +241,22 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 		if opcode != OpFoundSources && opcode != OpFoundSourcesObf {
 			continue
 		}
-		hash, peers := parseFoundSourcesPayload(payload, opcode == OpFoundSourcesObf)
+		hash, peers := parseFoundSourcesRichPayload(payload, opcode == OpFoundSourcesObf, serverAddr)
 		if len(peers) > 0 {
-			found[hash] = appendUniqueAddrs(found[hash], peers)
+			result.Sources[hash] = appendUniquePeerSources(result.Sources[hash], peers)
+			if result.HighID {
+				for _, p := range peers {
+					if !p.IsHighID() && p.ClientID > 0 && p.ClientID < 16777216 && lowIDCallbacksSent < 12 {
+						if onLowIDCallback != nil {
+							onLowIDCallback(hash, p)
+						}
+						var cbPayload [4]byte
+						binary.LittleEndian.PutUint32(cbPayload[:], p.ClientID)
+						_ = WritePacket(conn, ProtoEDonkey, OpCallbackRequest, cbPayload[:])
+						lowIDCallbacksSent++
+					}
+				}
+			}
 		}
 		delete(pending, hash)
 		if len(pending) == 0 {
@@ -199,7 +264,7 @@ func QueryServerSourcesTCP(ctx context.Context, dial DialFunc, serverAddr string
 			_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(120*time.Millisecond)))
 		}
 	}
-	return found, nil
+	return result, nil
 }
 
 // QueryServerSourcesUDP sends lightweight OP_GLOBGETSOURCES2 / OP_GLOBGETSOURCES UDP datagrams to an eD2K server.
@@ -476,6 +541,17 @@ func parseSearchResultsPayload(payload []byte) ([]SearchFile, error) {
 }
 
 func parseFoundSourcesPayload(payload []byte, obf bool) ([16]byte, []string) {
+	hash, rich := parseFoundSourcesRichPayload(payload, obf, "")
+	var peers []string
+	for _, p := range rich {
+		if p.IsHighID() && p.Addr != "" {
+			peers = append(peers, p.Addr)
+		}
+	}
+	return hash, peers
+}
+
+func parseFoundSourcesRichPayload(payload []byte, obf bool, serverAddr string) ([16]byte, []PeerSource) {
 	var hash [16]byte
 	if len(payload) < 17 {
 		return hash, nil
@@ -483,7 +559,7 @@ func parseFoundSourcesPayload(payload []byte, obf bool) ([16]byte, []string) {
 	copy(hash[:], payload[:16])
 	count := int(payload[16])
 	r := bytes.NewReader(payload[17:])
-	var peers []string
+	var peers []PeerSource
 	for range count {
 		var ipRaw [4]byte
 		var port uint16
@@ -493,20 +569,73 @@ func parseFoundSourcesPayload(payload []byte, obf bool) ([16]byte, []string) {
 		if err := binary.Read(r, binary.LittleEndian, &port); err != nil {
 			break
 		}
+		src := PeerSource{
+			ClientID:   binary.LittleEndian.Uint32(ipRaw[:]),
+			Port:       port,
+			ServerAddr: serverAddr,
+		}
 		if obf {
 			obfSettings, err := r.ReadByte()
 			if err != nil {
 				break
 			}
-			if obfSettings&0x80 != 0 {
-				_, _ = r.Seek(16, io.SeekCurrent)
+			src.CryptOptions = obfSettings
+			if obfSettings&PeerCryptHasHash != 0 {
+				if _, err := io.ReadFull(r, src.UserHash[:]); err != nil {
+					break
+				}
+				src.HasUserHash = true
 			}
 		}
 		if addr, ok := HighIDToPeerAddr(ipRaw, port); ok {
-			peers = append(peers, addr)
+			src.Addr = addr
+			peers = append(peers, src)
+		} else if src.ClientID > 0 && src.ClientID < 16777216 && port > 0 {
+			// Retain LowID source so a HighID client can send OP_CALLBACKREQUEST.
+			peers = append(peers, src)
 		}
 	}
 	return hash, peers
+}
+
+func appendUniquePeerSources(existing, incoming []PeerSource) []PeerSource {
+	idxByKey := make(map[string]int, len(existing))
+	keyOf := func(s PeerSource) string {
+		if s.Addr != "" {
+			return "addr:" + s.Addr
+		}
+		if s.ClientID > 0 && s.ClientID < 16777216 {
+			return fmt.Sprintf("lowid:%s:%d", s.ServerAddr, s.ClientID)
+		}
+		if s.HasBuddy {
+			return fmt.Sprintf("buddy:%s:%x", s.BuddyAddr, s.UserHash[:])
+		}
+		return ""
+	}
+	for i, s := range existing {
+		if k := keyOf(s); k != "" {
+			idxByKey[k] = i
+		}
+	}
+	for _, s := range incoming {
+		k := keyOf(s)
+		if k == "" {
+			continue
+		}
+		if idx, ok := idxByKey[k]; ok {
+			if !existing[idx].HasUserHash && s.HasUserHash {
+				existing[idx].UserHash = s.UserHash
+				existing[idx].HasUserHash = true
+			}
+			if s.CryptOptions != 0 && existing[idx].CryptOptions == 0 {
+				existing[idx].CryptOptions = s.CryptOptions
+			}
+			continue
+		}
+		idxByKey[k] = len(existing)
+		existing = append(existing, s)
+	}
+	return existing
 }
 
 func parseSourceExchangePayload(payload []byte, v2 bool) ([16]byte, []string) {
@@ -598,45 +727,85 @@ type PeerCallbacks struct {
 // DownloadFromPeer connects to a single eD2K/eMule peer over TCP, negotiates the file
 // and optional MD4 hashset, and downloads claimed 9.28 MiB parts in 180 KiB sub-blocks.
 func DownloadFromPeer(ctx context.Context, dial DialFunc, peerAddr string, userHash [16]byte, listenPort uint16, cb PeerCallbacks) error {
-	conn, err := dial(ctx, "tcp", peerAddr)
+	return DownloadFromPeerSource(ctx, dial, PeerSource{Addr: peerAddr}, userHash, listenPort, cb)
+}
+
+// DownloadFromPeerSource connects to a PeerSource (automatically negotiating eMule C2C
+// RC4 protocol obfuscation when the peer supports/requests/requires it, with plaintext
+// fallback when obfuscation is optional) and downloads claimed parts.
+func DownloadFromPeerSource(ctx context.Context, dial DialFunc, src PeerSource, userHash [16]byte, listenPort uint16, cb PeerCallbacks) error {
+	if src.Addr == "" {
+		return errors.New("peer source has no direct TCP address")
+	}
+	wantObf := src.HasUserHash && (src.CryptOptions&(PeerCryptSupports|PeerCryptRequests|PeerCryptRequires) != 0)
+	requireObf := src.CryptOptions&PeerCryptRequires != 0
+
+	if wantObf {
+		rawConn, err := dial(ctx, "tcp", src.Addr)
+		if err != nil {
+			return err
+		}
+		stopCancel := bindConnContext(ctx, rawConn)
+		_ = rawConn.SetDeadline(time.Now().Add(10 * time.Second))
+		obfConn, obfErr := HandshakeObfuscatedClient(rawConn, src.UserHash)
+		stopCancel()
+		if obfErr == nil {
+			defer obfConn.Close()
+			return DownloadFromPeerConn(ctx, obfConn, userHash, listenPort, false, cb)
+		}
+		_ = rawConn.Close()
+		if requireObf || ctx.Err() != nil {
+			return obfErr
+		}
+	}
+
+	conn, err := dial(ctx, "tcp", src.Addr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	return DownloadFromPeerConn(ctx, conn, userHash, listenPort, false, cb)
+}
 
+// DownloadFromPeerConn runs the eD2K/eMule client download protocol over an established
+// connection (either an outbound connection with alreadyHelloed=false or an inbound
+// LowID/KAD callback connection with alreadyHelloed=true).
+func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte, listenPort uint16, alreadyHelloed bool, cb PeerCallbacks) error {
 	stopCancel := bindConnContext(ctx, conn)
 	defer stopCancel()
 
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, listenPort, true)); err != nil {
-		return err
-	}
-
-	// Wait for OP_HELLOANSWER (or OP_HELLO)
-	greeted := false
-	for range 8 {
-		proto, opcode, _, err := ReadPacket(conn)
-		if err != nil {
+	if !alreadyHelloed {
+		if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, listenPort, true)); err != nil {
 			return err
 		}
-		if proto == ProtoEMule && opcode == OpEMuleInfo {
-			var reply bytes.Buffer
-			reply.WriteByte(0x50)
-			reply.WriteByte(0x01)
-			_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
-			_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
-			continue
-		}
-		if proto == ProtoEDonkey && (opcode == OpHelloAnswer || opcode == OpHello) {
-			if opcode == OpHello {
-				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false))
+
+		// Wait for OP_HELLOANSWER (or OP_HELLO)
+		greeted := false
+		for range 8 {
+			proto, opcode, _, err := ReadPacket(conn)
+			if err != nil {
+				return err
 			}
-			greeted = true
-			break
+			if proto == ProtoEMule && opcode == OpEMuleInfo {
+				var reply bytes.Buffer
+				reply.WriteByte(0x50)
+				reply.WriteByte(0x01)
+				_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
+				_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+				continue
+			}
+			if proto == ProtoEDonkey && (opcode == OpHelloAnswer || opcode == OpHello) {
+				if opcode == OpHello {
+					_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false))
+				}
+				greeted = true
+				break
+			}
 		}
-	}
-	if !greeted {
-		return errors.New("ed2k peer did not complete hello handshake")
+		if !greeted {
+			return errors.New("ed2k peer did not complete hello handshake")
+		}
 	}
 
 	// Request file name, status, source exchange, and hashset if needed.

@@ -737,6 +737,21 @@ func (e *Engine) mergeED2KServersLocked(entries []ed2k.ServerEntry) {
 			if entry.TCPFlags != 0 {
 				e.ed2kServers[idx].TCPFlags = entry.TCPFlags
 			}
+			if entry.LastGood > e.ed2kServers[idx].LastGood {
+				e.ed2kServers[idx].LastGood = entry.LastGood
+			}
+			if entry.LastTried > e.ed2kServers[idx].LastTried {
+				e.ed2kServers[idx].LastTried = entry.LastTried
+			}
+			if entry.RTTMs > 0 && (e.ed2kServers[idx].RTTMs == 0 || entry.RTTMs < e.ed2kServers[idx].RTTMs) {
+				e.ed2kServers[idx].RTTMs = entry.RTTMs
+			}
+			if entry.SuccessCount > e.ed2kServers[idx].SuccessCount {
+				e.ed2kServers[idx].SuccessCount = entry.SuccessCount
+			}
+			if entry.FailCount > e.ed2kServers[idx].FailCount && e.ed2kServers[idx].SuccessCount == 0 {
+				e.ed2kServers[idx].FailCount = entry.FailCount
+			}
 			continue
 		}
 		seen[entry.Addr] = -1
@@ -761,6 +776,7 @@ func (e *Engine) mergeED2KServersLocked(entries []ed2k.ServerEntry) {
 	if len(e.ed2kServers) > 512 {
 		e.ed2kServers = e.ed2kServers[:512]
 	}
+	e.sortED2KServersLocked()
 }
 
 func openSafeTransferFile(fullPath string, flags int) (*os.File, error) {
@@ -791,7 +807,7 @@ func (e *Engine) saveED2KServersLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeStateFile(e.cacheDir, "ed2k-servers.json", append(data, '\n'), false)
+	return writeStateFile(e.cacheDir, "ed2k-servers.json", append(data, '\n'), true)
 }
 
 // externalStreamReader implements a responsive ReadSeekCloser over an active

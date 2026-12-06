@@ -25,11 +25,58 @@ type SharedFile struct {
 // LookupSharedFile resolves a 16-byte eD2K file hash to a SharedFile (or nil if not shared).
 type LookupSharedFile func(hash [16]byte) *SharedFile
 
+// PeerServerOptions configures inbound eD2K peer handling, including optional
+// LowID/KAD callback handoff to active downloads.
+type PeerServerOptions struct {
+	Lookup         LookupSharedFile
+	OnUpload       func(hash [16]byte, n int64)
+	OnCallbackPeer func(conn net.Conn, remoteUserHash [16]byte) bool
+}
+
 // ServePeerConn handles an inbound eD2K/eMule TCP peer connection, serving
 // file status, MD4 part hashsets, source exchange, and requested sub-blocks.
 func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup LookupSharedFile, onUpload func(hash [16]byte, n int64)) {
-	defer conn.Close()
+	ServePeerConnWithOptions(conn, userHash, listenPort, PeerServerOptions{
+		Lookup:   lookup,
+		OnUpload: onUpload,
+	})
+}
+
+func parseHelloUserHash(payload []byte) ([16]byte, bool) {
+	var h [16]byte
+	if len(payload) >= 17 && payload[0] == 16 {
+		copy(h[:], payload[1:17])
+		return h, true
+	}
+	if len(payload) >= 16 {
+		copy(h[:], payload[0:16])
+		return h, true
+	}
+	return h, false
+}
+
+// ServePeerConnWithOptions handles an inbound eD2K/eMule TCP peer connection with
+// transparent plaintext/RC4-obfuscated detection and optional callback handoff.
+func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort uint16, opts PeerServerOptions) {
+	_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	conn, _, err := AcceptMaybeObfuscated(rawConn, userHash)
+	if err != nil {
+		_ = rawConn.Close()
+		return
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = conn.Close()
+		}
+	}()
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+
+	lookup := opts.Lookup
+	if lookup == nil {
+		lookup = func([16]byte) *SharedFile { return nil }
+	}
+	onUpload := opts.OnUpload
 
 	var activeHash [16]byte
 	for {
@@ -41,7 +88,14 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 
 		switch {
 		case proto == ProtoEDonkey && opcode == OpHello:
-			_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false))
+			remoteHash, _ := parseHelloUserHash(payload)
+			if err := WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false)); err != nil {
+				return
+			}
+			if opts.OnCallbackPeer != nil && opts.OnCallbackPeer(conn, remoteHash) {
+				handedOff = true
+				return
+			}
 
 		case proto == ProtoEMule && opcode == OpEMuleInfo:
 			var reply bytes.Buffer

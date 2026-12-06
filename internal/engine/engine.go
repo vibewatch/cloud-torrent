@@ -47,12 +47,27 @@ type Engine struct {
 	netMu           sync.Mutex
 	customDial      func(ctx context.Context, network, address string) (net.Conn, error)
 	extHTTP         *http.Client
-	ed2kServers     []ed2k.ServerEntry
-	ed2kLn          net.Listener
-	ed2kPort        int
-	ed2kConnMu      sync.Mutex
-	ed2kConns       map[net.Conn]struct{}
-	ed2kWG          sync.WaitGroup
+	ed2kServers        []ed2k.ServerEntry
+	ed2kUserHash       [16]byte
+	kadID              ed2k.KadID
+	kadNode            *ed2k.KadNode
+	ed2kHighID         bool
+	ed2kHighIDAt       int64
+	lastNodesDatSync   int64
+	lastServerMetSync  int64
+	btDHTCached        []btDHTNodeEntry
+	btDHTDigest        [32]byte
+	kadDigest          [32]byte
+	ed2kSrvDigest      [32]byte
+	lastNodeCacheFlush time.Time
+	ed2kLn             net.Listener
+	ed2kPort           int
+	ed2kConnMu         sync.Mutex
+	ed2kConns          map[net.Conn]struct{}
+	ed2kWG             sync.WaitGroup
+	ed2kCallbackMu     sync.Mutex
+	ed2kActiveHooks    map[[16]byte]*ed2kTransferHook
+	ed2kExpectedCB     map[[16]byte]ed2kExpectedCallback
 }
 
 func New() *Engine {
@@ -263,8 +278,11 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 		PieceCompletion:       completion,
 		ReleaseCompletedFiles: true,
 	})}
+	cachedBTDHT := loadBTDHTNodeCache(cacheDir)
+	startingNodes := buildDHTStartingNodesGetter(cachedBTDHT)
 	clientConfig := c.clientConfig()
 	clientConfig.DefaultStorage = data
+	clientConfig.DhtStartingNodes = startingNodes
 	client, err := torrent.NewClient(clientConfig)
 	// A just-closed UDP transport can briefly retain the listener while its
 	// last connection is being released.
@@ -272,6 +290,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 		time.Sleep(20 * time.Millisecond)
 		clientConfig = c.clientConfig()
 		clientConfig.DefaultStorage = data
+		clientConfig.DhtStartingNodes = startingNodes
 		client, err = torrent.NewClient(clientConfig)
 	}
 	if err != nil {
@@ -279,7 +298,12 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 	}
 	e.client, e.storage, e.config, e.cacheDir = client, data, c, cacheDir
 	e.downloadLimiter, e.uploadLimiter = clientConfig.DownloadRateLimiter, clientConfig.UploadRateLimiter
+	e.btDHTCached = cachedBTDHT
+	e.btDHTDigest = digestBTDHTNodes(cachedBTDHT)
+	e.lastNodeCacheFlush = time.Now()
+	e.loadOrCreateP2PIdentityLocked(cacheDir)
 	e.loadED2KServersLocked(cacheDir)
+	e.ed2kSrvDigest = digestED2KServers(e.ed2kServers)
 	e.ts = make(map[string]*Torrent)
 	e.nextQueueOrder = 0
 	e.maintenanceErr = ""
@@ -338,6 +362,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 
 func (e *Engine) closeClientLocked() error {
 	var err error
+	e.persistNodeCachesLocked()
 	if e.cancel != nil {
 		close(e.cancel)
 		e.cancel = nil

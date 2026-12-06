@@ -18,10 +18,70 @@ import (
 )
 
 const (
-	ed2kMaxPeerWorkers    = 6
+	ed2kMaxPeerWorkers    = 8
 	ed2kMaxWebSeedWorkers = 4
 	ed2kMaxKnownSources   = 512
 )
+
+type ed2kTransferHook struct {
+	fileHash          [16]byte
+	handleInboundPeer func(conn net.Conn) bool
+}
+
+type ed2kExpectedCallback struct {
+	fileHash  [16]byte
+	expiresAt time.Time
+}
+
+// ED2KUserHash returns the engine's persistent 16-byte eD2K user hash.
+func (e *Engine) ED2KUserHash() [16]byte {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.ed2kUserHash == ([16]byte{}) {
+		return ed2k.NewUserHash()
+	}
+	return e.ed2kUserHash
+}
+
+func (e *Engine) registerED2KTransferHook(h *ed2kTransferHook) {
+	e.ed2kCallbackMu.Lock()
+	if e.ed2kActiveHooks == nil {
+		e.ed2kActiveHooks = make(map[[16]byte]*ed2kTransferHook)
+	}
+	e.ed2kActiveHooks[h.fileHash] = h
+	e.ed2kCallbackMu.Unlock()
+}
+
+func (e *Engine) unregisterED2KTransferHook(fileHash [16]byte, h *ed2kTransferHook) {
+	e.ed2kCallbackMu.Lock()
+	if e.ed2kActiveHooks[fileHash] == h {
+		delete(e.ed2kActiveHooks, fileHash)
+	}
+	e.ed2kCallbackMu.Unlock()
+}
+
+func (e *Engine) expectED2KCallback(remoteUserHash, fileHash [16]byte) {
+	if remoteUserHash == ([16]byte{}) {
+		return
+	}
+	now := time.Now()
+	e.ed2kCallbackMu.Lock()
+	if e.ed2kExpectedCB == nil {
+		e.ed2kExpectedCB = make(map[[16]byte]ed2kExpectedCallback)
+	}
+	if len(e.ed2kExpectedCB) > 512 {
+		for k, v := range e.ed2kExpectedCB {
+			if now.After(v.expiresAt) {
+				delete(e.ed2kExpectedCB, k)
+			}
+		}
+	}
+	e.ed2kExpectedCB[remoteUserHash] = ed2kExpectedCallback{
+		fileHash:  fileHash,
+		expiresAt: now.Add(2 * time.Minute),
+	}
+	e.ed2kCallbackMu.Unlock()
+}
 
 // ImportED2KServerMet parses and saves binary server.met entries into the engine.
 func (e *Engine) ImportED2KServerMet(data []byte) error {
@@ -303,7 +363,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		t.ext.mu.Unlock()
 	}
 
-	userHash := ed2k.NewUserHash()
+	userHash := e.ED2KUserHash()
 	swarmCtx, cancelSwarm := context.WithCancel(ctx)
 	defer cancelSwarm()
 
@@ -575,33 +635,145 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		return nil
 	}
 
-	// Peer queue & deduplication
-	peerQueue := make(chan string, 256)
+	// Peer queue & deduplication (preserving UserHash & CryptOptions for RC4 obfuscation)
+	peerQueue := make(chan ed2k.PeerSource, 256)
 	var peerMu sync.Mutex
 	inFlightPeers := make(map[string]bool)
-	enqueuePeers := func(addrs []string) {
-		if len(addrs) == 0 {
+	knownRichPeers := make(map[string]ed2k.PeerSource)
+	enqueuePeerSources := func(srcs []ed2k.PeerSource) {
+		if len(srcs) == 0 {
 			return
 		}
-		t.ext.mu.Lock()
-		t.ext.sources = mergeUniqueStrings(t.ext.sources, addrs)
-		totalKnown := len(t.ext.sources) + len(t.ext.webSeeds)
-		t.ext.totalPeers = totalKnown
-		t.ext.mu.Unlock()
+		var addrs []string
+		for _, s := range srcs {
+			if s.IsHighID() && s.Addr != "" {
+				addrs = append(addrs, s.Addr)
+			}
+		}
+		if len(addrs) > 0 {
+			t.ext.mu.Lock()
+			t.ext.sources = mergeUniqueStrings(t.ext.sources, addrs)
+			t.ext.totalPeers = len(t.ext.sources) + len(t.ext.webSeeds)
+			t.ext.mu.Unlock()
+		}
 
 		peerMu.Lock()
 		defer peerMu.Unlock()
-		for _, addr := range addrs {
-			if addr == "" || inFlightPeers[addr] {
+		for _, s := range srcs {
+			if !s.IsHighID() || s.Addr == "" {
+				continue
+			}
+			if prev, ok := knownRichPeers[s.Addr]; ok {
+				if !s.HasUserHash && prev.HasUserHash {
+					s.UserHash = prev.UserHash
+					s.HasUserHash = true
+				}
+				if s.CryptOptions == 0 && prev.CryptOptions != 0 {
+					s.CryptOptions = prev.CryptOptions
+				}
+			}
+			knownRichPeers[s.Addr] = s
+			if inFlightPeers[s.Addr] {
 				continue
 			}
 			select {
-			case peerQueue <- addr:
-				inFlightPeers[addr] = true
+			case peerQueue <- s:
+				inFlightPeers[s.Addr] = true
 			default:
 			}
 		}
 	}
+	enqueuePeers := func(addrs []string) {
+		if len(addrs) == 0 {
+			return
+		}
+		srcs := make([]ed2k.PeerSource, 0, len(addrs))
+		for _, a := range addrs {
+			if a != "" {
+				srcs = append(srcs, ed2k.PeerSource{Addr: a})
+			}
+		}
+		enqueuePeerSources(srcs)
+	}
+
+	buildPeerCallbacks := func(peerCancel context.CancelFunc, activePart *int, activeClaim *uint64, peerBytes *int64) ed2k.PeerCallbacks {
+		return ed2k.PeerCallbacks{
+			FileHash: fileHash,
+			FileSize: fileSize,
+			NeedHashSet: func() bool {
+				t.ext.mu.Lock()
+				defer t.ext.mu.Unlock()
+				return len(t.ext.partHashes) != totalParts
+			},
+			OnHashSet: func(hashes [][16]byte) error {
+				verified, vErr := ed2k.VerifyHashSet(fileSize, fileHash, hashes)
+				if vErr != nil {
+					return vErr
+				}
+				t.ext.mu.Lock()
+				t.ext.partHashes = verified
+				t.ext.mu.Unlock()
+				verifyCompletedUncheckedParts(verified)
+				e.saveCheckpointIfActive(t, engineCancel)
+				return nil
+			},
+			OnSources: enqueuePeers,
+			ClaimPart: func(peerBitmap []bool) (int, []ed2k.BlockRange, bool) {
+				idx, cid, blocks, ok := claimPart(peerBitmap, peerCancel)
+				if ok {
+					*activePart = idx
+					*activeClaim = cid
+				}
+				return idx, blocks, ok
+			},
+			ReleasePart: func(partIndex int, completed bool) {
+				cid := *activeClaim
+				*activePart = -1
+				*activeClaim = 0
+				finalizePart(partIndex, cid, completed)
+			},
+			OnBlockData: func(offset int64, data []byte) error {
+				pIdx := *activePart
+				if pIdx < 0 {
+					pIdx = int(offset / ed2k.PartSize)
+				}
+				*peerBytes += int64(len(data))
+				return writeBlock(pIdx, *activeClaim, offset, data)
+			},
+		}
+	}
+
+	// Register inbound callback hook so LowID peers (via OP_CALLBACKREQUEST) and
+	// firewalled KAD peers (via buddy callback) feed directly into this transfer!
+	hook := &ed2kTransferHook{
+		fileHash: fileHash,
+		handleInboundPeer: func(conn net.Conn) bool {
+			if swarmCtx.Err() != nil {
+				return false
+			}
+			t.ext.mu.Lock()
+			t.ext.activePeers++
+			t.ext.mu.Unlock()
+			peerCtx, peerCancel := context.WithCancel(swarmCtx)
+			activePart := -1
+			var activeClaim uint64
+			var peerBytes int64
+			err := ed2k.DownloadFromPeerConn(peerCtx, conn, userHash, incomingPort, true,
+				buildPeerCallbacks(peerCancel, &activePart, &activeClaim, &peerBytes))
+			peerCancel()
+			if activePart >= 0 {
+				finalizePart(activePart, activeClaim, false)
+			}
+			t.ext.mu.Lock()
+			if t.ext.activePeers > 0 {
+				t.ext.activePeers--
+			}
+			t.ext.mu.Unlock()
+			return err == nil || peerBytes > 0
+		},
+	}
+	e.registerED2KTransferHook(hook)
+	defer e.unregisterED2KTransferHook(fileHash, hook)
 
 	t.ext.mu.Lock()
 	initialSources := append([]string(nil), t.ext.sources...)
@@ -633,7 +805,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			}
 			queries := []ed2k.SourceQuery{{Hash: fileHash, Size: fileSize}}
 			var qwg sync.WaitGroup
-			sem := make(chan struct{}, 3)
+			sem := make(chan struct{}, 4)
 			for _, srv := range servers {
 				if swarmCtx.Err() != nil {
 					break
@@ -658,12 +830,20 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 						return
 					}
 					tCtx, tCancel := context.WithTimeout(swarmCtx, 12*time.Second)
-					if res, err := ed2k.QueryServerSourcesTCP(tCtx, dial, addr, userHash, incomingPort, queries); err == nil {
-						if peers := res[fileHash]; len(peers) > 0 {
-							enqueuePeers(peers)
+					res, err := ed2k.QueryServerSourcesRichTCP(tCtx, dial, addr, userHash, incomingPort, queries, func(fh [16]byte, src ed2k.PeerSource) {
+						if src.HasUserHash {
+							e.expectED2KCallback(src.UserHash, fh)
 						}
-					}
+					})
 					tCancel()
+					if err == nil && res != nil {
+						e.recordED2KServerOutcome(engineCancel, addr, true, res.RTT, res.HighID)
+						if peers := res.Sources[fileHash]; len(peers) > 0 {
+							enqueuePeerSources(peers)
+						}
+					} else if swarmCtx.Err() == nil {
+						e.recordED2KServerOutcome(engineCancel, addr, false, 0, false)
+					}
 				}(srv.Addr)
 			}
 			qwg.Wait()
@@ -684,6 +864,48 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			}
 		}
 	}()
+
+	// 1b. Background KAD v2 iterative source lookup loop (discovers sources even when
+	// eD2K servers report 0 sources, and triggers buddy callbacks for firewalled peers!).
+	if kad := e.KADNode(); kad != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runKADLookup := func() {
+				if kad.Stats().Contacts == 0 {
+					return
+				}
+				kCtx, kCancel := context.WithTimeout(swarmCtx, 10*time.Second)
+				srcs, err := kad.FindSources(kCtx, fileHash, fileSize)
+				kCancel()
+				if err != nil || len(srcs) == 0 {
+					return
+				}
+				enqueuePeerSources(srcs)
+				buddyCallbacks := 0
+				for _, s := range srcs {
+					if !s.IsHighID() && s.HasBuddy && incomingPort > 0 && buddyCallbacks < 8 {
+						if s.HasUserHash {
+							e.expectED2KCallback(s.UserHash, fileHash)
+						}
+						_ = kad.RequestBuddyCallback(s.BuddyAddr, s.BuddyID, fileHash, incomingPort)
+						buddyCallbacks++
+					}
+				}
+			}
+			runKADLookup()
+			ticker := time.NewTicker(45 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-swarmCtx.Done():
+					return
+				case <-ticker.C:
+					runKADLookup()
+				}
+			}
+		}()
+	}
 
 	// 2. HTTP WebSeed workers (|s=http(s)://...|) downloading 9.28 MiB parts in parallel and verifying MD4!
 	// Cap concurrent WebSeed workers and rotate across mirrors so dead mirrors fail over cleanly.
@@ -747,7 +969,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}()
 	}
 
-	// 3. eD2K TCP Peer workers
+	// 3. eD2K TCP Peer workers (with automatic RC4 protocol obfuscation + plaintext fallback)
 	for range ed2kMaxPeerWorkers {
 		wg.Add(1)
 		go func() {
@@ -756,7 +978,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				select {
 				case <-swarmCtx.Done():
 					return
-				case peerAddr := <-peerQueue:
+				case peerSrc := <-peerQueue:
 					t.ext.mu.Lock()
 					t.ext.activePeers++
 					t.ext.mu.Unlock()
@@ -765,50 +987,8 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					activePart := -1
 					var activeClaim uint64
 					var peerBytes int64
-					_ = ed2k.DownloadFromPeer(peerCtx, dial, peerAddr, userHash, incomingPort, ed2k.PeerCallbacks{
-						FileHash: fileHash,
-						FileSize: fileSize,
-						NeedHashSet: func() bool {
-							t.ext.mu.Lock()
-							defer t.ext.mu.Unlock()
-							return len(t.ext.partHashes) != totalParts
-						},
-						OnHashSet: func(hashes [][16]byte) error {
-							verified, vErr := ed2k.VerifyHashSet(fileSize, fileHash, hashes)
-							if vErr != nil {
-								return vErr
-							}
-							t.ext.mu.Lock()
-							t.ext.partHashes = verified
-							t.ext.mu.Unlock()
-							verifyCompletedUncheckedParts(verified)
-							e.saveCheckpointIfActive(t, engineCancel)
-							return nil
-						},
-						OnSources: enqueuePeers,
-						ClaimPart: func(peerBitmap []bool) (int, []ed2k.BlockRange, bool) {
-							idx, cid, blocks, ok := claimPart(peerBitmap, peerCancel)
-							if ok {
-								activePart = idx
-								activeClaim = cid
-							}
-							return idx, blocks, ok
-						},
-						ReleasePart: func(partIndex int, completed bool) {
-							cid := activeClaim
-							activePart = -1
-							activeClaim = 0
-							finalizePart(partIndex, cid, completed)
-						},
-						OnBlockData: func(offset int64, data []byte) error {
-							pIdx := activePart
-							if pIdx < 0 {
-								pIdx = int(offset / ed2k.PartSize)
-							}
-							peerBytes += int64(len(data))
-							return writeBlock(pIdx, activeClaim, offset, data)
-						},
-					})
+					_ = ed2k.DownloadFromPeerSource(peerCtx, dial, peerSrc, userHash, incomingPort,
+						buildPeerCallbacks(peerCancel, &activePart, &activeClaim, &peerBytes))
 					peerCancel()
 					if activePart >= 0 {
 						finalizePart(activePart, activeClaim, false)
@@ -821,23 +1001,23 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					t.ext.mu.Unlock()
 
 					peerMu.Lock()
-					delete(inFlightPeers, peerAddr)
+					delete(inFlightPeers, peerSrc.Addr)
 					peerMu.Unlock()
 
 					// Re-enqueue productive peers after a short backoff while incomplete parts remain;
 					// unreachable/idle peers wait for the periodic 45s source-refresh cycle.
 					if swarmCtx.Err() == nil && peerBytes > 0 {
 						wg.Add(1)
-						go func(addr string) {
+						go func(src ed2k.PeerSource) {
 							defer wg.Done()
 							select {
 							case <-swarmCtx.Done():
 							case <-time.After(2 * time.Second):
 								if swarmCtx.Err() == nil {
-									enqueuePeers([]string{addr})
+									enqueuePeerSources([]ed2k.PeerSource{src})
 								}
 							}
-						}(peerAddr)
+						}(peerSrc)
 					}
 				}
 			}
@@ -968,23 +1148,45 @@ func (r *rateLimitedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 
 func (e *Engine) startED2KPeerListenerLocked() {
 	e.ed2kPort = 0
-	if !e.config.EnableUpload {
-		return
-	}
 	var ln net.Listener
 	var err error
+	preferredPort := 0
 	if e.config.IncomingPort > 0 && e.config.IncomingPort < 65535 {
-		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", e.config.IncomingPort+1))
+		preferredPort = e.config.IncomingPort + 1
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", preferredPort))
 	}
 	if ln == nil || err != nil {
 		ln, err = net.Listen("tcp", ":0")
 	}
-	if err != nil || ln == nil {
-		return
+	if err == nil && ln != nil {
+		e.ed2kLn = ln
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+			e.ed2kPort = tcpAddr.Port
+		}
 	}
-	e.ed2kLn = ln
-	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
-		e.ed2kPort = tcpAddr.Port
+
+	// Start the persistent Kademlia v2 UDP node on the exact same port (TCP+UDP unified firewall rule).
+	kadListen := ":0"
+	if e.ed2kPort > 0 {
+		kadListen = fmt.Sprintf(":%d", e.ed2kPort)
+	} else if preferredPort > 0 {
+		kadListen = fmt.Sprintf(":%d", preferredPort)
+	}
+	if kad, kErr := ed2k.StartKadNode(ed2k.KadNodeConfig{
+		ID:         e.kadID,
+		ListenAddr: kadListen,
+		TCPPort:    uint16(e.ed2kPort),
+	}); kErr == nil {
+		e.kadNode = kad
+		cachedKad := loadKADNodeCache(e.cacheDir)
+		if len(cachedKad) > 0 {
+			kad.AddContacts(cachedKad)
+			e.kadDigest = digestKADContacts(kad.ExportContacts(maxCachedKADContacts))
+		}
+	}
+
+	if ln == nil {
+		return
 	}
 	e.ed2kConnMu.Lock()
 	e.ed2kConns = make(map[net.Conn]struct{})
@@ -992,8 +1194,8 @@ func (e *Engine) startED2KPeerListenerLocked() {
 
 	engineCancel := e.cancel
 	listenPort := uint16(e.ed2kPort)
-	serverHash := ed2k.NewUserHash()
-	connSem := make(chan struct{}, 16)
+	serverHash := e.ed2kUserHash
+	connSem := make(chan struct{}, 24)
 
 	e.ed2kWG.Add(1)
 	go func() {
@@ -1117,13 +1319,62 @@ func (e *Engine) startED2KPeerListenerLocked() {
 					e.mut.Unlock()
 				}
 
-				ed2k.ServePeerConn(c, serverHash, listenPort, lookup, onUpload)
+				onCallbackPeer := func(wrapped net.Conn, remoteHash [16]byte) bool {
+					now := time.Now()
+					var targetHook *ed2kTransferHook
+					var fallbackHooks []*ed2kTransferHook
+
+					e.ed2kCallbackMu.Lock()
+					if exp, ok := e.ed2kExpectedCB[remoteHash]; ok && now.Before(exp.expiresAt) {
+						targetHook = e.ed2kActiveHooks[exp.fileHash]
+						delete(e.ed2kExpectedCB, remoteHash)
+					}
+					if targetHook == nil && len(e.ed2kActiveHooks) > 0 {
+						for _, h := range e.ed2kActiveHooks {
+							fallbackHooks = append(fallbackHooks, h)
+							if len(fallbackHooks) >= 3 {
+								break
+							}
+						}
+					}
+					e.ed2kCallbackMu.Unlock()
+
+					if targetHook != nil {
+						targetHook.handleInboundPeer(wrapped)
+						return true
+					}
+					// If we are not seeding, any inbound peer after OP_HELLOANSWER can be
+					// tried against active eD2K downloads (e.g. LowID callbacks without UserHash).
+					if len(fallbackHooks) > 0 && e.lockIfActive(engineCancel) {
+						canSeed := e.config.EnableUpload && e.config.EnableSeeding
+						e.mut.Unlock()
+						if !canSeed {
+							for _, h := range fallbackHooks {
+								if h.handleInboundPeer(wrapped) {
+									break
+								}
+							}
+							return true
+						}
+					}
+					return false
+				}
+
+				ed2k.ServePeerConnWithOptions(c, serverHash, listenPort, ed2k.PeerServerOptions{
+					Lookup:         lookup,
+					OnUpload:       onUpload,
+					OnCallbackPeer: onCallbackPeer,
+				})
 			}(conn)
 		}
 	}()
 }
 
 func (e *Engine) stopED2KPeerListenerLocked() {
+	if e.kadNode != nil {
+		_ = e.kadNode.Close()
+		e.kadNode = nil
+	}
 	if e.ed2kLn != nil {
 		_ = e.ed2kLn.Close()
 		e.ed2kLn = nil
@@ -1135,4 +1386,8 @@ func (e *Engine) stopED2KPeerListenerLocked() {
 	}
 	e.ed2kConns = nil
 	e.ed2kConnMu.Unlock()
+	e.ed2kCallbackMu.Lock()
+	clear(e.ed2kActiveHooks)
+	clear(e.ed2kExpectedCB)
+	e.ed2kCallbackMu.Unlock()
 }

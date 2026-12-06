@@ -15,9 +15,11 @@ import (
 
 // Protocol framing identifiers.
 const (
-	ProtoEDonkey byte = 0xE3
-	ProtoPacked  byte = 0xD4
-	ProtoEMule   byte = 0xC5
+	ProtoEDonkey   byte = 0xE3
+	ProtoPacked    byte = 0xD4
+	ProtoEMule     byte = 0xC5
+	ProtoKad       byte = 0xE4
+	ProtoKadPacked byte = 0xE5
 
 	MaxPacketBytes   = 2 << 20 // 2 MiB wire cap
 	MaxInflatedBytes = 4 << 20 // 4 MiB decompressed cap
@@ -26,19 +28,23 @@ const (
 // Server & Peer TCP/UDP opcodes (official eDonkey2000 + eMule specification).
 const (
 	// Client <-> Server TCP (ProtoEDonkey 0xE3)
-	OpLoginRequest    byte = 0x01 // Same byte as OpHello on peer connections
-	OpReject          byte = 0x05
-	OpGetServerList   byte = 0x14
-	OpSearchRequest   byte = 0x16
-	OpGetSources      byte = 0x19
-	OpServerList      byte = 0x32
-	OpSearchResults   byte = 0x33
-	OpServerStatus    byte = 0x34
-	OpServerMessage   byte = 0x38
-	OpIDChange        byte = 0x40
-	OpServerIdent     byte = 0x41
-	OpFoundSources    byte = 0x42
-	OpFoundSourcesObf byte = 0x44
+	OpLoginRequest      byte = 0x01 // Same byte as OpHello on peer connections
+	OpReject            byte = 0x05
+	OpGetServerList     byte = 0x14
+	OpSearchRequest     byte = 0x16
+	OpGetSources        byte = 0x19
+	OpCallbackRequest   byte = 0x1C
+	OpGetSourcesObfu    byte = 0x23
+	OpServerList        byte = 0x32
+	OpSearchResults     byte = 0x33
+	OpServerStatus      byte = 0x34
+	OpCallbackRequested byte = 0x35
+	OpCallbackFail      byte = 0x36
+	OpServerMessage     byte = 0x38
+	OpIDChange          byte = 0x40
+	OpServerIdent       byte = 0x41
+	OpFoundSources      byte = 0x42
+	OpFoundSourcesObf   byte = 0x44
 
 	// Client <-> Server UDP (ProtoEDonkey 0xE3)
 	OpGlobGetSources2  byte = 0x94
@@ -46,6 +52,22 @@ const (
 	OpGlobServStatRes  byte = 0x97
 	OpGlobGetSources   byte = 0x9A
 	OpGlobFoundSources byte = 0x9B
+
+	// Kademlia v2 UDP (ProtoKad 0xE4 / ProtoKadPacked 0xE5)
+	OpKad2BootstrapReq    byte = 0x01
+	OpKad2BootstrapRes    byte = 0x09
+	OpKad2HelloReq        byte = 0x11
+	OpKad2HelloRes        byte = 0x19
+	OpKad2Req             byte = 0x21
+	OpKad2Res             byte = 0x29
+	OpKad2SearchSourceReq byte = 0x34
+	OpKad2SearchRes       byte = 0x3B
+	OpKad2FirewalledReq   byte = 0x50
+	OpKadCallbackReq      byte = 0x52
+	OpKad2FirewalledRes   byte = 0x58
+	OpKad2FirewalledAck   byte = 0x59
+	OpKad2Ping            byte = 0x60
+	OpKad2Pong            byte = 0x61
 
 	// Client <-> Client Peer TCP (ProtoEDonkey 0xE3)
 	OpHello            byte = 0x01
@@ -116,18 +138,53 @@ const (
 	FTFileSizeHi      byte = 0x3A
 
 	// Server capability flags
-	SrvCapZlib       uint32 = 0x0001
-	SrvCapNewTags    uint32 = 0x0008
-	SrvCapUnicode    uint32 = 0x0010
-	SrvCapLargeFiles uint32 = 0x0100
+	SrvCapZlib         uint32 = 0x0001
+	SrvCapNewTags      uint32 = 0x0008
+	SrvCapUnicode      uint32 = 0x0010
+	SrvCapLargeFiles   uint32 = 0x0100
+	SrvCapSupportCrypt uint32 = 0x0200
+	SrvCapRequestCrypt uint32 = 0x0400
+
+	// Peer obfuscation option bits (OP_FOUNDSOURCES_OBF & KAD TAG_ENCRYPTION)
+	PeerCryptSupports  byte = 0x01
+	PeerCryptRequests  byte = 0x02
+	PeerCryptRequires  byte = 0x04
+	PeerCryptDirectUDP byte = 0x08
+	PeerCryptHasHash   byte = 0x80
 )
 
-// ServerEntry describes an eD2K server endpoint.
+// ServerEntry describes an eD2K server endpoint along with local health metrics.
 type ServerEntry struct {
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	Addr        string `json:"addr"`
-	TCPFlags    uint32 `json:"tcpFlags,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Addr         string `json:"addr"`
+	TCPFlags     uint32 `json:"tcpFlags,omitempty"`
+	LastGood     int64  `json:"lastGood,omitempty"`
+	LastTried    int64  `json:"lastTried,omitempty"`
+	RTTMs        int    `json:"rttMs,omitempty"`
+	SuccessCount int    `json:"successCount,omitempty"`
+	FailCount    int    `json:"failCount,omitempty"`
+}
+
+// PeerSource describes an eD2K/KAD peer endpoint along with optional obfuscation,
+// LowID server callback, and KAD buddy callback metadata.
+type PeerSource struct {
+	Addr         string
+	ClientID     uint32
+	Port         uint16
+	UserHash     [16]byte
+	HasUserHash  bool
+	CryptOptions byte
+	ServerAddr   string
+	BuddyAddr    string
+	BuddyID      [16]byte
+	HasBuddy     bool
+	SourceType   byte
+}
+
+// IsHighID reports whether this source is directly reachable over TCP.
+func (p PeerSource) IsHighID() bool {
+	return p.Addr != "" && (p.ClientID == 0 || p.ClientID >= 16777216)
 }
 
 // DefaultBootstrapServers lists verified public plain-TCP eD2K servers used as

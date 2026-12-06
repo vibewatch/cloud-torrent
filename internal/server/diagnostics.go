@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"runtime"
 	"time"
+
+	"github.com/jpillora/cloud-torrent/internal/engine"
 )
 
 type catalogDiagnostics struct {
@@ -34,7 +36,8 @@ type diagnosticsReport struct {
 		Available bool
 		Jobs      int
 	} `json:"playback"`
-	CleanupPending int `json:"cleanupPending"`
+	P2P            engine.P2PStats `json:"p2p"`
+	CleanupPending int             `json:"cleanupPending"`
 }
 
 func (s *Server) diagnostics() diagnosticsReport {
@@ -82,6 +85,9 @@ func (s *Server) diagnostics() diagnosticsReport {
 		m.mu.Lock()
 		report.Playback.Available, report.Playback.Jobs = m.available, len(m.jobs)
 		m.mu.Unlock()
+	}
+	if s.engine != nil {
+		report.P2P = s.engine.P2PStats()
 	}
 	s.cleanupMu.Lock()
 	report.CleanupPending = len(s.cleanupRetries)

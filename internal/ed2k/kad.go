@@ -1,0 +1,1317 @@
+package ed2k
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// DefaultNodesDatURL is the canonical community-maintained KAD v2 bootstrap contact list.
+const DefaultNodesDatURL = "http://upd.emule-security.org/nodes.dat"
+
+// DefaultServerMetURL is the canonical community-maintained eD2K server list.
+const DefaultServerMetURL = "http://upd.emule-security.org/server.met"
+
+const (
+	kadMaxContacts        = 512
+	kadMaxPacketSize      = 8192
+	kadMaxInflatedSize    = 64 << 10
+	kadProtocolVersion    = 8
+	kadReqFindValue       = 0x02
+	kadReqFindNode        = 0x0B
+	kadTagSourceType      = 0xFF
+	kadTagSourceIP        = 0xFE
+	kadTagSourcePort      = 0xFD
+	kadTagSourceUPort     = 0xFC
+	kadTagBuddyID         = 0xFB
+	kadTagBuddyPort       = 0xFA
+	kadTagBuddyIP         = 0xF9
+	kadTagEncryption      = 0xF3
+)
+
+// KadID represents a 128-bit Kademlia identifier in eMule CUInt128 wire order:
+// four little-endian uint32 words where word 0 is the most-significant 32 bits.
+type KadID [16]byte
+
+// NewRandomKadID generates a cryptographically random 128-bit Kademlia node ID.
+func NewRandomKadID() KadID {
+	var id KadID
+	_, _ = rand.Read(id[:])
+	return id
+}
+
+// KadIDFromHash converts a standard 16-byte MD4 file/user hash into eMule CUInt128
+// wire order (each 4-byte word interpreted big-endian and serialized little-endian).
+func KadIDFromHash(md4 [16]byte) KadID {
+	var id KadID
+	for i := 0; i < 16; i += 4 {
+		w := binary.BigEndian.Uint32(md4[i : i+4])
+		binary.LittleEndian.PutUint32(id[i:i+4], w)
+	}
+	return id
+}
+
+// ToHash converts a CUInt128 KadID back to standard 16-byte hash byte order.
+func (id KadID) ToHash() [16]byte {
+	var h [16]byte
+	for i := 0; i < 16; i += 4 {
+		w := binary.LittleEndian.Uint32(id[i : i+4])
+		binary.BigEndian.PutUint32(h[i:i+4], w)
+	}
+	return h
+}
+
+// IsZero reports whether all 128 bits are zero.
+func (id KadID) IsZero() bool {
+	return id == (KadID{})
+}
+
+// String returns the 32-char lowercase hex representation of the raw wire bytes.
+func (id KadID) String() string {
+	return hex.EncodeToString(id[:])
+}
+
+func (id KadID) MarshalJSON() ([]byte, error) {
+	return json.Marshal(id.String())
+}
+
+func (id *KadID) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	b, err := hex.DecodeString(strings.TrimSpace(s))
+	if err != nil || len(b) != 16 {
+		return errors.New("invalid kad ID hex")
+	}
+	copy(id[:], b)
+	return nil
+}
+
+// KadXORLess reports whether XOR distance(a, target) < XOR distance(b, target)
+// in eMule CUInt128 order (word 0 is most-significant).
+func KadXORLess(a, b, target KadID) bool {
+	for i := 0; i < 16; i += 4 {
+		tw := binary.LittleEndian.Uint32(target[i : i+4])
+		da := binary.LittleEndian.Uint32(a[i:i+4]) ^ tw
+		db := binary.LittleEndian.Uint32(b[i:i+4]) ^ tw
+		if da != db {
+			return da < db
+		}
+	}
+	return false
+}
+
+// KadContact describes a Kademlia v2 peer contact along with local health metrics.
+type KadContact struct {
+	ID           KadID  `json:"id"`
+	IP           string `json:"ip"`
+	UDPPort      uint16 `json:"udpPort"`
+	TCPPort      uint16 `json:"tcpPort,omitempty"`
+	Version      uint8  `json:"version,omitempty"`
+	UDPKey       uint32 `json:"udpKey,omitempty"`
+	UDPKeyIP     uint32 `json:"udpKeyIP,omitempty"`
+	Verified     bool   `json:"verified,omitempty"`
+	LastGood     int64  `json:"lastGood,omitempty"`
+	RTTMs        int    `json:"rttMs,omitempty"`
+	SuccessCount int    `json:"successCount,omitempty"`
+	FailCount    int    `json:"failCount,omitempty"`
+}
+
+func (c KadContact) addrKey() string {
+	return net.JoinHostPort(c.IP, strconv.Itoa(int(c.UDPPort)))
+}
+
+// kadUint32ToIP converts an eMule host-order uint32 IP (MSB = first octet) to IPv4.
+func kadUint32ToIP(v uint32) net.IP {
+	return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+}
+
+// ipToKadUint32 converts an IPv4 address to eMule host-order uint32 (MSB = first octet).
+func ipToKadUint32(ip net.IP) (uint32, bool) {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return 0, false
+	}
+	return uint32(ip4[0])<<24 | uint32(ip4[1])<<16 | uint32(ip4[2])<<8 | uint32(ip4[3]), true
+}
+
+func isUsableKadIP(ip net.IP, allowLoopback bool) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	if allowLoopback && ip4.IsLoopback() {
+		return true
+	}
+	if ip4[0] == 0 || ip4[0] == 10 || ip4[0] == 127 || ip4[0] >= 224 {
+		return false
+	}
+	if ip4[0] == 169 && ip4[1] == 254 {
+		return false
+	}
+	if ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31 {
+		return false
+	}
+	if ip4[0] == 192 && ip4[1] == 168 {
+		return false
+	}
+	if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return false
+	}
+	return true
+}
+
+// ParseNodesDat parses a standard eMule/aMule binary nodes.dat file (v0, v1, or v2).
+func ParseNodesDat(data []byte) ([]KadContact, error) {
+	return parseNodesDat(data, false)
+}
+
+func parseNodesDat(data []byte, allowLoopback bool) ([]KadContact, error) {
+	if len(data) < 4 {
+		return nil, errors.New("nodes.dat too short")
+	}
+	r := bytes.NewReader(data)
+	var first uint32
+	if err := binary.Read(r, binary.LittleEndian, &first); err != nil {
+		return nil, err
+	}
+	var version uint32
+	var count uint32
+	if first == 0 {
+		if err := binary.Read(r, binary.LittleEndian, &version); err != nil {
+			return nil, err
+		}
+		if err := binary.Read(r, binary.LittleEndian, &count); err != nil {
+			return nil, err
+		}
+	} else {
+		version = 0
+		count = first
+	}
+	if version > 3 {
+		return nil, fmt.Errorf("unsupported nodes.dat version %d", version)
+	}
+	if count > 4096 {
+		count = 4096
+	}
+	out := make([]KadContact, 0, min(int(count), kadMaxContacts))
+	seen := make(map[string]bool, count)
+	for range count {
+		var c KadContact
+		if _, err := io.ReadFull(r, c.ID[:]); err != nil {
+			break
+		}
+		var ipRaw uint32
+		if err := binary.Read(r, binary.LittleEndian, &ipRaw); err != nil {
+			break
+		}
+		if err := binary.Read(r, binary.LittleEndian, &c.UDPPort); err != nil {
+			break
+		}
+		if err := binary.Read(r, binary.LittleEndian, &c.TCPPort); err != nil {
+			break
+		}
+		verByte, err := r.ReadByte()
+		if err != nil {
+			break
+		}
+		c.Version = verByte
+		if version >= 2 {
+			if err := binary.Read(r, binary.LittleEndian, &c.UDPKey); err != nil {
+				break
+			}
+			if err := binary.Read(r, binary.LittleEndian, &c.UDPKeyIP); err != nil {
+				break
+			}
+			verifiedByte, err := r.ReadByte()
+			if err != nil {
+				break
+			}
+			c.Verified = verifiedByte != 0
+		}
+		ip := kadUint32ToIP(ipRaw)
+		if !isUsableKadIP(ip, allowLoopback) || c.UDPPort == 0 || c.ID.IsZero() {
+			continue
+		}
+		c.IP = ip.String()
+		key := c.addrKey()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no valid contacts found in nodes.dat")
+	}
+	return out, nil
+}
+
+// KadNodeConfig configures a persistent Kademlia v2 UDP node.
+type KadNodeConfig struct {
+	ID            KadID
+	ListenAddr    string // e.g. ":50008" or ":0"
+	TCPPort       uint16 // our inbound eD2K TCP port advertised to KAD peers
+	AllowLoopback bool   // for local unit tests only
+}
+
+// KadStats summarizes the live health of the Kademlia v2 node.
+type KadStats struct {
+	UDPPort          int    `json:"udpPort"`
+	Contacts         int    `json:"contacts"`
+	VerifiedContacts int    `json:"verifiedContacts"`
+	ExternalIP       string `json:"externalIp,omitempty"`
+	Firewalled       bool   `json:"firewalled"`
+	Lookups          int64  `json:"lookups"`
+	SourcesFound     int64  `json:"sourcesFound"`
+}
+
+type kadWaiter struct {
+	ch chan kadEvent
+}
+
+type kadEvent struct {
+	opcode   byte
+	from     *net.UDPAddr
+	senderID KadID
+	contacts []KadContact
+	sources  []PeerSource
+	extIP    string
+}
+
+// KadNode implements an active Kademlia v2 UDP node with persistent routing table,
+// incoming request responder, iterative source lookup, and buddy callback signaling.
+type KadNode struct {
+	id            KadID
+	tcpPort       uint16
+	allowLoopback bool
+
+	conn net.PacketConn
+	port int
+
+	mu          sync.RWMutex
+	contacts    map[string]*KadContact // key: ip:udpPort
+	externalIP  string
+	firewalled  bool
+	inboundPkts int64
+
+	waitMu          sync.Mutex
+	bootstrapWait   map[*kadWaiter]struct{}
+	routeWait       map[KadID]map[*kadWaiter]struct{}
+	searchWait      map[KadID]map[*kadWaiter]struct{}
+	firewalledWait  map[*kadWaiter]struct{}
+	pendingSentTime map[string]time.Time
+
+	lookups      atomic.Int64
+	sourcesFound atomic.Int64
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+}
+
+// StartKadNode binds a UDP socket and launches the KAD v2 packet receive/responder loop.
+func StartKadNode(cfg KadNodeConfig) (*KadNode, error) {
+	id := cfg.ID
+	if id.IsZero() {
+		id = NewRandomKadID()
+	}
+	listenAddr := cfg.ListenAddr
+	if listenAddr == "" {
+		listenAddr = ":0"
+	}
+	conn, err := net.ListenPacket("udp4", listenAddr)
+	if err != nil {
+		// Fall back to any available ephemeral UDP port if preferred port is busy.
+		if listenAddr != ":0" {
+			conn, err = net.ListenPacket("udp4", ":0")
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	udpPort := 0
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		udpPort = ua.Port
+	}
+	n := &KadNode{
+		id:              id,
+		tcpPort:         cfg.TCPPort,
+		allowLoopback:   cfg.AllowLoopback,
+		conn:            conn,
+		port:            udpPort,
+		contacts:        make(map[string]*KadContact),
+		firewalled:      true,
+		bootstrapWait:   make(map[*kadWaiter]struct{}),
+		routeWait:       make(map[KadID]map[*kadWaiter]struct{}),
+		searchWait:      make(map[KadID]map[*kadWaiter]struct{}),
+		firewalledWait:  make(map[*kadWaiter]struct{}),
+		pendingSentTime: make(map[string]time.Time),
+		stopCh:          make(chan struct{}),
+	}
+	n.wg.Add(1)
+	go n.readLoop()
+	return n, nil
+}
+
+// ID returns the node's 128-bit KAD identifier.
+func (n *KadNode) ID() KadID { return n.id }
+
+// UDPPort returns the locally bound UDP port.
+func (n *KadNode) UDPPort() int { return n.port }
+
+// Close shuts down the UDP socket and waits for the receive loop to exit.
+func (n *KadNode) Close() error {
+	var err error
+	n.stopOnce.Do(func() {
+		close(n.stopCh)
+		err = n.conn.Close()
+	})
+	n.wg.Wait()
+	return err
+}
+
+// AddContacts seeds or refreshes the local routing table with contacts.
+func (n *KadNode) AddContacts(list []KadContact) int {
+	if len(list) == 0 {
+		return 0
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	added := 0
+	for _, c := range list {
+		ip := net.ParseIP(c.IP)
+		if !isUsableKadIP(ip, n.allowLoopback) || c.UDPPort == 0 || c.ID.IsZero() {
+			continue
+		}
+		c.IP = ip.To4().String()
+		key := c.addrKey()
+		if existing, ok := n.contacts[key]; ok {
+			existing.ID = c.ID
+			if c.TCPPort != 0 {
+				existing.TCPPort = c.TCPPort
+			}
+			if c.Version > existing.Version {
+				existing.Version = c.Version
+			}
+			if c.Verified {
+				existing.Verified = true
+			}
+			if c.LastGood > existing.LastGood {
+				existing.LastGood = c.LastGood
+			}
+			if c.RTTMs > 0 && (existing.RTTMs == 0 || c.RTTMs < existing.RTTMs) {
+				existing.RTTMs = c.RTTMs
+			}
+			if c.SuccessCount > existing.SuccessCount {
+				existing.SuccessCount = c.SuccessCount
+			}
+			continue
+		}
+		cp := c
+		n.contacts[key] = &cp
+		added++
+	}
+	n.trimContactsLocked()
+	return added
+}
+
+func (n *KadNode) trimContactsLocked() {
+	if len(n.contacts) <= kadMaxContacts {
+		return
+	}
+	all := make([]*KadContact, 0, len(n.contacts))
+	for _, c := range n.contacts {
+		all = append(all, c)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return kadContactBetter(all[i], all[j])
+	})
+	for _, c := range all[kadMaxContacts:] {
+		delete(n.contacts, c.addrKey())
+	}
+}
+
+func kadContactBetter(a, b *KadContact) bool {
+	if a.Verified != b.Verified {
+		return a.Verified
+	}
+	if a.SuccessCount > 0 != (b.SuccessCount > 0) {
+		return a.SuccessCount > 0
+	}
+	if a.FailCount != b.FailCount {
+		return a.FailCount < b.FailCount
+	}
+	if a.LastGood != b.LastGood {
+		return a.LastGood > b.LastGood
+	}
+	if a.RTTMs > 0 && b.RTTMs > 0 && a.RTTMs != b.RTTMs {
+		return a.RTTMs < b.RTTMs
+	}
+	return a.addrKey() < b.addrKey()
+}
+
+// ExportContacts returns up to limit healthiest contacts for persistence to kad-nodes.json.
+func (n *KadNode) ExportContacts(limit int) []KadContact {
+	if limit <= 0 || limit > kadMaxContacts {
+		limit = kadMaxContacts
+	}
+	n.mu.RLock()
+	all := make([]*KadContact, 0, len(n.contacts))
+	for _, c := range n.contacts {
+		all = append(all, c)
+	}
+	n.mu.RUnlock()
+	sort.Slice(all, func(i, j int) bool {
+		return kadContactBetter(all[i], all[j])
+	})
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	out := make([]KadContact, len(all))
+	for i, c := range all {
+		out[i] = *c
+	}
+	return out
+}
+
+// Stats returns live routing table and discovery metrics.
+func (n *KadNode) Stats() KadStats {
+	n.mu.RLock()
+	total := len(n.contacts)
+	verified := 0
+	for _, c := range n.contacts {
+		if c.Verified || c.SuccessCount > 0 {
+			verified++
+		}
+	}
+	extIP := n.externalIP
+	fw := n.firewalled
+	n.mu.RUnlock()
+	return KadStats{
+		UDPPort:          n.port,
+		Contacts:         total,
+		VerifiedContacts: verified,
+		ExternalIP:       extIP,
+		Firewalled:       fw,
+		Lookups:          n.lookups.Load(),
+		SourcesFound:     n.sourcesFound.Load(),
+	}
+}
+
+func (n *KadNode) closestContacts(target KadID, limit int) []KadContact {
+	n.mu.RLock()
+	all := make([]KadContact, 0, len(n.contacts))
+	for _, c := range n.contacts {
+		all = append(all, *c)
+	}
+	n.mu.RUnlock()
+	sort.Slice(all, func(i, j int) bool {
+		return KadXORLess(all[i].ID, all[j].ID, target)
+	})
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all
+}
+
+func (n *KadNode) sendKad(addr *net.UDPAddr, opcode byte, payload []byte) error {
+	pkt := make([]byte, 2+len(payload))
+	pkt[0] = ProtoKad
+	pkt[1] = opcode
+	copy(pkt[2:], payload)
+	key := addr.String()
+	n.waitMu.Lock()
+	if len(n.pendingSentTime) > 1024 {
+		cutoff := time.Now().Add(-15 * time.Second)
+		for k, ts := range n.pendingSentTime {
+			if ts.Before(cutoff) {
+				delete(n.pendingSentTime, k)
+			}
+		}
+	}
+	n.pendingSentTime[key] = time.Now()
+	n.waitMu.Unlock()
+	_, err := n.conn.WriteTo(pkt, addr)
+	return err
+}
+
+func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpPort uint16, version uint8) {
+	if from == nil || !isUsableKadIP(from.IP, n.allowLoopback) || from.Port <= 0 || from.Port > 65535 {
+		return
+	}
+	key := net.JoinHostPort(from.IP.To4().String(), strconv.Itoa(from.Port))
+	var rttMs int
+	n.waitMu.Lock()
+	if sent, ok := n.pendingSentTime[key]; ok {
+		d := time.Since(sent)
+		if d > 0 && d < 10*time.Second {
+			rttMs = max(1, int(d.Milliseconds()))
+		}
+		delete(n.pendingSentTime, key)
+	}
+	n.waitMu.Unlock()
+
+	now := time.Now().Unix()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if c, ok := n.contacts[key]; ok {
+		if !senderID.IsZero() {
+			c.ID = senderID
+		}
+		if tcpPort != 0 {
+			c.TCPPort = tcpPort
+		}
+		if version > c.Version {
+			c.Version = version
+		}
+		c.Verified = true
+		c.LastGood = now
+		c.SuccessCount++
+		c.FailCount = 0
+		if rttMs > 0 {
+			if c.RTTMs == 0 {
+				c.RTTMs = rttMs
+			} else {
+				c.RTTMs = (c.RTTMs*3 + rttMs) / 4
+			}
+		}
+		return
+	}
+	if senderID.IsZero() {
+		return
+	}
+	n.contacts[key] = &KadContact{
+		ID:           senderID,
+		IP:           from.IP.To4().String(),
+		UDPPort:      uint16(from.Port),
+		TCPPort:      tcpPort,
+		Version:      version,
+		Verified:     true,
+		LastGood:     now,
+		RTTMs:        rttMs,
+		SuccessCount: 1,
+	}
+	n.trimContactsLocked()
+}
+
+func (n *KadNode) markContactsFailed(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, k := range keys {
+		if c, ok := n.contacts[k]; ok {
+			c.FailCount++
+			if c.FailCount >= 5 && c.SuccessCount == 0 {
+				delete(n.contacts, k)
+			}
+		}
+	}
+}
+
+func (n *KadNode) readLoop() {
+	defer n.wg.Done()
+	buf := make([]byte, kadMaxPacketSize)
+	for {
+		cnt, rawAddr, err := n.conn.ReadFrom(buf)
+		if err != nil {
+			select {
+			case <-n.stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		if cnt < 2 {
+			continue
+		}
+		from, ok := rawAddr.(*net.UDPAddr)
+		if !ok || !isUsableKadIP(from.IP, n.allowLoopback) {
+			continue
+		}
+		proto := buf[0]
+		opcode := buf[1]
+		body := buf[2:cnt]
+		if proto == ProtoKadPacked {
+			zr, zErr := zlib.NewReader(bytes.NewReader(body))
+			if zErr != nil {
+				continue
+			}
+			inflated, rErr := io.ReadAll(io.LimitReader(zr, kadMaxInflatedSize+1))
+			_ = zr.Close()
+			if rErr != nil || len(inflated) > kadMaxInflatedSize {
+				continue
+			}
+			body = inflated
+		} else if proto != ProtoKad {
+			continue
+		}
+		n.handlePacket(from, opcode, body)
+	}
+}
+
+func (n *KadNode) handlePacket(from *net.UDPAddr, opcode byte, body []byte) {
+	switch opcode {
+	case OpKad2Ping:
+		n.recordInboundTraffic()
+		var resp [2]byte
+		binary.LittleEndian.PutUint16(resp[:], uint16(n.port))
+		_ = n.sendKad(from, OpKad2Pong, resp[:])
+
+	case OpKad2Pong:
+		n.recordContactResponded(from, KadID{}, 0, 0)
+
+	case OpKad2HelloReq:
+		n.recordInboundTraffic()
+		if len(body) >= 19 {
+			var senderID KadID
+			copy(senderID[:], body[0:16])
+			tcpPort := binary.LittleEndian.Uint16(body[16:18])
+			ver := body[18]
+			n.recordContactResponded(from, senderID, tcpPort, ver)
+		}
+		var resp [20]byte
+		copy(resp[0:16], n.id[:])
+		binary.LittleEndian.PutUint16(resp[16:18], n.tcpPort)
+		resp[18] = kadProtocolVersion
+		resp[19] = 0 // 0 tags
+		_ = n.sendKad(from, OpKad2HelloRes, resp[:])
+
+	case OpKad2HelloRes:
+		if len(body) >= 19 {
+			var senderID KadID
+			copy(senderID[:], body[0:16])
+			tcpPort := binary.LittleEndian.Uint16(body[16:18])
+			ver := body[18]
+			n.recordContactResponded(from, senderID, tcpPort, ver)
+		}
+
+	case OpKad2BootstrapReq:
+		n.recordInboundTraffic()
+		contacts := n.ExportContacts(20)
+		var resp bytes.Buffer
+		resp.Write(n.id[:])
+		_ = binary.Write(&resp, binary.LittleEndian, n.tcpPort)
+		resp.WriteByte(kadProtocolVersion)
+		_ = binary.Write(&resp, binary.LittleEndian, uint16(len(contacts)))
+		for _, c := range contacts {
+			writeKadContactWire(&resp, c)
+		}
+		_ = n.sendKad(from, OpKad2BootstrapRes, resp.Bytes())
+
+	case OpKad2BootstrapRes:
+		if len(body) < 21 {
+			return
+		}
+		var senderID KadID
+		copy(senderID[:], body[0:16])
+		tcpPort := binary.LittleEndian.Uint16(body[16:18])
+		ver := body[18]
+		count := int(binary.LittleEndian.Uint16(body[19:21]))
+		n.recordContactResponded(from, senderID, tcpPort, ver)
+		contacts := parseKadContactList(body[21:], count, n.allowLoopback)
+		n.AddContacts(contacts)
+		n.broadcastBootstrap(kadEvent{opcode: opcode, from: from, senderID: senderID, contacts: contacts})
+
+	case OpKad2Req:
+		n.recordInboundTraffic()
+		if len(body) < 33 {
+			return
+		}
+		reqType := body[0]
+		var target KadID
+		copy(target[:], body[1:17])
+		want := int(reqType & 0x1F)
+		if want <= 0 || want > 16 {
+			want = 11
+		}
+		closest := n.closestContacts(target, want)
+		var resp bytes.Buffer
+		resp.Write(target[:])
+		resp.WriteByte(byte(len(closest)))
+		for _, c := range closest {
+			writeKadContactWire(&resp, c)
+		}
+		_ = n.sendKad(from, OpKad2Res, resp.Bytes())
+
+	case OpKad2Res:
+		if len(body) < 17 {
+			return
+		}
+		var target KadID
+		copy(target[:], body[0:16])
+		count := int(body[16])
+		n.recordContactResponded(from, KadID{}, 0, 0)
+		contacts := parseKadContactList(body[17:], count, n.allowLoopback)
+		n.AddContacts(contacts)
+		n.broadcastTarget(n.routeWait, target, kadEvent{opcode: opcode, from: from, contacts: contacts})
+
+	case OpKad2SearchRes:
+		target, sources := parseKadSearchRes(body, n.allowLoopback)
+		n.recordContactResponded(from, KadID{}, 0, 0)
+		if len(sources) > 0 {
+			n.broadcastTarget(n.searchWait, target, kadEvent{opcode: opcode, from: from, sources: sources})
+		}
+
+	case OpKad2FirewalledRes:
+		if len(body) >= 4 {
+			ipRaw := binary.LittleEndian.Uint32(body[0:4])
+			extIP := kadUint32ToIP(ipRaw)
+			if isUsableKadIP(extIP, n.allowLoopback) {
+				n.mu.Lock()
+				n.externalIP = extIP.String()
+				n.mu.Unlock()
+				n.broadcastFirewalled(kadEvent{opcode: opcode, from: from, extIP: extIP.String()})
+			}
+		}
+	}
+}
+
+func (n *KadNode) recordInboundTraffic() {
+	n.mu.Lock()
+	n.inboundPkts++
+	if n.inboundPkts >= 2 {
+		n.firewalled = false
+	}
+	n.mu.Unlock()
+}
+
+func writeKadContactWire(buf *bytes.Buffer, c KadContact) {
+	ipRaw, ok := ipToKadUint32(net.ParseIP(c.IP))
+	if !ok {
+		return
+	}
+	buf.Write(c.ID[:])
+	_ = binary.Write(buf, binary.LittleEndian, ipRaw)
+	_ = binary.Write(buf, binary.LittleEndian, c.UDPPort)
+	_ = binary.Write(buf, binary.LittleEndian, c.TCPPort)
+	ver := c.Version
+	if ver == 0 {
+		ver = kadProtocolVersion
+	}
+	buf.WriteByte(ver)
+}
+
+func parseKadContactList(data []byte, count int, allowLoopback bool) []KadContact {
+	if count <= 0 {
+		return nil
+	}
+	if count > 64 {
+		count = 64
+	}
+	out := make([]KadContact, 0, count)
+	off := 0
+	for range count {
+		if off+25 > len(data) {
+			break
+		}
+		var c KadContact
+		copy(c.ID[:], data[off:off+16])
+		ipRaw := binary.LittleEndian.Uint32(data[off+16 : off+20])
+		c.UDPPort = binary.LittleEndian.Uint16(data[off+20 : off+22])
+		c.TCPPort = binary.LittleEndian.Uint16(data[off+22 : off+24])
+		c.Version = data[off+24]
+		off += 25
+		ip := kadUint32ToIP(ipRaw)
+		if !isUsableKadIP(ip, allowLoopback) || c.UDPPort == 0 || c.ID.IsZero() {
+			continue
+		}
+		c.IP = ip.String()
+		out = append(out, c)
+	}
+	return out
+}
+
+func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
+	var target KadID
+	if len(body) < 34 {
+		return target, nil
+	}
+	// Layout: [16B senderID][16B targetID][uint16 resultCount]
+	copy(target[:], body[16:32])
+	count := int(binary.LittleEndian.Uint16(body[32:34]))
+	if count > 200 {
+		count = 200
+	}
+	r := bytes.NewReader(body[34:])
+	var out []PeerSource
+	for range count {
+		if r.Len() < 17 {
+			break
+		}
+		var answerID KadID
+		if _, err := io.ReadFull(r, answerID[:]); err != nil {
+			break
+		}
+		tagCountByte, err := r.ReadByte()
+		if err != nil {
+			break
+		}
+		var src PeerSource
+		src.UserHash = answerID.ToHash()
+		src.HasUserHash = true
+		var srcIP uint32
+		var buddyIP uint32
+		var buddyPort uint16
+		var hasBuddyID bool
+		var okTags = true
+		for range int(tagCountByte) {
+			tType, err := r.ReadByte()
+			if err != nil {
+				okTags = false
+				break
+			}
+			var nameLen uint16
+			if err := binary.Read(r, binary.LittleEndian, &nameLen); err != nil {
+				okTags = false
+				break
+			}
+			if nameLen > 256 || r.Len() < int(nameLen) {
+				okTags = false
+				break
+			}
+			name := make([]byte, nameLen)
+			if _, err := io.ReadFull(r, name); err != nil {
+				okTags = false
+				break
+			}
+			var tagID byte
+			if nameLen == 1 {
+				tagID = name[0]
+			}
+			var uval uint64
+			var bval []byte
+			switch tType {
+			case TagTypeHash:
+				bval = make([]byte, 16)
+				if _, err := io.ReadFull(r, bval); err != nil {
+					okTags = false
+				}
+			case TagTypeString:
+				var sl uint16
+				if err := binary.Read(r, binary.LittleEndian, &sl); err != nil || int(sl) > r.Len() {
+					okTags = false
+				} else {
+					_, _ = r.Seek(int64(sl), io.SeekCurrent)
+				}
+			case TagTypeUint32, TagTypeFloat32:
+				var v uint32
+				if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+					okTags = false
+				}
+				uval = uint64(v)
+			case TagTypeUint16:
+				var v uint16
+				if err := binary.Read(r, binary.LittleEndian, &v); err != nil {
+					okTags = false
+				}
+				uval = uint64(v)
+			case TagTypeUint8, TagTypeBool:
+				v, err := r.ReadByte()
+				if err != nil {
+					okTags = false
+				}
+				uval = uint64(v)
+			case TagTypeUint64:
+				if err := binary.Read(r, binary.LittleEndian, &uval); err != nil {
+					okTags = false
+				}
+			case TagTypeBlob:
+				var bl uint32
+				if err := binary.Read(r, binary.LittleEndian, &bl); err != nil || bl > 4096 || int(bl) > r.Len() {
+					okTags = false
+				} else {
+					_, _ = r.Seek(int64(bl), io.SeekCurrent)
+				}
+			default:
+				if tType >= TagTypeShortStrMin && tType <= TagTypeShortStrMax {
+					sl := int(tType - TagTypeShortStrMin + 1)
+					if sl > r.Len() {
+						okTags = false
+					} else {
+						_, _ = r.Seek(int64(sl), io.SeekCurrent)
+					}
+				} else {
+					okTags = false
+				}
+			}
+			if !okTags {
+				break
+			}
+			switch tagID {
+			case kadTagSourceType:
+				src.SourceType = byte(uval)
+			case kadTagSourceIP:
+				srcIP = uint32(uval)
+			case kadTagSourcePort:
+				src.Port = uint16(uval)
+			case kadTagEncryption:
+				src.CryptOptions = byte(uval)
+			case kadTagBuddyIP:
+				buddyIP = uint32(uval)
+			case kadTagBuddyPort:
+				buddyPort = uint16(uval)
+			case kadTagBuddyID:
+				if len(bval) == 16 {
+					copy(src.BuddyID[:], bval)
+					hasBuddyID = true
+				}
+			}
+		}
+		if !okTags {
+			break
+		}
+		// Direct connectable sources: type 1 (legacy non-firewalled), 6 (modern non-firewalled), or 0/2 with valid IP+port.
+		if src.SourceType != 4 && src.SourceType != 5 && srcIP != 0 && src.Port != 0 {
+			ip := kadUint32ToIP(srcIP)
+			if isUsableKadIP(ip, allowLoopback) {
+				src.Addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(src.Port)))
+				out = append(out, src)
+				continue
+			}
+		}
+		// Firewalled source reachable via KAD buddy callback (type 4/5).
+		if (src.SourceType == 4 || src.SourceType == 5) && buddyIP != 0 && buddyPort != 0 && hasBuddyID {
+			bip := kadUint32ToIP(buddyIP)
+			if isUsableKadIP(bip, allowLoopback) {
+				src.BuddyAddr = net.JoinHostPort(bip.String(), strconv.Itoa(int(buddyPort)))
+				src.HasBuddy = true
+				out = append(out, src)
+			}
+		}
+	}
+	return target, out
+}
+
+func (n *KadNode) addBootstrapWaiter() (*kadWaiter, func()) {
+	w := &kadWaiter{ch: make(chan kadEvent, 64)}
+	n.waitMu.Lock()
+	n.bootstrapWait[w] = struct{}{}
+	n.waitMu.Unlock()
+	return w, func() {
+		n.waitMu.Lock()
+		delete(n.bootstrapWait, w)
+		n.waitMu.Unlock()
+	}
+}
+
+func (n *KadNode) broadcastBootstrap(ev kadEvent) {
+	n.waitMu.Lock()
+	for w := range n.bootstrapWait {
+		select {
+		case w.ch <- ev:
+		default:
+		}
+	}
+	n.waitMu.Unlock()
+}
+
+func (n *KadNode) addFirewalledWaiter() (*kadWaiter, func()) {
+	w := &kadWaiter{ch: make(chan kadEvent, 16)}
+	n.waitMu.Lock()
+	n.firewalledWait[w] = struct{}{}
+	n.waitMu.Unlock()
+	return w, func() {
+		n.waitMu.Lock()
+		delete(n.firewalledWait, w)
+		n.waitMu.Unlock()
+	}
+}
+
+func (n *KadNode) broadcastFirewalled(ev kadEvent) {
+	n.waitMu.Lock()
+	for w := range n.firewalledWait {
+		select {
+		case w.ch <- ev:
+		default:
+		}
+	}
+	n.waitMu.Unlock()
+}
+
+func (n *KadNode) addTargetWaiter(m map[KadID]map[*kadWaiter]struct{}, target KadID) (*kadWaiter, func()) {
+	w := &kadWaiter{ch: make(chan kadEvent, 128)}
+	n.waitMu.Lock()
+	if m[target] == nil {
+		m[target] = make(map[*kadWaiter]struct{})
+	}
+	m[target][w] = struct{}{}
+	n.waitMu.Unlock()
+	return w, func() {
+		n.waitMu.Lock()
+		if set := m[target]; set != nil {
+			delete(set, w)
+			if len(set) == 0 {
+				delete(m, target)
+			}
+		}
+		n.waitMu.Unlock()
+	}
+}
+
+func (n *KadNode) broadcastTarget(m map[KadID]map[*kadWaiter]struct{}, target KadID, ev kadEvent) {
+	n.waitMu.Lock()
+	for w := range m[target] {
+		select {
+		case w.ch <- ev:
+		default:
+		}
+	}
+	n.waitMu.Unlock()
+}
+
+// Bootstrap contacts up to 24 seed/cached contacts via KADEMLIA2_BOOTSTRAP_REQ to
+// verify live nodes, populate the routing table, and detect external IP.
+func (n *KadNode) Bootstrap(ctx context.Context) int {
+	seeds := n.ExportContacts(24)
+	if len(seeds) == 0 {
+		return 0
+	}
+	w, done := n.addBootstrapWaiter()
+	defer done()
+
+	sentKeys := make(map[string]bool, len(seeds))
+	for _, c := range seeds {
+		ua := &net.UDPAddr{IP: net.ParseIP(c.IP), Port: int(c.UDPPort)}
+		if ua.IP == nil {
+			continue
+		}
+		if err := n.sendKad(ua, OpKad2BootstrapReq, nil); err == nil {
+			sentKeys[c.addrKey()] = true
+		}
+	}
+
+	bCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	responded := make(map[string]bool)
+	for len(responded) < min(len(sentKeys), 12) {
+		select {
+		case <-bCtx.Done():
+			goto finish
+		case <-n.stopCh:
+			return len(responded)
+		case ev := <-w.ch:
+			if ev.from != nil {
+				responded[net.JoinHostPort(ev.from.IP.To4().String(), strconv.Itoa(ev.from.Port))] = true
+			}
+		}
+	}
+finish:
+	var failed []string
+	for k := range sentKeys {
+		if !responded[k] {
+			failed = append(failed, k)
+		}
+	}
+	n.markContactsFailed(failed)
+
+	// Probe external IP from a couple of live verified peers.
+	if len(responded) > 0 && n.tcpPort > 0 {
+		var fwPayload [19]byte
+		binary.LittleEndian.PutUint16(fwPayload[0:2], n.tcpPort)
+		copy(fwPayload[2:18], n.id[:])
+		fwPayload[18] = 0
+		probed := 0
+		for k := range responded {
+			if probed >= 3 {
+				break
+			}
+			if ua, err := net.ResolveUDPAddr("udp4", k); err == nil {
+				_ = n.sendKad(ua, OpKad2FirewalledReq, fwPayload[:])
+				probed++
+			}
+		}
+	}
+	return len(responded)
+}
+
+// FindSources performs an iterative Kademlia v2 routing traversal toward the file hash
+// and queries the closest nodes with KADEMLIA2_SEARCH_SOURCE_REQ to find eD2K peers.
+func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize int64) ([]PeerSource, error) {
+	if fileSize <= 0 {
+		return nil, errors.New("invalid file size for KAD lookup")
+	}
+	target := KadIDFromHash(fileHash)
+	n.lookups.Add(1)
+
+	routeWaiter, closeRoute := n.addTargetWaiter(n.routeWait, target)
+	defer closeRoute()
+	searchWaiter, closeSearch := n.addTargetWaiter(n.searchWait, target)
+	defer closeSearch()
+
+	// Seed candidate shortlist from local routing table.
+	candidates := make(map[string]KadContact)
+	for _, c := range n.closestContacts(target, 32) {
+		candidates[c.addrKey()] = c
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	queriedRoute := make(map[string]bool)
+	respondedRoute := make(map[string]bool)
+	sortShortlist := func(unqueriedOnly bool, limit int) []KadContact {
+		list := make([]KadContact, 0, len(candidates))
+		for k, c := range candidates {
+			if unqueriedOnly && queriedRoute[k] {
+				continue
+			}
+			list = append(list, c)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			return KadXORLess(list[i].ID, list[j].ID, target)
+		})
+		if len(list) > limit {
+			list = list[:limit]
+		}
+		return list
+	}
+
+	// Phase 1: Up to 4 iterative KADEMLIA2_REQ hops to converge on the closest nodes.
+	for hop := 0; hop < 4 && ctx.Err() == nil; hop++ {
+		batch := sortShortlist(true, 10)
+		if len(batch) == 0 {
+			break
+		}
+		for _, c := range batch {
+			queriedRoute[c.addrKey()] = true
+			ua := &net.UDPAddr{IP: net.ParseIP(c.IP), Port: int(c.UDPPort)}
+			if ua.IP == nil {
+				continue
+			}
+			var req [33]byte
+			req[0] = kadReqFindValue
+			copy(req[1:17], target[:])
+			copy(req[17:33], c.ID[:])
+			_ = n.sendKad(ua, OpKad2Req, req[:])
+		}
+		hopTimer := time.NewTimer(900 * time.Millisecond)
+		hopReplies := 0
+	hopLoop:
+		for hopReplies < len(batch) {
+			select {
+			case <-ctx.Done():
+				hopTimer.Stop()
+				goto searchPhase
+			case <-n.stopCh:
+				hopTimer.Stop()
+				return nil, errors.New("kad node closed")
+			case <-hopTimer.C:
+				break hopLoop
+			case ev := <-routeWaiter.ch:
+				hopReplies++
+				if ev.from != nil {
+					respondedRoute[net.JoinHostPort(ev.from.IP.To4().String(), strconv.Itoa(ev.from.Port))] = true
+				}
+				for _, c := range ev.contacts {
+					k := c.addrKey()
+					if _, exists := candidates[k]; !exists {
+						candidates[k] = c
+					}
+				}
+			}
+		}
+		hopTimer.Stop()
+	}
+
+searchPhase:
+	// Phase 2: Send KADEMLIA2_SEARCH_SOURCE_REQ to the 24 closest discovered nodes.
+	closest := sortShortlist(false, 24)
+	var sreq [26]byte
+	copy(sreq[0:16], target[:])
+	binary.LittleEndian.PutUint16(sreq[16:18], 0) // startPos = 0
+	binary.LittleEndian.PutUint64(sreq[18:26], uint64(fileSize))
+
+	for _, c := range closest {
+		ua := &net.UDPAddr{IP: net.ParseIP(c.IP), Port: int(c.UDPPort)}
+		if ua.IP == nil {
+			continue
+		}
+		_ = n.sendKad(ua, OpKad2SearchSourceReq, sreq[:])
+	}
+
+	var sources []PeerSource
+	seenKey := make(map[string]bool)
+	appendSource := func(src PeerSource) {
+		key := src.Addr
+		if key == "" && src.HasBuddy {
+			key = "buddy:" + src.BuddyAddr + ":" + hex.EncodeToString(src.UserHash[:])
+		}
+		if key == "" || seenKey[key] {
+			return
+		}
+		seenKey[key] = true
+		sources = append(sources, src)
+	}
+
+	collectTimer := time.NewTimer(2500 * time.Millisecond)
+	defer collectTimer.Stop()
+collectLoop:
+	for {
+		select {
+		case <-ctx.Done():
+			break collectLoop
+		case <-n.stopCh:
+			break collectLoop
+		case <-collectTimer.C:
+			break collectLoop
+		case ev := <-searchWaiter.ch:
+			for _, src := range ev.sources {
+				appendSource(src)
+			}
+			if len(sources) >= 64 {
+				break collectLoop
+			}
+		}
+	}
+
+	var failed []string
+	for k := range queriedRoute {
+		if !respondedRoute[k] {
+			failed = append(failed, k)
+		}
+	}
+	n.markContactsFailed(failed)
+
+	if len(sources) > 0 {
+		n.sourcesFound.Add(int64(len(sources)))
+	}
+	return sources, nil
+}
+
+// RequestBuddyCallback sends a KADEMLIA_CALLBACK_REQ (0x52) UDP packet to a firewalled
+// peer's KAD buddy, asking the firewalled peer to connect back to our inbound TCP port.
+func (n *KadNode) RequestBuddyCallback(buddyAddr string, buddyID [16]byte, fileHash [16]byte, ourTCPPort uint16) error {
+	if buddyAddr == "" || ourTCPPort == 0 {
+		return errors.New("invalid buddy callback parameters")
+	}
+	ua, err := net.ResolveUDPAddr("udp4", buddyAddr)
+	if err != nil {
+		return err
+	}
+	if !isUsableKadIP(ua.IP, n.allowLoopback) {
+		return errors.New("disallowed buddy IP address")
+	}
+	var payload [34]byte
+	copy(payload[0:16], buddyID[:])
+	copy(payload[16:32], fileHash[:])
+	binary.LittleEndian.PutUint16(payload[32:34], ourTCPPort)
+	return n.sendKad(ua, OpKadCallbackReq, payload[:])
+}

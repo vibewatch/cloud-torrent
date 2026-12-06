@@ -166,6 +166,7 @@ func (s *Server) Run(version string) error {
 	if err := s.reconfigure(c); err != nil {
 		return fmt.Errorf("initial configuration: %w", err)
 	}
+	s.engine.StartP2PBootstrap()
 	s.media, err = newMediaManagerWithCacheRoot(s.mediaCacheRoot())
 	if err != nil {
 		return err
