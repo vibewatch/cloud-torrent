@@ -97,6 +97,31 @@ func TestSubtitlePacketHexDumpAndFormatConversion(t *testing.T) {
 	if err != nil || !strings.Contains(string(vttMov), "00:00:01.250 --> 00:00:03.000\nHello\n") || strings.Contains(string(vttMov), "styl") {
 		t.Fatalf("unexpected mov_text WebVTT output: %v\n%s", err, vttMov)
 	}
+
+	// {\an8} top-aligned cues must consistently emit line:8% across SRT, ASS, and packet converters.
+	topSRT, err := convertSRTToWebVTT("1\n00:00:01,000 --> 00:00:03,000\n{\\an8}Chapter One\n")
+	if err != nil || !strings.Contains(string(topSRT), "00:00:01.000 --> 00:00:03.000 line:8%\nChapter One\n") {
+		t.Fatalf("expected top-aligned SRT to emit line:8%%, got: %v\n%s", err, topSRT)
+	}
+	topASS, err := convertASSToWebVTT("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Title Card\n")
+	if err != nil || !strings.Contains(string(topASS), "00:00:01.000 --> 00:00:03.000 line:8%\nTitle Card\n") {
+		t.Fatalf("expected top-aligned ASS to emit line:8%%, got: %v\n%s", err, topASS)
+	}
+	topAssPayload := []byte("12,0,Default,,0,0,0,,{\\an8}Opening Sign")
+	topAssDump := "\n00000000: "
+	for i, b := range topAssPayload {
+		if i > 0 && i%2 == 0 {
+			topAssDump += " "
+		}
+		topAssDump += strings.ToLower(string("0123456789abcdef"[b>>4])) + strings.ToLower(string("0123456789abcdef"[b&0x0f]))
+	}
+	topAssDump += "  payload\n"
+	vttTopPkt, err := buildWebVTTFromPackets("ass", []ffprobeSubtitlePacket{
+		{PtsTime: "2.0", DurationTime: "2.5", Data: topAssDump},
+	})
+	if err != nil || !strings.Contains(string(vttTopPkt), "00:00:02.000 --> 00:00:04.500 line:8%\nOpening Sign\n") {
+		t.Fatalf("expected top-aligned packet cue to emit line:8%%, got: %v\n%s", err, vttTopPkt)
+	}
 }
 
 func TestSubtitlePersistentCacheWindowExtractionAndBackgroundLifecycle(t *testing.T) {

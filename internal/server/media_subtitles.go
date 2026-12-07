@@ -632,11 +632,16 @@ func buildWebVTTFromPackets(codec string, packets []ffprobeSubtitlePacket) ([]by
 		if err != nil || math.IsNaN(durSec) || math.IsInf(durSec, 0) || durSec <= 0 {
 			durSec = 2.5
 		}
-		text := decodeSubtitlePacketText(codec, parseFFprobeDataDump(pkt.Data))
+		raw := parseFFprobeDataDump(pkt.Data)
+		text := decodeSubtitlePacketText(codec, raw)
 		if text == "" {
 			continue
 		}
-		cue := fmt.Sprintf("%s --> %s\n%s\n\n", formatWebVTTTimestamp(startSec), formatWebVTTTimestamp(startSec+durSec), text)
+		cueSettings := ""
+		if assTopAlignPattern.Match(raw) {
+			cueSettings = " line:8%"
+		}
+		cue := fmt.Sprintf("%s --> %s%s\n%s\n\n", formatWebVTTTimestamp(startSec), formatWebVTTTimestamp(startSec+durSec), cueSettings, text)
 		if _, err := out.Write([]byte(cue)); err != nil {
 			return nil, err
 		}

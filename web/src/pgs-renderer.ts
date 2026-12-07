@@ -596,11 +596,11 @@ export function computePgsStageRect(
   const hasVideoDims = videoW > 0 && videoH > 0;
   const vidAspect = hasVideoDims ? videoW / videoH : pgsAspect;
 
-  // Cropped Blu-ray encodes (e.g. 1920x800 2.39:1) still carry full 1920x1080 PGS planes.
-  // Scaling the PGS plane uniformly onto the stage preserves glyph proportions and lets bottom
-  // captions land naturally inside the fullscreen letterbox bar instead of squashing into the picture.
-  const isCroppedLetterboxPgs = hasVideoDims && safeScreenH > videoH && Math.abs(pgsAspect - vidAspect) > 0.08;
-  const targetAspect = isCroppedLetterboxPgs ? pgsAspect : vidAspect;
+  // Cropped Blu-ray encodes (1080p 1920x800, 4K 3840x1600, 720p 1280x536, etc.) still carry
+  // 16:9 PGS composition planes (e.g. 1920x1080). Whenever the PGS plane aspect differs from the
+  // cropped video aspect, preserve the PGS plane's aspect ratio so sx === sy (never squashing glyphs).
+  const isMismatchedAspectPgs = hasVideoDims && Math.abs(pgsAspect - vidAspect) > 0.08;
+  const targetAspect = isMismatchedAspectPgs ? pgsAspect : vidAspect;
   let rectW = stageW;
   let rectH = stageH;
   let rectX = 0;
@@ -615,13 +615,152 @@ export function computePgsStageRect(
   return { rectX, rectY, rectW, rectH, sx: rectW / safeScreenW, sy: rectH / safeScreenH };
 }
 
+export interface PgsVisibleBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface PgsRenderLayout {
+  bottomSafePx: number;
+  liftPx?: number;
+  normalizePosition?: boolean;
+}
+
+export interface PgsPlacementItem {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  visibleBounds?: PgsVisibleBounds | null;
+}
+
+export interface PgsDrawRect {
+  drawX: number;
+  drawY: number;
+  drawW: number;
+  drawH: number;
+}
+
+export function computeRgbaVisibleBounds(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alphaThreshold = 8,
+): PgsVisibleBounds | null {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) return null;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (rgba[rowOff + x * 4 + 3] > alphaThreshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return { minX, minY, maxX: maxX + 1, maxY: maxY + 1 };
+}
+
+export function computePgsCuePlacements(
+  items: ReadonlyArray<PgsPlacementItem>,
+  screenWidth: number,
+  screenHeight: number,
+  stageRect: { rectX: number; rectY: number; rectW: number; rectH: number; sx: number; sy: number },
+  targetW: number,
+  targetH: number,
+  dpr: number,
+  scaleFactor: number,
+  layout?: PgsRenderLayout,
+): { normalized: boolean; rects: PgsDrawRect[] } {
+  const safeScreenW = Math.max(1, screenWidth || 1920);
+  const safeScreenH = Math.max(1, screenHeight || 1080);
+  const { rectX, rectY, sx, sy } = stageRect;
+  const uniformScale = Math.min(sx, sy) * scaleFactor;
+
+  let uMinX = Number.POSITIVE_INFINITY;
+  let uMinY = Number.POSITIVE_INFINITY;
+  let uMaxX = Number.NEGATIVE_INFINITY;
+  let uMaxY = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    if (item.w <= 0 || item.h <= 0) continue;
+    const vb = item.visibleBounds;
+    const x0 = item.x + (vb ? vb.minX : 0);
+    const y0 = item.y + (vb ? vb.minY : 0);
+    const x1 = item.x + (vb ? vb.maxX : item.w);
+    const y1 = item.y + (vb ? vb.maxY : item.h);
+    if (x0 < uMinX) uMinX = x0;
+    if (y0 < uMinY) uMinY = y0;
+    if (x1 > uMaxX) uMaxX = x1;
+    if (y1 > uMaxY) uMaxY = y1;
+  }
+
+  const hasUnion = Number.isFinite(uMinX) && Number.isFinite(uMinY) && uMaxX > uMinX && uMaxY > uMinY;
+  const unionCenterX = hasUnion ? (uMinX + uMaxX) * 0.5 : safeScreenW * 0.5;
+  const unionHeight = hasUnion ? (uMaxY - uMinY) : 0;
+  const isStandardBottomDialogue = Boolean(
+    hasUnion &&
+    layout &&
+    layout.normalizePosition !== false &&
+    uMinY >= safeScreenH * 0.45 &&
+    uMaxY >= safeScreenH * 0.60 &&
+    unionHeight <= safeScreenH * 0.40 &&
+    Math.abs(unionCenterX - safeScreenW * 0.5) <= safeScreenW * 0.22,
+  );
+
+  if (isStandardBottomDialogue && layout) {
+    const scaledUnionW = (uMaxX - uMinX) * uniformScale;
+    const scaledUnionH = unionHeight * uniformScale;
+    const padX = 8 * dpr;
+    const padTop = 8 * dpr;
+    const padBottom = 4 * dpr;
+    const desiredBottom = targetH - (Math.max(0, layout.bottomSafePx) + Math.max(0, layout.liftPx || 0)) * dpr;
+    const clampedBottom = Math.max(padTop + scaledUnionH, Math.min(targetH - padBottom, desiredBottom));
+    const anchorTop = clampedBottom - scaledUnionH;
+    const anchorLeft = Math.max(padX, Math.min(targetW - padX - scaledUnionW, (targetW - scaledUnionW) * 0.5));
+    const rects = items.map((item) => ({
+      drawX: anchorLeft + (item.x - uMinX) * uniformScale,
+      drawY: anchorTop + (item.y - uMinY) * uniformScale,
+      drawW: item.w * uniformScale,
+      drawH: item.h * uniformScale,
+    }));
+    return { normalized: true, rects };
+  }
+
+  const rects = items.map((item) => {
+    const baseW = item.w * sx;
+    const baseH = item.h * sy;
+    const drawW = item.w * uniformScale;
+    const drawH = item.h * uniformScale;
+    const drawX = rectX + item.x * sx - (drawW - baseW) * 0.5;
+    const isBottomHalf = item.y >= safeScreenH * 0.5;
+    const drawY = isBottomHalf
+      ? rectY + item.y * sy - (drawH - baseH)
+      : rectY + item.y * sy;
+    return { drawX, drawY, drawW, drawH };
+  });
+  return { normalized: false, rects };
+}
+
+interface DecodedPgsSurface {
+  canvas: HTMLCanvasElement;
+  visibleBounds: PgsVisibleBounds | null;
+}
+
 export class PgsOverlayRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
   private cues: PgsCue[] = [];
-  private activeCueId = "";
+  private activeRenderKey = "";
   private scaleFactor = 1;
-  private bitmapCache = new Map<string, (HTMLCanvasElement | null)[]>();
+  private bitmapCache = new Map<string, (DecodedPgsSurface | null)[]>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -643,7 +782,7 @@ export class PgsOverlayRenderer {
   }
 
   clearScreen(): void {
-    this.activeCueId = "";
+    this.activeRenderKey = "";
     if (this.ctx) {
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
@@ -654,20 +793,20 @@ export class PgsOverlayRenderer {
     const next = mode === "small" ? 0.85 : mode === "xlarge" ? 1.38 : mode === "large" ? 1.2 : 1;
     if (next === this.scaleFactor) return;
     this.scaleFactor = next;
-    this.activeCueId = "";
+    this.activeRenderKey = "";
   }
 
   setCues(cues: PgsCue[]): void {
     this.cues = cues;
     this.bitmapCache.clear();
-    this.activeCueId = "";
+    this.activeRenderKey = "";
     if (!cues.length) this.clearScreen();
   }
 
   replaceBuffer(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
     this.cues = parsePgsSup(buffer);
     this.bitmapCache.clear();
-    this.activeCueId = "";
+    this.activeRenderKey = "";
     return this.cues;
   }
 
@@ -691,7 +830,7 @@ export class PgsOverlayRenderer {
       }
     }
     this.cues = deduped;
-    this.activeCueId = "";
+    this.activeRenderKey = "";
     return this.cues;
   }
 
@@ -714,10 +853,10 @@ export class PgsOverlayRenderer {
     return mediaTime < cue.end ? cue : null;
   }
 
-  private getDecodedSurfaces(cue: PgsCue): (HTMLCanvasElement | null)[] {
+  private getDecodedSurfaces(cue: PgsCue): (DecodedPgsSurface | null)[] {
     const cached = this.bitmapCache.get(cue.id);
     if (cached) return cached;
-    const surfaces: (HTMLCanvasElement | null)[] = [];
+    const surfaces: (DecodedPgsSurface | null)[] = [];
     for (const item of cue.items) {
       const { width, height, rle } = item.object;
       const rgba = decodePgsBitmapRgba(rle, item.palette, width, height);
@@ -725,6 +864,7 @@ export class PgsOverlayRenderer {
         surfaces.push(null);
         continue;
       }
+      const visibleBounds = computeRgbaVisibleBounds(rgba, width, height);
       const offscreen = document.createElement("canvas");
       offscreen.width = width;
       offscreen.height = height;
@@ -733,7 +873,7 @@ export class PgsOverlayRenderer {
         const img = new ImageData(new Uint8ClampedArray(rgba), width, height);
         octx.putImageData(img, 0, 0);
       }
-      surfaces.push(offscreen);
+      surfaces.push({ canvas: offscreen, visibleBounds });
     }
     if (this.bitmapCache.size >= 24) {
       const oldest = this.bitmapCache.keys().next().value;
@@ -743,7 +883,7 @@ export class PgsOverlayRenderer {
     return surfaces;
   }
 
-  renderAt(mediaTime: number, video: HTMLVideoElement, offsetSeconds = 0): PgsCue | null {
+  renderAt(mediaTime: number, video: HTMLVideoElement, offsetSeconds = 0, layout?: PgsRenderLayout): PgsCue | null {
     if (!this.ctx || !this.cues.length) {
       if (!this.canvas.hidden) this.clearScreen();
       return null;
@@ -751,7 +891,7 @@ export class PgsOverlayRenderer {
     const effectiveTime = mediaTime - offsetSeconds;
     const cue = this.findCueAt(effectiveTime);
     if (!cue) {
-      if (this.activeCueId || !this.canvas.hidden) this.clearScreen();
+      if (this.activeRenderKey || !this.canvas.hidden) this.clearScreen();
       return null;
     }
 
@@ -768,17 +908,21 @@ export class PgsOverlayRenderer {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
-    if (this.activeCueId === cue.id && !sizeChanged && !this.canvas.hidden) {
+    const layoutKey = layout
+      ? `${Math.round(layout.bottomSafePx)}:${Math.round(layout.liftPx || 0)}:${layout.normalizePosition !== false ? 1 : 0}`
+      : "raw";
+    const renderKey = `${cue.id}|${targetW}x${targetH}|${this.scaleFactor}|${layoutKey}`;
+    if (this.activeRenderKey === renderKey && !sizeChanged && !this.canvas.hidden) {
       return cue;
     }
 
-    this.activeCueId = cue.id;
+    this.activeRenderKey = renderKey;
     this.canvas.hidden = false;
     this.ctx.clearRect(0, 0, targetW, targetH);
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = "high";
 
-    const { rectX, rectY, sx, sy } = computePgsStageRect(
+    const stageRect = computePgsStageRect(
       targetW,
       targetH,
       video.videoWidth,
@@ -787,26 +931,68 @@ export class PgsOverlayRenderer {
       cue.screenHeight,
     );
     const surfaces = this.getDecodedSurfaces(cue);
+    const activeItems: Array<{
+      surface: HTMLCanvasElement;
+      srcX: number;
+      srcY: number;
+      srcW: number;
+      srcH: number;
+      placement: PgsPlacementItem;
+    }> = [];
     for (let i = 0; i < cue.items.length && i < surfaces.length; i += 1) {
       const item = cue.items[i];
-      const surf = surfaces[i];
-      if (!surf) continue;
+      const entry = surfaces[i];
+      if (!entry) continue;
+      const surf = entry.canvas;
       const srcX = item.crop ? Math.max(0, Math.min(surf.width, item.crop.x)) : 0;
       const srcY = item.crop ? Math.max(0, Math.min(surf.height, item.crop.y)) : 0;
       const srcW = item.crop ? Math.max(0, Math.min(surf.width - srcX, item.crop.w)) : surf.width;
       const srcH = item.crop ? Math.max(0, Math.min(surf.height - srcY, item.crop.h)) : surf.height;
       if (srcW <= 0 || srcH <= 0) continue;
-      const baseW = srcW * sx;
-      const baseH = srcH * sy;
-      const drawW = baseW * this.scaleFactor;
-      const drawH = baseH * this.scaleFactor;
-      // Anchor scale relative to horizontal center & bottom edge so scaled captions stay natural
-      const drawX = rectX + item.x * sx - (drawW - baseW) * 0.5;
-      const isBottomHalf = item.y >= cue.screenHeight * 0.5;
-      const drawY = isBottomHalf
-        ? rectY + item.y * sy - (drawH - baseH)
-        : rectY + item.y * sy;
-      this.ctx.drawImage(surf, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH);
+      let visibleBounds: PgsVisibleBounds | null = null;
+      if (entry.visibleBounds) {
+        const minX = Math.max(0, entry.visibleBounds.minX - srcX);
+        const minY = Math.max(0, entry.visibleBounds.minY - srcY);
+        const maxX = Math.min(srcW, entry.visibleBounds.maxX - srcX);
+        const maxY = Math.min(srcH, entry.visibleBounds.maxY - srcY);
+        if (maxX > minX && maxY > minY) {
+          visibleBounds = { minX, minY, maxX, maxY };
+        }
+      }
+      activeItems.push({
+        surface: surf,
+        srcX,
+        srcY,
+        srcW,
+        srcH,
+        placement: { x: item.x, y: item.y, w: srcW, h: srcH, visibleBounds },
+      });
+    }
+    const { rects } = computePgsCuePlacements(
+      activeItems.map((entry) => entry.placement),
+      cue.screenWidth,
+      cue.screenHeight,
+      stageRect,
+      targetW,
+      targetH,
+      dpr,
+      this.scaleFactor,
+      layout,
+    );
+    for (let i = 0; i < activeItems.length; i += 1) {
+      const entry = activeItems[i];
+      const draw = rects[i];
+      this.ctx.drawImage(
+        entry.surface,
+        entry.srcX,
+        entry.srcY,
+        entry.srcW,
+        entry.srcH,
+        draw.drawX,
+        draw.drawY,
+        draw.drawW,
+        draw.drawH,
+      );
     }
     return cue;
   }

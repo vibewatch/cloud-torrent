@@ -271,6 +271,7 @@ export function assToVtt(text: string): string {
     const start = assTimestampToVtt(parts[startIdx]), end = assTimestampToVtt(parts[endIdx]);
     if (!start || !end || end.ms <= start.ms) continue;
     const inlineState: AssInlineState = { italic: false, bold: false, underline: false, drawing: false };
+    const isTopAligned = /\{\\[^}]*\\?an[789]\b/i.test(parts[textIdx]);
     const caption = parts[textIdx]
       .replace(/\\[Nn]/g, '\n')
       .replace(/\\h/g, ' ')
@@ -279,11 +280,12 @@ export function assToVtt(text: string): string {
       .filter(Boolean)
       .join('\n');
     if (caption) {
+      const cueSettings = isTopAligned ? ' line:8%' : '';
       cues.push({
         startMs: start.ms,
         endMs: end.ms,
         order: cues.length,
-        block: `${start.vtt} --> ${end.vtt}\n${caption}`,
+        block: `${start.vtt} --> ${end.vtt}${cueSettings}\n${caption}`,
       });
     }
   }
@@ -384,12 +386,16 @@ export interface AutoSubtitleLayoutOptions {
   zoomLevel?: number;
   isFullscreen?: boolean;
   fontSize?: SubtitleSizePreset;
+  lift?: 'auto' | number;
   hasSecondary?: boolean;
   controlBarHeight?: number;
   headingHeight?: number;
 }
 
 export interface AutoSubtitleLayout {
+  fontPx: number;
+  secondaryFontPx: number;
+  liftPx: number;
   idleBottom: number;
   controlsBottom: number;
   controls2Bottom: number;
@@ -401,12 +407,33 @@ export interface AutoSubtitleLayout {
   letterboxInline: number;
 }
 
-function estimateSubtitleFontPx(containerWidth: number, fontSize: SubtitleSizePreset = 'normal'): number {
-  const cw = Math.max(320, Number(containerWidth) || 0);
-  if (fontSize === 'small') return clamp(cw * 0.018, 16, 22);
-  if (fontSize === 'large') return clamp(cw * 0.0295, 24, 38);
-  if (fontSize === 'xlarge') return clamp(cw * 0.036, 30, 48);
-  return clamp(cw * 0.0235, 20, 30);
+export function isTopAlignedCue(cue: { line?: number | string; snapToLines?: boolean } | null | undefined): boolean {
+  if (!cue || typeof cue.line !== 'number' || !Number.isFinite(cue.line)) return false;
+  if (cue.snapToLines === false) return cue.line >= 0 && cue.line <= 35;
+  // When snapToLines is true (default WebVTT integer line grid), only top grid rows (0..2) are top-aligned;
+  // positive bottom-area row numbers (e.g. line:14) must stay bottom-anchored.
+  return cue.line >= 0 && cue.line <= 2;
+}
+
+export function computeSubtitleFontPx(
+  containerWidth: number,
+  containerHeight: number,
+  fontSize: SubtitleSizePreset = 'normal',
+): { fontPx: number; secondaryFontPx: number; refHeight: number } {
+  const cw = Math.max(0, Number(containerWidth) || 0);
+  const ch = Math.max(0, Number(containerHeight) || 0);
+  // Use the stage's 16:9 reference height so perceived subtitle size stays identical across
+  // 16:9, 1.85:1, 2.00:1, 2.39:1 (cropped or hard-matted), and 4:3 videos in the same stage.
+  const refHeight = cw > 0 && ch > 0
+    ? Math.min(ch, cw * (9 / 16))
+    : (ch > 0 ? ch : (cw > 0 ? cw * (9 / 16) : 720));
+  let fontPx: number;
+  if (fontSize === 'small') fontPx = Math.round(clamp(refHeight * 0.026, 16, 52));
+  else if (fontSize === 'large') fontPx = Math.round(clamp(refHeight * 0.043, 24, 84));
+  else if (fontSize === 'xlarge') fontPx = Math.round(clamp(refHeight * 0.052, 28, 102));
+  else fontPx = Math.round(clamp(refHeight * 0.035, 20, 68));
+  const secondaryFontPx = Math.round(clamp(fontPx * 0.80, 15, 54));
+  return { fontPx, secondaryFontPx, refHeight };
 }
 
 export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): AutoSubtitleLayout {
@@ -415,11 +442,17 @@ export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): Auto
   const fontSize = opts.fontSize || 'normal';
   const ctrlBase = Math.max(76, Math.round((opts.controlBarHeight || 56) + 28));
   const headingClear = Math.max(64, Math.round((opts.headingHeight || 64) + 12));
-  const fontPx = estimateSubtitleFontPx(cw || 1280, fontSize);
-  const secondaryGap = Math.round(fontPx * 1.75 + 10);
+  const { fontPx, secondaryFontPx, refHeight } = computeSubtitleFontPx(cw || 1280, ch || 720, fontSize);
+  const secondaryGap = Math.round(fontPx * 1.55 + 10);
+  const liftPx = opts.lift && opts.lift !== 'auto'
+    ? Math.round((Number(opts.lift) || 0) * clamp(refHeight / 1080, 0.45, 2.5))
+    : 0;
 
   if (cw <= 0 || ch <= 0) {
     return {
+      fontPx,
+      secondaryFontPx,
+      liftPx,
       idleBottom: 20,
       controlsBottom: ctrlBase,
       controls2Bottom: ctrlBase + 44,
@@ -452,35 +485,29 @@ export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): Auto
     letterboxInline = Math.max(0, (cw - renderedW) / 2);
   }
 
-  // With paddedOverlay margin neutralized and cues flex-anchored to the bottom edge of
-  // .vjs-text-track-display, idleBottom is the exact visual distance from the stage bottom.
+  // Single smooth, video-aspect-invariant baseline anchored to the stage's 16:9 reference frame.
+  // At 1080p fullscreen this places captions ~35px from the bottom: cleanly centered inside the
+  // 140px bottom black bar of BOTH cropped (1920x800) AND hard-matted (1920x1080) 2.39:1 films,
+  // and at a consistent cinema lower margin for 16:9 / 1.85:1 / 2.00:1 films with zero cliff jumps.
   const twoLineHeight = Math.round(fontPx * 2.8 + 10);
   const captionStackHeight = opts.hasSecondary ? twoLineHeight + Math.round(secondaryGap * 0.65) : twoLineHeight;
-
-  let idleBottom: number;
-  if (letterboxBottom >= captionStackHeight + 16) {
-    // Tall letterbox black bar (e.g. 2.39:1 cinema in 16:9/16:10 fullscreen): center captions cleanly inside the black bar.
-    const slack = letterboxBottom - captionStackHeight;
-    idleBottom = Math.max(14, Math.min(slack - 8, Math.round(slack * 0.45)));
-  } else if (letterboxBottom >= 34) {
-    // Moderate letterbox bar (e.g. 2.0:1, 16:9 on 16:10, or windowed cinema): sit flush inside the bottom black bar.
-    idleBottom = Math.max(8, Math.min(18, Math.round(letterboxBottom * 0.18)));
-  } else if (letterboxBottom >= 16) {
-    // Thin letterbox bar (e.g. 1.85:1 flat widescreen): still utilize the bottom bar so captions stay off the main action.
-    idleBottom = 10;
-  } else {
-    // Full-frame / cover / zoomed: clean cinema lower-edge margin without intruding on lower-third action.
-    const ratio = opts.isFullscreen ? 0.028 : 0.032;
-    const minCss = opts.isFullscreen ? 18 : 14;
-    const maxCss = opts.isFullscreen ? 36 : 24;
-    idleBottom = Math.round(clamp(renderedH * ratio, minCss, maxCss));
+  const baseIdleBottom = Math.round(clamp(refHeight * 0.032, 14, 42));
+  const stageLetterbox = Math.max(0, (ch - refHeight) / 2);
+  let idleBottom = baseIdleBottom;
+  if (stageLetterbox > baseIdleBottom + captionStackHeight + 24) {
+    // Tall/portrait viewport (e.g., portrait mobile playing 16:9): keep captions close below the
+    // 16:9 picture instead of stranding them hundreds of pixels away at the screen bottom.
+    idleBottom = Math.round(Math.max(baseIdleBottom, stageLetterbox - captionStackHeight - 16));
   }
 
-  const topSafe = letterboxBottom >= 64 ? Math.max(8, Math.round(letterboxBottom * 0.14)) : 12;
+  const topSafe = stageLetterbox >= 64 ? Math.max(12, Math.round(stageLetterbox * 0.2)) : 12;
   const topSafeControls = Math.max(topSafe, headingClear);
   const inlineSafe = letterboxInline >= 40 ? Math.min(Math.round(cw * 0.28), Math.max(0, Math.round(letterboxInline - 16))) : 0;
 
   return {
+    fontPx,
+    secondaryFontPx,
+    liftPx,
     idleBottom,
     controlsBottom: Math.max(ctrlBase, idleBottom),
     controls2Bottom: Math.max(ctrlBase + 44, idleBottom),

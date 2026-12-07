@@ -1,6 +1,6 @@
 import { AdaptiveSkipButton, VideoJS10Player, type ProgressControlBridge } from './videojs.js';
 import { t, language } from './i18n.js';
-import { assToVtt, computeAutoSubtitleLayout, decodeSubtitleBuffer, extension, fileKind, fileURL, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
+import { assToVtt, computeAutoSubtitleLayout, decodeSubtitleBuffer, extension, fileKind, fileURL, isTopAlignedCue, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type AutoSubtitleLayout, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -243,6 +243,7 @@ export class Player {
   lastHighlightedCueIdx = -1;
   cueBaseTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
   subtitleStyle: SubtitleStyle = { size: 'normal', lift: 'auto', bg: 'outline' };
+  subtitleLayout: AutoSubtitleLayout | null = null;
   videoStream: MediaStream | undefined;
   audioStreams: MediaStream[] = [];
   chapters: MediaChapter[] = [];
@@ -562,7 +563,12 @@ export class Player {
     $('tools').addEventListener('click', event => {
       if (event.target instanceof Node) this.closeControlMenus(event.target);
     });
-    const activateControls = (): void => { this.panel.classList.remove('controls-idle'); this.media.userActive(true); };
+    const activateControls = (): void => {
+      const wasIdle = this.panel.classList.contains('controls-idle');
+      this.panel.classList.remove('controls-idle');
+      this.media.userActive(true);
+      if (wasIdle) this.updateBitmapCaptions();
+    };
     const isKeyboardFocusIn = (container: HTMLElement): boolean => {
       const active = document.activeElement;
       if (!(active instanceof HTMLElement) || !container.contains(active)) return false;
@@ -575,6 +581,7 @@ export class Player {
       }
       if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !isKeyboardFocusIn(this.heading)) {
         this.panel.classList.add('controls-idle');
+        this.updateBitmapCaptions();
       }
     });
     this.media.on('play', () => {
@@ -602,6 +609,7 @@ export class Player {
       this.healthCheckAnchorTime = null;
       this.endPointerHold();
       this.panel.classList.remove('controls-idle');
+      this.updateBitmapCaptions();
       this.syncServerWatchHistory(true);
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
@@ -2495,15 +2503,35 @@ export class Player {
       const activeCues = track.activeCues;
       if (!activeCues) continue;
       for (let j = 0; j < activeCues.length; j++) {
-        const cue = activeCues[j] as TextTrackCue & { line?: number | string; displayState?: HTMLElement };
+        const cue = activeCues[j] as TextTrackCue & { line?: number | string; snapToLines?: boolean; displayState?: HTMLElement };
         const el = cue?.displayState;
         if (!(el instanceof HTMLElement)) continue;
         if (el.style.font) el.style.font = '';
-        const isTop = typeof cue.line === 'number' && Number.isFinite(cue.line) && cue.line >= 0 && cue.line <= 40;
-        if (isTop) el.setAttribute('data-cue-top', '1');
+        if (isTopAlignedCue(cue)) el.setAttribute('data-cue-top', '1');
         else el.removeAttribute('data-cue-top');
       }
     }
+    this.syncSecondaryCaptionGap();
+  }
+
+  private syncSecondaryCaptionGap(): void {
+    const root = this.media.el();
+    const fallbackGap = this.subtitleLayout?.secondaryGap ?? 48;
+    const bottomCues = root.querySelectorAll<HTMLElement>('.vjs-text-track-display .vjs-text-track-cue:not([data-cue-top="1"])');
+    if (bottomCues.length === 0) {
+      const hasVisiblePgs = !($('bitmap-captions').hidden) && this.pgs.cueCount > 0;
+      root.style.setProperty('--subtitle-secondary-gap', hasVisiblePgs ? `${fallbackGap}px` : '0px');
+      return;
+    }
+    let measured = 0;
+    for (const cueEl of bottomCues) {
+      const h = cueEl.getBoundingClientRect().height || cueEl.offsetHeight || 0;
+      if (h > 0) measured += h;
+    }
+    const gap = measured > 0
+      ? Math.max(fallbackGap, Math.ceil(measured) + 10)
+      : fallbackGap;
+    root.style.setProperty('--subtitle-secondary-gap', `${gap}px`);
   }
 
   private applyCueOffsets(): void {
@@ -2552,18 +2580,15 @@ export class Player {
     const root = this.media.el();
     const transparentBg = this.subtitleStyle.bg === 'outline' || this.subtitleStyle.bg === 'yellow';
     root.dataset.subBg = this.subtitleStyle.bg;
-    root.style.setProperty('--text-subtitle', `var(--subtitle-size-${this.subtitleStyle.size})`);
-    root.style.setProperty('--subtitle-lift', this.subtitleStyle.lift === 'auto' ? '0px' : `${this.subtitleStyle.lift}px`);
     root.style.setProperty('--subtitle-fg', this.subtitleStyle.bg === 'yellow' ? 'var(--subtitle-yellow)' : 'var(--subtitle-color)');
     root.style.setProperty('--subtitle-bg',
       transparentBg ? 'var(--subtitle-bg-clear)' :
       this.subtitleStyle.bg === 'solid' ? 'var(--subtitle-bg-solid)' : 'var(--subtitle-bg-dim)');
     root.style.setProperty('--subtitle-shadow',
       transparentBg ? 'var(--shadow-subtitle-outline)' : 'var(--shadow-text)');
+    this.pgs.setScale(this.subtitleStyle.size);
     this.updateSubtitleLayout();
     this.updateSubtitleTypography();
-    this.pgs.setScale(this.subtitleStyle.size);
-    this.updateBitmapCaptions();
     this.syncPillGroup($('sub-size-group'), 'subSize', this.subtitleStyle.size);
     this.syncPillGroup($('sub-lift-group'), 'subLift', String(this.subtitleStyle.lift));
     this.syncPillGroup($('sub-bg-group'), 'subBg', this.subtitleStyle.bg);
@@ -2591,23 +2616,23 @@ export class Player {
       zoomLevel: this.zoomLevel,
       isFullscreen,
       fontSize: this.subtitleStyle.size,
+      lift: this.subtitleStyle.lift,
       hasSecondary: Boolean(this.secondarySubtitle && this.secondaryCues.length),
       controlBarHeight,
       headingHeight,
     });
+    this.subtitleLayout = layout;
+    root.style.setProperty('--text-subtitle', `${layout.fontPx}px`);
+    root.style.setProperty('--text-subtitle-secondary', `${layout.secondaryFontPx}px`);
+    root.style.setProperty('--subtitle-lift', `${layout.liftPx}px`);
     root.style.setProperty('--subtitle-top-safe', `${layout.topSafe}px`);
     root.style.setProperty('--subtitle-top-safe-controls', `${layout.topSafeControls}px`);
     root.style.setProperty('--subtitle-inline-safe', `${layout.inlineSafe}px`);
-    root.style.setProperty('--subtitle-secondary-gap', `${layout.secondaryGap}px`);
-    if (this.subtitleStyle.lift !== 'auto') {
-      root.style.setProperty('--subtitle-bottom-idle', '20px');
-      root.style.setProperty('--subtitle-bottom-controls', `${Math.max(80, layout.controlsBottom)}px`);
-      root.style.setProperty('--subtitle-bottom-controls-2', `${Math.max(124, layout.controls2Bottom)}px`);
-      return;
-    }
     root.style.setProperty('--subtitle-bottom-idle', `${layout.idleBottom}px`);
     root.style.setProperty('--subtitle-bottom-controls', `${layout.controlsBottom}px`);
     root.style.setProperty('--subtitle-bottom-controls-2', `${layout.controls2Bottom}px`);
+    this.syncSecondaryCaptionGap();
+    this.updateBitmapCaptions();
   }
 
   private subtitleTrackMeta(value: string, cues: ParsedCue[]): { language?: string; label?: string; sampleText?: string } {
@@ -3159,7 +3184,19 @@ export class Player {
       this.pgs.clearScreen();
       return;
     }
-    this.pgs.renderAt(this.media.currentTime() ?? 0, this.techVideo, this.subtitleOffset);
+    const layout = this.subtitleLayout;
+    const root = this.media.el();
+    const controlsHidden = this.panel.classList.contains('controls-idle') ||
+      (root.classList.contains('vjs-user-inactive') && !this.media.paused());
+    const twoRowControls = root.getAttribute('data-control-rows') === '2';
+    const bottomSafePx = layout
+      ? (controlsHidden ? layout.idleBottom : (twoRowControls ? layout.controls2Bottom : layout.controlsBottom))
+      : (controlsHidden ? 20 : 84);
+    this.pgs.renderAt(this.media.currentTime() ?? 0, this.techVideo, this.subtitleOffset, {
+      bottomSafePx,
+      liftPx: layout?.liftPx ?? 0,
+      normalizePosition: true,
+    });
   }
 
   clearCaptions(revoke = true): void {

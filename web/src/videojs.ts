@@ -25,6 +25,7 @@ import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video';
 import type { VideoPlayerElement } from '@videojs/html/video';
 import { element } from './dom';
 import { t } from './i18n';
+import { isTopAlignedCue } from './utils';
 
 const CINEMA_ICONS = {
   play: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.6 5.45c0-1.18 1.28-1.92 2.31-1.33l9.94 5.74c1.02.59 1.02 2.07 0 2.66l-9.94 5.74c-1.03.59-2.31-.15-2.31-1.33V5.45Z"/></svg>',
@@ -1016,12 +1017,17 @@ export class VideoJS10Player {
         const cueBox = element('div', { class: 'vjs-text-track-cue' });
         const cueInner = element('div');
         if (typeof cue.getCueAsHTML === 'function') {
-          cueInner.append(cue.getCueAsHTML());
+          const dom = cue.getCueAsHTML();
+          for (const node of dom.querySelectorAll<HTMLElement>('*')) {
+            node.removeAttribute('size');
+            if (node.style.fontSize) node.style.fontSize = '';
+            if (node.style.lineHeight) node.style.lineHeight = '';
+          }
+          cueInner.append(dom);
         } else {
           cueInner.textContent = cue.text ?? '';
         }
-        const isTop = typeof cue.line === 'number' && Number.isFinite(cue.line) && cue.line >= 0 && cue.line <= 40;
-        if (isTop) cueBox.setAttribute('data-cue-top', '1');
+        if (isTopAlignedCue(cue)) cueBox.setAttribute('data-cue-top', '1');
         cueBox.append(cueInner);
         cue.displayState = cueBox;
         fragment.append(cueBox);

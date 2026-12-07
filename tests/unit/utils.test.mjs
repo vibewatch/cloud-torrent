@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, computeAutoSubtitleLayout, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, isDirectHTTPSourceUrl, isMedia, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
+import { bytes, canSeedTransfer, clamp, computeAutoSubtitleBottom, computeAutoSubtitleLayout, computeSubtitleFontPx, decodeSubtitleBuffer, fileURL, fileReadiness, fileComplete, isDirectHTTPSourceUrl, isMedia, isTopAlignedCue, fileKind, mediaStreamLabel, parseWebVttCues, protocolBadgeLabel, seekStep, srtToVtt, assToVtt, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, torrentStatus, torrentStatusCode, etaLabel, videoResolutionLabel } from '../../web/src/utils.ts';
 import { cleanReleaseTitleHint } from '../../web/src/MediaMetadataMatcher.tsx';
 import { DEFAULT_SHADER_PARAMS, inspectHardwareVideoFrame, needsShaderPass } from '../../web/src/gpu-renderer.ts';
 import { getBrowserMediaCapabilities, probeBrowserMediaCapabilities } from '../../web/src/codec-capabilities.ts';
@@ -74,7 +74,7 @@ test('SRT conversion preserves caption text and normalizes timestamp punctuation
 });
 test('ASS/SSA conversion strips style overrides, sorts out-of-order layers chronologically, and skips zero-length cues', () => {
   const ass = `[Script Info]\r\nTitle: Demo\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 1,0:00:05.00,0:00:07.00,EN,,0,0,0,,Later layer line\r\nDialogue: 0,0:00:04.00,0:00:04.00,Zero,,0,0,0,,Skipped zero-length cue\r\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\an8\\b1}第一行字幕\\N{\\i1}Second line, with comma{\\i0}\r\n`;
-  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n<b>第一行字幕</b>\n<i><b>Second line, with comma</b></i>\n\n00:00:05.000 --> 00:00:07.000\nLater layer line\n');
+  assert.equal(assToVtt(ass), 'WEBVTT\n\n00:00:01.500 --> 00:00:04.250 line:8%\n<b>第一行字幕</b>\n<i><b>Second line, with comma</b></i>\n\n00:00:05.000 --> 00:00:07.000\nLater layer line\n');
   assert.equal(subtitleLanguagePriority('chs'), 0);
   assert.equal(subtitleLanguagePriority('简繁双语'), 0);
   assert.equal(subtitleLanguagePriority('eng'), 1);
@@ -124,6 +124,8 @@ test('video resolution labels classify cropped widescreen, 4:3, and portrait dim
 test('auto subtitle positioning seats captions inside letterbox bars in fullscreen without blocking video', () => {
   // 1920x800 CinemaScope in 1920x1080 fullscreen -> 140px bottom bar; 2-line caption (~94px)
   // must sit 100% inside the bottom black bar (visual top < 140px) instead of overlapping the active picture.
+  // 1920x800 cropped cinema, 1920x1080 hard-matted cinema, 1920x1038 1.85:1, and 1920x1080 16:9
+  // in the same 1920x1080 stage must all share the exact same font size and vertical anchor (zero movie-to-movie jump).
   const fsCinema = computeAutoSubtitleLayout({
     containerWidth: 1920,
     containerHeight: 1080,
@@ -133,14 +135,36 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
     isFullscreen: true,
     fontSize: 'normal',
   });
+  const fs185 = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1920,
+    videoHeight: 1038,
+    aspectMode: 'contain',
+    isFullscreen: true,
+    fontSize: 'normal',
+  });
+  const fs169 = computeAutoSubtitleLayout({
+    containerWidth: 1920,
+    containerHeight: 1080,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    aspectMode: 'contain',
+    isFullscreen: true,
+    fontSize: 'normal',
+  });
   assert.equal(fsCinema.letterboxBottom, 140);
-  assert.ok(fsCinema.idleBottom >= 14 && fsCinema.idleBottom <= 28, `expected centered bar inset, got ${fsCinema.idleBottom}`);
-  assert.ok(fsCinema.idleBottom + 94 < 140, '2-line caption must remain 100% inside 140px black bar');
+  assert.equal(fs169.letterboxBottom, 0);
+  assert.equal(fsCinema.idleBottom, fs169.idleBottom, 'cropped 2.39:1 and 16:9 / hard-matted 2.39:1 must share identical idleBottom');
+  assert.equal(fs185.idleBottom, fs169.idleBottom, '1.85:1 and 16:9 must share identical idleBottom without cliff jumps');
+  assert.equal(fsCinema.fontPx, fs169.fontPx, 'font size must be identical across aspect ratios in same stage');
+  assert.ok(fsCinema.idleBottom >= 24 && fsCinema.idleBottom <= 42, `expected consistent 1080p lower anchor, got ${fsCinema.idleBottom}`);
+  assert.ok(fsCinema.idleBottom + Math.round(fsCinema.fontPx * 2.6) <= 140, '2-line caption stays cleanly inside 140px bottom black bar at 1080p');
   assert.ok(fsCinema.controlsBottom >= 84 && fsCinema.controls2Bottom >= 128);
   assert.ok(fsCinema.topSafeControls >= 76 && fsCinema.topSafe < fsCinema.topSafeControls);
   assert.equal(fsCinema.inlineSafe, 0);
 
-  // 1920x1080 16:9 on 1920x1200 (16:10 monitor) -> 60px bottom black bar utilized cleanly
+  // 1920x1080 16:9 on 1920x1200 (16:10 monitor) -> same 16:9 reference height, clean bottom bar anchor
   const fs1610 = computeAutoSubtitleLayout({
     containerWidth: 1920,
     containerHeight: 1200,
@@ -150,21 +174,33 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
     isFullscreen: true,
   });
   assert.equal(fs1610.letterboxBottom, 60);
-  assert.ok(fs1610.idleBottom >= 8 && fs1610.idleBottom <= 14, `expected low 16:10 black bar inset, got ${fs1610.idleBottom}`);
+  assert.equal(fs1610.fontPx, fs169.fontPx);
+  assert.equal(fs1610.idleBottom, fs169.idleBottom);
 
-  // 1920x1080 16:9 in 1920x1080 fullscreen -> cinema lower-edge margin (not floating high up into the picture)
-  const fs169 = computeAutoSubtitleLayout({
-    containerWidth: 1920,
-    containerHeight: 1080,
+  // Portrait mobile (390x700) playing 16:9 -> lifts captions close below the 16:9 frame instead of stranding at screen bottom
+  const portrait = computeAutoSubtitleLayout({
+    containerWidth: 390,
+    containerHeight: 700,
     videoWidth: 1920,
     videoHeight: 1080,
     aspectMode: 'contain',
-    isFullscreen: true,
   });
-  assert.equal(fs169.letterboxBottom, 0);
-  assert.ok(fs169.idleBottom >= 18 && fs169.idleBottom <= 36, `expected cinema edge margin, got ${fs169.idleBottom}`);
+  assert.ok(portrait.idleBottom > 120, `expected portrait idleBottom lifted near 16:9 video, got ${portrait.idleBottom}`);
 
-  // Cover crop or zoom removes letterbox bar -> behaves like full-frame video
+  // Stage-relative font size scales cleanly from 540p windowed -> 1080p -> 4K (no 34px ceiling crush at 4K)
+  const f540 = computeSubtitleFontPx(960, 540, 'normal');
+  const f1080 = computeSubtitleFontPx(1920, 1080, 'normal');
+  const f4k = computeSubtitleFontPx(3840, 2160, 'normal');
+  assert.ok(f540.fontPx < f1080.fontPx && f1080.fontPx < f4k.fontPx, `expected monotonic stage font scaling: ${f540.fontPx} < ${f1080.fontPx} < ${f4k.fontPx}`);
+  assert.ok(f4k.fontPx >= 60, `expected 4K normal font >= 60px, got ${f4k.fontPx}`);
+
+  // Manual lift scales proportionally with stage refHeight
+  const lift540 = computeAutoSubtitleLayout({ containerWidth: 960, containerHeight: 540, videoWidth: 1920, videoHeight: 1080, lift: 76 }).liftPx;
+  const lift1080 = computeAutoSubtitleLayout({ containerWidth: 1920, containerHeight: 1080, videoWidth: 1920, videoHeight: 1080, lift: 76 }).liftPx;
+  const lift4k = computeAutoSubtitleLayout({ containerWidth: 3840, containerHeight: 2160, videoWidth: 1920, videoHeight: 1080, lift: 76 }).liftPx;
+  assert.ok(lift540 < lift1080 && lift1080 < lift4k, `expected stage-relative manual lift: ${lift540} < ${lift1080} < ${lift4k}`);
+
+  // Cover crop or zoom keeps identical anchor
   assert.equal(computeAutoSubtitleBottom(1920, 1080, 1920, 800, 'cover'), fs169.idleBottom);
   const zoomed = computeAutoSubtitleLayout({
     containerWidth: 1920,
@@ -195,9 +231,22 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
   const xlargeGap = computeAutoSubtitleLayout({ containerWidth: 1920, containerHeight: 1080, videoWidth: 1920, videoHeight: 1080, fontSize: 'xlarge' }).secondaryGap;
   assert.ok(xlargeGap > smallGap + 30, `expected xlarge secondaryGap (${xlargeGap}) > small (${smallGap})`);
 
-  // Windowed 960x540 playing 1920x800 hugs the 70px black bar cleanly
+  // Windowed 960x540 keeps low bottom anchor (<= 30px)
   const winCinema = computeAutoSubtitleBottom(960, 540, 1920, 800, 'contain');
-  assert.ok(winCinema >= 8 && winCinema <= 16, `expected low windowed cinema bar inset, got ${winCinema}`);
+  assert.ok(winCinema >= 14 && winCinema <= 24, `expected consistent 540p bottom inset, got ${winCinema}`);
+});
+test('isTopAlignedCue respects snapToLines and assToVtt preserves {\\an8} top alignment', () => {
+  assert.equal(isTopAlignedCue({ line: 8, snapToLines: false }), true);
+  assert.equal(isTopAlignedCue({ line: 85, snapToLines: false }), false);
+  // Positive bottom-area integer line numbers (e.g. line:14 with snapToLines=true) must NOT be forced to top!
+  assert.equal(isTopAlignedCue({ line: 14, snapToLines: true }), false);
+  assert.equal(isTopAlignedCue({ line: 0, snapToLines: true }), true);
+  assert.equal(isTopAlignedCue({ line: -1, snapToLines: true }), false);
+  assert.equal(isTopAlignedCue({ line: 'auto', snapToLines: true }), false);
+
+  const ass = '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Top Sign\n';
+  const vtt = assToVtt(ass);
+  assert.match(vtt, /00:00:01\.000 --> 00:00:03\.000 line:8%\nTop Sign/);
 });
 test('subtitleTrackSortWeight prioritizes full text tracks ahead of forced and bitmap PGS tracks in same language', () => {
   const fullEn = subtitleTrackSortWeight({ language: 'eng', title: 'English', codec: 'subrip' });

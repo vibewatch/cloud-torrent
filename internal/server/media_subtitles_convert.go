@@ -31,6 +31,7 @@ var (
 	srtTimingLinePattern = regexp.MustCompile(`^\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})(.*)$`)
 	assOverridePattern   = regexp.MustCompile(`\{[^}]*\}`)
 	assDrawingPattern    = regexp.MustCompile(`(?i)\{[^}]*\\p[1-9][^}]*\}`)
+	assTopAlignPattern   = regexp.MustCompile(`(?i)\{[^}]*\\an[789]\b[^}]*\}`)
 	sidecarSubFolders    = []string{"subs", "subtitles", "sub", "字幕"}
 )
 
@@ -270,11 +271,15 @@ func convertSRTToWebVTT(text string) ([]byte, error) {
 		start := normalizeSRTTimestamp(match[1])
 		end := normalizeSRTTimestamp(match[2])
 		var payload []string
+		isTop := false
 		for i+1 < len(lines) {
 			i++
 			cueLine := strings.TrimRight(lines[i], " \t")
 			if strings.TrimSpace(cueLine) == "" {
 				break
+			}
+			if assTopAlignPattern.MatchString(cueLine) {
+				isTop = true
 			}
 			cleaned := strings.TrimSpace(assOverridePattern.ReplaceAllString(cueLine, ""))
 			cleaned = strings.ReplaceAll(cleaned, "-->", "-- >")
@@ -288,6 +293,9 @@ func convertSRTToWebVTT(text string) ([]byte, error) {
 		out.WriteString(start)
 		out.WriteString(" --> ")
 		out.WriteString(end)
+		if isTop {
+			out.WriteString(" line:8%")
+		}
 		out.WriteByte('\n')
 		out.WriteString(strings.Join(payload, "\n"))
 		out.WriteString("\n\n")
@@ -518,6 +526,7 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 		if !okStart || !okEnd || startMS >= endMS {
 			continue
 		}
+		isTop := assTopAlignPattern.MatchString(parts[textIdx])
 		cueText := cleanASSText(parts[textIdx])
 		if cueText == "" {
 			continue
@@ -525,6 +534,9 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 		out.WriteString(start)
 		out.WriteString(" --> ")
 		out.WriteString(end)
+		if isTop {
+			out.WriteString(" line:8%")
+		}
 		out.WriteByte('\n')
 		out.WriteString(cueText)
 		out.WriteString("\n\n")

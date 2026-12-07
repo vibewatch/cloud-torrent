@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPgsWasmBinary,
+  computePgsCuePlacements,
   computePgsStageRect,
+  computeRgbaVisibleBounds,
   decodePgsBitmapRgba,
   decodePgsRleFallback,
   isPgsWasmActive,
@@ -231,7 +233,7 @@ test('parsePgsSup time-slices palette-only PCS fade-in/out updates without mutat
   assert.equal(decodedFull[3], 255, 'fade-in cue must apply full-alpha palette without being erased by subsequent fade-out');
 });
 
-test('computePgsStageRect preserves 1:1 Blu-ray PGS glyph proportions on cropped 2.39:1 widescreen encodes', () => {
+test('computePgsStageRect preserves 1:1 Blu-ray PGS glyph proportions on 1080p and 4K cropped 2.39:1 encodes', () => {
   // Cropped 1920x800 Blu-ray encode with full 1920x1080 PGS subtitle plane on 1920x1080 fullscreen stage:
   // must scale uniformly (sx === sy === 1) so glyphs are never vertically squashed and bottom captions sit in the black bar.
   const rect = computePgsStageRect(1920, 1080, 1920, 800, 1920, 1080);
@@ -240,9 +242,58 @@ test('computePgsStageRect preserves 1:1 Blu-ray PGS glyph proportions on cropped
   assert.equal(rect.rectY, 0);
   assert.equal(rect.rectH, 1080);
 
+  // 4K cropped 3840x1600 encode carrying a 1920x1080 PGS plane on a 1920x1080 stage:
+  // previously failed safeScreenH > videoH and squashed sy to 0.74; must stay uniform (sx === sy === 1).
+  const rect4k = computePgsStageRect(1920, 1080, 3840, 1600, 1920, 1080);
+  assert.equal(rect4k.sx, 1);
+  assert.equal(rect4k.sy, 1);
+  assert.equal(rect4k.rectY, 0);
+  assert.equal(rect4k.rectH, 1080);
+
   // Standard 16:9 1920x1080 video with 1920x1080 PGS on 1920x1080 stage -> exact match
   const full = computePgsStageRect(1920, 1080, 1920, 1080, 1920, 1080);
   assert.equal(full.sx, 1);
   assert.equal(full.sy, 1);
+});
+
+test('computePgsCuePlacements normalizes bottom dialogue cues to shared bottomSafePx while preserving top signs', () => {
+  const stageRect = computePgsStageRect(1920, 1080, 1920, 800, 1920, 1080);
+
+  // Disc A places bottom dialogue inside the picture at y=740..810; Disc B places it in the black bar at y=950..1020.
+  // Both must normalize to the exact same bottom edge (1080 - bottomSafePx) with zero height jitter.
+  const discA = computePgsCuePlacements(
+    [{ x: 660, y: 740, w: 600, h: 70, visibleBounds: { minX: 10, minY: 5, maxX: 590, maxY: 65 } }],
+    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 35, liftPx: 0 },
+  );
+  const discB = computePgsCuePlacements(
+    [{ x: 660, y: 950, w: 600, h: 70, visibleBounds: { minX: 10, minY: 5, maxX: 590, maxY: 65 } }],
+    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 35, liftPx: 0 },
+  );
+  assert.equal(discA.normalized, true);
+  assert.equal(discB.normalized, true);
+  assert.equal(discA.rects[0].drawY, discB.rects[0].drawY, 'different discs must anchor bottom dialogue to identical Y');
+  // Tight visible bottom edge (drawY + visibleBounds.maxY) must land exactly at 1080 - 35 = 1045.
+  assert.equal(discA.rects[0].drawY + 65, 1045);
+
+  // Showing controls (bottomSafePx=84) lifts PGS above the control bar cleanly.
+  const withControls = computePgsCuePlacements(
+    [{ x: 660, y: 950, w: 600, h: 70, visibleBounds: { minX: 10, minY: 5, maxX: 590, maxY: 65 } }],
+    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 84, liftPx: 0 },
+  );
+  assert.equal(withControls.rects[0].drawY + 65, 1080 - 84);
+
+  // Top-aligned sign (y=80) must NOT be normalized to the bottom; keep native coordinates.
+  const topSign = computePgsCuePlacements(
+    [{ x: 660, y: 80, w: 600, h: 60 }],
+    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 35, liftPx: 0 },
+  );
+  assert.equal(topSign.normalized, false);
+  assert.equal(topSign.rects[0].drawY, 80);
+
+  // Visible bounds helper trims transparent padding accurately.
+  const rgba = new Uint8ClampedArray(10 * 10 * 4);
+  rgba[(3 * 10 + 2) * 4 + 3] = 255;
+  rgba[(7 * 10 + 8) * 4 + 3] = 255;
+  assert.deepEqual(computeRgbaVisibleBounds(rgba, 10, 10), { minX: 2, minY: 3, maxX: 9, maxY: 8 });
 });
 

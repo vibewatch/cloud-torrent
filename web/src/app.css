@@ -1221,8 +1221,6 @@ input.readonly-input:hover { border-color: var(--control-border); }
   width: 100%;
   height: 100%;
   pointer-events: none;
-  transform: translateY(calc(-1 * var(--subtitle-lift)));
-  transition: transform var(--motion-normal) var(--ease-out);
 }
 #video .player-bitmap-captions[hidden] { display: none !important; }
 #video[data-vr="true"] { cursor: grab; }
@@ -1678,6 +1676,8 @@ input.readonly-input:hover { border-color: var(--control-border); }
 #video.video-js .vjs-text-track-display .vjs-text-track-cue > div * {
   background: transparent !important;
   background-color: transparent !important;
+  font-size: var(--text-subtitle);
+  line-height: var(--leading-control);
 }
 /* Suppress native browser caption rendering so styled DOM cues render consistently across all engines. */
 #video video::-webkit-media-text-track-container { display: none !important; }
