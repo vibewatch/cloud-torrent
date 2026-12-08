@@ -1,6 +1,6 @@
 import { AdaptiveSkipButton, VideoJS10Player, type ProgressControlBridge } from './videojs.js';
 import { t, language } from './i18n.js';
-import { assToVtt, computeAutoSubtitleLayout, decodeSubtitleBuffer, extension, fileKind, fileURL, isTopAlignedCue, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type AutoSubtitleLayout, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
+import { assToVtt, computeAutoSubtitleLayout, computeSubtitleFontPx, decodeSubtitleBuffer, extension, fileKind, fileURL, isTopAlignedCue, mediaLanguageName, mediaStreamLabel, parseWebVttCues, type AutoSubtitleLayout, type ParsedVttCue, request, seekStep, srtToVtt, streamURL, subtitleFontProfile, subtitleLanguagePriority, subtitleTrackSortWeight, timeLabel, videoResolutionLabel } from './utils.js';
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
@@ -2519,8 +2519,9 @@ export class Player {
     const fallbackGap = this.subtitleLayout?.secondaryGap ?? 48;
     const bottomCues = root.querySelectorAll<HTMLElement>('.vjs-text-track-display .vjs-text-track-cue:not([data-cue-top="1"])');
     if (bottomCues.length === 0) {
-      const hasVisiblePgs = !($('bitmap-captions').hidden) && this.pgs.cueCount > 0;
-      root.style.setProperty('--subtitle-secondary-gap', hasVisiblePgs ? `${fallbackGap}px` : '0px');
+      const pgsHeight = !$('bitmap-captions').hidden ? this.pgs.bottomCueHeightCssPx : 0;
+      const gap = pgsHeight > 0 ? Math.max(fallbackGap, Math.ceil(pgsHeight) + 10) : 0;
+      root.style.setProperty('--subtitle-secondary-gap', `${gap}px`);
       return;
     }
     let measured = 0;
@@ -3180,23 +3181,37 @@ export class Player {
   }
 
   updateBitmapCaptions(): void {
+    const prevHeight = this.pgs.bottomCueHeightCssPx;
     if (!this.path || !this.selectedSubtitle || !this.pgsCueCache.has(this.selectedSubtitle) || this.panel.classList.contains('audio-only')) {
       this.pgs.clearScreen();
+      if (prevHeight !== 0) this.syncSecondaryCaptionGap();
       return;
     }
     const layout = this.subtitleLayout;
     const root = this.media.el();
+    const rect = root.getBoundingClientRect();
+    const cw = rect.width || root.clientWidth || 0;
+    const ch = rect.height || root.clientHeight || 0;
+    const targetNormalFontPx = computeSubtitleFontPx(cw || 1280, ch || 720, 'normal').fontPx;
     const controlsHidden = this.panel.classList.contains('controls-idle') ||
       (root.classList.contains('vjs-user-inactive') && !this.media.paused());
     const twoRowControls = root.getAttribute('data-control-rows') === '2';
     const bottomSafePx = layout
       ? (controlsHidden ? layout.idleBottom : (twoRowControls ? layout.controls2Bottom : layout.controlsBottom))
       : (controlsHidden ? 20 : 84);
+    const topSafePx = layout
+      ? (controlsHidden ? layout.topSafe : layout.topSafeControls)
+      : (controlsHidden ? 12 : 76);
     this.pgs.renderAt(this.media.currentTime() ?? 0, this.techVideo, this.subtitleOffset, {
       bottomSafePx,
+      topSafePx,
       liftPx: layout?.liftPx ?? 0,
+      targetNormalFontPx,
       normalizePosition: true,
     });
+    if (Math.abs(this.pgs.bottomCueHeightCssPx - prevHeight) >= 1) {
+      this.syncSecondaryCaptionGap();
+    }
   }
 
   clearCaptions(revoke = true): void {

@@ -1013,6 +1013,8 @@ export class VideoJS10Player {
     if (signature !== this.lastRenderedCueSignature) {
       this.lastRenderedCueSignature = signature;
       const fragment = document.createDocumentFragment();
+      const topBoxes: HTMLElement[] = [];
+      const bottomBoxes: HTMLElement[] = [];
       for (const cue of active) {
         const cueBox = element('div', { class: 'vjs-text-track-cue' });
         const cueInner = element('div');
@@ -1027,11 +1029,19 @@ export class VideoJS10Player {
         } else {
           cueInner.textContent = cue.text ?? '';
         }
-        if (isTopAlignedCue(cue)) cueBox.setAttribute('data-cue-top', '1');
+        const isTop = isTopAlignedCue(cue);
+        if (isTop) cueBox.setAttribute('data-cue-top', '1');
         cueBox.append(cueInner);
         cue.displayState = cueBox;
-        fragment.append(cueBox);
+        if (isTop) topBoxes.push(cueBox);
+        else bottomBoxes.push(cueBox);
       }
+      if (topBoxes.length > 0) {
+        const topStack = element('div', { class: 'vjs-text-track-top-stack' });
+        topStack.append(...topBoxes);
+        fragment.append(topStack);
+      }
+      fragment.append(...bottomBoxes);
       this.textTrackInnerEl.replaceChildren(fragment);
     }
     this.onTextTrackDisplayUpdate?.();

@@ -31,6 +31,7 @@ var (
 	srtTimingLinePattern = regexp.MustCompile(`^\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})(.*)$`)
 	assOverridePattern   = regexp.MustCompile(`\{[^}]*\}`)
 	assDrawingPattern    = regexp.MustCompile(`(?i)\{[^}]*\\p[1-9][^}]*\}`)
+	assAlignPattern      = regexp.MustCompile(`(?i)\{[^}]*\\an([1-9])\b[^}]*\}`)
 	assTopAlignPattern   = regexp.MustCompile(`(?i)\{[^}]*\\an[789]\b[^}]*\}`)
 	sidecarSubFolders    = []string{"subs", "subtitles", "sub", "字幕"}
 )
@@ -477,8 +478,10 @@ func cleanASSText(raw string) string {
 
 func convertASSToWebVTT(text string) ([]byte, error) {
 	lines := strings.Split(text, "\n")
-	inEvents := false
-	startIdx, endIdx, textIdx, fieldCount := 1, 2, 9, 10
+	section := ""
+	styleNameIdx, styleAlignIdx := 0, -1
+	topAlignedStyles := make(map[string]bool)
+	startIdx, endIdx, styleIdx, textIdx, fieldCount := 1, 2, 3, 9, 10
 
 	var out strings.Builder
 	out.WriteString("WEBVTT\n\n")
@@ -490,10 +493,51 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			inEvents = strings.EqualFold(line, "[Events]")
+			lowerSec := strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			switch lowerSec {
+			case "events":
+				section = "events"
+			case "v4+ styles":
+				section = "styles-v4p"
+				styleNameIdx, styleAlignIdx = 0, -1
+			case "v4 styles":
+				section = "styles-v4"
+				styleNameIdx, styleAlignIdx = 0, -1
+			default:
+				section = ""
+			}
 			continue
 		}
-		if !inEvents {
+		if section == "styles-v4p" || section == "styles-v4" {
+			if len(line) > 7 && strings.EqualFold(line[:7], "Format:") {
+				cols := strings.Split(line[7:], ",")
+				for idx, col := range cols {
+					switch strings.ToLower(strings.TrimSpace(col)) {
+					case "name":
+						styleNameIdx = idx
+					case "alignment":
+						styleAlignIdx = idx
+					}
+				}
+				continue
+			}
+			if len(line) > 6 && strings.EqualFold(line[:6], "Style:") && styleAlignIdx >= 0 {
+				cols := strings.Split(strings.TrimLeft(line[6:], " \t"), ",")
+				if len(cols) > max(styleNameIdx, styleAlignIdx) {
+					name := strings.ToLower(strings.TrimSpace(cols[styleNameIdx]))
+					align, err := strconv.Atoi(strings.TrimSpace(cols[styleAlignIdx]))
+					if err == nil && name != "" {
+						isTopStyle := (section == "styles-v4p" && (align == 7 || align == 8 || align == 9)) ||
+							(section == "styles-v4" && (align == 5 || align == 6 || align == 7))
+						if isTopStyle {
+							topAlignedStyles[name] = true
+						}
+					}
+				}
+			}
+			continue
+		}
+		if section != "events" {
 			continue
 		}
 		if len(line) > 7 && strings.EqualFold(line[:7], "Format:") {
@@ -506,6 +550,8 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 						startIdx = idx
 					case "end":
 						endIdx = idx
+					case "style":
+						styleIdx = idx
 					case "text":
 						textIdx = idx
 					}
@@ -526,7 +572,12 @@ func convertASSToWebVTT(text string) ([]byte, error) {
 		if !okStart || !okEnd || startMS >= endMS {
 			continue
 		}
-		isTop := assTopAlignPattern.MatchString(parts[textIdx])
+		isTop := false
+		if m := assAlignPattern.FindStringSubmatch(parts[textIdx]); len(m) == 2 {
+			isTop = m[1] == "7" || m[1] == "8" || m[1] == "9"
+		} else if styleIdx < len(parts) {
+			isTop = topAlignedStyles[strings.ToLower(strings.TrimSpace(parts[styleIdx]))]
+		}
 		cueText := cleanASSText(parts[textIdx])
 		if cueText == "" {
 			continue

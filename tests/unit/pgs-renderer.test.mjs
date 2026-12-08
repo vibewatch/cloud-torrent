@@ -4,10 +4,12 @@ import {
   buildPgsWasmBinary,
   computePgsCuePlacements,
   computePgsStageRect,
+  computePgsTrackScaleNorm,
   computeRgbaVisibleBounds,
   decodePgsBitmapRgba,
   decodePgsRleFallback,
   isPgsWasmActive,
+  measureRgbaLineHeights,
   parsePgsSup,
   ycbcraToRgba32,
 } from '../../web/src/pgs-renderer.ts';
@@ -282,18 +284,32 @@ test('computePgsCuePlacements normalizes bottom dialogue cues to shared bottomSa
   );
   assert.equal(withControls.rects[0].drawY + 65, 1080 - 84);
 
-  // Top-aligned sign (y=80) must NOT be normalized to the bottom; keep native coordinates.
+  // Top-aligned sign (y=30) must NOT be normalized to the bottom, and must clear topSafePx when controls are visible.
   const topSign = computePgsCuePlacements(
-    [{ x: 660, y: 80, w: 600, h: 60 }],
-    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 35, liftPx: 0 },
+    [{ x: 660, y: 30, w: 600, h: 60 }],
+    1920, 1080, stageRect, 1920, 1080, 1, 1, { bottomSafePx: 84, topSafePx: 76, liftPx: 0 },
   );
   assert.equal(topSign.normalized, false);
-  assert.equal(topSign.rects[0].drawY, 80);
+  assert.equal(topSign.bottomCueHeightCssPx, 0);
+  assert.equal(topSign.rects[0].drawY, 76);
 
   // Visible bounds helper trims transparent padding accurately.
   const rgba = new Uint8ClampedArray(10 * 10 * 4);
   rgba[(3 * 10 + 2) * 4 + 3] = 255;
   rgba[(7 * 10 + 8) * 4 + 3] = 255;
   assert.deepEqual(computeRgbaVisibleBounds(rgba, 10, 10), { minX: 2, minY: 3, maxX: 9, maxY: 8 });
+
+  // Line-height band measurement splits 2 lines cleanly so 2-line cues never double-count font height.
+  const twoLineRgba = new Uint8ClampedArray(20 * 100 * 4);
+  for (let y = 5; y < 45; y += 1) twoLineRgba[(y * 20 + 5) * 4 + 3] = 255;   // line 1: 40px
+  for (let y = 55; y < 95; y += 1) twoLineRgba[(y * 20 + 5) * 4 + 3] = 255;  // line 2: 40px
+  assert.deepEqual(measureRgbaLineHeights(twoLineRgba, 20, 100), [40, 40]);
+
+  // Track-level PGS font normalization brings oversized 80px discs down and small 32px discs up toward 38px * 1.18 = 44.84px.
+  const normHuge = computePgsTrackScaleNorm(80, 1, 1, 38);
+  const normSmall = computePgsTrackScaleNorm(32, 1, 1, 38);
+  assert.ok(normHuge >= 0.65 && normHuge < 0.70, `expected oversized PGS scaled down cleanly, got ${normHuge}`);
+  assert.ok(normSmall > 1.35 && normSmall <= 1.40, `expected small PGS scaled up cleanly, got ${normSmall}`);
+  assert.ok(discA.bottomCueHeightCssPx === 60, `expected bottomCueHeightCssPx === 60, got ${discA.bottomCueHeightCssPx}`);
 });
 

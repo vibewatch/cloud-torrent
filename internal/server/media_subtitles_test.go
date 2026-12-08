@@ -103,9 +103,12 @@ func TestSubtitlePacketHexDumpAndFormatConversion(t *testing.T) {
 	if err != nil || !strings.Contains(string(topSRT), "00:00:01.000 --> 00:00:03.000 line:8%\nChapter One\n") {
 		t.Fatalf("expected top-aligned SRT to emit line:8%%, got: %v\n%s", err, topSRT)
 	}
-	topASS, err := convertASSToWebVTT("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Title Card\n")
-	if err != nil || !strings.Contains(string(topASS), "00:00:01.000 --> 00:00:03.000 line:8%\nTitle Card\n") {
-		t.Fatalf("expected top-aligned ASS to emit line:8%%, got: %v\n%s", err, topASS)
+	topASS, err := convertASSToWebVTT("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Alignment\nStyle: Default,Noto Sans SC,48,2\nStyle: TopNote,Noto Sans SC,44,8\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Title Card\nDialogue: 0,0:00:04.00,0:00:06.00,TopNote,,0,0,0,,Style Header\nDialogue: 0,0:00:07.00,0:00:09.00,TopNote,,0,0,0,,{\\an2}Bottom Override\n")
+	if err != nil ||
+		!strings.Contains(string(topASS), "00:00:01.000 --> 00:00:03.000 line:8%\nTitle Card\n") ||
+		!strings.Contains(string(topASS), "00:00:04.000 --> 00:00:06.000 line:8%\nStyle Header\n") ||
+		!strings.Contains(string(topASS), "00:00:07.000 --> 00:00:09.000\nBottom Override\n") {
+		t.Fatalf("expected inline + style-level ASS alignment handling, got: %v\n%s", err, topASS)
 	}
 	topAssPayload := []byte("12,0,Default,,0,0,0,,{\\an8}Opening Sign")
 	topAssDump := "\n00000000: "

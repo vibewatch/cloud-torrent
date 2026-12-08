@@ -237,22 +237,48 @@ function formatAssCueLineToVtt(rawLine: string, state: AssInlineState): string {
 export function assToVtt(text: string): string {
   const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   if (clean.trimStart().startsWith('WEBVTT')) return srtToVtt(clean);
-  let inEvents = false;
-  let startIdx = 1, endIdx = 2, textIdx = 9, fieldCount = 10;
+  let section: 'none' | 'styles-v4' | 'styles-v4p' | 'events' = 'none';
+  let styleNameIdx = 0, styleAlignIdx = -1;
+  const topAlignedStyles = new Set<string>();
+  let startIdx = 1, endIdx = 2, styleIdx = 3, textIdx = 9, fieldCount = 10;
   const cues: { startMs: number; endMs: number; order: number; block: string }[] = [];
   for (const rawLine of clean.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith(';')) continue;
     if (/^\[.*\]$/.test(line)) {
-      inEvents = /^\[events\]$/i.test(line);
+      if (/^\[events\]$/i.test(line)) section = 'events';
+      else if (/^\[v4\+\s*styles\]$/i.test(line)) { section = 'styles-v4p'; styleNameIdx = 0; styleAlignIdx = -1; }
+      else if (/^\[v4\s*styles\]$/i.test(line)) { section = 'styles-v4'; styleNameIdx = 0; styleAlignIdx = -1; }
+      else section = 'none';
       continue;
     }
-    if (!inEvents) continue;
+    if (section === 'styles-v4p' || section === 'styles-v4') {
+      if (/^format\s*:/i.test(line)) {
+        const fields = line.slice(line.indexOf(':') + 1).split(',').map(field => field.trim().toLowerCase());
+        const n = fields.indexOf('name'), a = fields.indexOf('alignment');
+        if (n >= 0) styleNameIdx = n;
+        if (a >= 0) styleAlignIdx = a;
+        continue;
+      }
+      if (/^style\s*:/i.test(line) && styleAlignIdx >= 0) {
+        const cols = rawLine.slice(rawLine.indexOf(':') + 1).split(',');
+        if (cols.length > Math.max(styleNameIdx, styleAlignIdx)) {
+          const name = cols[styleNameIdx].trim().toLowerCase();
+          const align = Number(cols[styleAlignIdx].trim());
+          const isTopStyle = section === 'styles-v4p'
+            ? (align === 7 || align === 8 || align === 9)
+            : (align === 5 || align === 6 || align === 7);
+          if (name && isTopStyle) topAlignedStyles.add(name);
+        }
+      }
+      continue;
+    }
+    if (section !== 'events') continue;
     if (/^format\s*:/i.test(line)) {
       const fields = line.slice(line.indexOf(':') + 1).split(',').map(field => field.trim().toLowerCase());
-      const s = fields.indexOf('start'), e = fields.indexOf('end'), tx = fields.indexOf('text');
+      const s = fields.indexOf('start'), e = fields.indexOf('end'), st = fields.indexOf('style'), tx = fields.indexOf('text');
       if (s >= 0 && e >= 0 && tx >= 0) {
-        startIdx = s; endIdx = e; textIdx = tx; fieldCount = fields.length;
+        startIdx = s; endIdx = e; styleIdx = st >= 0 ? st : 3; textIdx = tx; fieldCount = fields.length;
       }
       continue;
     }
@@ -271,7 +297,11 @@ export function assToVtt(text: string): string {
     const start = assTimestampToVtt(parts[startIdx]), end = assTimestampToVtt(parts[endIdx]);
     if (!start || !end || end.ms <= start.ms) continue;
     const inlineState: AssInlineState = { italic: false, bold: false, underline: false, drawing: false };
-    const isTopAligned = /\{\\[^}]*\\?an[789]\b/i.test(parts[textIdx]);
+    const inlineAlignMatch = parts[textIdx].match(/\{\\[^}]*\\?an([1-9])\b/i);
+    const styleName = (parts[styleIdx] || '').trim().toLowerCase();
+    const isTopAligned = inlineAlignMatch
+      ? ['7', '8', '9'].includes(inlineAlignMatch[1])
+      : topAlignedStyles.has(styleName);
     const caption = parts[textIdx]
       .replace(/\\[Nn]/g, '\n')
       .replace(/\\h/g, ' ')
@@ -409,7 +439,7 @@ export interface AutoSubtitleLayout {
 
 export function isTopAlignedCue(cue: { line?: number | string; snapToLines?: boolean } | null | undefined): boolean {
   if (!cue || typeof cue.line !== 'number' || !Number.isFinite(cue.line)) return false;
-  if (cue.snapToLines === false) return cue.line >= 0 && cue.line <= 35;
+  if (cue.snapToLines === false) return cue.line >= 0 && cue.line <= 25;
   // When snapToLines is true (default WebVTT integer line grid), only top grid rows (0..2) are top-aligned;
   // positive bottom-area row numbers (e.g. line:14) must stay bottom-anchored.
   return cue.line >= 0 && cue.line <= 2;
@@ -494,13 +524,13 @@ export function computeAutoSubtitleLayout(opts: AutoSubtitleLayoutOptions): Auto
   const baseIdleBottom = Math.round(clamp(refHeight * 0.032, 14, 42));
   const stageLetterbox = Math.max(0, (ch - refHeight) / 2);
   let idleBottom = baseIdleBottom;
-  if (stageLetterbox > baseIdleBottom + captionStackHeight + 24) {
-    // Tall/portrait viewport (e.g., portrait mobile playing 16:9): keep captions close below the
-    // 16:9 picture instead of stranding them hundreds of pixels away at the screen bottom.
+  if (letterboxBottom > baseIdleBottom + captionStackHeight + 24 && stageLetterbox > baseIdleBottom + captionStackHeight + 24) {
+    // Tall/portrait viewport with actual letterboxing (not cover-zoomed): keep captions close below
+    // the 16:9 picture instead of stranding them hundreds of pixels away at the screen bottom.
     idleBottom = Math.round(Math.max(baseIdleBottom, stageLetterbox - captionStackHeight - 16));
   }
 
-  const topSafe = stageLetterbox >= 64 ? Math.max(12, Math.round(stageLetterbox * 0.2)) : 12;
+  const topSafe = (letterboxBottom >= 64 && stageLetterbox >= 64) ? Math.max(12, Math.round(stageLetterbox * 0.2)) : 12;
   const topSafeControls = Math.max(topSafe, headingClear);
   const inlineSafe = letterboxInline >= 40 ? Math.min(Math.round(cw * 0.28), Math.max(0, Math.round(letterboxInline - 16))) : 0;
 

@@ -624,7 +624,9 @@ export interface PgsVisibleBounds {
 
 export interface PgsRenderLayout {
   bottomSafePx: number;
+  topSafePx?: number;
   liftPx?: number;
+  targetNormalFontPx?: number;
   normalizePosition?: boolean;
 }
 
@@ -669,6 +671,77 @@ export function computeRgbaVisibleBounds(
   return { minX, minY, maxX: maxX + 1, maxY: maxY + 1 };
 }
 
+export function measureRgbaLineHeights(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alphaThreshold = 8,
+): number[] {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) return [];
+  const rowHasInk = new Uint8Array(height);
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (rgba[rowOff + x * 4 + 3] > alphaThreshold) {
+        rowHasInk[y] = 1;
+        break;
+      }
+    }
+  }
+  // Group contiguous inked rows into text lines; tolerate a 1px internal gap (e.g. accented glyphs)
+  // while splitting distinct lines separated by >= 2 transparent rows.
+  const bands: number[] = [];
+  let inBand = false;
+  let bandStart = 0;
+  let lastInk = 0;
+  let emptyRun = 0;
+  for (let y = 0; y < height; y += 1) {
+    if (rowHasInk[y]) {
+      if (!inBand) {
+        inBand = true;
+        bandStart = y;
+      }
+      lastInk = y;
+      emptyRun = 0;
+    } else if (inBand) {
+      emptyRun += 1;
+      if (emptyRun >= 2) {
+        const h = lastInk - bandStart + 1;
+        if (h >= 8) bands.push(h);
+        inBand = false;
+      }
+    }
+  }
+  if (inBand) {
+    const h = lastInk - bandStart + 1;
+    if (h >= 8) bands.push(h);
+  }
+  return bands;
+}
+
+export function computePgsTrackScaleNorm(
+  medianLineHeightPgsPx: number,
+  baseScale: number,
+  dpr: number,
+  targetNormalFontPx?: number,
+): number {
+  if (
+    !targetNormalFontPx ||
+    !Number.isFinite(targetNormalFontPx) ||
+    targetNormalFontPx <= 0 ||
+    !Number.isFinite(medianLineHeightPgsPx) ||
+    medianLineHeightPgsPx < 10 ||
+    baseScale <= 0
+  ) {
+    return 1;
+  }
+  const nativeLineDevicePx = medianLineHeightPgsPx * baseScale;
+  // Rendered PGS glyph + outline height is roughly 1.18x CSS font-size.
+  const desiredLineDevicePx = targetNormalFontPx * 1.18 * dpr;
+  const raw = desiredLineDevicePx / nativeLineDevicePx;
+  return Math.max(0.65, Math.min(1.40, raw));
+}
+
 export function computePgsCuePlacements(
   items: ReadonlyArray<PgsPlacementItem>,
   screenWidth: number,
@@ -679,11 +752,14 @@ export function computePgsCuePlacements(
   dpr: number,
   scaleFactor: number,
   layout?: PgsRenderLayout,
-): { normalized: boolean; rects: PgsDrawRect[] } {
+  trackScaleNorm = 1,
+): { normalized: boolean; bottomCueHeightCssPx: number; rects: PgsDrawRect[] } {
   const safeScreenW = Math.max(1, screenWidth || 1920);
   const safeScreenH = Math.max(1, screenHeight || 1080);
   const { rectX, rectY, sx, sy } = stageRect;
-  const uniformScale = Math.min(sx, sy) * scaleFactor;
+  const baseScale = Math.min(sx, sy);
+  const safeNorm = Number.isFinite(trackScaleNorm) && trackScaleNorm > 0 ? trackScaleNorm : 1;
+  const uniformScale = baseScale * safeNorm * scaleFactor;
 
   let uMinX = Number.POSITIVE_INFINITY;
   let uMinY = Number.POSITIVE_INFINITY;
@@ -716,42 +792,56 @@ export function computePgsCuePlacements(
   );
 
   if (isStandardBottomDialogue && layout) {
-    const scaledUnionW = (uMaxX - uMinX) * uniformScale;
-    const scaledUnionH = unionHeight * uniformScale;
     const padX = 8 * dpr;
     const padTop = 8 * dpr;
     const padBottom = 4 * dpr;
+    const rawUnionW = uMaxX - uMinX;
+    // Clamp horizontal width so an extra-wide disc cue never overflows off-screen when scaled up.
+    const maxAllowedScale = rawUnionW > 0 ? Math.min(uniformScale, (targetW - padX * 2) / rawUnionW) : uniformScale;
+    const effScale = Math.max(0.1, maxAllowedScale);
+    const scaledUnionW = rawUnionW * effScale;
+    const scaledUnionH = unionHeight * effScale;
     const desiredBottom = targetH - (Math.max(0, layout.bottomSafePx) + Math.max(0, layout.liftPx || 0)) * dpr;
     const clampedBottom = Math.max(padTop + scaledUnionH, Math.min(targetH - padBottom, desiredBottom));
     const anchorTop = clampedBottom - scaledUnionH;
     const anchorLeft = Math.max(padX, Math.min(targetW - padX - scaledUnionW, (targetW - scaledUnionW) * 0.5));
     const rects = items.map((item) => ({
-      drawX: anchorLeft + (item.x - uMinX) * uniformScale,
-      drawY: anchorTop + (item.y - uMinY) * uniformScale,
-      drawW: item.w * uniformScale,
-      drawH: item.h * uniformScale,
+      drawX: anchorLeft + (item.x - uMinX) * effScale,
+      drawY: anchorTop + (item.y - uMinY) * effScale,
+      drawW: item.w * effScale,
+      drawH: item.h * effScale,
     }));
-    return { normalized: true, rects };
+    return { normalized: true, bottomCueHeightCssPx: scaledUnionH / Math.max(1, dpr), rects };
   }
 
+  const topSafeDev = layout?.topSafePx ? Math.max(0, layout.topSafePx) * dpr : 0;
+  const nonNormScale = baseScale * scaleFactor;
+  let bottomCueHeightCssPx = 0;
   const rects = items.map((item) => {
     const baseW = item.w * sx;
     const baseH = item.h * sy;
-    const drawW = item.w * uniformScale;
-    const drawH = item.h * uniformScale;
+    const drawW = item.w * nonNormScale;
+    const drawH = item.h * nonNormScale;
     const drawX = rectX + item.x * sx - (drawW - baseW) * 0.5;
     const isBottomHalf = item.y >= safeScreenH * 0.5;
-    const drawY = isBottomHalf
+    let drawY = isBottomHalf
       ? rectY + item.y * sy - (drawH - baseH)
       : rectY + item.y * sy;
+    if (!isBottomHalf && topSafeDev > 0 && drawY < topSafeDev) {
+      drawY = topSafeDev;
+    }
+    if (isBottomHalf) {
+      bottomCueHeightCssPx = Math.max(bottomCueHeightCssPx, drawH / Math.max(1, dpr));
+    }
     return { drawX, drawY, drawW, drawH };
   });
-  return { normalized: false, rects };
+  return { normalized: false, bottomCueHeightCssPx, rects };
 }
 
 interface DecodedPgsSurface {
   canvas: HTMLCanvasElement;
   visibleBounds: PgsVisibleBounds | null;
+  primaryLineHeight: number;
 }
 
 export class PgsOverlayRenderer {
@@ -760,6 +850,10 @@ export class PgsOverlayRenderer {
   private cues: PgsCue[] = [];
   private activeRenderKey = "";
   private scaleFactor = 1;
+  private lastBottomCueHeightCssPx = 0;
+  private trackLineSamples: number[] = [];
+  private sampledCueIds = new Set<string>();
+  private trackMedianLineHeight = 0;
   private bitmapCache = new Map<string, (DecodedPgsSurface | null)[]>();
 
   constructor(canvas: HTMLCanvasElement) {
@@ -775,14 +869,45 @@ export class PgsOverlayRenderer {
     return this.cues;
   }
 
+  get bottomCueHeightCssPx(): number {
+    return this.lastBottomCueHeightCssPx;
+  }
+
+  private resetTrackMetrics(): void {
+    this.trackLineSamples = [];
+    this.sampledCueIds.clear();
+    this.trackMedianLineHeight = 0;
+  }
+
+  private recordTrackLineSample(cue: PgsCue, surfaces: (DecodedPgsSurface | null)[]): void {
+    if (this.sampledCueIds.has(cue.id) || this.trackLineSamples.length >= 24) return;
+    this.sampledCueIds.add(cue.id);
+    const safeH = Math.max(1, cue.screenHeight || 1080);
+    let maxLine = 0;
+    for (let i = 0; i < cue.items.length && i < surfaces.length; i += 1) {
+      const item = cue.items[i];
+      const entry = surfaces[i];
+      if (!entry || entry.primaryLineHeight <= 0) continue;
+      if (item.y < safeH * 0.45) continue;
+      if (entry.primaryLineHeight > maxLine) maxLine = entry.primaryLineHeight;
+    }
+    if (maxLine >= 12 && maxLine <= safeH * 0.16) {
+      this.trackLineSamples.push(maxLine);
+      const sorted = [...this.trackLineSamples].sort((a, b) => a - b);
+      this.trackMedianLineHeight = sorted[sorted.length >> 1];
+    }
+  }
+
   clear(): void {
     this.cues = [];
     this.bitmapCache.clear();
+    this.resetTrackMetrics();
     this.clearScreen();
   }
 
   clearScreen(): void {
     this.activeRenderKey = "";
+    this.lastBottomCueHeightCssPx = 0;
     if (this.ctx) {
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
@@ -799,6 +924,7 @@ export class PgsOverlayRenderer {
   setCues(cues: PgsCue[]): void {
     this.cues = cues;
     this.bitmapCache.clear();
+    this.resetTrackMetrics();
     this.activeRenderKey = "";
     if (!cues.length) this.clearScreen();
   }
@@ -806,6 +932,7 @@ export class PgsOverlayRenderer {
   replaceBuffer(buffer: ArrayBuffer | Uint8Array): PgsCue[] {
     this.cues = parsePgsSup(buffer);
     this.bitmapCache.clear();
+    this.resetTrackMetrics();
     this.activeRenderKey = "";
     return this.cues;
   }
@@ -865,6 +992,8 @@ export class PgsOverlayRenderer {
         continue;
       }
       const visibleBounds = computeRgbaVisibleBounds(rgba, width, height);
+      const lineHeights = measureRgbaLineHeights(rgba, width, height);
+      const primaryLineHeight = lineHeights.length ? Math.max(...lineHeights) : 0;
       const offscreen = document.createElement("canvas");
       offscreen.width = width;
       offscreen.height = height;
@@ -873,13 +1002,14 @@ export class PgsOverlayRenderer {
         const img = new ImageData(new Uint8ClampedArray(rgba), width, height);
         octx.putImageData(img, 0, 0);
       }
-      surfaces.push({ canvas: offscreen, visibleBounds });
+      surfaces.push({ canvas: offscreen, visibleBounds, primaryLineHeight });
     }
     if (this.bitmapCache.size >= 24) {
       const oldest = this.bitmapCache.keys().next().value;
       if (oldest !== undefined) this.bitmapCache.delete(oldest);
     }
     this.bitmapCache.set(cue.id, surfaces);
+    this.recordTrackLineSample(cue, surfaces);
     return surfaces;
   }
 
@@ -908,8 +1038,23 @@ export class PgsOverlayRenderer {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
+    const surfaces = this.getDecodedSurfaces(cue);
+    const stageRect = computePgsStageRect(
+      targetW,
+      targetH,
+      video.videoWidth,
+      video.videoHeight,
+      cue.screenWidth,
+      cue.screenHeight,
+    );
+    const trackScaleNorm = computePgsTrackScaleNorm(
+      this.trackMedianLineHeight,
+      Math.min(stageRect.sx, stageRect.sy),
+      dpr,
+      layout?.targetNormalFontPx,
+    );
     const layoutKey = layout
-      ? `${Math.round(layout.bottomSafePx)}:${Math.round(layout.liftPx || 0)}:${layout.normalizePosition !== false ? 1 : 0}`
+      ? `${Math.round(layout.bottomSafePx)}:${Math.round(layout.topSafePx || 0)}:${Math.round(layout.liftPx || 0)}:${Math.round(trackScaleNorm * 100)}:${layout.normalizePosition !== false ? 1 : 0}`
       : "raw";
     const renderKey = `${cue.id}|${targetW}x${targetH}|${this.scaleFactor}|${layoutKey}`;
     if (this.activeRenderKey === renderKey && !sizeChanged && !this.canvas.hidden) {
@@ -922,15 +1067,6 @@ export class PgsOverlayRenderer {
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = "high";
 
-    const stageRect = computePgsStageRect(
-      targetW,
-      targetH,
-      video.videoWidth,
-      video.videoHeight,
-      cue.screenWidth,
-      cue.screenHeight,
-    );
-    const surfaces = this.getDecodedSurfaces(cue);
     const activeItems: Array<{
       surface: HTMLCanvasElement;
       srcX: number;
@@ -968,7 +1104,7 @@ export class PgsOverlayRenderer {
         placement: { x: item.x, y: item.y, w: srcW, h: srcH, visibleBounds },
       });
     }
-    const { rects } = computePgsCuePlacements(
+    const { rects, bottomCueHeightCssPx } = computePgsCuePlacements(
       activeItems.map((entry) => entry.placement),
       cue.screenWidth,
       cue.screenHeight,
@@ -978,7 +1114,9 @@ export class PgsOverlayRenderer {
       dpr,
       this.scaleFactor,
       layout,
+      trackScaleNorm,
     );
+    this.lastBottomCueHeightCssPx = bottomCueHeightCssPx;
     for (let i = 0; i < activeItems.length; i += 1) {
       const entry = activeItems[i];
       const draw = rects[i];

@@ -177,7 +177,8 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
   assert.equal(fs1610.fontPx, fs169.fontPx);
   assert.equal(fs1610.idleBottom, fs169.idleBottom);
 
-  // Portrait mobile (390x700) playing 16:9 -> lifts captions close below the 16:9 frame instead of stranding at screen bottom
+  // Portrait mobile (390x700) playing 16:9 -> lifts captions close below the 16:9 frame instead of stranding at screen bottom,
+  // while switching to cover (full-screen fill) keeps captions anchored cleanly at baseIdleBottom.
   const portrait = computeAutoSubtitleLayout({
     containerWidth: 390,
     containerHeight: 700,
@@ -185,7 +186,15 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
     videoHeight: 1080,
     aspectMode: 'contain',
   });
+  const portraitCover = computeAutoSubtitleLayout({
+    containerWidth: 390,
+    containerHeight: 700,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    aspectMode: 'cover',
+  });
   assert.ok(portrait.idleBottom > 120, `expected portrait idleBottom lifted near 16:9 video, got ${portrait.idleBottom}`);
+  assert.ok(portraitCover.idleBottom <= 24, `expected portrait cover idleBottom near screen bottom, got ${portraitCover.idleBottom}`);
 
   // Stage-relative font size scales cleanly from 540p windowed -> 1080p -> 4K (no 34px ceiling crush at 4K)
   const f540 = computeSubtitleFontPx(960, 540, 'normal');
@@ -235,8 +244,9 @@ test('auto subtitle positioning seats captions inside letterbox bars in fullscre
   const winCinema = computeAutoSubtitleBottom(960, 540, 1920, 800, 'contain');
   assert.ok(winCinema >= 14 && winCinema <= 24, `expected consistent 540p bottom inset, got ${winCinema}`);
 });
-test('isTopAlignedCue respects snapToLines and assToVtt preserves {\\an8} top alignment', () => {
+test('isTopAlignedCue respects snapToLines and assToVtt preserves {\\an8} and [V4+ Styles] top alignment', () => {
   assert.equal(isTopAlignedCue({ line: 8, snapToLines: false }), true);
+  assert.equal(isTopAlignedCue({ line: 30, snapToLines: false }), false);
   assert.equal(isTopAlignedCue({ line: 85, snapToLines: false }), false);
   // Positive bottom-area integer line numbers (e.g. line:14 with snapToLines=true) must NOT be forced to top!
   assert.equal(isTopAlignedCue({ line: 14, snapToLines: true }), false);
@@ -244,9 +254,21 @@ test('isTopAlignedCue respects snapToLines and assToVtt preserves {\\an8} top al
   assert.equal(isTopAlignedCue({ line: -1, snapToLines: true }), false);
   assert.equal(isTopAlignedCue({ line: 'auto', snapToLines: true }), false);
 
-  const ass = '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Top Sign\n';
+  const ass = [
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, Alignment',
+    'Style: Default,Noto Sans SC,48,2',
+    'Style: TopNote,Noto Sans SC,44,8',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    'Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}Inline Top Sign',
+    'Dialogue: 0,0:00:04.00,0:00:06.00,TopNote,,0,0,0,,Style Top Note',
+    'Dialogue: 0,0:00:07.00,0:00:09.00,TopNote,,0,0,0,,{\\an2}Inline Bottom Override',
+  ].join('\n');
   const vtt = assToVtt(ass);
-  assert.match(vtt, /00:00:01\.000 --> 00:00:03\.000 line:8%\nTop Sign/);
+  assert.match(vtt, /00:00:01\.000 --> 00:00:03\.000 line:8%\nInline Top Sign/);
+  assert.match(vtt, /00:00:04\.000 --> 00:00:06\.000 line:8%\nStyle Top Note/);
+  assert.match(vtt, /00:00:07\.000 --> 00:00:09\.000\nInline Bottom Override/);
 });
 test('subtitleTrackSortWeight prioritizes full text tracks ahead of forced and bitmap PGS tracks in same language', () => {
   const fullEn = subtitleTrackSortWeight({ language: 'eng', title: 'English', codec: 'subrip' });
