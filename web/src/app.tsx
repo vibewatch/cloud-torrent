@@ -232,13 +232,13 @@ function report(error: unknown, panel?: HTMLElement) {
   if (panel && !panel.hidden) {
     let local = panel.querySelector<HTMLElement>('.dialog-error');
     if (!local) {
-      local = nativeElement('div', { class: 'dialog-error', role: 'alert' });
-      const textEl = nativeElement('span', { class: 'dialog-error-text' });
+      local = nativeElement('div', { class: 'dialog-error' });
+      const textEl = nativeElement('span', { class: 'dialog-error-text', role: 'alert' });
       const dismiss = nativeElement('button', {
         type: 'button',
         class: 'dialog-error-dismiss',
         'aria-label': t('Dismiss error'),
-        title: t('Dismiss error'),
+        'data-tooltip': t('Dismiss error'),
       }, '\u00d7');
       dismiss.addEventListener('click', () => local?.remove());
       local.append(textEl, dismiss);
@@ -1177,9 +1177,9 @@ async function upload(files: File[]) {
     try { await mutate(`/api/torrentfile${suffix}`, file); } catch (error) { errors.push(`${file.name}: ${errorMessage(error)}`); }
   }
   $('torrent-upload').value = '';
-  if (errors.length) report(new Error(errors.join(' ')), $('add-dialog'));
+  if (errors.length) report(new Error(errors.join(' ')), $('add-dialog').hidden ? undefined : $('add-dialog'));
   else {
-    $('add-dialog').querySelector('.dialog-error')?.remove();
+    clearPanelError($('add-dialog'));
     notice(review ?
       t`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}. Choose files when ready.` :
       t`Added ${files.length} torrent file${files.length === 1 ? '' : 's'}.`);
@@ -1620,6 +1620,7 @@ document.addEventListener('paste', async event => {
   try {
     const review = $('add-review').checked;
     const resp = await addSource(pasted, review);
+    clearPanelError($('add-dialog'));
     const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(pasted) ? 'ed2k' : null);
     notice(transferAddedNotice(proto, review, pasted));
   } catch (error) { report(error, $('add-dialog')); }
@@ -1727,6 +1728,7 @@ function renderMediaSettings() {
   renderInto($('media-directory-settings'), <MediaDirectorySettings value={mediaDraft} onChange={(value, focus) => {
     mediaDraft = value;
     settingsRevision++;
+    clearPanelError($('settings-dialog'));
     renderMediaSettings();
     renderSettingsStatus();
     if (focus !== undefined) {
@@ -1744,7 +1746,9 @@ function renderSettingsStatus() {
   $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
 let activeSettingsTab: SettingsTab = 'general';
+let settingsRefreshSeq = 0;
 function setSettingsTab(tab: SettingsTab) {
+  if (tab !== activeSettingsTab) clearPanelError($('settings-dialog'));
   activeSettingsTab = tab;
   for (const button of $('settings-tabs').querySelectorAll<HTMLButtonElement>('[data-settings-tab]')) {
     const selected = button.dataset.settingsTab === tab;
@@ -1757,8 +1761,16 @@ function setSettingsTab(tab: SettingsTab) {
   const integrationsRoot = $('settings-integrations-root');
   integrationsRoot.hidden = general;
   if (!general) {
+    settingsRefreshSeq++;
     integrationsRoot.setAttribute('aria-labelledby', `settings-tab-${tab}`);
-    renderInto(integrationsRoot, <SettingsIntegrations tab={tab} mediaAvailable={!!state.Media?.Available} onNotice={notice} onIndexersChanged={() => searchView.invalidateOptions()} />);
+    renderInto(integrationsRoot, <SettingsIntegrations
+      tab={tab}
+      refreshSeq={settingsRefreshSeq}
+      mediaAvailable={!!state.Media?.Available}
+      onNotice={notice}
+      onIndexersChanged={() => searchView.invalidateOptions()}
+      onSubscriptionsChanged={() => searchView.refreshSubscriptions()}
+    />);
   }
 }
 $('settings-tabs').addEventListener('click', event => {
@@ -1787,9 +1799,9 @@ $('settings-button').addEventListener('click', () => {
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!configDraft) { report(new Error(t('Waiting for server')), $('settings-dialog')); return; }
+  if (!configDraft) { report(new Error(t('Waiting for server')), $('settings-panel-general')); return; }
   if (mediaDraft.MediaDirectories.length && !mediaDraft.MediaDirectories.some(directory => directory.Path && directory.Path === mediaDraft.DefaultMediaDirectory)) {
-    report(new Error(t('Choose a default import destination.')), $('settings-dialog'));
+    report(new Error(t('Choose a default import destination.')), $('settings-panel-general'));
     return;
   }
   const submit = $('settings-form').querySelector<HTMLButtonElement>('button[type="submit"]')!;
@@ -1830,7 +1842,7 @@ $('settings-form').addEventListener('submit', async event => {
     notice(sameDraft && settingsRevision !== revision && !$('settings-dialog').hidden ?
       t('Server settings saved. Your newer edits are still unsaved.') : t('Server settings saved.'));
   }
-  catch (error) { report(error, configDraft === draft ? $('settings-dialog') : undefined); }
+  catch (error) { report(error, configDraft === draft ? $('settings-panel-general') : undefined); }
   finally { settingsSaving = false; submit.disabled = false; renderSettingsStatus(); }
 });
 $('settings-form').addEventListener('input', () => { settingsRevision++; clearPanelError($('settings-dialog')); renderSettingsStatus(); });

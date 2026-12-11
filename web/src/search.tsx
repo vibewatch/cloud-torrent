@@ -826,9 +826,17 @@ export class SearchView {
     } catch { /* silent: subscription hydration is best-effort */ }
   }
 
+  refreshSubscriptions(): void {
+    void this.loadSubscribedQueries();
+  }
+
   loadOptions({ refresh = false } = {}): Promise<void> | null {
     const shouldRefresh = refresh || this.optionsStale;
-    if (this.optionsTask || this.options && !shouldRefresh) return this.optionsTask;
+    if (this.optionsTask) return this.optionsTask;
+    if (this.options && !shouldRefresh) {
+      void this.loadSubscribedQueries();
+      return null;
+    }
     const state = requiredElement('search-options-state'), status = requiredElement('search-options-status');
     const retry = requiredElement('search-options-retry');
     state.hidden = false; retry.hidden = true;

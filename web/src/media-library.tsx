@@ -422,6 +422,8 @@ export class MediaLibraryView {
   previewLoading = '';
   mutationNeedsRefresh = false;
   listSignature = '';
+  private lastLibraryResponse = '';
+  private lastWatchHistoryResponse = '';
   private revealedSelection = '';
   private consecutiveSyncFailures = 0;
   private transientRetryTimer = 0;
@@ -535,22 +537,43 @@ export class MediaLibraryView {
     const controller = new AbortController();
     this.loadController = controller;
     this.loading = true;
-    if (!background) requiredElement<HTMLButtonElement>('media-retry').disabled = true;
-    this.list.setAttribute('aria-busy', 'true');
+    let unchanged = false;
     if (!background) {
+      requiredElement<HTMLButtonElement>('media-retry').disabled = true;
+      this.list.setAttribute('aria-busy', 'true');
       this.showStatus(this.items.length || this.filter !== this.loadedFilter ? t('Loading your library…') : '');
       this.render();
     }
     try {
-      const response = await request(`/api/media-library?grouped=1&storage=${this.inspection ? 'all' : 'stored'}`, {
+      const storageScope = this.inspection ? 'all' : 'stored';
+      const response = await request(`/api/media-library?grouped=1&storage=${storageScope}`, {
         cache: 'no-store',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
-      const data: unknown = await response.json();
+      const rawText = await response.text();
       if (controller.signal.aborted) return;
+      const payloadKey = `${storageScope}\0${rawText}`;
+      const data: unknown = JSON.parse(rawText);
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
         data.locations != null && !validMediaLocations(data.locations) ||
         data.warning != null && typeof data.warning !== 'string') throw new Error(t('Invalid media library response.'));
+      unchanged = background && !afterMutation && payloadKey === this.lastLibraryResponse &&
+        this.filter === this.loadedFilter && !this.loadError && !this.catalogSelection && !this.mutationNeedsRefresh;
+      this.lastLibraryResponse = payloadKey;
+      this.consecutiveSyncFailures = 0;
+      if (this.transientRetryTimer) {
+        window.clearTimeout(this.transientRetryTimer);
+        this.transientRetryTimer = 0;
+      }
+      if (unchanged) {
+        void this.loadWatchHistory();
+        const selected = this.selectedItem();
+        if (selected && !mediaIsAudio(selected) && selected.contentState === 'ready' &&
+          (!this.previews.has(selected.id) || !['ready', 'error', 'not-applicable'].includes(selected.previewState))) {
+          void this.loadPreviews();
+        }
+        return;
+      }
       this.locations = data.locations ?? [];
       if (this.locations.length <= 1 || !this.locations.some(location => location.id === this.locationFilter)) this.locationFilter = '';
       const visible = this.visibleItems(data.items);
@@ -577,11 +600,6 @@ export class MediaLibraryView {
       this.mutationNeedsRefresh = false;
       this.loadedFilter = this.filter;
       this.loadError = '';
-      this.consecutiveSyncFailures = 0;
-      if (this.transientRetryTimer) {
-        window.clearTimeout(this.transientRetryTimer);
-        this.transientRetryTimer = 0;
-      }
       this.retryFilter = undefined;
       for (const id of this.previews.keys()) if (!this.items.some(item => item.id === id)) this.previews.delete(id);
       for (const id of this.previewErrors.keys()) if (!this.items.some(item => item.id === id)) this.previewErrors.delete(id);
@@ -611,12 +629,14 @@ export class MediaLibraryView {
     } finally {
       if (this.loadController === controller) {
         this.loading = false;
-        this.list.setAttribute('aria-busy', 'false');
+        if (!background) this.list.setAttribute('aria-busy', 'false');
         requiredElement<HTMLButtonElement>('media-retry').disabled = false;
         requiredElement('media-retry').hidden = !this.loadError;
         this.location.disabled = this.working;
-        this.location.dispatchEvent(new Event('custom-select-sync'));
-        if (!this.visibleItems().length || this.loadError || this.catalogSelection) this.render();
+        if (!unchanged) {
+          this.location.dispatchEvent(new Event('custom-select-sync'));
+          if (!this.visibleItems().length || this.loadError || this.catalogSelection) this.render();
+        }
       }
     }
   }
@@ -779,8 +799,10 @@ export class MediaLibraryView {
       const resp = await request('/api/watch-history', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
       const text = await resp.text();
       if (!text.trim().startsWith('{')) return;
+      if (text === this.lastWatchHistoryResponse) return;
       const parsed = JSON.parse(text) as { items?: WatchHistoryItem[] };
       if (!Array.isArray(parsed.items)) return;
+      this.lastWatchHistoryResponse = text;
       this.watchHistory = parsed.items.filter(entry =>
         entry && typeof entry.key === 'string' && typeof entry.position === 'number' && (entry.completed || entry.favorite || entry.position >= 5));
       if (!this.working) this.render();

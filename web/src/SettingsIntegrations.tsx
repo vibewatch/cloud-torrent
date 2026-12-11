@@ -15,9 +15,11 @@ export type SettingsTab = 'general' | 'providers' | 'indexers' | 'playback';
 
 interface Props {
   tab: Exclude<SettingsTab, 'general'>;
+  refreshSeq?: number;
   mediaAvailable: boolean;
   onNotice: (message: string) => void;
   onIndexersChanged?: () => void;
+  onSubscriptionsChanged?: () => void;
 }
 
 const DOMAIN_LABELS: Record<string, () => string> = {
@@ -34,7 +36,7 @@ function credentialBadge(status: KeyCredentialStatus): string {
   return `${t('Saved key')} · ${status.preview || '••••'}`;
 }
 
-export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexersChanged }: Props) {
+export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNotice, onIndexersChanged, onSubscriptionsChanged }: Props) {
   const [data, setData] = useState<IntegrationsState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -154,6 +156,18 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
   useEffect(() => {
     setFeedback({});
   }, [tab]);
+
+  useEffect(() => {
+    if (tab !== 'playback' || loading || !data) return;
+    const controller = new AbortController();
+    void request('/api/subscriptions', {
+      cache: 'no-store',
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    }).then(resp => resp.json() as Promise<{ items?: SubscriptionRule[] }>).then(parsed => {
+      if (!controller.signal.aborted && Array.isArray(parsed.items)) setSubscriptions(parsed.items);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [tab, refreshSeq]);
 
   const clearFeedback = (key: string) => {
     setFeedback(prev => prev[key]?.text ? { ...prev, [key]: { text: '', error: false } } : prev);
@@ -776,6 +790,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         signal: AbortSignal.timeout(12000),
       });
       await refreshSubscriptions();
+      onSubscriptionsChanged?.();
       resetSubscriptionDraft();
       const message = isEditing ? t('Subscription updated.') : t('Subscription added.');
       setFeedback(prev => ({ ...prev, subscriptions: { text: message, error: false } }));
@@ -797,6 +812,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         signal: AbortSignal.timeout(10000),
       });
       await refreshSubscriptions();
+      onSubscriptionsChanged?.();
     } catch (err) {
       setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
     } finally {
@@ -835,6 +851,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
       });
       if (editingSubId === rule.id) resetSubscriptionDraft();
       await refreshSubscriptions();
+      onSubscriptionsChanged?.();
       onNotice(t('Subscription removed.'));
     } catch (err) {
       setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));

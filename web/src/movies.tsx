@@ -414,7 +414,10 @@ export class MovieView {
     const kind = targetKind, existing = this.tasks.get(kind);
     if (existing) return existing;
     if (this.loadedKinds.has(kind) && !refresh) return Promise.resolve();
+    const silentBackground = background && this.feeds[kind].length > 0;
+    const hadError = this.errors.has(kind);
     if (!background) this.errors.delete(kind);
+    let shouldRender = !silentBackground || hadError;
     const task = (async () => {
       try {
         const response = await request(kind === 'movie' ? '/api/movies' : '/api/series', {
@@ -426,7 +429,9 @@ export class MovieView {
           typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) {
           throw new Error(t('Invalid release feed response.'));
         }
-        const changed = this.updated.has(kind) && this.updated.get(kind) !== data.updatedAt;
+        const hadUpdated = this.updated.has(kind);
+        const changed = hadUpdated && this.updated.get(kind) !== data.updatedAt;
+        if (!hadUpdated || changed || hadError || releases.length !== this.feeds[kind].length) shouldRender = true;
         this.feeds[kind] = releases.map(movie => ({ ...movie, kind }));
         this.loadedKinds.add(kind);
         this.errors.delete(kind);
@@ -447,20 +452,21 @@ export class MovieView {
           this.storageWarning = t('New-release markers cannot be saved because browser storage is unavailable.');
         }
         if (kind === this.kind && !this.watchlistActive) this.markKindSeen(kind);
-        if (kind === this.kind) this.syncFilters();
+        if (kind === this.kind && shouldRender) this.syncFilters();
       } catch (error) {
         if (background && this.feeds[kind].length > 0) {
           console.warn('[movies] background feed refresh failed:', errorMessage(error));
         } else {
           this.errors.set(kind, t`Release feed unavailable: ${errorMessage(error)}`);
+          shouldRender = true;
         }
       } finally {
         this.tasks.delete(kind);
-        this.render();
+        if (shouldRender) this.render();
       }
     })();
     this.tasks.set(kind, task);
-    this.render();
+    if (!silentBackground) this.render();
     return task;
   }
 

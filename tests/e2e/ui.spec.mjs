@@ -9879,4 +9879,142 @@ test('inline errors clear on edit, dismiss, and navigation, and subscriptions ro
   expect(f.errors).toEqual([]);
 });
 
+test('settings tab errors stay isolated, diagnostics errors clear on collapse, subscriptions sync across views, and idle media polls avoid aria-busy flicker', async ({ page }) => {
+  const subscriptions = [];
+  let mediaPolls = 0;
+  let previewPolls = 0;
+  const mediaItem = {
+    id: 'steady-film',
+    fileName: 'Steady.Film.2026.mkv',
+    size: 2147483648,
+    contentState: 'ready',
+    previewState: 'ready',
+    previewCount: 1,
+    decision: 'kept',
+    deleteState: 'active',
+    catalog: { id: 'tt7777777', kind: 'movie', name: 'Steady Film', year: 2026 },
+  };
+  const f = await fixture(page, {
+    url: '/?view=settings',
+    searchOptions: nativeSearchOptions(),
+    search: route => route.fulfill({
+      json: {
+        results: [{
+          name: 'Arrival.2026.2160p.WEB-DL',
+          magnet: 'magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=Arrival',
+          provider: 'YTS',
+          protocol: 'bt',
+          size: 6442450944,
+          seeders: 42,
+        }],
+      },
+    }),
+    mutation: (route, url) => {
+      if (url.pathname === '/api/configure') {
+        return route.fulfill({ status: 400, body: 'Download directory must not overlap' });
+      }
+      return route.fulfill({ body: 'OK' });
+    },
+    mediaLibrary: (route, url) => {
+      if (url.pathname === '/api/media-library') {
+        mediaPolls++;
+        return route.fulfill({ json: { items: [mediaItem] } });
+      }
+      if (url.pathname.endsWith('/previews')) {
+        previewPolls++;
+        return route.fulfill({ json: { status: 'ready', images: [{ index: 1, url: '/api/media-library/steady-film/previews/1' }] } });
+      }
+      return route.fulfill({ contentType: 'image/webp', body: '' });
+    },
+  });
+  await page.route('**/api/diagnostics', route => route.fulfill({ status: 503, body: 'Diagnostics unavailable' }));
+  await page.route('**/api/subscriptions*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === 'GET') {
+      return route.fulfill({ json: { items: subscriptions } });
+    }
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON();
+      const saved = {
+        id: body.id || `sub_${subscriptions.length + 1}`,
+        name: body.name,
+        kind: body.kind,
+        query: body.query || '',
+        protocol: body.protocol || 'all',
+        intervalMinutes: body.intervalMinutes || 30,
+        enabled: body.enabled !== false,
+        autoDownload: body.autoDownload !== false,
+      };
+      subscriptions.push(saved);
+      return route.fulfill({ json: saved });
+    }
+    if (req.method() === 'DELETE') {
+      const id = url.searchParams.get('id');
+      const idx = subscriptions.findIndex(item => item.id === id);
+      if (idx >= 0) subscriptions.splice(idx, 1);
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 204 });
+  });
+
+  // 1. General settings save error stays inside #settings-panel-general and clears when switching tabs.
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(page.locator('#settings-panel-general .dialog-error')).toContainText('must not overlap');
+  await page.locator('[data-settings-tab="playback"]').click();
+  await expect(page.locator('#settings-dialog .dialog-error')).toHaveCount(0);
+  await page.locator('[data-settings-tab="general"]').click();
+  await expect(page.locator('#settings-dialog .dialog-error')).toHaveCount(0);
+
+  // 2. Diagnostics download failure uses error styling and clears when collapsing <details>.
+  const diagnostics = page.locator('#settings-dialog details').filter({ has: page.locator('summary', { hasText: /^Diagnostics$/ }) });
+  await diagnostics.locator('summary').click();
+  await diagnostics.getByRole('button').click();
+  await expect(diagnostics.getByRole('status')).toHaveClass(/torrent-error/);
+  await expect(diagnostics.getByRole('status')).toContainText('Unable to download diagnostics');
+  await diagnostics.locator('summary').click();
+  await diagnostics.locator('summary').click();
+  await expect(diagnostics.getByRole('status')).toHaveText('');
+
+  // 3. Subscriptions created in Resource Search appear in Settings -> Playback without reload, and deleting syncs back.
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-query').fill('Arrival');
+  await page.locator('#search-submit').click();
+  await expect(page.locator('#search-subscribe')).toBeVisible();
+  await page.locator('#search-subscribe').click();
+  await expect(page.locator('#search-subscribe')).toHaveText('Subscribed');
+
+  await page.locator('#settings-button').click();
+  await page.locator('[data-settings-tab="playback"]').click();
+  await expect(page.locator('[data-settings-subscriptions="true"]')).toContainText('Arrival');
+  await page.locator('[data-settings-subscriptions="true"] button', { hasText: 'Remove' }).click();
+  await expect(page.locator('[data-settings-subscriptions="true"]')).not.toContainText('Arrival');
+
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await expect(page.locator('#search-subscribe')).toHaveText('Subscribe');
+
+  // 4. Media Library background polling with unchanged payload does not toggle aria-busy or re-fetch ready previews.
+  await page.locator('.main-nav [data-view="media"]').click();
+  await expect(page.locator('.media-list-card')).toContainText('Steady Film');
+  await page.locator('.media-list-card').click();
+  await expect.poll(() => previewPolls).toBe(1);
+  const busyChanges = await page.evaluate(() => {
+    window.__mediaBusyChanges = 0;
+    const list = document.getElementById('media-list');
+    new MutationObserver(records => {
+      for (const r of records) {
+        if (r.type === 'attributes' && r.attributeName === 'aria-busy') window.__mediaBusyChanges++;
+      }
+    }).observe(list, { attributes: true });
+    return window.__mediaBusyChanges;
+  });
+  expect(busyChanges).toBe(0);
+  const pollsBefore = mediaPolls;
+  await expect.poll(() => mediaPolls, { timeout: 10000 }).toBeGreaterThan(pollsBefore);
+  expect(await page.evaluate(() => window.__mediaBusyChanges)).toBe(0);
+  expect(previewPolls).toBe(1);
+  expect(f.errors).toEqual([]);
+});
+
+
 
