@@ -370,6 +370,7 @@ func (e *Engine) NewED2KWithOptions(rawURI string, opts AddOptions) (string, err
 		size:          link.Size,
 		loaded:        true,
 		completedSegs: make(map[int]bool),
+		partialBlocks: make(map[int]uint64),
 		ed2kHash:      link.Hash,
 		partHashes:    partHashes,
 		sources:       append([]string(nil), link.Sources...),
@@ -442,9 +443,13 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	}
 	defer f.Close()
 
-	if info, err := f.Stat(); err == nil && info.Size() != fileSize {
-		if err := f.Truncate(fileSize); err != nil {
-			return fmt.Errorf("allocate destination file: %w", err)
+	var existingFileSize int64
+	if info, statErr := f.Stat(); statErr == nil {
+		existingFileSize = info.Size()
+		if existingFileSize != fileSize {
+			if err := f.Truncate(fileSize); err != nil {
+				return fmt.Errorf("allocate destination file: %w", err)
+			}
 		}
 	}
 
@@ -454,12 +459,58 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	partState := make([]int, totalParts)
 	partVerified := make([]bool, totalParts)
 	partBytes := make([]int64, totalParts)
+	partBlockMask := make([]uint64, totalParts)
+	partBlockCursor := make([][]int64, totalParts)
 	partClaimID := make([]uint64, totalParts)
 	partLastActive := make([]time.Time, totalParts)
 	partCancel := make([]context.CancelFunc, totalParts)
 	partAvail := make([]int, totalParts)
 	peerBitmaps := make(map[string][]bool)
 	var nextClaimSeq uint64
+
+	partBlockCount := func(partIdx int) int {
+		start, end := ed2k.PartRange(fileSize, partIdx)
+		if end <= start {
+			return 0
+		}
+		return int((end - start + ed2k.BlockSize - 1) / ed2k.BlockSize)
+	}
+	maskBytesForPart := func(partIdx int, mask uint64) int64 {
+		if mask == 0 {
+			return 0
+		}
+		start, end := ed2k.PartRange(fileSize, partIdx)
+		var sum int64
+		for b := 0; ; b++ {
+			off := start + int64(b)*ed2k.BlockSize
+			if off >= end || b >= 64 {
+				break
+			}
+			if mask&(uint64(1)<<b) != 0 {
+				sum += min(off+ed2k.BlockSize, end) - off
+			}
+		}
+		return sum
+	}
+	resetPartCursorsLocked := func(partIdx int) {
+		start, end := ed2k.PartRange(fileSize, partIdx)
+		n := partBlockCount(partIdx)
+		cur := partBlockCursor[partIdx]
+		if len(cur) != n {
+			cur = make([]int64, n)
+			partBlockCursor[partIdx] = cur
+		}
+		mask := partBlockMask[partIdx]
+		for b := range n {
+			off := start + int64(b)*ed2k.BlockSize
+			bEnd := min(off+ed2k.BlockSize, end)
+			if b < 64 && mask&(uint64(1)<<b) != 0 {
+				cur[b] = bEnd
+			} else {
+				cur[b] = off
+			}
+		}
+	}
 
 	// Re-verify any previously completed parts on disk before starting network workers.
 	t.ext.mu.Lock()
@@ -468,10 +519,17 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	for k, v := range t.ext.completedSegs {
 		prevCompleted[k] = v
 	}
+	prevPartial := make(map[int]uint64, len(t.ext.partialBlocks))
+	for k, v := range t.ext.partialBlocks {
+		prevPartial[k] = v
+	}
+	if t.ext.partialBlocks == nil {
+		t.ext.partialBlocks = make(map[int]uint64)
+	}
 	t.ext.mu.Unlock()
 
+	var initialBytes int64
 	if len(knownHashes) == totalParts {
-		var verifiedBytes int64
 		for i := range totalParts {
 			if !prevCompleted[i] {
 				continue
@@ -482,18 +540,17 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				partVerified[i] = true
 				s, end := ed2k.PartRange(fileSize, i)
 				partBytes[i] = end - s
-				verifiedBytes += partBytes[i]
+				initialBytes += partBytes[i]
 			} else {
 				t.ext.mu.Lock()
 				delete(t.ext.completedSegs, i)
 				t.ext.mu.Unlock()
 			}
 		}
-		t.ext.mu.Lock()
-		t.ext.downloaded = verifiedBytes
-		t.ext.mu.Unlock()
-		if verifiedBytes == fileSize {
+		if initialBytes == fileSize {
 			t.ext.mu.Lock()
+			t.ext.downloaded = initialBytes
+			clear(t.ext.partialBlocks)
 			t.ext.verified = true
 			t.ext.activePeers = 0
 			t.ext.mu.Unlock()
@@ -502,9 +559,46 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	} else if len(prevCompleted) > 0 {
 		t.ext.mu.Lock()
 		clear(t.ext.completedSegs)
-		t.ext.downloaded = 0
 		t.ext.mu.Unlock()
 	}
+
+	// Restore persisted 180 KiB sub-part block bitmaps when the pre-allocated file is intact on disk.
+	if existingFileSize == fileSize && len(prevPartial) > 0 {
+		for i, rawMask := range prevPartial {
+			if i < 0 || i >= totalParts || partState[i] != 0 || rawMask == 0 {
+				t.ext.mu.Lock()
+				delete(t.ext.partialBlocks, i)
+				t.ext.mu.Unlock()
+				continue
+			}
+			n := partBlockCount(i)
+			validBits := uint64(0)
+			if n >= 64 {
+				validBits = ^uint64(0)
+			} else if n > 0 {
+				validBits = (uint64(1) << n) - 1
+			}
+			mask := rawMask & validBits
+			if mask == 0 {
+				t.ext.mu.Lock()
+				delete(t.ext.partialBlocks, i)
+				t.ext.mu.Unlock()
+				continue
+			}
+			partBlockMask[i] = mask
+			partBytes[i] = maskBytesForPart(i, mask)
+			initialBytes += partBytes[i]
+			resetPartCursorsLocked(i)
+		}
+	} else if len(prevPartial) > 0 {
+		t.ext.mu.Lock()
+		clear(t.ext.partialBlocks)
+		t.ext.mu.Unlock()
+	}
+
+	t.ext.mu.Lock()
+	t.ext.downloaded = initialBytes
+	t.ext.mu.Unlock()
 
 	userHash := e.ED2KUserHash()
 	swarmCtx, cancelSwarm := context.WithCancel(ctx)
@@ -579,11 +673,14 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				allValid = false
 				log.Printf("[transfer-ed2k] corrupt part %d/%d detected after hashset; re-queueing", idx+1, totalParts)
 				partState[idx] = 0
+				partBlockMask[idx] = 0
 				partBytes[idx] = 0
+				resetPartCursorsLocked(idx)
 				sum := recomputeDownloadedLocked()
 				coordMu.Unlock()
 				t.ext.mu.Lock()
 				delete(t.ext.completedSegs, idx)
+				delete(t.ext.partialBlocks, idx)
 				t.ext.downloaded = sum
 				t.ext.mu.Unlock()
 				continue
@@ -602,12 +699,22 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		partCancel[partIdx] = nil
 		if !downloadedOK {
 			partState[partIdx] = 0
-			partBytes[partIdx] = 0
+			mask := partBlockMask[partIdx]
+			partBytes[partIdx] = maskBytesForPart(partIdx, mask)
+			resetPartCursorsLocked(partIdx)
 			sum := recomputeDownloadedLocked()
 			coordMu.Unlock()
 			t.ext.mu.Lock()
 			t.ext.downloaded = sum
+			if mask != 0 {
+				t.ext.partialBlocks[partIdx] = mask
+			} else {
+				delete(t.ext.partialBlocks, partIdx)
+			}
 			t.ext.mu.Unlock()
+			if mask != 0 {
+				maybeCheckpoint()
+			}
 			return
 		}
 		coordMu.Unlock()
@@ -624,12 +731,16 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				coordMu.Lock()
 				if partClaimID[partIdx] == claimID {
 					partState[partIdx] = 0
+					partBlockMask[partIdx] = 0
 					partBytes[partIdx] = 0
+					resetPartCursorsLocked(partIdx)
 					sum := recomputeDownloadedLocked()
 					coordMu.Unlock()
 					t.ext.mu.Lock()
+					delete(t.ext.partialBlocks, partIdx)
 					t.ext.downloaded = sum
 					t.ext.mu.Unlock()
+					maybeCheckpoint()
 				} else {
 					coordMu.Unlock()
 				}
@@ -644,6 +755,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}
 		partState[partIdx] = 2
 		partVerified[partIdx] = hasExpected
+		partBlockMask[partIdx] = 0
 		s, end := ed2k.PartRange(fileSize, partIdx)
 		partBytes[partIdx] = end - s
 		sum := recomputeDownloadedLocked()
@@ -652,6 +764,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 
 		t.ext.mu.Lock()
 		t.ext.downloaded = sum
+		delete(t.ext.partialBlocks, partIdx)
 		if hasExpected {
 			t.ext.completedSegs[partIdx] = true
 		}
@@ -679,22 +792,27 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					for i := range totalParts {
 						partState[i] = 0
 						partVerified[i] = false
+						partBlockMask[i] = 0
 						partBytes[i] = 0
+						resetPartCursorsLocked(i)
 					}
 					coordMu.Unlock()
 					t.ext.mu.Lock()
 					t.ext.downloaded = 0
 					clear(t.ext.completedSegs)
+					clear(t.ext.partialBlocks)
 					t.ext.mu.Unlock()
 					return
 				}
 				coordMu.Lock()
 				for i := range totalParts {
 					partVerified[i] = true
+					partBlockMask[i] = 0
 				}
 				coordMu.Unlock()
 				t.ext.mu.Lock()
 				t.ext.partHashes = dataHashes
+				clear(t.ext.partialBlocks)
 				for i := range totalParts {
 					t.ext.completedSegs[i] = true
 				}
@@ -706,10 +824,19 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		maybeCheckpoint()
 	}
 
-	buildPartBlocks := func(partIdx int) []ed2k.BlockRange {
+	buildPartBlocksLocked := func(partIdx int) []ed2k.BlockRange {
 		start, end := ed2k.PartRange(fileSize, partIdx)
+		resetPartCursorsLocked(partIdx)
+		mask := partBlockMask[partIdx]
 		var blocks []ed2k.BlockRange
-		for off := start; off < end; off += ed2k.BlockSize {
+		for b := 0; ; b++ {
+			off := start + int64(b)*ed2k.BlockSize
+			if off >= end {
+				break
+			}
+			if b < 64 && mask&(uint64(1)<<b) != 0 {
+				continue
+			}
 			blocks = append(blocks, ed2k.BlockRange{Start: off, End: min(off+ed2k.BlockSize, end)})
 		}
 		return blocks
@@ -745,26 +872,37 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		coordMu.Lock()
 		defer coordMu.Unlock()
 		now := time.Now()
-		// Rarest-first part selection among unclaimed parts this peer holds,
-		// breaking ties sequentially (lowest part index first) for streaming friendliness.
+		// Prefer unclaimed parts that already have partial 180 KiB blocks so they
+		// finish and verify quickly; otherwise pick rarest-first (tie-break sequentially).
+		bestPartial := -1
+		bestPartialAvail := int(^uint(0) >> 1)
 		bestIdx := -1
 		bestAvail := int(^uint(0) >> 1)
 		for i := range totalParts {
 			if partState[i] == 0 && (peerBitmap == nil || (i < len(peerBitmap) && peerBitmap[i])) {
-				if partAvail[i] < bestAvail {
+				if partBlockMask[i] != 0 {
+					if partAvail[i] < bestPartialAvail {
+						bestPartialAvail = partAvail[i]
+						bestPartial = i
+					}
+				} else if partAvail[i] < bestAvail {
 					bestAvail = partAvail[i]
 					bestIdx = i
 				}
 			}
 		}
-		if bestIdx >= 0 {
+		chosen := bestPartial
+		if chosen < 0 {
+			chosen = bestIdx
+		}
+		if chosen >= 0 {
 			nextClaimSeq++
-			partState[bestIdx] = 1
-			partBytes[bestIdx] = 0
-			partClaimID[bestIdx] = nextClaimSeq
-			partLastActive[bestIdx] = now
-			partCancel[bestIdx] = workerCancel
-			return bestIdx, nextClaimSeq, buildPartBlocks(bestIdx), true
+			partState[chosen] = 1
+			partBytes[chosen] = maskBytesForPart(chosen, partBlockMask[chosen])
+			partClaimID[chosen] = nextClaimSeq
+			partLastActive[chosen] = now
+			partCancel[chosen] = workerCancel
+			return chosen, nextClaimSeq, buildPartBlocksLocked(chosen), true
 		}
 		bestStalled := -1
 		bestStalledAvail := int(^uint(0) >> 1)
@@ -782,11 +920,11 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				prevCancel()
 			}
 			nextClaimSeq++
-			partBytes[bestStalled] = 0
+			partBytes[bestStalled] = maskBytesForPart(bestStalled, partBlockMask[bestStalled])
 			partClaimID[bestStalled] = nextClaimSeq
 			partLastActive[bestStalled] = now
 			partCancel[bestStalled] = workerCancel
-			return bestStalled, nextClaimSeq, buildPartBlocks(bestStalled), true
+			return bestStalled, nextClaimSeq, buildPartBlocksLocked(bestStalled), true
 		}
 		return 0, 0, nil, false
 	}
@@ -852,14 +990,56 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			coordMu.Unlock()
 			return errors.New("part claim superseded")
 		}
-		partBytes[partIdx] += int64(len(data))
 		partLastActive[partIdx] = time.Now()
+		blockCompleted := false
+		var updatedMask uint64
+		pStart, pEnd := ed2k.PartRange(fileSize, partIdx)
+		remOff := offset
+		remEnd := offset + int64(len(data))
+		var newBytes int64
+		if remOff < pStart {
+			remOff = pStart
+		}
+		if remEnd > pEnd {
+			remEnd = pEnd
+		}
+		for remOff < remEnd {
+			b := int((remOff - pStart) / ed2k.BlockSize)
+			bStart := pStart + int64(b)*ed2k.BlockSize
+			bEnd := min(bStart+ed2k.BlockSize, pEnd)
+			segEnd := min(remEnd, bEnd)
+			if b >= 0 && b < 64 && b < len(partBlockCursor[partIdx]) {
+				if partBlockMask[partIdx]&(uint64(1)<<b) == 0 {
+					if remOff == partBlockCursor[partIdx][b] {
+						partBlockCursor[partIdx][b] = segEnd
+						newBytes += segEnd - remOff
+						if segEnd >= bEnd {
+							partBlockMask[partIdx] |= uint64(1) << b
+							updatedMask = partBlockMask[partIdx]
+							blockCompleted = true
+						}
+					} else if segEnd > partBlockCursor[partIdx][b] {
+						newBytes += segEnd - max(remOff, partBlockCursor[partIdx][b])
+					}
+				}
+			} else {
+				newBytes += segEnd - remOff
+			}
+			remOff = segEnd
+		}
+		partBytes[partIdx] = min(partBytes[partIdx]+newBytes, pEnd-pStart)
 		sum := recomputeDownloadedLocked()
 		coordMu.Unlock()
 		t.ext.mu.Lock()
 		t.ext.downloaded = sum
 		t.ext.sessionDown += int64(len(data))
+		if blockCompleted {
+			t.ext.partialBlocks[partIdx] = updatedMask
+		}
 		t.ext.mu.Unlock()
+		if blockCompleted {
+			maybeCheckpoint()
+		}
 		return nil
 	}
 

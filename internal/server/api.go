@@ -40,12 +40,14 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			s.mediaLibrary.annotateArchiveState(torrents)
 		}
 		writeJSON(w, struct {
-			Config   engine.Config
-			Storage  struct{ ConfigDirectory string }
-			Torrents map[string]*engine.Torrent
-			Stats    any
-			Media    any
-			Health   healthReport
+			Config    engine.Config
+			Storage   struct{ ConfigDirectory string }
+			Torrents  map[string]*engine.Torrent
+			Stats     any
+			Media     any
+			Health    healthReport
+			P2P       engine.P2PStats
+			RateLimit rateLimitRuntimeState
 		}{config, struct{ ConfigDirectory string }{filepath.Dir(s.ConfigPath)}, torrents,
 			struct {
 				Title, Version, Runtime string
@@ -56,7 +58,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				Available      bool
 				ReviewRevision uint64
 			}{s.media != nil && s.media.available, s.mediaLibrary.reviewVersion()},
-			s.health()})
+			s.health(),
+			s.engine.P2PStats(),
+			s.activeRateLimitState()})
 		return
 	case action == "torrent/files":
 		if r.Method != http.MethodGet {
@@ -120,6 +124,21 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	case action == "integrations/test":
 		s.serveIntegrationsTest(w, r)
+		return
+	case action == "integrations/notifications/test":
+		s.serveNotificationsTest(w, r)
+		return
+	case action == "network/status":
+		s.serveNetworkStatus(w, r)
+		return
+	case action == "network/refresh":
+		s.serveNetworkRefresh(w, r)
+		return
+	case action == "subscriptions":
+		s.serveSubscriptions(w, r)
+		return
+	case action == "subscriptions/run":
+		s.serveSubscriptionsRun(w, r)
 		return
 	case action == "watch-history":
 		s.serveWatchHistory(w, r)

@@ -315,6 +315,14 @@ export class MediaLibraryView {
   locationFilter = '';
   locationSignature = '';
   location = requiredElement<HTMLSelectElement>('media-location');
+  genreFilter = '';
+  genreSignature = '';
+  genreSelect = requiredElement<HTMLSelectElement>('media-genre');
+  yearFilter = '';
+  yearSignature = '';
+  yearSelect = requiredElement<HTMLSelectElement>('media-year');
+  favoritesOnly = false;
+  unwatchedOnly = false;
   query = '';
   searchInput = requiredElement<HTMLInputElement>('media-filter');
   filter = 'all';
@@ -368,6 +376,26 @@ export class MediaLibraryView {
       this.locationFilter = this.location.value;
       this.localFiltersChanged();
     });
+    this.genreSelect.addEventListener('change', () => {
+      if (this.working) return;
+      this.genreFilter = this.genreSelect.value;
+      this.localFiltersChanged();
+    });
+    this.yearSelect.addEventListener('change', () => {
+      if (this.working) return;
+      this.yearFilter = this.yearSelect.value;
+      this.localFiltersChanged();
+    });
+    requiredElement('media-filter-favorites').addEventListener('click', () => {
+      if (this.working) return;
+      this.favoritesOnly = !this.favoritesOnly;
+      this.localFiltersChanged();
+    });
+    requiredElement('media-filter-unwatched').addEventListener('click', () => {
+      if (this.working) return;
+      this.unwatchedOnly = !this.unwatchedOnly;
+      this.localFiltersChanged();
+    });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) {
@@ -413,9 +441,20 @@ export class MediaLibraryView {
       const dismiss = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-dismiss]') : null;
       if (dismiss?.dataset.continueDismiss) {
         const key = dismiss.dataset.continueDismiss;
-        this.watchHistory = this.watchHistory.filter(entry => entry.key !== key);
-        this.render();
-        void request(`/api/watch-history?key=${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
+        const existing = this.watchHistory.find(entry => entry.key === key);
+        if (existing) {
+          existing.dismissedContinue = true;
+          this.render();
+          void request('/api/watch-history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: existing.key, itemId: existing.itemId, title: existing.title, dismissedContinue: true }),
+          }).catch(() => {});
+        } else {
+          this.watchHistory = this.watchHistory.filter(entry => entry.key !== key);
+          this.render();
+          void request(`/api/watch-history?key=${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
+        }
         return;
       }
       const resume = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-id]') : null;
@@ -548,12 +587,38 @@ export class MediaLibraryView {
     if (items.some(item => item.storageState === 'staged' || item.locationId === 'downloads')) {
       items = items.filter(item => item.storageState !== 'staged' && item.locationId !== 'downloads');
     }
-    if (this.filter && this.filter !== 'all') items = items.filter(item =>
-      (item.libraryCategory || (mediaIsAudio(item) ? 'music' : item.catalog?.kind === 'series' ? 'series' : 'movie')) === this.filter);
+    if (this.filter && this.filter !== 'all') {
+      items = items.filter(item =>
+        (item.libraryCategory || (mediaIsAudio(item) ? 'music' : item.catalog?.kind === 'series' ? 'series' : 'movie')) === this.filter);
+    }
+    if (this.favoritesOnly) {
+      const favIds = new Set(this.watchHistory.filter(e => e.favorite && e.itemId).map(e => e.itemId!));
+      const favGroups = new Set(items.filter(item => favIds.has(item.id)).map(item => item.groupId || item.id));
+      items = items.filter(item => favGroups.has(item.groupId || item.id));
+    }
+    if (this.unwatchedOnly) {
+      const watchedIds = new Set(this.watchHistory.filter(e => e.completed && e.itemId).map(e => e.itemId!));
+      items = items.filter(item => !watchedIds.has(item.id));
+    }
+    if (this.genreFilter) {
+      const genreGroups = new Set(items.filter(item => (item.catalog?.genres || []).includes(this.genreFilter)).map(item => item.groupId || item.id));
+      items = items.filter(item => genreGroups.has(item.groupId || item.id));
+    }
+    if (this.yearFilter) {
+      const targetYear = Number(this.yearFilter);
+      const yearGroups = new Set(items.filter(item => (item.organization?.year || item.catalog?.year) === targetYear).map(item => item.groupId || item.id));
+      items = items.filter(item => yearGroups.has(item.groupId || item.id));
+    }
     if (!this.locationFilter && !this.query) return items;
     const matches = new Set(items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
-      (!this.query || [item.groupName, item.groupMemberName, item.fileName, item.libraryTitle, item.catalog?.name, localizedRelease(item.catalog)?.name]
-        .some(name => name?.toLowerCase().includes(this.query)))).map(item => item.groupId || item.id));
+      (!this.query || [
+        item.groupName, item.groupMemberName, item.fileName, item.libraryTitle,
+        item.catalog?.name, localizedRelease(item.catalog)?.name,
+        item.organization?.artist,
+        ...(item.catalog?.stars || []),
+        ...(item.catalog?.director || []),
+        ...(item.catalog?.genres || []),
+      ].some(name => name?.toLowerCase().includes(this.query)))).map(item => item.groupId || item.id));
     return items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) && matches.has(item.groupId || item.id));
   }
 
@@ -660,7 +725,7 @@ export class MediaLibraryView {
       const parsed = JSON.parse(text) as { items?: WatchHistoryItem[] };
       if (!Array.isArray(parsed.items)) return;
       this.watchHistory = parsed.items.filter(entry =>
-        entry && typeof entry.key === 'string' && typeof entry.position === 'number' && (entry.completed || entry.position >= 5));
+        entry && typeof entry.key === 'string' && typeof entry.position === 'number' && (entry.completed || entry.favorite || entry.position >= 5));
       if (!this.working) this.render();
       else this.renderContinueWatching();
     } catch {
@@ -672,7 +737,7 @@ export class MediaLibraryView {
     const show = !this.inspection && !this.detailOpen && !this.query && this.filter === 'all' && this.filter === this.loadedFilter;
     const storedPool = show ? this.visibleItems() : [];
     const entries = show ? this.watchHistory.flatMap(entry => {
-      if (entry.completed || entry.position < 5) return [];
+      if (entry.completed || entry.dismissedContinue || entry.position < 5) return [];
       const item = entry.itemId ? storedPool.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
       if (!item) return [];
       const localizedName = localizedRelease(item.catalog)?.name;
@@ -831,6 +896,45 @@ export class MediaLibraryView {
     this.location.value = this.locationFilter;
     this.location.disabled = this.working || switching;
     this.location.dispatchEvent(new Event('custom-select-sync'));
+    const storedForFacets = this.items.filter(item => item.storageState !== 'staged' && item.locationId !== 'downloads');
+    const allGenres = [...new Set(storedForFacets.flatMap(item => item.catalog?.genres || []))].sort((a, b) => a.localeCompare(b));
+    const allYears = [...new Set(storedForFacets.map(item => item.organization?.year || item.catalog?.year).filter((y): y is number => typeof y === 'number' && y > 1800))].sort((a, b) => b - a);
+    if (this.genreFilter && !allGenres.includes(this.genreFilter)) this.genreFilter = '';
+    if (this.yearFilter && !allYears.includes(Number(this.yearFilter))) this.yearFilter = '';
+    const favButton = requiredElement<HTMLButtonElement>('media-filter-favorites');
+    favButton.disabled = this.working || switching;
+    favButton.classList.toggle('active', this.favoritesOnly);
+    favButton.setAttribute('aria-pressed', String(this.favoritesOnly));
+    const unwatchedButton = requiredElement<HTMLButtonElement>('media-filter-unwatched');
+    unwatchedButton.disabled = this.working || switching;
+    unwatchedButton.classList.toggle('active', this.unwatchedOnly);
+    unwatchedButton.setAttribute('aria-pressed', String(this.unwatchedOnly));
+    const genreField = requiredElement('media-genre-field');
+    genreField.hidden = allGenres.length <= 1;
+    const gSig = JSON.stringify([language(), allGenres]);
+    if (gSig !== this.genreSignature) {
+      renderInto(this.genreSelect, <>
+        <option value="">{t('All genres')}</option>
+        {allGenres.map(g => <option key={g} value={g}>{t(g)}</option>)}
+      </>);
+      this.genreSignature = gSig;
+    }
+    this.genreSelect.value = this.genreFilter;
+    this.genreSelect.disabled = this.working || switching;
+    this.genreSelect.dispatchEvent(new Event('custom-select-sync'));
+    const yearField = requiredElement('media-year-field');
+    yearField.hidden = allYears.length <= 1;
+    const ySig = JSON.stringify(allYears);
+    if (ySig !== this.yearSignature) {
+      renderInto(this.yearSelect, <>
+        <option value="">{t('All years')}</option>
+        {allYears.map(y => <option key={y} value={String(y)}>{String(y)}</option>)}
+      </>);
+      this.yearSignature = ySig;
+    }
+    this.yearSelect.value = this.yearFilter;
+    this.yearSelect.disabled = this.working || switching;
+    this.yearSelect.dispatchEvent(new Event('custom-select-sync'));
     this.list.hidden = switching;
     this.detail.hidden = switching;
     const visible = this.visibleItems();
@@ -1013,6 +1117,19 @@ export class MediaLibraryView {
                 <button type="button" className={secondaryPlay ? 'secondary' : 'primary'} data-media-action="play"
                   aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('Play')} aria-expanded={playing} aria-controls="media-player-slot"
                   disabled={unavailable || item.contentState !== 'ready'}>{actionIcon(playing ? (audio ? 'close' : 'browse') : 'play')}{playing ? audio ? t('Close player') : t('Previews') : t('Play')}</button>
+                {!this.inspection && item.storageState === 'stored' && (() => {
+                  const wh = this.watchHistory.find(e => e.itemId === item.id);
+                  const isFav = !!wh?.favorite;
+                  const isWatched = !!wh?.completed;
+                  return <>
+                    <button type="button" className={`icon-button secondary${isFav ? ' active' : ''}`} data-media-action="toggle-favorite"
+                      aria-pressed={isFav} aria-label={isFav ? t('Remove from favorites') : t('Add to favorites')} title={isFav ? t('Remove from favorites') : t('Add to favorites')}
+                      disabled={unavailable}>{actionIcon('star')}</button>
+                    <button type="button" className={`icon-button secondary${isWatched ? ' active' : ''}`} data-media-action="toggle-watched"
+                      aria-pressed={isWatched} aria-label={isWatched ? t('Mark unwatched') : t('Mark watched')} title={isWatched ? t('Mark unwatched') : t('Mark watched')}
+                      disabled={unavailable}>{actionIcon('check')}</button>
+                  </>;
+                })()}
               </div>
               <div className="file-actions">
                 <button id="media-actions-toggle" type="button" className="file-actions-toggle"
@@ -1072,9 +1189,12 @@ export class MediaLibraryView {
               {item.catalog?.kind === 'series' && item.catalog.localizedSummary && <h3>{t('Series introduction')}</h3>}
               {item.catalog?.localizedEpisodeSummary && <h3>{t('Episode introduction')}</h3>}
               {item.catalog?.summary && <p className="media-detail-summary">{item.catalog.summary}</p>}
-              {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>{item.catalog.stars.join(', ')}</p>}
+              {!!item.catalog?.stars?.length && <p className="media-detail-credits"><strong>{t('Starring ')}</strong>
+                {item.catalog.stars.map((person, idx) => <Fragment key={person}>{idx > 0 ? ', ' : ''}<button type="button" className="text-button media-credit-link" data-media-action="filter-person" data-person={person}>{person}</button></Fragment>)}
+              </p>}
               {!!item.catalog?.director?.length && <p className="media-detail-credits">
-                <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>{item.catalog.director.join(', ')}
+                <strong>{item.catalog.kind === 'series' ? t('Creator ') : t('Director ')}</strong>
+                {item.catalog.director.map((person, idx) => <Fragment key={person}>{idx > 0 ? ', ' : ''}<button type="button" className="text-button media-credit-link" data-media-action="filter-person" data-person={person}>{person}</button></Fragment>)}
               </p>}
               {chineseNotice}
               {!audio && item.contentState === 'ready' && !metadataMatcherOpen && <p className="media-metadata-actions">
@@ -1247,6 +1367,55 @@ export class MediaLibraryView {
       else {
         this.closePreview();
         await this.playMember(item, true, control);
+      }
+      return;
+    }
+    if (action === 'filter-person') {
+      const person = (control.dataset.person || '').trim();
+      if (!person) return;
+      this.closePlayer();
+      this.closePreview();
+      this.filter = 'all';
+      this.genreFilter = '';
+      this.yearFilter = '';
+      this.searchInput.value = person;
+      this.query = person.toLowerCase();
+      this.detailOpen = false;
+      this.localFiltersChanged();
+      return;
+    }
+    if (action === 'toggle-favorite' || action === 'toggle-watched') {
+      const key = `item:${item.id}`;
+      const existing = this.watchHistory.find(e => e.itemId === item.id || e.key === key);
+      const nextFav = action === 'toggle-favorite' ? !existing?.favorite : !!existing?.favorite;
+      const nextWatched = action === 'toggle-watched' ? !existing?.completed : !!existing?.completed;
+      const payload: Record<string, unknown> = {
+        key,
+        itemId: item.id,
+        title: title(item),
+      };
+      if (action === 'toggle-favorite') payload.favorite = nextFav;
+      if (action === 'toggle-watched') {
+        payload.completed = nextWatched;
+        if (nextWatched) payload.dismissedContinue = true;
+      }
+      try {
+        const resp = await request('/api/watch-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(8000),
+        });
+        const updated = await resp.json() as WatchHistoryItem;
+        const idx = this.watchHistory.findIndex(e => e.key === updated.key || e.itemId === item.id);
+        if (idx >= 0) this.watchHistory[idx] = updated;
+        else this.watchHistory.unshift(updated);
+        this.render();
+        this.notice(action === 'toggle-favorite'
+          ? (nextFav ? t('Added to favorites.') : t('Removed from favorites.'))
+          : (nextWatched ? t('Marked as watched.') : t('Marked as unwatched.')));
+      } catch (err) {
+        this.report(err);
       }
       return;
     }

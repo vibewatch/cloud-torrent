@@ -2,7 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { getBrowserMediaCapabilities, subscribeBrowserMediaCapabilities, type BrowserMediaCapabilities } from './codec-capabilities';
 import { SwitchField } from './controls';
 import { t } from './i18n';
-import type { BuiltinIndexerStatus, CustomIndexer, IntegrationsState, KeyCredentialStatus } from './types';
+import type {
+  BuiltinIndexerStatus,
+  CustomIndexer,
+  IntegrationsState,
+  KeyCredentialStatus,
+  SubscriptionRule,
+} from './types';
 import { errorMessage, request } from './utils';
 
 export type SettingsTab = 'general' | 'providers' | 'indexers' | 'playback';
@@ -42,6 +48,44 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
   const [omdbDraft, setOmdbDraft] = useState('');
   const [osKeyDraft, setOsKeyDraft] = useState('');
   const [osUaDraft, setOsUaDraft] = useState('');
+  const [assrtDraft, setAssrtDraft] = useState('');
+
+  // Scheduled rate limit drafts
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedStart, setSchedStart] = useState('23:00');
+  const [schedEnd, setSchedEnd] = useState('07:00');
+  const [schedDays, setSchedDays] = useState<number[]>([]);
+  const [schedDownKiB, setSchedDownKiB] = useState('0');
+  const [schedUpKiB, setSchedUpKiB] = useState('0');
+
+  // Notification drafts
+  const [notifEnabled, setNotifEnabled] = useState(false);
+  const [notifWebhookUrl, setNotifWebhookUrl] = useState('');
+  const [notifWebhookSecret, setNotifWebhookSecret] = useState('');
+  const [notifTelegramToken, setNotifTelegramToken] = useState('');
+  const [notifTelegramChat, setNotifTelegramChat] = useState('');
+  const [notifBarkUrl, setNotifBarkUrl] = useState('');
+  const [notifFeishuUrl, setNotifFeishuUrl] = useState('');
+  const [notifWecomUrl, setNotifWecomUrl] = useState('');
+  const [notifOnDownload, setNotifOnDownload] = useState(true);
+  const [notifOnImport, setNotifOnImport] = useState(true);
+  const [notifOnWatchlist, setNotifOnWatchlist] = useState(true);
+  const [notifOnLowDisk, setNotifOnLowDisk] = useState(true);
+  const [notifLowDiskGb, setNotifLowDiskGb] = useState('10');
+
+  // Subscriptions state & drafts
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRule[]>([]);
+  const [subName, setSubName] = useState('');
+  const [subKind, setSubKind] = useState<'rss' | 'search'>('rss');
+  const [subUrl, setSubUrl] = useState('');
+  const [subQuery, setSubQuery] = useState('');
+  const [subProtocol, setSubProtocol] = useState<'all' | 'bt' | 'p2p'>('all');
+  const [subInclude, setSubInclude] = useState('');
+  const [subExclude, setSubExclude] = useState('');
+  const [subMinQuality, setSubMinQuality] = useState('');
+  const [subInterval, setSubInterval] = useState('30');
+  const [subAutoDownload, setSubAutoDownload] = useState(true);
+  const [subPreferZh, setSubPreferZh] = useState(false);
 
   const [mirrorDrafts, setMirrorDrafts] = useState<Record<string, string>>({});
   const [customName, setCustomName] = useState('');
@@ -62,11 +106,35 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
       if (externalSignal?.aborted) return;
       setData(parsed);
       setOsUaDraft(parsed.openSubtitlesUserAgent || '');
+      if (parsed.rateSchedule) {
+        setSchedEnabled(!!parsed.rateSchedule.enabled);
+        setSchedStart(parsed.rateSchedule.startTime || '23:00');
+        setSchedEnd(parsed.rateSchedule.endTime || '07:00');
+        setSchedDays(Array.isArray(parsed.rateSchedule.daysOfWeek) ? parsed.rateSchedule.daysOfWeek : []);
+        setSchedDownKiB(String(Math.round((parsed.rateSchedule.downloadRateLimit || 0) / 1024)));
+        setSchedUpKiB(String(Math.round((parsed.rateSchedule.uploadRateLimit || 0) / 1024)));
+      }
+      if (parsed.notifications) {
+        setNotifEnabled(!!parsed.notifications.enabled);
+        setNotifTelegramChat(parsed.notifications.telegramChatId || '');
+        setNotifOnDownload(!!parsed.notifications.onDownloadDone);
+        setNotifOnImport(!!parsed.notifications.onImportDone);
+        setNotifOnWatchlist(!!parsed.notifications.onWatchlistMatch);
+        setNotifOnLowDisk(!!parsed.notifications.onLowDisk);
+        setNotifLowDiskGb(String(parsed.notifications.lowDiskThresholdGb || 10));
+      }
       const mirrors: Record<string, string> = {};
       for (const item of parsed.builtinIndexers || []) {
         mirrors[item.id] = item.mirrorHost || '';
       }
       setMirrorDrafts(mirrors);
+      try {
+        const subResp = await request('/api/subscriptions', { cache: 'no-store', signal });
+        if (!externalSignal?.aborted) {
+          const subJson = await subResp.json() as { items?: SubscriptionRule[] };
+          if (Array.isArray(subJson.items)) setSubscriptions(subJson.items);
+        }
+      } catch { /* subscriptions panel degrades silently */ }
     } catch (err) {
       if (externalSignal?.aborted) return;
       setError(errorMessage(err));
@@ -162,7 +230,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
 
   if (tab === 'providers') {
     const renderKeyCard = (
-      id: 'tmdb' | 'omdb' | 'opensubtitles',
+      id: 'tmdb' | 'omdb' | 'opensubtitles' | 'assrt',
       title: string,
       description: string,
       status: KeyCredentialStatus,
@@ -273,6 +341,16 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
             onChange={event => setOsUaDraft(event.currentTarget.value)}
           />
         </label>,
+      )}
+      {renderKeyCard(
+        'assrt',
+        'ASSRT (Chinese Subtitles)',
+        t('Searches Chinese SRT/ASS subtitles by title alongside built-in zero-key Shooter file-hash lookup.'),
+        data.assrt || { configured: false, source: 'none' },
+        assrtDraft,
+        setAssrtDraft,
+        'assrtApiToken',
+        'clearAssrtApiToken',
       )}
     </>;
   }
@@ -504,45 +582,465 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
     ? t('Cinema picture & spatial sound')
     : t('Standard');
 
-  return <div className="settings-card" data-settings-playback="true">
-    <h3>{t('Playback & library automation')}</h3>
-    <p className="muted">{t('Videos play in original quality automatically and convert in the background only when needed.')}</p>
-    <dl className="settings-capabilities">
-      <div><dt>{t('Original playback')}</dt><dd>{directReady}</dd></div>
-      <div><dt>{t('Compatible fallback')}</dt><dd>{fallbackReady}</dd></div>
-      <div><dt>{t('Enhancements')}</dt><dd>{enhanceReady}</dd></div>
-    </dl>
-    <div className="settings-checks">
-      <SwitchField
-        name="preferDirectStream"
-        checked={data.preferDirectStream}
-        disabled={busyKey === 'playback'}
-        onChange={event => { void savePatch('playback', { preferDirectStream: event.currentTarget.checked }, t('Playback preference saved.')); }}>
-        {t('Play original video quality without re-encoding whenever supported')}
-      </SwitchField>
-      <SwitchField
-        name="preferHardwareAccel"
-        checked={data.preferHardwareAccel}
-        disabled={busyKey === 'playback'}
-        onChange={event => { void savePatch('playback', { preferHardwareAccel: event.currentTarget.checked }, t('Hardware acceleration preference saved.')); }}>
-        {t('Use server hardware acceleration when converting video')}
-      </SwitchField>
-      <SwitchField
-        name="autoImportCatalog"
-        checked={data.autoImportCatalog}
-        disabled={busyKey === 'playback'}
-        onChange={event => { void savePatch('playback', { autoImportCatalog: event.currentTarget.checked }, t('Automation setting saved.')); }}>
-        {t('Automatically import verified Movies & TV downloads into the Media Library')}
-      </SwitchField>
-      <SwitchField
-        name="autoFetchChineseSubs"
-        checked={data.autoFetchChineseSubs}
-        disabled={busyKey === 'playback'}
-        onChange={event => { void savePatch('playback', { autoFetchChineseSubs: event.currentTarget.checked }, t('Subtitle automation saved.')); }}>
-        {t('Automatically download Chinese subtitles when organizing media')}
-      </SwitchField>
+  const weekdayNames = [t('Sun'), t('Mon'), t('Tue'), t('Wed'), t('Thu'), t('Fri'), t('Sat')];
+  const toggleSchedDay = (day: number) => {
+    setSchedDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day].sort((a, b) => a - b));
+  };
+
+  const saveRateSchedule = async (event: FormEvent) => {
+    event.preventDefault();
+    const downBytes = Math.max(0, Math.round((Number(schedDownKiB) || 0) * 1024));
+    const upBytes = Math.max(0, Math.round((Number(schedUpKiB) || 0) * 1024));
+    await savePatch('rateSchedule', {
+      rateSchedule: {
+        enabled: schedEnabled,
+        startTime: schedStart.trim(),
+        endTime: schedEnd.trim(),
+        daysOfWeek: schedDays,
+        downloadRateLimit: downBytes,
+        uploadRateLimit: upBytes,
+      },
+    }, t('Speed schedule saved.'));
+  };
+
+  const saveNotifications = async (event: FormEvent) => {
+    event.preventDefault();
+    const patch: Record<string, unknown> = {
+      enabled: notifEnabled,
+      telegramChatId: notifTelegramChat.trim(),
+      onDownloadDone: notifOnDownload,
+      onImportDone: notifOnImport,
+      onWatchlistMatch: notifOnWatchlist,
+      onLowDisk: notifOnLowDisk,
+      lowDiskThresholdGb: Math.max(1, Math.round(Number(notifLowDiskGb) || 10)),
+    };
+    if (notifWebhookUrl.trim()) patch.webhookUrl = notifWebhookUrl.trim();
+    if (notifWebhookSecret.trim()) patch.webhookSecret = notifWebhookSecret.trim();
+    if (notifTelegramToken.trim()) patch.telegramBotToken = notifTelegramToken.trim();
+    if (notifBarkUrl.trim()) patch.barkUrl = notifBarkUrl.trim();
+    if (notifFeishuUrl.trim()) patch.feishuWebhookUrl = notifFeishuUrl.trim();
+    if (notifWecomUrl.trim()) patch.wecomWebhookUrl = notifWecomUrl.trim();
+    const ok = await savePatch('notifications', { notifications: patch }, t('Notification settings saved.'));
+    if (ok) {
+      setNotifWebhookUrl('');
+      setNotifWebhookSecret('');
+      setNotifTelegramToken('');
+      setNotifBarkUrl('');
+      setNotifFeishuUrl('');
+      setNotifWecomUrl('');
+    }
+  };
+
+  const sendTestNotification = async () => {
+    setBusyKey('test:notifications');
+    setFeedback(prev => ({ ...prev, notifications: { text: t('Sending test notification…'), error: false } }));
+    try {
+      const resp = await request('/api/integrations/notifications/test', {
+        method: 'POST',
+        signal: AbortSignal.timeout(20000),
+      });
+      const result = await resp.json() as { ok?: boolean; results?: { channel: string; ok: boolean; error?: string }[] };
+      const summary = (result.results || []).map(r => `${r.channel}: ${r.ok ? 'OK' : (r.error || 'failed')}`).join(' · ');
+      setFeedback(prev => ({ ...prev, notifications: { text: summary || t('Test notification sent.'), error: !result.ok } }));
+    } catch (err) {
+      setFeedback(prev => ({ ...prev, notifications: { text: errorMessage(err), error: true } }));
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const refreshSubscriptions = async () => {
+    const resp = await request('/api/subscriptions', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    const parsed = await resp.json() as { items?: SubscriptionRule[] };
+    if (Array.isArray(parsed.items)) setSubscriptions(parsed.items);
+  };
+
+  const createSubscription = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!subName.trim()) return;
+    if (subKind === 'rss' && !subUrl.trim()) return;
+    if (subKind === 'search' && !subQuery.trim()) return;
+    setBusyKey('sub:add');
+    setFeedback(prev => ({ ...prev, subscriptions: { text: '', error: false } }));
+    try {
+      const splitList = (raw: string) => raw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      await request('/api/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: subName.trim(),
+          kind: subKind,
+          url: subKind === 'rss' ? subUrl.trim() : undefined,
+          query: subKind === 'search' ? subQuery.trim() : undefined,
+          protocol: subKind === 'search' ? subProtocol : undefined,
+          includeKeywords: splitList(subInclude),
+          excludeKeywords: splitList(subExclude),
+          minQuality: subMinQuality,
+          preferChineseSub: subPreferZh,
+          intervalMinutes: Math.max(5, Number(subInterval) || 30),
+          enabled: true,
+          autoDownload: subAutoDownload,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      await refreshSubscriptions();
+      setSubName('');
+      setSubUrl('');
+      setSubQuery('');
+      setSubInclude('');
+      setSubExclude('');
+      setFeedback(prev => ({ ...prev, subscriptions: { text: t('Subscription added.'), error: false } }));
+      onNotice(t('Subscription added.'));
+    } catch (err) {
+      setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const toggleSubscription = async (rule: SubscriptionRule) => {
+    setBusyKey(`sub:${rule.id}`);
+    try {
+      await request('/api/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...rule, enabled: !rule.enabled }),
+        signal: AbortSignal.timeout(10000),
+      });
+      await refreshSubscriptions();
+    } catch (err) {
+      setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const runSubscriptionNow = async (rule?: SubscriptionRule) => {
+    setBusyKey(rule ? `sub:run:${rule.id}` : 'sub:run:all');
+    setFeedback(prev => ({ ...prev, subscriptions: { text: t('Checking subscriptions…'), error: false } }));
+    try {
+      const resp = await request('/api/subscriptions/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rule ? { id: rule.id } : {}),
+        signal: AbortSignal.timeout(30000),
+      });
+      const res = await resp.json() as { matched?: number; added?: number; checked?: number };
+      await refreshSubscriptions();
+      const msg = t`Checked ${res.checked || 0} rules · ${res.matched || 0} matched · ${res.added || 0} added.`;
+      setFeedback(prev => ({ ...prev, subscriptions: { text: msg, error: false } }));
+      onNotice(msg);
+    } catch (err) {
+      setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const deleteSubscription = async (rule: SubscriptionRule) => {
+    setBusyKey(`sub:${rule.id}`);
+    try {
+      await request(`/api/subscriptions?id=${encodeURIComponent(rule.id)}`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(10000),
+      });
+      await refreshSubscriptions();
+      onNotice(t('Subscription removed.'));
+    } catch (err) {
+      setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const notifStatus = data.notifications;
+  const runtimeSchedule = data.rateLimitRuntime;
+
+  return <>
+    <div className="settings-card" data-settings-playback="true">
+      <h3>{t('Playback & library automation')}</h3>
+      <p className="muted">{t('Videos play in original quality automatically and convert in the background only when needed.')}</p>
+      <dl className="settings-capabilities">
+        <div><dt>{t('Original playback')}</dt><dd>{directReady}</dd></div>
+        <div><dt>{t('Compatible fallback')}</dt><dd>{fallbackReady}</dd></div>
+        <div><dt>{t('Enhancements')}</dt><dd>{enhanceReady}</dd></div>
+      </dl>
+      <div className="settings-checks">
+        <SwitchField
+          name="preferDirectStream"
+          checked={data.preferDirectStream}
+          disabled={busyKey === 'playback'}
+          onChange={event => { void savePatch('playback', { preferDirectStream: event.currentTarget.checked }, t('Playback preference saved.')); }}>
+          {t('Play original video quality without re-encoding whenever supported')}
+        </SwitchField>
+        <SwitchField
+          name="preferHardwareAccel"
+          checked={data.preferHardwareAccel}
+          disabled={busyKey === 'playback'}
+          onChange={event => { void savePatch('playback', { preferHardwareAccel: event.currentTarget.checked }, t('Hardware acceleration preference saved.')); }}>
+          {t('Use server hardware acceleration when converting video')}
+        </SwitchField>
+        <SwitchField
+          name="autoImportCatalog"
+          checked={data.autoImportCatalog}
+          disabled={busyKey === 'playback'}
+          onChange={event => { void savePatch('playback', { autoImportCatalog: event.currentTarget.checked }, t('Automation setting saved.')); }}>
+          {t('Automatically import verified Movies & TV downloads into the Media Library')}
+        </SwitchField>
+        <SwitchField
+          name="autoImportAllMedia"
+          checked={!!data.autoImportAllMedia}
+          disabled={busyKey === 'playback'}
+          onChange={event => { void savePatch('playback', { autoImportAllMedia: event.currentTarget.checked }, t('Automation setting saved.')); }}>
+          {t('Also auto-import verified videos added outside Movies & TV')}
+        </SwitchField>
+        <SwitchField
+          name="autoFetchChineseSubs"
+          checked={data.autoFetchChineseSubs}
+          disabled={busyKey === 'playback'}
+          onChange={event => { void savePatch('playback', { autoFetchChineseSubs: event.currentTarget.checked }, t('Subtitle automation saved.')); }}>
+          {t('Automatically download Chinese subtitles when organizing media')}
+        </SwitchField>
+      </div>
+      {feedback.playback?.text && <p className={feedback.playback.error ? 'torrent-error' : 'muted'}
+        role={feedback.playback.error ? 'alert' : 'status'}>{feedback.playback.text}</p>}
     </div>
-    {feedback.playback?.text && <p className={feedback.playback.error ? 'torrent-error' : 'muted'}
-      role={feedback.playback.error ? 'alert' : 'status'}>{feedback.playback.text}</p>}
-  </div>;
+
+    <form className="settings-card" data-settings-rate-schedule="true" onSubmit={saveRateSchedule}>
+      <div className="settings-card-header">
+        <div>
+          <h3>{t('Scheduled speed limits')}</h3>
+          <p className="muted">{t('Apply temporary download and upload speed limits during a daily or overnight time window without changing your base limits.')}</p>
+        </div>
+        <span className="status-pill" data-status={runtimeSchedule?.active ? 'complete' : runtimeSchedule?.scheduled ? 'queued' : 'waiting'}>
+          {runtimeSchedule?.active ? `${t('Active')} (${runtimeSchedule.window})` : runtimeSchedule?.scheduled ? `${t('Scheduled')} (${runtimeSchedule.window})` : t('Off')}
+        </span>
+      </div>
+      <div className="settings-checks">
+        <SwitchField name="rateScheduleEnabled" checked={schedEnabled} onChange={event => setSchedEnabled(event.currentTarget.checked)}>
+          {t('Enable scheduled speed window')}
+        </SwitchField>
+      </div>
+      <div className="settings-grid">
+        <label htmlFor="rate-schedule-start">
+          {t('Start time')}
+          <input id="rate-schedule-start" type="time" value={schedStart} onChange={event => setSchedStart(event.currentTarget.value)} required />
+        </label>
+        <label htmlFor="rate-schedule-end">
+          {t('End time')}
+          <input id="rate-schedule-end" type="time" value={schedEnd} onChange={event => setSchedEnd(event.currentTarget.value)} required />
+        </label>
+        <label htmlFor="rate-schedule-down">
+          {t('Scheduled download limit (KiB/s)')}
+          <input id="rate-schedule-down" type="number" min="0" max="1073741824" value={schedDownKiB} onChange={event => setSchedDownKiB(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="rate-schedule-up">
+          {t('Scheduled upload limit (KiB/s)')}
+          <input id="rate-schedule-up" type="number" min="0" max="1073741824" value={schedUpKiB} onChange={event => setSchedUpKiB(event.currentTarget.value)} />
+        </label>
+      </div>
+      <div className="settings-day-pills" role="group" aria-label={t('Active days')}>
+        {weekdayNames.map((label, dayIdx) => {
+          const active = schedDays.includes(dayIdx);
+          return <button key={dayIdx} type="button" className={`small${active ? ' active' : ' secondary'}`} aria-pressed={active} onClick={() => toggleSchedDay(dayIdx)}>{label}</button>;
+        })}
+        <span className="muted">{schedDays.length === 0 ? t('Every day') : ''}</span>
+      </div>
+      <div className="settings-inline-actions">
+        <button type="submit" className="small primary" disabled={busyKey === 'rateSchedule'}>{t('Save schedule')}</button>
+        {feedback.rateSchedule?.text && <span className={feedback.rateSchedule.error ? 'torrent-error' : 'muted'} role={feedback.rateSchedule.error ? 'alert' : 'status'}>{feedback.rateSchedule.text}</span>}
+      </div>
+    </form>
+
+    <form className="settings-card" data-settings-notifications="true" onSubmit={saveNotifications}>
+      <div className="settings-card-header">
+        <div>
+          <h3>{t('Notifications')}</h3>
+          <p className="muted">{t('Push alerts to Webhook, Telegram, Bark, Feishu or WeCom when downloads finish, media imports, rules match, or disk space runs low.')}</p>
+        </div>
+        <span className="status-pill" data-status={notifStatus?.enabled ? 'complete' : 'waiting'}>
+          {notifStatus?.enabled ? t('Enabled') : t('Disabled')}
+        </span>
+      </div>
+      <div className="settings-checks">
+        <SwitchField name="notificationsEnabled" checked={notifEnabled} onChange={event => setNotifEnabled(event.currentTarget.checked)}>
+          {t('Enable push notifications')}
+        </SwitchField>
+      </div>
+      <div className="settings-grid">
+        <label htmlFor="notif-webhook-url">
+          {t('Webhook URL')}
+          <input id="notif-webhook-url" type="password" autoComplete="off" value={notifWebhookUrl}
+            placeholder={notifStatus?.webhookUrl?.configured ? `${t('Saved')} (${notifStatus.webhookUrl.preview || '••••'})` : 'https://example.org/hook'}
+            onChange={event => setNotifWebhookUrl(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-webhook-secret">
+          {t('Webhook HMAC secret (optional)')}
+          <input id="notif-webhook-secret" type="password" autoComplete="off" value={notifWebhookSecret}
+            placeholder={notifStatus?.webhookSecret?.configured ? `${t('Saved')} (${notifStatus.webhookSecret.preview || '••••'})` : t('Optional signing secret')}
+            onChange={event => setNotifWebhookSecret(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-telegram-token">
+          {t('Telegram Bot Token')}
+          <input id="notif-telegram-token" type="password" autoComplete="off" value={notifTelegramToken}
+            placeholder={notifStatus?.telegramBotToken?.configured ? `${t('Saved')} (${notifStatus.telegramBotToken.preview || '••••'})` : '123456:ABC-DEF...'}
+            onChange={event => setNotifTelegramToken(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-telegram-chat">
+          {t('Telegram Chat ID')}
+          <input id="notif-telegram-chat" value={notifTelegramChat} placeholder="-1001234567890"
+            onChange={event => setNotifTelegramChat(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-bark-url">
+          {t('Bark Push URL')}
+          <input id="notif-bark-url" type="password" autoComplete="off" value={notifBarkUrl}
+            placeholder={notifStatus?.barkUrl?.configured ? `${t('Saved')} (${notifStatus.barkUrl.preview || '••••'})` : 'https://api.day.app/YOUR_KEY'}
+            onChange={event => setNotifBarkUrl(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-feishu-url">
+          {t('Feishu / Lark Webhook URL')}
+          <input id="notif-feishu-url" type="password" autoComplete="off" value={notifFeishuUrl}
+            placeholder={notifStatus?.feishuWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.feishuWebhookUrl.preview || '••••'})` : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'}
+            onChange={event => setNotifFeishuUrl(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-wecom-url">
+          {t('WeCom Webhook URL')}
+          <input id="notif-wecom-url" type="password" autoComplete="off" value={notifWecomUrl}
+            placeholder={notifStatus?.wecomWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.wecomWebhookUrl.preview || '••••'})` : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'}
+            onChange={event => setNotifWecomUrl(event.currentTarget.value)} />
+        </label>
+        <label htmlFor="notif-low-disk-gb">
+          {t('Low disk threshold (GB)')}
+          <input id="notif-low-disk-gb" type="number" min="1" max="10000" value={notifLowDiskGb}
+            onChange={event => setNotifLowDiskGb(event.currentTarget.value)} />
+        </label>
+      </div>
+      <div className="settings-checks">
+        <SwitchField name="notifOnDownload" checked={notifOnDownload} onChange={event => setNotifOnDownload(event.currentTarget.checked)}>{t('Download completed')}</SwitchField>
+        <SwitchField name="notifOnImport" checked={notifOnImport} onChange={event => setNotifOnImport(event.currentTarget.checked)}>{t('Media imported to library')}</SwitchField>
+        <SwitchField name="notifOnWatchlist" checked={notifOnWatchlist} onChange={event => setNotifOnWatchlist(event.currentTarget.checked)}>{t('Watchlist & subscription matches')}</SwitchField>
+        <SwitchField name="notifOnLowDisk" checked={notifOnLowDisk} onChange={event => setNotifOnLowDisk(event.currentTarget.checked)}>{t('Low disk space alert')}</SwitchField>
+      </div>
+      <div className="settings-inline-actions">
+        <button type="submit" className="small primary" disabled={busyKey === 'notifications'}>{t('Save notifications')}</button>
+        <button type="button" className="small secondary" disabled={busyKey === 'test:notifications'} onClick={() => { void sendTestNotification(); }}>{t('Send test')}</button>
+        {feedback.notifications?.text && <span className={feedback.notifications.error ? 'torrent-error' : 'muted'} role={feedback.notifications.error ? 'alert' : 'status'}>{feedback.notifications.text}</span>}
+      </div>
+    </form>
+
+    <div className="settings-card" data-settings-subscriptions="true">
+      <div className="settings-card-header">
+        <div>
+          <h3>{t('RSS & search subscriptions')}</h3>
+          <p className="muted">{t('Automatically monitor RSS/Atom feeds or saved BT/eD2K/KAD searches and download matching releases.')}</p>
+        </div>
+        <button type="button" className="small secondary" disabled={busyKey === 'sub:run:all' || subscriptions.length === 0}
+          onClick={() => { void runSubscriptionNow(); }}>{t('Check all now')}</button>
+      </div>
+
+      {subscriptions.length > 0 && <div className="settings-indexer-list">
+        {subscriptions.map(rule => {
+          const busy = busyKey === `sub:${rule.id}` || busyKey === `sub:run:${rule.id}`;
+          return <div className="settings-indexer-row" key={rule.id} data-subscription-id={rule.id}>
+            <div className="settings-indexer-main">
+              <div className="settings-indexer-title">
+                <strong>{rule.name}</strong>
+                <span className="badge">{rule.kind === 'rss' ? 'RSS' : t('Search')}</span>
+                <span className="badge">{t`Every ${rule.intervalMinutes}m`}</span>
+                {rule.minQuality && <span className="badge">{rule.minQuality}</span>}
+                {rule.preferChineseSub && <span className="badge">{t('Chinese sub')}</span>}
+                <span className="status-pill" data-status={!rule.enabled ? 'paused' : rule.lastError ? 'error' : 'complete'}>
+                  {!rule.enabled ? t('Disabled') : t`${rule.matchCount || 0} matched`}
+                </span>
+              </div>
+              <p className="muted settings-indexer-url">{rule.kind === 'rss' ? rule.url : `${rule.query} (${rule.protocol || 'all'})`}</p>
+              {rule.lastMatchedName && <p className="muted">{t`Latest match: ${rule.lastMatchedName}`}</p>}
+              {rule.lastError && <p className="torrent-error" role="alert">{rule.lastError}</p>}
+              <div className="settings-inline-actions">
+                <button type="button" className="small secondary" disabled={busy} onClick={() => { void runSubscriptionNow(rule); }}>{t('Run now')}</button>
+                <button type="button" className="small secondary" disabled={busy} onClick={() => { void toggleSubscription(rule); }}>{rule.enabled ? t('Disable') : t('Enable')}</button>
+                <button type="button" className="small danger" disabled={busy} onClick={() => { void deleteSubscription(rule); }}>{t('Remove')}</button>
+              </div>
+            </div>
+          </div>;
+        })}
+      </div>}
+
+      <form className="settings-custom-indexer-form" onSubmit={createSubscription}>
+        <div className="settings-grid">
+          <label htmlFor="sub-name">
+            {t('Rule name')}
+            <input id="sub-name" required value={subName} placeholder={t('e.g. 4K Sci-Fi RSS or Weekly Anime')}
+              onChange={event => setSubName(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="sub-kind">
+            {t('Source type')}
+            <select id="sub-kind" value={subKind} onChange={event => setSubKind(event.currentTarget.value as 'rss' | 'search')}>
+              <option value="rss">{t('RSS / Atom feed')}</option>
+              <option value="search">{t('Saved resource search')}</option>
+            </select>
+          </label>
+          {subKind === 'rss' ? (
+            <label htmlFor="sub-url">
+              {t('Feed URL')}
+              <input id="sub-url" type="url" required value={subUrl} placeholder="https://example.org/rss.xml"
+                onChange={event => setSubUrl(event.currentTarget.value)} />
+            </label>
+          ) : (
+            <>
+              <label htmlFor="sub-query">
+                {t('Search query')}
+                <input id="sub-query" required value={subQuery} placeholder={t('Title or keywords')}
+                  onChange={event => setSubQuery(event.currentTarget.value)} />
+              </label>
+              <label htmlFor="sub-protocol">
+                {t('Network protocol')}
+                <select id="sub-protocol" value={subProtocol} onChange={event => setSubProtocol(event.currentTarget.value as 'all' | 'bt' | 'p2p')}>
+                  <option value="all">{t('All networks')}</option>
+                  <option value="bt">{t('BT / Magnet')}</option>
+                  <option value="p2p">{t('eD2K / KAD')}</option>
+                </select>
+              </label>
+            </>
+          )}
+          <label htmlFor="sub-include">
+            {t('Include keywords (comma-separated)')}
+            <input id="sub-include" value={subInclude} placeholder="1080p, WEB-DL"
+              onChange={event => setSubInclude(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="sub-exclude">
+            {t('Exclude keywords')}
+            <input id="sub-exclude" value={subExclude} placeholder="CAM, TS"
+              onChange={event => setSubExclude(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="sub-quality">
+            {t('Minimum quality')}
+            <select id="sub-quality" value={subMinQuality} onChange={event => setSubMinQuality(event.currentTarget.value)}>
+              <option value="">{t('Any quality')}</option>
+              <option value="720p">720p+</option>
+              <option value="1080p">1080p+</option>
+              <option value="2160p">2160p / 4K</option>
+            </select>
+          </label>
+          <label htmlFor="sub-interval">
+            {t('Check interval (minutes)')}
+            <input id="sub-interval" type="number" min="5" max="1440" value={subInterval}
+              onChange={event => setSubInterval(event.currentTarget.value)} />
+          </label>
+        </div>
+        <div className="settings-checks">
+          <SwitchField name="subAutoDownload" checked={subAutoDownload} onChange={event => setSubAutoDownload(event.currentTarget.checked)}>
+            {t('Automatically add matched links to Downloads')}
+          </SwitchField>
+          <SwitchField name="subPreferZh" checked={subPreferZh} onChange={event => setSubPreferZh(event.currentTarget.checked)}>
+            {t('Prefer releases with Chinese subtitles')}
+          </SwitchField>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="submit" className="small primary" disabled={busyKey === 'sub:add' || !subName.trim()}>{t('Add subscription')}</button>
+          {feedback.subscriptions?.text && <span className={feedback.subscriptions.error ? 'torrent-error' : 'muted'} role={feedback.subscriptions.error ? 'alert' : 'status'}>{feedback.subscriptions.text}</span>}
+        </div>
+      </form>
+    </div>
+  </>;
 }

@@ -45,6 +45,21 @@ interface SearchFilters { providers: string[]; category: string }
 type SearchDomainPreset = '' | 'all' | 'video' | 'archive' | 'games' | 'anime' | 'software';
 type SearchProtocolPreset = '' | 'all' | 'bt' | 'p2p';
 type ResultProtocolFilter = 'all' | 'bt' | 'p2p';
+type ResultSizeFilter = 'all' | 'under500m' | 'over500m' | 'over1g' | 'over5g';
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+function matchesResultSize(size: number | undefined, filter: ResultSizeFilter): boolean {
+  if (filter === 'all') return true;
+  if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return false;
+  switch (filter) {
+    case 'under500m': return size < 500 * MB;
+    case 'over500m': return size >= 500 * MB;
+    case 'over1g': return size >= GB;
+    case 'over5g': return size >= 5 * GB;
+  }
+}
 
 function providerProtocol(provider: SearchProvider): 'bt' | 'ed2k' | 'kad' {
   const proto = (provider.protocol || '').toLowerCase();
@@ -284,10 +299,14 @@ export class SearchView {
   activeDomain: SearchDomainPreset = 'all';
   activeProtocol: SearchProtocolPreset = 'all';
   resultProtocolFilter: ResultProtocolFilter = 'all';
+  resultSizeFilter: ResultSizeFilter = 'all';
+  copiedSource = '';
+  private copiedTimer = 0;
   probing = false;
   readonly form = requiredElement<HTMLFormElement>('search-form');
   readonly status = requiredElement('search-status');
   readonly resultProtocolBar = requiredElement('search-result-protocol-bar');
+  readonly resultSizeBar = requiredElement('search-result-size-bar');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
   readonly protocolSwitch = requiredElement('search-protocol-switch');
@@ -325,6 +344,46 @@ export class SearchView {
       this.resultProtocolFilter = filter;
       this.visibleResults = RESULT_BATCH_SIZE;
       this.renderResults();
+    });
+    this.resultSizeBar.addEventListener('click', event => {
+      const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-result-size]');
+      const filter = target?.dataset.resultSize as ResultSizeFilter | undefined;
+      if (!filter || filter === this.resultSizeFilter) return;
+      this.resultSizeFilter = filter;
+      this.visibleResults = RESULT_BATCH_SIZE;
+      this.renderResults();
+    });
+    this.list.addEventListener('click', event => {
+      const copyBtn = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-copy-source]');
+      const source = copyBtn?.dataset.copySource;
+      if (!source) return;
+      void (async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(source);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = source;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.append(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          this.copiedSource = source;
+          window.clearTimeout(this.copiedTimer);
+          this.copiedTimer = window.setTimeout(() => {
+            if (this.copiedSource === source) {
+              this.copiedSource = '';
+              this.renderResults();
+            }
+          }, 1800);
+          this.renderResults();
+        } catch {
+          this.setStatus(t('Could not copy link to clipboard.'), true);
+        }
+      })();
     });
     this.domainSwitch.addEventListener('click', event => {
       const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-search-domain]');
@@ -955,12 +1014,30 @@ export class SearchView {
         <button type="button" className={`small${this.resultProtocolFilter === 'p2p' ? ' active' : ''}`} data-result-protocol="p2p" aria-pressed={this.resultProtocolFilter === 'p2p' ? 'true' : 'false'}>{t`eD2K / KAD (${p2pCount})`}</button>
       </>);
     }
+    const hasSizes = this.results.some(result => typeof result.size === 'number' && result.size > 0);
+    if (!hasSizes && this.resultSizeFilter !== 'all') this.resultSizeFilter = 'all';
+    this.resultSizeBar.hidden = !hasSizes;
+    if (hasSizes) {
+      const sizeOptions: { id: ResultSizeFilter; label: string }[] = [
+        { id: 'all', label: t('Any size') },
+        { id: 'under500m', label: '< 500 MB' },
+        { id: 'over500m', label: '> 500 MB' },
+        { id: 'over1g', label: '> 1 GB' },
+        { id: 'over5g', label: '> 5 GB' },
+      ];
+      renderInto(this.resultSizeBar, <>
+        {sizeOptions.map(opt => (
+          <button key={opt.id} type="button" className={`small${this.resultSizeFilter === opt.id ? ' active' : ''}`}
+            data-result-size={opt.id} aria-pressed={this.resultSizeFilter === opt.id ? 'true' : 'false'}>{opt.label}</button>
+        ))}
+      </>);
+    }
     const rows = this.results
       .map((result, index) => ({ result, index }))
       .filter(({ result }) => {
-        if (this.resultProtocolFilter === 'bt') return !isP2PResult(result);
-        if (this.resultProtocolFilter === 'p2p') return isP2PResult(result);
-        return true;
+        if (this.resultProtocolFilter === 'bt' && isP2PResult(result)) return false;
+        if (this.resultProtocolFilter === 'p2p' && !isP2PResult(result)) return false;
+        return matchesResultSize(result.size, this.resultSizeFilter);
       });
     const numeric = (value: number | undefined): number => typeof value === 'number' && Number.isFinite(value) ? value : -Infinity;
     rows.sort((a, b) => {
@@ -1013,14 +1090,21 @@ export class SearchView {
             {this.button(actionIcon('download'), 'view-transfers', {}, 'row-action-icon primary', { 'aria-label': t('Open Downloads'), title: t('Open Downloads') })}
           </> : <>
             {this.button(actionIcon('download'), 'search-add', { source, ...(this.catalogContext || {}) }, 'row-action-icon primary', {
-              'aria-label': this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'),
-              title: this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'),
+              'aria-label': this.catalogContext?.['another-version'] ? t('Download another version') : (p2p || isDirectHTTP ? t('Download') : t('Add torrent')),
+              title: this.catalogContext?.['another-version'] ? t('Download another version') : (p2p || isDirectHTTP ? t('Download') : t('Add torrent')),
             })}
-            {this.button(actionIcon('checklist'), 'search-review', { source, ...(this.catalogContext || {}) }, 'row-action-icon', {
+            {!isDirectHTTP && this.button(actionIcon('checklist'), 'search-review', { source, ...(this.catalogContext || {}) }, 'row-action-icon', {
               'aria-label': t('Choose files'),
               title: t('Choose files'),
             })}
           </>)}
+          {source && /^(magnet:\?|ed2k:\/\/|https?:\/\/)/i.test(source) && (
+            <button type="button" className="row-action-icon" data-copy-source={source}
+              aria-label={this.copiedSource === source ? t('Link copied') : t('Copy link')}
+              title={this.copiedSource === source ? t('Link copied') : t('Copy link')}>
+              {actionIcon(this.copiedSource === source ? 'check' : 'copy')}
+            </button>
+          )}
           {result.url && /^https?:\/\//i.test(result.url) &&
             <a className="row-action-icon" href={result.url} target="_blank" rel="noopener noreferrer" aria-label={t('View source')} title={t('View source')}>{actionIcon('external')}</a>}
         </div>

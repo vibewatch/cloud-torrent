@@ -127,6 +127,13 @@ type Server struct {
 	watchHistoryMu           sync.Mutex
 	watchHistoryLoaded       bool
 	watchHistory             map[string]watchHistoryItem
+	notifyOnce               sync.Once
+	notifyCh                 chan notificationEvent
+	notifyMu                 sync.Mutex
+	notifySent               map[string]time.Time
+	subscriptionsMu          sync.Mutex
+	subscriptionsLoaded      bool
+	subscriptions            map[string]subscriptionRule
 	version                  string
 	started                  time.Time
 	eventLog                 *slog.Logger
@@ -192,6 +199,9 @@ func (s *Server) Run(version string) error {
 	workers.Go(func() { s.runProviderHealthProber(ctx) })
 	workers.Go(func() { s.runTrackerHealthProber(ctx) })
 	workers.Go(func() { s.collectStats(ctx) })
+	workers.Go(func() { s.runNotificationWorker(ctx) })
+	workers.Go(func() { s.runRateScheduleWorker(ctx) })
+	workers.Go(func() { s.runSubscriptionsWorker(ctx) })
 	defer func() {
 		stop()
 		workers.Wait()
@@ -338,6 +348,7 @@ func (s *Server) reconfigure(c engine.Config) error {
 		}
 		return err
 	}
+	s.applyEffectiveRateLimits()
 	if s.media != nil && (old.DownloadDirectory != c.DownloadDirectory || !slices.Equal(old.MediaRoots(), c.MediaRoots())) {
 		s.media.cancelBackgroundSubtitles()
 		s.media.cancelAll()

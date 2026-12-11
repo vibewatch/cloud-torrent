@@ -99,6 +99,38 @@ export interface Configuration {
   MaxActiveDownloads?: number;
   CompletedRetentionHours?: number;
 }
+export interface P2PStats {
+  btPort?: number;
+  btDhtNodesLive?: number;
+  btDhtNodesCached?: number;
+  ed2kTcpPort?: number;
+  ed2kHighId?: boolean;
+  ed2kServersTotal?: number;
+  ed2kServersHealthy?: number;
+  kadUdpPort?: number;
+  kadContacts?: number;
+  kadVerified?: number;
+  kadExternalIp?: string;
+  kadFirewalled?: boolean;
+  kadLookups?: number;
+  kadSourcesFound?: number;
+}
+export interface RateLimitRuntime {
+  scheduled?: boolean;
+  active?: boolean;
+  window?: string;
+  downloadRateLimit?: number;
+  uploadRateLimit?: number;
+}
+export interface NetworkStatusResponse {
+  p2p?: P2PStats;
+  rateLimit?: RateLimitRuntime;
+  trackersHealthy?: number;
+  trackersTotal?: number;
+  providersHealthy?: number;
+  providersTotal?: number;
+  generatedAt?: string;
+}
 export interface AppState {
   Storage?: { ConfigDirectory?: string };
   Torrents: Record<string, Torrent>;
@@ -109,6 +141,8 @@ export interface AppState {
   };
   Media: { Available?: boolean; ReviewRevision?: number };
   Health?: { Warnings?: string[]; Status?: string; DiskFree?: number };
+  P2P?: P2PStats;
+  RateLimit?: RateLimitRuntime;
 }
 export interface MediaItem {
   libraryCategory?: 'movie' | 'series' | 'music';
@@ -249,6 +283,8 @@ export interface WatchHistoryItem {
   position: number;
   duration?: number;
   completed?: boolean;
+  favorite?: boolean;
+  dismissedContinue?: boolean;
   audioTrack?: number;
   subtitleKey?: string;
   updatedAt: number;
@@ -285,16 +321,66 @@ export interface CustomIndexer {
   status?: string;
   latencyMs?: number;
 }
+export interface RateScheduleSettings {
+  enabled: boolean;
+  startTime: string;
+  endTime: string;
+  daysOfWeek?: number[];
+  downloadRateLimit: number;
+  uploadRateLimit: number;
+}
+export interface NotificationStatus {
+  enabled: boolean;
+  webhookUrl: KeyCredentialStatus;
+  webhookSecret: KeyCredentialStatus;
+  telegramBotToken: KeyCredentialStatus;
+  telegramChatId: string;
+  barkUrl: KeyCredentialStatus;
+  feishuWebhookUrl: KeyCredentialStatus;
+  wecomWebhookUrl: KeyCredentialStatus;
+  onDownloadDone: boolean;
+  onImportDone: boolean;
+  onWatchlistMatch: boolean;
+  onLowDisk: boolean;
+  lowDiskThresholdGb: number;
+}
+export interface SubscriptionRule {
+  id: string;
+  name: string;
+  kind: 'rss' | 'search';
+  url?: string;
+  query?: string;
+  protocol?: 'all' | 'bt' | 'p2p' | string;
+  includeKeywords?: string[];
+  excludeKeywords?: string[];
+  minQuality?: string;
+  preferChineseSub?: boolean;
+  minSizeMb?: number;
+  maxSizeMb?: number;
+  intervalMinutes: number;
+  enabled: boolean;
+  autoDownload: boolean;
+  lastCheckedAt?: string;
+  lastMatchedAt?: string;
+  lastMatchedName?: string;
+  lastError?: string;
+  matchCount?: number;
+}
 export interface IntegrationsState {
   tmdb: KeyCredentialStatus;
   omdb: KeyCredentialStatus;
   openSubtitles: KeyCredentialStatus;
   openSubtitlesUserAgent: string;
+  assrt?: KeyCredentialStatus;
   preferHardwareAccel: boolean;
   preferDirectStream: boolean;
   autoImportCatalog: boolean;
+  autoImportAllMedia?: boolean;
   autoFetchChineseSubs: boolean;
   hardwareEncoder?: string;
+  rateSchedule?: RateScheduleSettings;
+  rateLimitRuntime?: RateLimitRuntime;
+  notifications?: NotificationStatus;
   builtinIndexers: BuiltinIndexerStatus[];
   customIndexers: CustomIndexer[];
 }

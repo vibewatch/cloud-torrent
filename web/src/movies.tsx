@@ -229,6 +229,7 @@ export class MovieView {
   failedPosters = new Set<string>();
   loadedPosters = new Set<string>();
   private postersVisible = false;
+  private pausedPendingPosters = false;
   storageWarning = '';
   status = requiredElement('movies-status');
   wall = requiredElement('movie-wall');
@@ -556,16 +557,35 @@ export class MovieView {
     void this.loadDownloads(id, 'series');
   }
 
+  private hasUnloadedWallPosters(): boolean {
+    let pending = false;
+    const viewportLimit = (typeof innerHeight === 'number' ? innerHeight : 900) + 1500;
+    for (const img of this.wall.querySelectorAll<HTMLImageElement>('img[data-poster]')) {
+      const poster = img.dataset.poster || '';
+      if (!poster || this.failedPosters.has(poster)) continue;
+      if (img.complete && img.naturalWidth > 0) {
+        this.loadedPosters.add(poster);
+        continue;
+      }
+      const rect = img.getBoundingClientRect();
+      if (!this.loadedPosters.has(poster) && rect.bottom >= -200 && rect.top <= viewportLimit) pending = true;
+    }
+    return pending;
+  }
+
   openDetails(id: string, kind: ReleaseKind, anchor?: HTMLElement): void {
     const movie = this.feeds[kind]?.find(item => item.id === id);
     if (!movie) return;
     this.selected = movie;
     loadChineseMetadata([movie], this.metadataUpdated, false, true);
     this.anchor = anchor;
+    const hasPendingPosters = this.hasUnloadedWallPosters();
+    this.pausedPendingPosters = hasPendingPosters;
     document.documentElement.style.setProperty('--movie-scrollbar-width', `${innerWidth - document.documentElement.clientWidth}px`);
     document.documentElement.classList.add('movie-dialog-open');
     this.dialog.showModal();
-    this.render();
+    if (hasPendingPosters) this.render();
+    else if (this.failedPosters.size > 0) requiredElement('movies-posters-feedback').hidden = true;
     this.renderDetails();
     this.dialog.scrollTop = 0;
     requiredElement('movie-detail-close').focus({ preventScroll: true });
@@ -705,7 +725,12 @@ export class MovieView {
     renderInto(this.detailBody, null);
     this.season = null;
     this.anotherVersions.clear();
-    this.render();
+    if (this.pausedPendingPosters) {
+      this.pausedPendingPosters = false;
+      this.render();
+    } else if (this.failedPosters.size > 0) {
+      requiredElement('movies-posters-feedback').hidden = false;
+    }
     document.documentElement.classList.remove('movie-dialog-open');
     document.documentElement.style.removeProperty('--movie-scrollbar-width');
     if (restore && this.anchor?.isConnected) this.anchor.focus({ preventScroll: true });
@@ -766,7 +791,7 @@ export class MovieView {
 
   poster(movie: Release, lazy = true, children?: ReactNode): ReactNode {
     const poster = movie.poster || '';
-    const visible = this.postersVisible && (lazy ? !this.dialog.open : this.dialog.open);
+    const visible = this.postersVisible && (lazy ? (!this.dialog.open || this.loadedPosters.has(poster)) : this.dialog.open);
     const hasImage = /^\/api\/movies\/poster\?id=/.test(poster) && !this.failedPosters.has(poster);
     const posterState = hasImage ? (this.loadedPosters.has(poster) ? ' is-loaded' : ' is-loading') : '';
     return <div className={`movie-poster${posterState}`}>
@@ -961,7 +986,8 @@ export class MovieView {
     requiredElement('movies-cover-credit').hidden = this.kind !== 'series' || !filtered.length;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]) ||
       (this.filters[this.kind].region || '') !== '';
-    const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length;
+    const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length +
+      ((this.filters[this.kind].region || '') !== '' ? 1 : 0);
     const filterLabel = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
     requiredElement('movies-filter-label').textContent = filterLabel;
     const moreFilters = requiredElement('movies-more-filters');

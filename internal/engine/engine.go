@@ -39,23 +39,26 @@ type Engine struct {
 	incomplete      map[string]bool
 	cancel          chan struct{}
 	closed          bool
-	downloadLimiter *rate.Limiter
-	uploadLimiter   *rate.Limiter
-	nextQueueOrder  uint64
-	maintenanceErr  string
-	extraTrackers   []string
-	netMu           sync.Mutex
-	customDial      func(ctx context.Context, network, address string) (net.Conn, error)
-	extHTTP         *http.Client
-	ed2kServers        []ed2k.ServerEntry
-	ed2kUserHash       [16]byte
-	kadID              ed2k.KadID
-	kadNode            *ed2k.KadNode
-	ed2kHighID         bool
-	ed2kHighIDAt       int64
-	ed2kClientID       uint32
-	lastNodesDatSync   int64
-	lastServerMetSync  int64
+	downloadLimiter        *rate.Limiter
+	uploadLimiter          *rate.Limiter
+	effectiveDownloadLimit int64
+	effectiveUploadLimit   int64
+	nextQueueOrder         uint64
+	maintenanceErr         string
+	extraTrackers          []string
+	netMu                  sync.Mutex
+	customDial             func(ctx context.Context, network, address string) (net.Conn, error)
+	extHTTP                *http.Client
+	ed2kServers            []ed2k.ServerEntry
+	ed2kUserHash           [16]byte
+	kadID                  ed2k.KadID
+	kadNode                *ed2k.KadNode
+	ed2kHighID             bool
+	ed2kHighIDAt           int64
+	ed2kClientID           uint32
+	lastNodesDatSync       int64
+	lastServerMetSync      int64
+	p2pLastRefresh         time.Time
 	btDHTCached        []btDHTNodeEntry
 	btDHTDigest        [32]byte
 	kadDigest          [32]byte
@@ -130,6 +133,8 @@ func (e *Engine) Configure(c Config) (err error) {
 		previous := e.config
 		e.downloadLimiter.SetLimit(transferLimit(c.DownloadRateLimit))
 		e.uploadLimiter.SetLimit(transferLimit(c.UploadRateLimit))
+		e.effectiveDownloadLimit = c.DownloadRateLimit
+		e.effectiveUploadLimit = c.UploadRateLimit
 		e.config = c
 		var policyErr error
 		if c.CompletedRetentionHours != previous.CompletedRetentionHours {
@@ -141,6 +146,8 @@ func (e *Engine) Configure(c Config) (err error) {
 			e.config = previous
 			e.downloadLimiter.SetLimit(transferLimit(previous.DownloadRateLimit))
 			e.uploadLimiter.SetLimit(transferLimit(previous.UploadRateLimit))
+			e.effectiveDownloadLimit = previous.DownloadRateLimit
+			e.effectiveUploadLimit = previous.UploadRateLimit
 			e.scheduleLocked(false)
 			return policyErr
 		}
@@ -302,6 +309,7 @@ func (e *Engine) openLocked(c Config, cacheDir string, records []savedTorrent, t
 	}
 	e.client, e.storage, e.config, e.cacheDir = client, data, c, cacheDir
 	e.downloadLimiter, e.uploadLimiter = clientConfig.DownloadRateLimiter, clientConfig.UploadRateLimiter
+	e.effectiveDownloadLimit, e.effectiveUploadLimit = c.DownloadRateLimit, c.UploadRateLimit
 	e.btDHTCached = cachedBTDHT
 	e.btDHTDigest = digestBTDHTNodes(cachedBTDHT)
 	e.lastNodeCacheFlush = time.Now()

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/dht/v2"
@@ -743,6 +744,126 @@ func (e *Engine) KADNode() *ed2k.KadNode {
 		return nil
 	}
 	return e.kadNode
+}
+
+// SetEffectiveRateLimits applies live download/upload byte/sec caps to the
+// running limiters (used by scheduled bandwidth windows) without overwriting
+// the base Config values.
+func (e *Engine) SetEffectiveRateLimits(downloadBps, uploadBps int64) {
+	if downloadBps < 0 {
+		downloadBps = 0
+	}
+	if uploadBps < 0 {
+		uploadBps = 0
+	}
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.closed {
+		return
+	}
+	if e.downloadLimiter != nil {
+		e.downloadLimiter.SetLimit(transferLimit(downloadBps))
+	}
+	if e.uploadLimiter != nil {
+		e.uploadLimiter.SetLimit(transferLimit(uploadBps))
+	}
+	e.effectiveDownloadLimit = downloadBps
+	e.effectiveUploadLimit = uploadBps
+}
+
+// EffectiveRateLimits returns the currently enforced download/upload caps in bytes/sec.
+func (e *Engine) EffectiveRateLimits() (int64, int64) {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	return e.effectiveDownloadLimit, e.effectiveUploadLimit
+}
+
+// RefreshP2P triggers an immediate background refresh of BT DHT, KAD routing
+// table + firewall check, and eD2K server list (rate-limited to once per 10s).
+func (e *Engine) RefreshP2P() bool {
+	e.mut.Lock()
+	if e.closed || e.client == nil || e.cancel == nil {
+		e.mut.Unlock()
+		return false
+	}
+	if !e.p2pLastRefresh.IsZero() && time.Since(e.p2pLastRefresh) < 10*time.Second {
+		e.mut.Unlock()
+		return false
+	}
+	e.p2pLastRefresh = time.Now()
+	engineCancel := e.cancel
+	kad := e.kadNode
+	client := e.client
+	e.mut.Unlock()
+
+	e.workers.Add(1)
+	go func() {
+		defer e.workers.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		go func() {
+			select {
+			case <-engineCancel:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+
+		var wg sync.WaitGroup
+		if client != nil {
+			for _, ds := range client.DhtServers() {
+				if wrapper, ok := ds.(torrent.AnacrolixDhtServerWrapper); ok && wrapper.Server != nil {
+					srv := wrapper.Server
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						_, _ = srv.BootstrapContext(ctx)
+					}()
+				}
+			}
+		}
+		if kad != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				bCtx, bCancel := context.WithTimeout(ctx, 5*time.Second)
+				defer bCancel()
+				_ = kad.Bootstrap(bCtx)
+				fwCtx, fwCancel := context.WithTimeout(ctx, 4*time.Second)
+				defer fwCancel()
+				_ = kad.ProbeFirewall(fwCtx)
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			httpClient := e.externalHTTPClient()
+			if servers, err := fetchRemoteServerMet(ctx, httpClient, ed2k.DefaultServerMetURL); err == nil && len(servers) > 0 {
+				if e.lockIfActive(engineCancel) {
+					e.mergeED2KServersLocked(servers)
+					e.lastServerMetSync = time.Now().Unix()
+					e.persistNodeCachesLocked()
+					e.mut.Unlock()
+				}
+			}
+			// Wake eD2K server scheduler if active so it refreshes server health / HighID.
+			e.mut.Lock()
+			wake := e.ed2kSrvWake
+			e.mut.Unlock()
+			if wake != nil {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+		}()
+		wg.Wait()
+		if e.lockIfActive(engineCancel) {
+			e.persistNodeCachesLocked()
+			e.mut.Unlock()
+		}
+	}()
+	return true
 }
 
 // P2PStats returns a thread-safe snapshot of BitTorrent DHT, eD2K, and KAD state.

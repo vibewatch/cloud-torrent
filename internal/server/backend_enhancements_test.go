@@ -315,6 +315,8 @@ func TestSidecarSubtitlesGB18030ASSConversionAndOnlineSubtitles(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{"application/x-gzip"}},
 				Body:       io.NopCloser(bytes.NewReader(gzippedPayload)),
 			}, nil
+		case "www.shooter.cn":
+			return searchHTTPResponse(""), nil
 		default:
 			t.Fatalf("unexpected subtitle host: %s", r.URL.Host)
 			return nil, nil

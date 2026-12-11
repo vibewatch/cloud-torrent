@@ -10,7 +10,7 @@
 
 <table>
   <tr>
-    <td><img src="docs/images/files-downloads.png" alt="文件与下载" /><br/><sub><b>文件与下载</b> — 统一任务进度与服务器文件树</sub></td>
+    <td><img src="docs/images/files-downloads.png" alt="下载" /><br/><sub><b>下载</b> — 统一任务进度与服务器文件树</sub></td>
     <td><img src="docs/images/media-library.png" alt="媒体库" /><br/><sub><b>媒体库</b> — 电影、剧集、音乐与继续观看</sub></td>
   </tr>
   <tr>
@@ -21,19 +21,19 @@
 
 ## 核心特性
 
-- **多协议统一引擎**：原生支持 BitTorrent v1/v2/混合种子、纯 Go eD2K/eMule（含 `>4 GiB` 64 位分块与 `server.met`）、以及支持分片断点续传与未知长度流式写入的 HTTP(S) 下载。
-- **影视发现与自动追更**：自动追踪当年新上映电影与近期剧集，提供片源画质评分（4K/HDR/DV/中文字幕/CAM 标识）、TMDB/TVmaze/Wikidata 双语元数据，以及追剧关注与自动洗版升级。
-- **聚合种子搜索**：覆盖 33+ 内置站点与 eD2K 实时搜索，支持自定义 HTML 抓取规则、私有站 Passkey RSS 与 Torznab，无需 Jackett。
-- **统一文件与下载工作区**：将活跃下载、做种任务与服务器下载目录融合在同一棵目录树中，支持先选文件、边下边播，以及基于只读预览和确认令牌的规范化**整理并入库**。
-- **客户端优先浏览器影院**：优先 HTTP `206` 直连播放、零拷贝 MKV/MP4 虚拟文件头多音轨切换（`?audio=N`）与无损 fMP4 HLS 封装；WebGPU/WebGL2 画质增强、Web Audio 音效均衡、内置 SRT/ASS/WebAssembly 蓝光 PGS 字幕与双语同显全部在浏览器完成。
-- **单二进制与完整双语**：前端资源、字体与图标通过 `//go:embed` 编译进单个 `CGO_ENABLED=0` Go 程序，内置英文 / 简体中文完整切换与移动端适配。
+- **多协议统一引擎与实时网络诊断**：原生支持 BitTorrent v1/v2/混合种子、纯 Go eD2K/eMule（含 `>4 GiB` 64 位分块、`server.met`、KAD DHT 与 180 KiB 块级断点续传）及分片 HTTP(S) 下载，并内置 P2P 网络状态面板与分时段限速计划。
+- **影视发现、自动追更与 RSS/搜索订阅**：自动追踪当年新上映电影与近期剧集，提供片源画质评分（4K/HDR/DV/中文字幕/CAM 标识）、TMDB/TVmaze/Wikidata 双语元数据、自动洗版升级，以及定时拉取 RSS/Atom 与关键词订阅自动下载。
+- **多协议聚合资源搜索**：同时覆盖 33+ 内置 BitTorrent 站点、`eD2K 服务器` 与 `KAD 网络` 实时搜索，支持体积筛选、一键复制链接、自定义 HTML 抓取规则、私有站 Passkey RSS 与 Torznab，无需 Jackett。
+- **统一任务与下载工作区 + 消息推送**：将活跃下载、做种任务与服务器下载目录融合在同一棵目录树中，支持先选文件、边下边播、基于预览令牌的规范化**整理并入库**（可选开启自动入库），以及 Webhook（HMAC）、Telegram、Bark、飞书、企业微信多渠道推送通知。
+- **客户端优先浏览器影院与媒体库筛选**：优先 HTTP `206` 直连播放、零拷贝 MKV/MP4 虚拟多音轨切换（`?audio=N`）与无损 fMP4 HLS 封装；内置 WebGPU/WebGL2 画质增强、Web Audio 音效、跳过片头、原生 AirPlay、SRT/ASS/WebAssembly 蓝光 PGS 与双语字幕（支持零配置射手影音、伪射手 ASSRT 与 OpenSubtitles 在线搜字幕），以及收藏/未看/类型/年份/演职员筛选。
+- **单二进制、可安装 PWA 与完整双语**：前端资源、PWA 清单、字体与图标通过 `//go:embed` 编译进单个 `CGO_ENABLED=0` Go 程序，内置英文 / 简体中文完整切换与移动端适配。
 
 ## 系统工作流概览
 
 ```mermaid
 flowchart LR
-    Discover["1. 影视发现 & 追剧关注"] -->|"选择版本 / 自动洗版"| Workspace["3. 文件与下载\n(任务 + 暂存目录)"]
-    Search["2. 种子搜索\n(BT / eD2K / HTTP)"] -->|"添加链接 / 选择文件"| Workspace
+    Discover["1. 影视发现 & 追剧关注"] -->|"选择版本 / 自动洗版"| Workspace["3. 下载\n(任务 + 暂存目录)"]
+    Search["2. 资源搜索\n(BT / eD2K / KAD / HTTP)"] -->|"添加链接 / 选择文件"| Workspace
     Workspace -->|"预览命名 -> 确认入库\n(或自动入库)"| Library["4. 媒体库\n(电影 / 剧集 / 音乐)"]
     Workspace -.->|"直连 / 边下边播"| Player["影院播放器\n(WebGPU · Web Audio · PGS/双语字幕)"]
     Library -->|"继续观看 / 剧集连播"| Player

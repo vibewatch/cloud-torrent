@@ -21,12 +21,12 @@
 
 ## Highlights
 
-- **Unified Multi-Protocol Transfer Engine**: Native BitTorrent v1/v2/hybrid (`anacrolix/torrent`), pure-Go eD2K/eMule (including `>4 GiB` 64-bit chunks and `server.met`), and resumable multi-range / chunked HTTP(S) downloads behind one queue scheduler.
-- **Movies & TV Discovery + Watchlist**: Automatically tracks current-year films and recent episodes with release quality scoring (`4K`, `HDR`, `DV`, `Chinese Sub`, `CAM` alerts), verified TMDB/TVmaze/Wikidata bilingual metadata, and automatic quality upgrades.
-- **Federated Search (No Jackett Needed)**: Searches 33+ public providers and live `eD2K Network` servers across domain channel presets, plus built-in custom HTML scrapers, Passkey RSS feeds, and Torznab indexers.
-- **Unified Files & Downloads Workspace**: Active and seeding transfers fuse onto their top-level server folders with file-selection review, sequential **Stream now** playback, and read-only preview + confirmation-token **Organize & import**.
-- **Client-First Cinema Player**: Prefers zero-loss HTTP `206` Direct Play, zero-copy virtual EBML/MP4 multi-audio track selection (`?audio=N`), and lossless fMP4 HLS remuxing—with WebGPU/WebGL2 picture enhancement, Web Audio DSP, and browser-rendered SRT/ASS/WebAssembly Blu-ray PGS & bilingual subtitles.
-- **Single Binary & Full Bilingual UI**: Embedded React 19 UI, local variable fonts (`Mona Sans` + `Noto Sans SC`), and crisp SVG icons in a single `CGO_ENABLED=0` binary with seamless English / Simplified Chinese switching and responsive mobile layout.
+- **Unified Multi-Protocol Transfer Engine**: Native BitTorrent v1/v2/hybrid (`anacrolix/torrent`), pure-Go eD2K/eMule (with `>4 GiB` 64-bit chunks, `server.met`, KAD DHT, and 180 KiB partial-block crash resume), and resumable multi-range / chunked HTTP(S) downloads behind one queue scheduler with live P2P network status and scheduled speed limits.
+- **Movies & TV Discovery, Watchlist & RSS Subscriptions**: Automatically tracks current-year films and recent episodes with release quality scoring (`4K`, `HDR`, `DV`, `Chinese Sub`, `CAM` alerts), verified TMDB/TVmaze/Wikidata bilingual metadata, Watchlist auto-upgrade, and periodic RSS/Atom & saved-search auto-download subscriptions.
+- **Federated Resource Search (No Jackett Needed)**: Searches 33+ public BitTorrent providers alongside live `eD2K Server` and `KAD DHT` networks with size filters, one-click link copy, custom HTML scrapers, Passkey RSS feeds, and Torznab indexers.
+- **Unified Downloads Workspace & Push Alerts**: Active and seeding transfers fuse onto their top-level server folders with file-selection review, sequential **Stream now** playback, read-only preview + confirmation-token **Organize & import** (plus opt-in auto-import for all verified media), and push notifications to Webhook (HMAC), Telegram, Bark, Feishu, and WeCom.
+- **Client-First Cinema Player & Rich Media Library**: Prefers zero-loss HTTP `206` Direct Play, zero-copy virtual EBML/MP4 multi-audio track selection (`?audio=N`), and lossless fMP4 HLS remuxing—with WebGPU/WebGL2 picture enhancement, Web Audio DSP, Skip Intro, native AirPlay, browser-rendered SRT/ASS/WebAssembly Blu-ray PGS & bilingual subtitles (with zero-key Shooter SVPlayer, ASSRT, and OpenSubtitles online search), plus Favorites, Unwatched, Genre, Year, and Cast/Director library filters.
+- **Single Binary, Installable PWA & Full Bilingual UI**: Embedded React 19 UI, installable web app manifest, local variable fonts (`Mona Sans` + `Noto Sans SC`), and crisp SVG icons in a single `CGO_ENABLED=0` binary with seamless English / Simplified Chinese switching and responsive mobile layout.
 
 ## Lifecycle Workflow
 

@@ -21,19 +21,21 @@ import (
 const maxWatchHistoryEntries = 100
 
 type watchHistoryItem struct {
-	Key         string  `json:"key"`
-	ItemID      string  `json:"itemId,omitempty"`
-	Path        string  `json:"path,omitempty"`
-	Title       string  `json:"title"`
-	SeriesTitle string  `json:"seriesTitle,omitempty"`
-	Season      int     `json:"season,omitempty"`
-	Episode     int     `json:"episode,omitempty"`
-	Position    float64 `json:"position"`
-	Duration    float64 `json:"duration,omitempty"`
-	Completed   bool    `json:"completed,omitempty"`
-	AudioTrack  *int    `json:"audioTrack,omitempty"`
-	SubtitleKey string  `json:"subtitleKey,omitempty"`
-	UpdatedAt   int64   `json:"updatedAt"`
+	Key               string  `json:"key"`
+	ItemID            string  `json:"itemId,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	Title             string  `json:"title"`
+	SeriesTitle       string  `json:"seriesTitle,omitempty"`
+	Season            int     `json:"season,omitempty"`
+	Episode           int     `json:"episode,omitempty"`
+	Position          float64 `json:"position"`
+	Duration          float64 `json:"duration,omitempty"`
+	Completed         bool    `json:"completed,omitempty"`
+	Favorite          bool    `json:"favorite,omitempty"`
+	DismissedContinue bool    `json:"dismissedContinue,omitempty"`
+	AudioTrack        *int    `json:"audioTrack,omitempty"`
+	SubtitleKey       string  `json:"subtitleKey,omitempty"`
+	UpdatedAt         int64   `json:"updatedAt"`
 }
 
 type watchHistoryFile struct {
@@ -173,7 +175,22 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		defer r.Body.Close()
-		var req watchHistoryItem
+		var req struct {
+			Key               string   `json:"key"`
+			ItemID            string   `json:"itemId,omitempty"`
+			Path              string   `json:"path,omitempty"`
+			Title             string   `json:"title"`
+			SeriesTitle       string   `json:"seriesTitle,omitempty"`
+			Season            int      `json:"season,omitempty"`
+			Episode           int      `json:"episode,omitempty"`
+			Position          *float64 `json:"position,omitempty"`
+			Duration          *float64 `json:"duration,omitempty"`
+			Completed         *bool    `json:"completed,omitempty"`
+			Favorite          *bool    `json:"favorite,omitempty"`
+			DismissedContinue *bool    `json:"dismissedContinue,omitempty"`
+			AudioTrack        *int     `json:"audioTrack,omitempty"`
+			SubtitleKey       *string  `json:"subtitleKey,omitempty"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Invalid watch history payload", http.StatusBadRequest)
 			return
@@ -186,38 +203,74 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 				key = "path:" + strings.TrimSpace(req.Path)
 			}
 		}
-		if key == "" || len(key) > 300 || math.IsNaN(req.Position) || math.IsInf(req.Position, 0) || req.Position < 0 {
+		if key == "" || len(key) > 300 {
 			http.Error(w, "Invalid watch history key or position", http.StatusBadRequest)
 			return
 		}
-		duration := max(req.Duration, 0)
-		if math.IsNaN(duration) || math.IsInf(duration, 0) {
-			duration = 0
-		}
-		var audioTrack *int
-		if req.AudioTrack != nil && *req.AudioTrack >= 0 && *req.AudioTrack <= 64 {
-			idx := *req.AudioTrack
-			audioTrack = &idx
-		}
-		completed := req.Completed || (duration > 60 && req.Position/duration >= 0.93)
-		entry := watchHistoryItem{
-			Key:         key,
-			ItemID:      boundedSearchValue(strings.TrimSpace(req.ItemID), 120),
-			Path:        boundedSearchValue(strings.TrimSpace(req.Path), 512),
-			Title:       boundedSearchValue(cmp.Or(strings.TrimSpace(req.Title), strings.TrimSpace(req.Path), key), 240),
-			SeriesTitle: boundedSearchValue(strings.TrimSpace(req.SeriesTitle), 200),
-			Season:      max(req.Season, 0),
-			Episode:     max(req.Episode, 0),
-			Position:    math.Round(req.Position*10) / 10,
-			Duration:    math.Round(duration*10) / 10,
-			Completed:   completed,
-			AudioTrack:  audioTrack,
-			SubtitleKey: boundedSearchValue(strings.TrimSpace(req.SubtitleKey), 160),
-			UpdatedAt:   time.Now().Unix(),
+		if req.Position != nil && (math.IsNaN(*req.Position) || math.IsInf(*req.Position, 0) || *req.Position < 0) {
+			http.Error(w, "Invalid watch history key or position", http.StatusBadRequest)
+			return
 		}
 
 		s.watchHistoryMu.Lock()
 		s.ensureWatchHistoryLoadedLocked()
+		prev := s.watchHistory[key]
+
+		pos := prev.Position
+		if req.Position != nil {
+			pos = math.Round(*req.Position*10) / 10
+		}
+		duration := prev.Duration
+		if req.Duration != nil {
+			d := max(*req.Duration, 0)
+			if !math.IsNaN(d) && !math.IsInf(d, 0) {
+				duration = math.Round(d*10) / 10
+			}
+		}
+		audioTrack := prev.AudioTrack
+		if req.AudioTrack != nil && *req.AudioTrack >= 0 && *req.AudioTrack <= 64 {
+			idx := *req.AudioTrack
+			audioTrack = &idx
+		}
+		subtitleKey := prev.SubtitleKey
+		if req.SubtitleKey != nil {
+			subtitleKey = boundedSearchValue(strings.TrimSpace(*req.SubtitleKey), 160)
+		}
+		completed := prev.Completed
+		if req.Completed != nil {
+			completed = *req.Completed
+		} else if req.Position != nil && duration > 60 && pos/duration >= 0.93 {
+			completed = true
+		}
+		favorite := prev.Favorite
+		if req.Favorite != nil {
+			favorite = *req.Favorite
+		}
+		dismissed := prev.DismissedContinue
+		if req.DismissedContinue != nil {
+			dismissed = *req.DismissedContinue
+		} else if req.Position != nil && pos > 0 && !completed {
+			dismissed = false
+		}
+
+		entry := watchHistoryItem{
+			Key:               key,
+			ItemID:            boundedSearchValue(cmp.Or(strings.TrimSpace(req.ItemID), prev.ItemID), 120),
+			Path:              boundedSearchValue(cmp.Or(strings.TrimSpace(req.Path), prev.Path), 512),
+			Title:             boundedSearchValue(cmp.Or(strings.TrimSpace(req.Title), prev.Title, strings.TrimSpace(req.Path), key), 240),
+			SeriesTitle:       boundedSearchValue(cmp.Or(strings.TrimSpace(req.SeriesTitle), prev.SeriesTitle), 200),
+			Season:            max(cmp.Or(req.Season, prev.Season), 0),
+			Episode:           max(cmp.Or(req.Episode, prev.Episode), 0),
+			Position:          pos,
+			Duration:          duration,
+			Completed:         completed,
+			Favorite:          favorite,
+			DismissedContinue: dismissed,
+			AudioTrack:        audioTrack,
+			SubtitleKey:       subtitleKey,
+			UpdatedAt:         time.Now().Unix(),
+		}
+
 		s.watchHistory[key] = entry
 		if len(s.watchHistory) > maxWatchHistoryEntries+20 {
 			var all []watchHistoryItem
@@ -427,7 +480,9 @@ func (m *mediaLibraryManager) recordAutoImportSkip(key string) {
 // downloads into the default media root using the shared canonical naming planner,
 // and optionally saves a matching Chinese sidecar subtitle next to the video.
 func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context) {
-	if !m.server.autoImportCatalogEnabled() {
+	allowCatalog := m.server.autoImportCatalogEnabled()
+	allowAll := m.server.autoImportAllMediaEnabled()
+	if !allowCatalog && !allowAll {
 		return
 	}
 	cfg := m.server.engine.Config()
@@ -443,7 +498,10 @@ func (m *mediaLibraryManager) autoImportVerifiedCatalogItems(ctx context.Context
 	var candidates []autoImportCandidate
 	pendingCleanup := false
 	for id, item := range m.items {
-		if item.DeleteState != "active" || (item.AcquisitionID == "" && item.Origin != "catalog") {
+		if item.DeleteState != "active" {
+			continue
+		}
+		if !allowAll && item.AcquisitionID == "" && item.Origin != "catalog" {
 			continue
 		}
 		if item.ImportRequested && item.Archive != nil && !item.Archive.SourceRemoved {
@@ -517,9 +575,10 @@ func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibrar
 	if err != nil {
 		return
 	}
-	var movieHash string
+	var movieHash, shooterHash string
 	byteSize := stat.Size()
 	movieHash, _ = computeOpenSubtitlesHash(f, byteSize)
+	shooterHash, _ = computeShooterHash(f, byteSize)
 	f.Close()
 
 	subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -528,7 +587,7 @@ func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibrar
 	imdbID := canonicalCatalogIMDb(baseCatalogID)
 	seriesTitle, season, episode, _ := itemSeriesSeasonEpisode(item)
 	queryText := cmp.Or(strings.TrimSpace(item.LibraryTitle), strings.TrimSpace(item.Catalog.Name), seriesTitle, strings.TrimSpace(item.FileName))
-	results, err := s.searchOnlineSubtitles(subCtx, movieHash, byteSize, imdbID, season, episode, queryText)
+	results, err := s.searchOnlineSubtitlesWithShooter(subCtx, movieHash, shooterHash, path.Base(item.Path), byteSize, imdbID, season, episode, queryText)
 	if err != nil || len(results) == 0 {
 		return
 	}
@@ -547,15 +606,22 @@ func (s *Server) tryAutoSaveChineseSidecar(ctx context.Context, item mediaLibrar
 		return
 	}
 	var raw []byte
+	fallbackFmt := entry.format
 	if fileIDStr, isV1 := strings.CutPrefix(entry.downloadURL, "osv1:"); isV1 {
 		raw, err = s.downloadOpenSubtitlesV1(subCtx, fileIDStr)
+	} else if subIDStr, isASSRT := strings.CutPrefix(entry.downloadURL, "assrt:"); isASSRT {
+		var detectedExt string
+		raw, detectedExt, err = s.downloadASSRTSubtitle(subCtx, subIDStr)
+		if detectedExt != "" {
+			fallbackFmt = detectedExt
+		}
 	} else {
 		raw, err = s.fetchOpenSubtitlesRaw(subCtx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
 	}
 	if err != nil {
 		return
 	}
-	unpacked, format, err := unpackOnlineSubtitleArchive(raw, entry.format)
+	unpacked, format, err := unpackOnlineSubtitleArchive(raw, fallbackFmt)
 	if err != nil || (format != "srt" && format != "ass" && format != "ssa" && format != "vtt") {
 		return
 	}

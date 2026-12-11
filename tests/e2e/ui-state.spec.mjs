@@ -414,6 +414,39 @@ for (const language of ['en', 'zh-CN']) {
   });
 }
 
+test('opening and closing movie detail dialog does not unload or refresh loaded discovery posters', async ({ page }) => {
+  const image = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#30405a"/></svg>';
+  let posterRequests = 0;
+  const movies = Array.from({ length: 4 }, (_, index) => ({
+    id: `tt800000${index}`, name: `Stable Film ${index}`, year: 2026, published: new Date().toISOString(),
+    searchQuery: `Stable Film ${index} 2026`, poster: `/api/movies/poster?id=tt800000${index}&kind=movie`,
+  }));
+  const f = await fixture(page, { language: 'en', url: '/?view=movies',
+    movies: { movies, updatedAt: new Date().toISOString() },
+    posters: route => {
+      posterRequests++;
+      return route.fulfill({ contentType: 'image/svg+xml', body: image });
+    },
+    catalogDownloads: { downloads: [{ name: 'Stable Film 1080p', magnet: `magnet:?xt=urn:btih:${'b'.repeat(40)}` }] },
+  });
+  await expect.poll(() => page.locator('#movie-wall img[data-poster]').evaluateAll(images =>
+    images.length === 4 && images.every(img => img.complete && img.naturalWidth > 0))).toBe(true);
+  await page.evaluate(() => {
+    window.__wallMutations = 0;
+    const wall = document.getElementById('movie-wall');
+    const observer = new MutationObserver(records => { window.__wallMutations += records.length; });
+    observer.observe(wall, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+  });
+  await page.locator('.movie-card-open').first().click();
+  await expect(page.locator('#movie-dialog')).toBeVisible();
+  await expect(page.locator('.movie-download-row')).toContainText('Stable Film 1080p');
+  await page.locator('#movie-detail-close').click();
+  await expect(page.locator('#movie-dialog')).toBeHidden();
+  expect(await page.evaluate(() => window.__wallMutations)).toBe(0);
+  expect(posterRequests).toBeLessThanOrEqual(5);
+  expect(f.errors).toEqual([]);
+});
+
 test('leaving slow Chinese metadata frees HTTP connections and owned movie dialog hides empty torrent heading', async ({ page, baseURL }) => {
   const hangingMetadata = new Set();
   let searchRequests = 0;

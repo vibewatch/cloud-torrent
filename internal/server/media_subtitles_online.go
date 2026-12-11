@@ -73,7 +73,9 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 	episode, _ := strconv.Atoi(r.URL.Query().Get("episode"))
 
 	var movieHash string
+	var shooterHash string
 	var movieByteSize int64
+	var resolvedFileName string
 
 	if itemID != "" || mediaPath != "" {
 		s.opMu.Lock()
@@ -107,11 +109,13 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 		s.opMu.Unlock()
 
 		if validDownloadPath(resolvedPath) {
+			resolvedFileName = path.Base(resolvedPath)
 			if root, err := openDownloadRoot(directory, resolvedPath); err == nil {
 				if file, openErr := root.Open(resolvedPath); openErr == nil {
 					if stat, statErr := file.Stat(); statErr == nil && stat.Mode().IsRegular() {
 						movieByteSize = stat.Size()
 						movieHash, _ = computeOpenSubtitlesHash(file, movieByteSize)
+						shooterHash, _ = computeShooterHash(file, movieByteSize)
 					}
 					file.Close()
 				}
@@ -148,7 +152,7 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	results, err := s.searchOnlineSubtitles(ctx, movieHash, movieByteSize, imdbID, season, episode, queryText)
+	results, err := s.searchOnlineSubtitlesWithShooter(ctx, movieHash, shooterHash, resolvedFileName, movieByteSize, imdbID, season, episode, queryText)
 	if err != nil && len(results) == 0 {
 		http.Error(w, "Online subtitle search is temporarily unavailable", http.StatusBadGateway)
 		return
@@ -186,8 +190,15 @@ func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Requ
 
 	var raw []byte
 	var err error
+	fallbackFmt := entry.format
 	if fileIDStr, isV1 := strings.CutPrefix(entry.downloadURL, "osv1:"); isV1 {
 		raw, err = s.downloadOpenSubtitlesV1(ctx, fileIDStr)
+	} else if subIDStr, isASSRT := strings.CutPrefix(entry.downloadURL, "assrt:"); isASSRT {
+		var detectedExt string
+		raw, detectedExt, err = s.downloadASSRTSubtitle(ctx, subIDStr)
+		if detectedExt != "" {
+			fallbackFmt = detectedExt
+		}
 	} else {
 		raw, err = s.fetchOpenSubtitlesRaw(ctx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
 	}
@@ -195,7 +206,7 @@ func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Unable to download online subtitle", http.StatusBadGateway)
 		return
 	}
-	unpacked, format, err := unpackOnlineSubtitleArchive(raw, entry.format)
+	unpacked, format, err := unpackOnlineSubtitleArchive(raw, fallbackFmt)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
@@ -279,9 +290,87 @@ func (s *Server) searchOnlineSubtitles(
 	episode int,
 	queryText string,
 ) ([]onlineSubtitleResult, error) {
+	return s.searchOnlineSubtitlesWithShooter(ctx, movieHash, "", "", movieByteSize, imdbID, season, episode, queryText)
+}
+
+func (s *Server) searchOnlineSubtitlesWithShooter(
+	ctx context.Context,
+	movieHash string,
+	shooterHash string,
+	fileName string,
+	movieByteSize int64,
+	imdbID string,
+	season int,
+	episode int,
+	queryText string,
+) ([]onlineSubtitleResult, error) {
+	var extraMu sync.Mutex
+	var cnHits []onlineSubtitleResult
+	var cnWG sync.WaitGroup
+	if shooterHash != "" {
+		cnWG.Go(func() {
+			if items, err := s.searchShooterSubtitles(ctx, shooterHash, fileName); err == nil && len(items) > 0 {
+				extraMu.Lock()
+				cnHits = append(cnHits, items...)
+				extraMu.Unlock()
+			}
+		})
+	}
+	if s.assrtAPIToken() != "" && len([]rune(strings.TrimSpace(queryText))) >= 2 {
+		cnWG.Go(func() {
+			if items, err := s.searchASSRTSubtitles(ctx, queryText); err == nil && len(items) > 0 {
+				extraMu.Lock()
+				cnHits = append(cnHits, items...)
+				extraMu.Unlock()
+			}
+		})
+	}
+
+	mergeWithCN := func(base []onlineSubtitleResult) []onlineSubtitleResult {
+		cnWG.Wait()
+		if len(cnHits) == 0 {
+			return base
+		}
+		seen := make(map[string]struct{}, len(base)+len(cnHits))
+		merged := make([]onlineSubtitleResult, 0, len(base)+len(cnHits))
+		// Place hash-matched Chinese subtitles first, then ASSRT, then OpenSubtitles.
+		for _, h := range cnHits {
+			if h.HashMatched {
+				if _, ok := seen[h.ID]; !ok {
+					seen[h.ID] = struct{}{}
+					merged = append(merged, h)
+				}
+			}
+		}
+		for _, h := range base {
+			if h.HashMatched && strings.HasPrefix(strings.ToLower(h.LangCode), "zh") {
+				if _, ok := seen[h.ID]; !ok {
+					seen[h.ID] = struct{}{}
+					merged = append(merged, h)
+				}
+			}
+		}
+		for _, h := range cnHits {
+			if _, ok := seen[h.ID]; !ok {
+				seen[h.ID] = struct{}{}
+				merged = append(merged, h)
+			}
+		}
+		for _, h := range base {
+			if _, ok := seen[h.ID]; !ok {
+				seen[h.ID] = struct{}{}
+				merged = append(merged, h)
+			}
+		}
+		if len(merged) > 28 {
+			merged = merged[:28]
+		}
+		return merged
+	}
+
 	if apiKey := s.openSubtitlesAPIKey(); apiKey != "" {
 		if v1Results, err := s.searchOpenSubtitlesV1(ctx, apiKey, movieHash, imdbID, season, episode, queryText); err == nil && len(v1Results) > 0 {
-			return v1Results, nil
+			return mergeWithCN(v1Results), nil
 		}
 	}
 	langs := []string{"chi", "zht", "eng"}
@@ -452,6 +541,10 @@ func (s *Server) searchOnlineSubtitles(
 	}
 
 	if len(hits) == 0 && len(errs) > 0 {
+		merged := mergeWithCN(nil)
+		if len(merged) > 0 {
+			return merged, nil
+		}
 		return nil, errors.Join(errs...)
 	}
 
@@ -486,7 +579,7 @@ func (s *Server) searchOnlineSubtitles(
 	for i, h := range dedup {
 		results[i] = h.result
 	}
-	return results, nil
+	return mergeWithCN(results), nil
 }
 
 func mapOpenSubtitlesLanguage(subLangID, fileName string) (code, label string, prio int) {

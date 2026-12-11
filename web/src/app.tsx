@@ -6,7 +6,7 @@ import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTr
 import { renderInto } from './render';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
-import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration } from './types';
+import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration, NetworkStatusResponse } from './types';
 import { LibraryStore } from './library-store.js';
 import { SearchView } from './search.js';
 import { MovieView, validTitleStatus } from './movies.js';
@@ -57,6 +57,57 @@ instanceStatus.addEventListener('toggle', event => {
 $('instance-status-close').addEventListener('click', () => {
   closeInstanceStatus();
   instanceStatusToggle.focus({ preventScroll: true });
+});
+function renderNetworkStatus() {
+  const p2p = state.P2P;
+  if (!p2p) {
+    text('instance-p2p-bt', '—');
+    text('instance-p2p-kad', '—');
+    text('instance-p2p-ed2k', '—');
+  } else {
+    const liveNodes = p2p.btDhtNodesLive || 0;
+    const btPortPart = p2p.btPort ? ` · :${p2p.btPort}` : '';
+    text('instance-p2p-bt', liveNodes > 0 ? `${t`${liveNodes} nodes`}${btPortPart}` : `${t('Bootstrapping')}${btPortPart}`);
+    const kadContacts = p2p.kadContacts || 0;
+    const kadNat = p2p.kadFirewalled ? t('Firewalled') : (p2p.kadExternalIp ? t('Open') : t('Checking'));
+    text('instance-p2p-kad', kadContacts > 0 ? `${t`${kadContacts} nodes`} · ${kadNat}` : t('Bootstrapping'));
+    const totalSrv = p2p.ed2kServersTotal || 0;
+    const healthySrv = p2p.ed2kServersHealthy || 0;
+    const idTag = p2p.ed2kHighId ? ' · HighID' : '';
+    text('instance-p2p-ed2k', totalSrv > 0 ? `${healthySrv}/${totalSrv} ${t('Healthy')}${idTag}` : '—');
+  }
+  const rl = state.RateLimit;
+  if (rl?.active) {
+    text('instance-rate-schedule', `${t('Active')} (${rl.window || ''})`);
+  } else if (rl?.scheduled) {
+    text('instance-rate-schedule', `${t('Scheduled')} (${rl.window || ''})`);
+  } else {
+    text('instance-rate-schedule', t('Off'));
+  }
+}
+let networkRefreshing = false;
+$('instance-network-refresh').addEventListener('click', () => {
+  if (networkRefreshing) return;
+  networkRefreshing = true;
+  const btn = $('instance-network-refresh');
+  btn.disabled = true;
+  btn.textContent = t('Refreshing…');
+  void (async () => {
+    try {
+      const resp = await request('/api/network/refresh', { method: 'POST', signal: AbortSignal.timeout(15000) });
+      const body = await resp.json() as { started?: boolean; network?: NetworkStatusResponse };
+      if (body.network?.p2p) state.P2P = body.network.p2p;
+      if (body.network?.rateLimit) state.RateLimit = body.network.rateLimit;
+      renderNetworkStatus();
+      notice(body.started ? t('Network bootstrap refreshed.') : t('Network refresh is cooling down.'));
+    } catch (error) {
+      notice(t`Network refresh failed: ${errorMessage(error)}`, true);
+    } finally {
+      networkRefreshing = false;
+      btn.disabled = false;
+      btn.textContent = t('Refresh network');
+    }
+  })();
 });
 instanceStatus.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
@@ -765,14 +816,18 @@ function render() {
   const warnings = state.Health?.Warnings || [];
   text('health-warning', warnings.join(' · ') || (state.Health?.Status === 'degraded' ? t('Server health is degraded.') : ''));
   $('health-warning').hidden = !$('health-warning').textContent;
-  const caps = [[t('Download'), state.Config?.DownloadRateLimit], [t('Upload'), state.Config?.UploadRateLimit]].filter(([, value]) => Number(value) > 0);
-  const rateCap = $('rate-cap'), capDescription = caps.map(([name, value]) => `${name}: ${Number(value) / 1024} KiB/s`).join(' · ');
+  const effectiveDown = state.RateLimit?.active ? state.RateLimit.downloadRateLimit : state.Config?.DownloadRateLimit;
+  const effectiveUp = state.RateLimit?.active ? state.RateLimit.uploadRateLimit : state.Config?.UploadRateLimit;
+  const caps = [[t('Download'), effectiveDown], [t('Upload'), effectiveUp]].filter(([, value]) => Number(value) > 0);
+  const rateCap = $('rate-cap'), capDescription = caps.map(([name, value]) => `${name}: ${Math.round(Number(value) / 1024)} KiB/s`).join(' · ');
   rateCap.hidden = !caps.length;
+  rateCap.textContent = state.RateLimit?.active ? t('Scheduled limit') : t('Speed limited');
   if (capDescription) rateCap.title = capDescription;
   else {
     rateCap.removeAttribute('title');
     rateCap.removeAttribute('data-tooltip');
   }
+  renderNetworkStatus();
   text('version', `Cloud Torrent ${stats.Version || ''}`);
   const uptime = typeof stats.Uptime === 'string' ? Math.max(0, Math.floor((Date.now() - Date.parse(stats.Uptime)) / 3600000)) : null;
   text('system-details', `${stats.Runtime || ''}${sys.set ? t` · ${sys.goRoutines || 0} goroutines · ${bytes(sys.goMemory)} Go memory` : ''}${Number.isFinite(uptime) ? t` · Up ${uptime}h` : ''}`);

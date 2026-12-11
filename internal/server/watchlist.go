@@ -491,6 +491,7 @@ func (s *Server) evaluateWatchlist(ctx context.Context) {
 				changed = true
 			}
 			s.watchlistMu.Unlock()
+			s.notifyWatchlistMatch("watchlist_match", rule.Name, best.Name)
 			continue
 		}
 
@@ -563,6 +564,7 @@ func (s *Server) evaluateWatchlist(ctx context.Context) {
 					changed = true
 				}
 				s.watchlistMu.Unlock()
+				s.notifyWatchlistMatch("watchlist_match", ep.Name+" "+epCode, best.Name)
 			}
 		}
 	}

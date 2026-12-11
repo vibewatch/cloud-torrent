@@ -1132,6 +1132,159 @@ func TestED2KBatchedServerQueryAndLowIDTotalPeers(t *testing.T) {
 	}
 }
 
+func TestED2KPartialBlockPersistenceAndResume(t *testing.T) {
+	// 3 full 180 KiB blocks + trailing 1024 bytes (~541 KiB, fits in 1 eD2K part).
+	fileSize := int64(3*ed2k.BlockSize + 1024)
+	payload := make([]byte, fileSize)
+	for i := range payload {
+		payload[i] = byte((i*31 + 17) & 0xff)
+	}
+	rootHash, _, _, err := ed2k.ComputeHashes(bytes.NewReader(payload), fileSize)
+	requireOK(t, err)
+
+	// Phase 1 mock peer: sends ONLY block 0 and block 1, then abruptly disconnects.
+	var phase atomic.Int32
+	phase.Store(1)
+	var mu sync.Mutex
+	var phase2RequestedStarts []uint64
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	requireOK(t, err)
+	defer ln.Close()
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				curPhase := phase.Load()
+				sentBlocks := 0
+				for {
+					proto, op, body, rErr := ed2k.ReadPacket(conn)
+					if rErr != nil {
+						return
+					}
+					if proto != ed2k.ProtoEDonkey {
+						continue
+					}
+					switch op {
+					case ed2k.OpHello:
+						var ans bytes.Buffer
+						ans.Write(make([]byte, 16))
+						ans.Write([]byte{127, 0, 0, 1, 0, 0})
+						ans.Write([]byte{0, 0, 0, 0})
+						ans.Write([]byte{0, 0, 0, 0, 0, 0})
+						_ = ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpHelloAnswer, ans.Bytes())
+					case ed2k.OpRequestFileName:
+						var fn bytes.Buffer
+						fn.Write(rootHash[:])
+						name := "partial.bin"
+						_ = binary.Write(&fn, binary.LittleEndian, uint16(len(name)))
+						fn.WriteString(name)
+						_ = ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpReqFileNameAns, fn.Bytes())
+					case ed2k.OpSetReqFileID:
+						var fs bytes.Buffer
+						fs.Write(rootHash[:])
+						_ = binary.Write(&fs, binary.LittleEndian, uint16(0))
+						_ = ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpFileStatus, fs.Bytes())
+					case ed2k.OpStartUploadReq:
+						_ = ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpAcceptUploadReq, nil)
+					case ed2k.OpRequestParts:
+						if len(body) < 40 {
+							return
+						}
+						for i := range 3 {
+							s := binary.LittleEndian.Uint32(body[16+i*4 : 20+i*4])
+							e := binary.LittleEndian.Uint32(body[28+i*4 : 32+i*4])
+							if e <= s || int64(e) > fileSize {
+								continue
+							}
+							if curPhase == 2 {
+								mu.Lock()
+								phase2RequestedStarts = append(phase2RequestedStarts, uint64(s))
+								mu.Unlock()
+							}
+							// Send block in 32 KiB slices
+							for off := uint64(s); off < uint64(e); off += 32768 {
+								chunkEnd := min(off+32768, uint64(e))
+								var pkt bytes.Buffer
+								pkt.Write(rootHash[:])
+								_ = binary.Write(&pkt, binary.LittleEndian, uint32(off))
+								_ = binary.Write(&pkt, binary.LittleEndian, uint32(chunkEnd))
+								pkt.Write(payload[off:chunkEnd])
+								if wErr := ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpSendingPart, pkt.Bytes()); wErr != nil {
+									return
+								}
+							}
+							sentBlocks++
+							if curPhase == 1 && sentBlocks >= 2 {
+								return // Drop connection mid-part after 2 blocks (360 KiB)
+							}
+						}
+					}
+				}
+			}(c)
+		}
+	}()
+
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e1 := New()
+	allowLocalTestDialer(e1)
+	requireOK(t, e1.Configure(cfg))
+
+	uri := fmt.Sprintf("ed2k://|file|partial.bin|%d|%s|/|sources,%s|/", fileSize, hex.EncodeToString(rootHash[:]), ln.Addr().String())
+	id, err := e1.NewED2K(uri)
+	requireOK(t, err)
+
+	// Wait until 2 blocks (360 KiB) are recorded in partialBlocks and checkpointed.
+	waitFor(t, "phase 1 records 2 partial 180 KiB blocks", func() bool {
+		e1.mut.Lock()
+		tr := e1.ts[id]
+		var mask uint64
+		if tr != nil && tr.ext != nil {
+			tr.ext.mu.Lock()
+			mask = tr.ext.partialBlocks[0]
+			tr.ext.mu.Unlock()
+		}
+		e1.mut.Unlock()
+		return mask&0x3 == 0x3
+	})
+	// Persist final state and shut down engine 1 (simulating server restart).
+	e1.mut.Lock()
+	requireOK(t, e1.saveLocked())
+	e1.mut.Unlock()
+	requireOK(t, e1.Close())
+
+	// Switch mock peer to phase 2 (complete remaining blocks) and boot a brand-new engine.
+	phase.Store(2)
+	e2 := New()
+	allowLocalTestDialer(e2)
+	requireOK(t, e2.Configure(cfg))
+	defer func() { requireOK(t, e2.Close()) }()
+
+	waitFor(t, "phase 2 resumes remaining blocks and verifies MD4", func() bool {
+		tr := e2.GetTorrents()[id]
+		return tr != nil && tr.Percent == 100 && tr.Downloaded == fileSize
+	})
+
+	mu.Lock()
+	gotStarts := append([]uint64(nil), phase2RequestedStarts...)
+	mu.Unlock()
+	for _, s := range gotStarts {
+		if s == 0 || s == uint64(ed2k.BlockSize) {
+			t.Fatalf("expected resumed engine not to re-request persisted blocks 0 or 1, got requested starts=%v", gotStarts)
+		}
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(cfg.DownloadDirectory, "partial.bin"))
+	requireOK(t, err)
+	if !bytes.Equal(diskBytes, payload) {
+		t.Fatalf("resumed file content mismatch after MD4 verification")
+	}
+}
+
 
 func TestExternalRetryOnReAddSymlinkStreamGuardAndVerifiedSegmentCount(t *testing.T) {
 	cfg := testConfig(t)

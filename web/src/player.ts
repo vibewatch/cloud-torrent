@@ -57,6 +57,8 @@ interface PlayerElements {
   prev: HTMLButtonElement;
   next: HTMLButtonElement;
   'quick-screenshot': HTMLButtonElement;
+  'quick-skip-intro': HTMLButtonElement;
+  'quick-airplay': HTMLButtonElement;
   'quick-pip': HTMLButtonElement;
   compatible: HTMLButtonElement;
   audio: HTMLSelectElement;
@@ -378,6 +380,8 @@ export class Player {
     this.loadSubtitleStyle();
     this.applySubtitleStyle();
     $('quick-screenshot').addEventListener('click', () => this.captureScreenshot());
+    $('quick-skip-intro').addEventListener('click', () => this.skipIntro());
+    $('quick-airplay').addEventListener('click', () => this.showAirPlayPicker());
     $('quick-pip').addEventListener('click', () => { void this.togglePiP(); });
     $('shortcuts-toggle').addEventListener('click', () => this.showShortcuts(Boolean($('shortcuts').hidden)));
     $('shortcuts-close').addEventListener('click', () => this.showShortcuts(false));
@@ -988,6 +992,10 @@ export class Player {
       }
       if (key === 'b') {
         this.addBookmark(true);
+        return;
+      }
+      if (key === 'i') {
+        this.skipIntro();
         return;
       }
       if (key === 'p') return this.togglePiP();
@@ -2326,6 +2334,40 @@ export class Player {
     $('hud').hidden = true;
   }
 
+  private skipIntroSeconds(): number {
+    const raw = this.storage(() => localStorage.getItem('cloud-torrent:intro-skip'));
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed >= 10 && parsed <= 300 ? Math.round(parsed) : 85;
+  }
+
+  skipIntro(): void {
+    if (this.panel.classList.contains('audio-only')) return;
+    const now = this.media.currentTime() ?? 0;
+    const skippable = this.chapters.find(ch =>
+      (ch.kind === 'intro' || ch.kind === 'recap') && now >= ch.start && now < ch.end - 1.5);
+    if (skippable) {
+      this.seek(skippable.end);
+      this.triggerActionFeedback('seek-forward', skippable.kind === 'recap' ? t('Skipped recap') : t('Skipped intro'));
+      return;
+    }
+    const delta = this.skipIntroSeconds();
+    this.seek(now + delta);
+    this.triggerActionFeedback('seek-forward', `+${delta}s`);
+  }
+
+  showAirPlayPicker(): void {
+    const el = this.techVideo as HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void };
+    if (typeof el.webkitShowPlaybackTargetPicker === 'function') {
+      try {
+        el.webkitShowPlaybackTargetPicker();
+      } catch {
+        this.status(t('AirPlay is unavailable on this device.'), 'warning');
+      }
+    } else {
+      this.status(t('AirPlay is unavailable on this device.'), 'warning');
+    }
+  }
+
   async togglePiP(): Promise<void> {
     if (this.panel.classList.contains('audio-only')) return;
     if (document.pictureInPictureElement) {
@@ -2914,6 +2956,7 @@ export class Player {
       const meta = [
         item.language || item.langCode,
         item.format ? item.format.toUpperCase() : '',
+        item.provider || '',
         item.hashMatched ? t('Exact file match') : '',
         item.downloads ? t`${item.downloads} downloads` : '',
       ].filter(Boolean).join(' · ');
@@ -3976,6 +4019,9 @@ export class Player {
     $('online-subtitles-toggle').hidden = kind !== 'video';
     $('studio-toggle').hidden = false;
     $('quick-screenshot').hidden = kind !== 'video';
+    $('quick-skip-intro').hidden = kind !== 'video';
+    const rawVideo = this.media.el().querySelector('video') as (HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }) | null;
+    $('quick-airplay').hidden = kind !== 'video' || typeof rawVideo?.webkitShowPlaybackTargetPicker !== 'function';
     $('quick-pip').hidden = kind !== 'video';
     $('online-subtitles-query').value = displayName.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ').trim();
     $('tracks').hidden = true;

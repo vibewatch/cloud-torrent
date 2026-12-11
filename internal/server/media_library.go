@@ -598,6 +598,12 @@ acquisitionsLoop:
 }
 
 func (m *mediaLibraryManager) completeFinishedTorrents(directory string, torrents map[string]*engine.Torrent) {
+	for hash, current := range torrents {
+		if current != nil && !current.Review && current.Error == "" && current.Loaded &&
+			current.SelectedReady && current.CompletedAt != 0 {
+			m.server.notifyDownloadComplete(hash, current.Name)
+		}
+	}
 	config := m.server.engine.Config()
 	if config.CompletedRetentionHours > 0 {
 		return

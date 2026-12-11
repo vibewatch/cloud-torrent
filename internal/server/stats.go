@@ -36,6 +36,7 @@ func (s *Server) collectStats(ctx context.Context) {
 		if value, err := disk.UsageWithContext(ctx, s.engine.Config().DownloadDirectory); err == nil {
 			result.DiskUsed, result.DiskTotal = value.Used, value.Total
 			result.DiskFree = value.Free
+			s.checkLowDiskNotification(int64(value.Free), s.engine.Config().DownloadDirectory)
 		} else if ctx.Err() == nil {
 			log.Printf("Disk statistics: %v", err)
 		}

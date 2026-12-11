@@ -271,6 +271,14 @@ func (m *mediaLibraryManager) archiveItem(ctx context.Context, id string) error 
 		return err
 	}
 	m.reviewRevision++
+	title := strings.TrimSpace(current.LibraryTitle)
+	if title == "" {
+		title = strings.TrimSpace(current.Catalog.Name)
+	}
+	if title == "" {
+		title = current.FileName
+	}
+	m.server.notifyImportComplete(id, title)
 	return nil
 }
 

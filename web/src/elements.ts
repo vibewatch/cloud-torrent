@@ -8,6 +8,11 @@ interface Elements {
   'instance-download-speed': HTMLElementTagNameMap['dd'];
   'instance-active-downloads': HTMLElementTagNameMap['dd'];
   'instance-free-space': HTMLElementTagNameMap['dd'];
+  'instance-p2p-bt': HTMLElementTagNameMap['dd'];
+  'instance-p2p-kad': HTMLElementTagNameMap['dd'];
+  'instance-p2p-ed2k': HTMLElementTagNameMap['dd'];
+  'instance-rate-schedule': HTMLElementTagNameMap['dd'];
+  'instance-network-refresh': HTMLElementTagNameMap['button'];
   'rate-cap': HTMLElementTagNameMap['span'];
   'connection': HTMLElementTagNameMap['span'];
   'retry': HTMLElementTagNameMap['button'];

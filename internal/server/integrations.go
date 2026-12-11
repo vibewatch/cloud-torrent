@@ -20,10 +20,14 @@ type integrationsFile struct {
 	OMDbAPIKey             string                            `json:"omdbApiKey,omitempty"`
 	OpenSubtitlesAPIKey    string                            `json:"openSubtitlesApiKey,omitempty"`
 	OpenSubtitlesUserAgent string                            `json:"openSubtitlesUserAgent,omitempty"`
+	ASSRTAPIToken          string                            `json:"assrtApiToken,omitempty"`
 	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
 	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
 	AutoImportCatalog      bool                              `json:"autoImportCatalog,omitempty"`
+	AutoImportAllMedia     bool                              `json:"autoImportAllMedia,omitempty"`
 	AutoFetchChineseSubs   bool                              `json:"autoFetchChineseSubs,omitempty"`
+	RateSchedule           rateScheduleSettings              `json:"rateSchedule,omitempty"`
+	Notifications          notificationSettings              `json:"notifications,omitempty"`
 	IndexerOverrides       map[string]builtinIndexerOverride `json:"indexerOverrides,omitempty"`
 	CustomIndexers         []customIndexerDefinition         `json:"customIndexers,omitempty"`
 }
@@ -35,17 +39,22 @@ type keyCredentialStatus struct {
 }
 
 type integrationsResponse struct {
-	TMDB                   keyCredentialStatus    `json:"tmdb"`
-	OMDb                   keyCredentialStatus    `json:"omdb"`
-	OpenSubtitles          keyCredentialStatus    `json:"openSubtitles"`
-	OpenSubtitlesUserAgent string                 `json:"openSubtitlesUserAgent"`
-	PreferHardwareAccel    bool                   `json:"preferHardwareAccel"`
-	PreferDirectStream     bool                   `json:"preferDirectStream"`
-	AutoImportCatalog      bool                   `json:"autoImportCatalog"`
-	AutoFetchChineseSubs   bool                   `json:"autoFetchChineseSubs"`
-	HardwareEncoder        string                 `json:"hardwareEncoder,omitempty"`
-	BuiltinIndexers        []builtinIndexerStatus `json:"builtinIndexers"`
-	CustomIndexers         []customIndexerPublic  `json:"customIndexers"`
+	TMDB                   keyCredentialStatus      `json:"tmdb"`
+	OMDb                   keyCredentialStatus      `json:"omdb"`
+	OpenSubtitles          keyCredentialStatus      `json:"openSubtitles"`
+	OpenSubtitlesUserAgent string                   `json:"openSubtitlesUserAgent"`
+	ASSRT                  keyCredentialStatus      `json:"assrt"`
+	PreferHardwareAccel    bool                     `json:"preferHardwareAccel"`
+	PreferDirectStream     bool                     `json:"preferDirectStream"`
+	AutoImportCatalog      bool                     `json:"autoImportCatalog"`
+	AutoImportAllMedia     bool                     `json:"autoImportAllMedia"`
+	AutoFetchChineseSubs   bool                     `json:"autoFetchChineseSubs"`
+	RateSchedule           rateScheduleSettings     `json:"rateSchedule"`
+	RateLimitRuntime       rateLimitRuntimeState    `json:"rateLimitRuntime"`
+	Notifications          notificationPublicStatus `json:"notifications"`
+	HardwareEncoder        string                   `json:"hardwareEncoder,omitempty"`
+	BuiltinIndexers        []builtinIndexerStatus   `json:"builtinIndexers"`
+	CustomIndexers         []customIndexerPublic    `json:"customIndexers"`
 }
 
 type integrationsUpdateRequest struct {
@@ -56,10 +65,15 @@ type integrationsUpdateRequest struct {
 	OpenSubtitlesAPIKey    *string                           `json:"openSubtitlesApiKey,omitempty"`
 	ClearOpenSubtitlesKey  bool                              `json:"clearOpenSubtitlesApiKey,omitempty"`
 	OpenSubtitlesUserAgent *string                           `json:"openSubtitlesUserAgent,omitempty"`
+	ASSRTAPIToken          *string                           `json:"assrtApiToken,omitempty"`
+	ClearASSRTAPIToken     bool                              `json:"clearAssrtApiToken,omitempty"`
 	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
 	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
 	AutoImportCatalog      *bool                             `json:"autoImportCatalog,omitempty"`
+	AutoImportAllMedia     *bool                             `json:"autoImportAllMedia,omitempty"`
 	AutoFetchChineseSubs   *bool                             `json:"autoFetchChineseSubs,omitempty"`
+	RateSchedule           *rateScheduleSettings             `json:"rateSchedule,omitempty"`
+	Notifications          *notificationSettingsUpdate       `json:"notifications,omitempty"`
 	IndexerOverrides       map[string]builtinIndexerOverride `json:"indexerOverrides,omitempty"`
 	UpsertCustomIndexer    *customIndexerUpsert              `json:"upsertCustomIndexer,omitempty"`
 	DeleteCustomIndexerID  string                            `json:"deleteCustomIndexerId,omitempty"`
@@ -118,6 +132,8 @@ func cloneIntegrations(in integrationsFile) integrationsFile {
 	out := in
 	out.PreferHardwareAccel = cloneBoolPtr(in.PreferHardwareAccel)
 	out.PreferDirectStream = cloneBoolPtr(in.PreferDirectStream)
+	out.RateSchedule.DaysOfWeek = slices.Clone(in.RateSchedule.DaysOfWeek)
+	out.Notifications = cloneNotificationSettings(in.Notifications)
 	if in.IndexerOverrides != nil {
 		out.IndexerOverrides = make(map[string]builtinIndexerOverride, len(in.IndexerOverrides))
 		for k, v := range in.IndexerOverrides {
@@ -247,8 +263,20 @@ func (s *Server) preferDirectStream() bool {
 	return true
 }
 
+func (s *Server) assrtAPIToken() string {
+	cfg := s.getIntegrations()
+	if key := strings.TrimSpace(cfg.ASSRTAPIToken); key != "" {
+		return key
+	}
+	return strings.TrimSpace(os.Getenv("ASSRT_API_TOKEN"))
+}
+
 func (s *Server) autoImportCatalogEnabled() bool {
 	return s.getIntegrations().AutoImportCatalog
+}
+
+func (s *Server) autoImportAllMediaEnabled() bool {
+	return s.getIntegrations().AutoImportAllMedia
 }
 
 func (s *Server) autoFetchChineseSubsEnabled() bool {
@@ -269,15 +297,27 @@ func (s *Server) buildIntegrationsResponse() integrationsResponse {
 	if cfg.PreferDirectStream != nil {
 		preferDirect = *cfg.PreferDirectStream
 	}
+	sched := cfg.RateSchedule
+	if sched.StartTime == "" {
+		sched.StartTime = "00:00"
+	}
+	if sched.EndTime == "" {
+		sched.EndTime = "07:00"
+	}
 	return integrationsResponse{
 		TMDB:                   credentialStatus(cfg.TMDBAPIKey, os.Getenv("TMDB_API_KEY")),
 		OMDb:                   credentialStatus(cfg.OMDbAPIKey, os.Getenv("OMDB_API_KEY")),
 		OpenSubtitles:          credentialStatus(cfg.OpenSubtitlesAPIKey, os.Getenv("OPENSUBTITLES_API_KEY")),
 		OpenSubtitlesUserAgent: cmp.Or(strings.TrimSpace(cfg.OpenSubtitlesUserAgent), strings.TrimSpace(os.Getenv("OPENSUBTITLES_USER_AGENT")), defaultOpenSubtitlesUA),
+		ASSRT:                  credentialStatus(cfg.ASSRTAPIToken, os.Getenv("ASSRT_API_TOKEN")),
 		PreferHardwareAccel:    preferHW,
 		PreferDirectStream:     preferDirect,
 		AutoImportCatalog:      cfg.AutoImportCatalog,
+		AutoImportAllMedia:     cfg.AutoImportAllMedia,
 		AutoFetchChineseSubs:   cfg.AutoFetchChineseSubs,
+		RateSchedule:           sched,
+		RateLimitRuntime:       s.activeRateLimitState(),
+		Notifications:          buildNotificationPublicStatus(cfg.Notifications),
 		HardwareEncoder:        hwEncoder,
 		BuiltinIndexers:        s.buildBuiltinIndexerStatuses(),
 		CustomIndexers:         s.buildCustomIndexersPublic(cfg.CustomIndexers),
@@ -343,6 +383,49 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		var validatedRateSchedule *rateScheduleSettings
+		if req.RateSchedule != nil {
+			sched, err := validateRateSchedule(*req.RateSchedule)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			validatedRateSchedule = &sched
+		}
+		var validatedWebhookURL, validatedBarkURL, validatedFeishuURL, validatedWeComURL string
+		if req.Notifications != nil {
+			n := req.Notifications
+			var err error
+			if n.WebhookURL != nil && strings.TrimSpace(*n.WebhookURL) != "" {
+				if validatedWebhookURL, err = validateNotificationURL(*n.WebhookURL, "webhookUrl"); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if n.BarkURL != nil && strings.TrimSpace(*n.BarkURL) != "" {
+				if validatedBarkURL, err = validateNotificationURL(*n.BarkURL, "barkUrl"); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if n.FeishuWebhookURL != nil && strings.TrimSpace(*n.FeishuWebhookURL) != "" {
+				if validatedFeishuURL, err = validateNotificationURL(*n.FeishuWebhookURL, "feishuWebhookUrl"); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if n.WeComWebhookURL != nil && strings.TrimSpace(*n.WeComWebhookURL) != "" {
+				if validatedWeComURL, err = validateNotificationURL(*n.WeComWebhookURL, "wecomWebhookUrl"); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if n.LowDiskThresholdGB != nil && (*n.LowDiskThresholdGB < 1 || *n.LowDiskThresholdGB > 100000) {
+				http.Error(w, "lowDiskThresholdGb must be between 1 and 100000", http.StatusBadRequest)
+				return
+			}
+		}
+
 		s.integrationsMu.Lock()
 		s.ensureIntegrationsLoadedLocked()
 		prev := cloneIntegrations(s.integrations)
@@ -369,6 +452,11 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			}
 			s.integrations.OpenSubtitlesUserAgent = ua
 		}
+		if req.ClearASSRTAPIToken {
+			s.integrations.ASSRTAPIToken = ""
+		} else if req.ASSRTAPIToken != nil && strings.TrimSpace(*req.ASSRTAPIToken) != "" {
+			s.integrations.ASSRTAPIToken = boundedSearchValue(strings.TrimSpace(*req.ASSRTAPIToken), 256)
+		}
 		if req.PreferHardwareAccel != nil {
 			val := *req.PreferHardwareAccel
 			s.integrations.PreferHardwareAccel = &val
@@ -380,8 +468,73 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 		if req.AutoImportCatalog != nil {
 			s.integrations.AutoImportCatalog = *req.AutoImportCatalog
 		}
+		if req.AutoImportAllMedia != nil {
+			s.integrations.AutoImportAllMedia = *req.AutoImportAllMedia
+		}
 		if req.AutoFetchChineseSubs != nil {
 			s.integrations.AutoFetchChineseSubs = *req.AutoFetchChineseSubs
+		}
+		if validatedRateSchedule != nil {
+			s.integrations.RateSchedule = *validatedRateSchedule
+		}
+		if req.Notifications != nil {
+			u := req.Notifications
+			dst := &s.integrations.Notifications
+			if u.Enabled != nil {
+				dst.Enabled = *u.Enabled
+			}
+			if u.ClearWebhookURL {
+				dst.WebhookURL = ""
+			} else if validatedWebhookURL != "" {
+				dst.WebhookURL = validatedWebhookURL
+			}
+			if u.ClearWebhookSecret {
+				dst.WebhookSecret = ""
+			} else if u.WebhookSecret != nil && strings.TrimSpace(*u.WebhookSecret) != "" {
+				dst.WebhookSecret = boundedSearchValue(strings.TrimSpace(*u.WebhookSecret), 256)
+			}
+			if u.ClearTelegramBotToken {
+				dst.TelegramBotToken = ""
+			} else if u.TelegramBotToken != nil && strings.TrimSpace(*u.TelegramBotToken) != "" {
+				dst.TelegramBotToken = boundedSearchValue(strings.TrimSpace(*u.TelegramBotToken), 256)
+			}
+			if u.TelegramChatID != nil {
+				dst.TelegramChatID = boundedSearchValue(strings.TrimSpace(*u.TelegramChatID), 128)
+			}
+			if u.ClearBarkURL {
+				dst.BarkURL = ""
+			} else if validatedBarkURL != "" {
+				dst.BarkURL = validatedBarkURL
+			}
+			if u.ClearFeishuWebhookURL {
+				dst.FeishuWebhookURL = ""
+			} else if validatedFeishuURL != "" {
+				dst.FeishuWebhookURL = validatedFeishuURL
+			}
+			if u.ClearWeComWebhookURL {
+				dst.WeComWebhookURL = ""
+			} else if validatedWeComURL != "" {
+				dst.WeComWebhookURL = validatedWeComURL
+			}
+			if u.OnDownloadDone != nil {
+				v := *u.OnDownloadDone
+				dst.OnDownloadDone = &v
+			}
+			if u.OnImportDone != nil {
+				v := *u.OnImportDone
+				dst.OnImportDone = &v
+			}
+			if u.OnWatchlistMatch != nil {
+				v := *u.OnWatchlistMatch
+				dst.OnWatchlistMatch = &v
+			}
+			if u.OnLowDisk != nil {
+				v := *u.OnLowDisk
+				dst.OnLowDisk = &v
+			}
+			if u.LowDiskThresholdGB != nil {
+				dst.LowDiskThresholdGB = *u.LowDiskThresholdGB
+			}
 		}
 		var invalidatedProviders []string
 		if req.IndexerOverrides != nil {
@@ -466,7 +619,11 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			s.invalidateProviderSearchCache(invalidatedProviders...)
 		}
 
-		if req.AutoImportCatalog != nil && *req.AutoImportCatalog && s.mediaLibrary != nil {
+		if validatedRateSchedule != nil {
+			s.applyEffectiveRateLimits()
+		}
+
+		if ((req.AutoImportCatalog != nil && *req.AutoImportCatalog) || (req.AutoImportAllMedia != nil && *req.AutoImportAllMedia)) && s.mediaLibrary != nil {
 			select {
 			case s.mediaLibrary.reconcileWake <- struct{}{}:
 			default:
@@ -569,6 +726,28 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "opensubtitles", "detail": "OpenSubtitles REST API v1 connected"})
+	case "assrt":
+		token := cmp.Or(strings.TrimSpace(req.APIKey), s.assrtAPIToken())
+		if token == "" {
+			http.Error(w, "Enter an ASSRT API token first", http.StatusBadRequest)
+			return
+		}
+		q := url.Values{"token": {token}, "q": {"Inception"}, "cnt": {"1"}}
+		data, err := s.fetchProviderBytes(ctx, "https://api.assrt.net/v1/sub/search?"+q.Encode(), 64<<10, "api.assrt.net")
+		if err != nil {
+			http.Error(w, "ASSRT connection failed", http.StatusBadGateway)
+			return
+		}
+		var assrtResp struct {
+			Status int    `json:"status"`
+			ErrMsg string `json:"errmsg"`
+		}
+		if json.Unmarshal(data, &assrtResp) != nil || assrtResp.Status != 0 {
+			msg := cmp.Or(strings.TrimSpace(assrtResp.ErrMsg), "ASSRT rejected API token")
+			http.Error(w, msg, http.StatusBadGateway)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "assrt", "detail": "ASSRT API connected"})
 	case "builtin-indexer":
 		targetID := strings.TrimSpace(req.ID)
 		var found *searchProvider

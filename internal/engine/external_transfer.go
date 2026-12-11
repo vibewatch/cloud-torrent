@@ -44,6 +44,7 @@ type savedTransfer struct {
 	ETag          string          `json:"etag,omitempty"`
 	AcceptRanges  bool            `json:"acceptRanges,omitempty"`
 	CompletedSegs []int           `json:"completedSegs,omitempty"`
+	PartialBlocks map[int]uint64  `json:"partialBlocks,omitempty"`
 	PartHashes    []string        `json:"partHashes,omitempty"`
 	Sources       []string        `json:"sources,omitempty"`
 	WebSeeds      []string        `json:"webSeeds,omitempty"`
@@ -76,6 +77,7 @@ type externalTransfer struct {
 	acceptRanges  bool
 	probedAt      time.Time
 	completedSegs map[int]bool
+	partialBlocks map[int]uint64
 	ed2kHash      [16]byte
 	partHashes    [][16]byte
 	sources       []string
@@ -551,6 +553,18 @@ func (e *Engine) transferRecordsLocked() []savedTransfer {
 			segs = append(segs, s)
 		}
 		sort.Ints(segs)
+		var partialBlocks map[int]uint64
+		if len(t.ext.partialBlocks) > 0 && !t.ext.verified {
+			partialBlocks = make(map[int]uint64, len(t.ext.partialBlocks))
+			for idx, mask := range t.ext.partialBlocks {
+				if idx >= 0 && mask != 0 && !t.ext.completedSegs[idx] {
+					partialBlocks[idx] = mask
+				}
+			}
+			if len(partialBlocks) == 0 {
+				partialBlocks = nil
+			}
+		}
 		var partHashes []string
 		for _, ph := range t.ext.partHashes {
 			partHashes = append(partHashes, fmt.Sprintf("%x", ph[:]))
@@ -569,6 +583,7 @@ func (e *Engine) transferRecordsLocked() []savedTransfer {
 			ETag:          t.ext.etag,
 			AcceptRanges:  t.ext.acceptRanges,
 			CompletedSegs: segs,
+			PartialBlocks: partialBlocks,
 			PartHashes:    partHashes,
 			Sources:       append([]string(nil), t.ext.sources...),
 			WebSeeds:      append([]string(nil), t.ext.webSeeds...),
@@ -602,12 +617,18 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 		etag:          rec.ETag,
 		acceptRanges:  rec.AcceptRanges,
 		completedSegs: make(map[int]bool, len(rec.CompletedSegs)),
+		partialBlocks: make(map[int]uint64, len(rec.PartialBlocks)),
 		sources:       append([]string(nil), rec.Sources...),
 		webSeeds:      append([]string(nil), rec.WebSeeds...),
 	}
 	for _, s := range rec.CompletedSegs {
 		if s >= 0 {
 			ext.completedSegs[s] = true
+		}
+	}
+	for idx, mask := range rec.PartialBlocks {
+		if idx >= 0 && mask != 0 && !ext.completedSegs[idx] {
+			ext.partialBlocks[idx] = mask
 		}
 	}
 	if rec.Protocol == ProtocolED2K {
