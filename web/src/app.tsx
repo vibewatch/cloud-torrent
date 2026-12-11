@@ -132,6 +132,7 @@ type LibraryScope = 'all' | 'downloading' | 'completed' | 'seeding' | 'incomplet
 let activeView: View = 'movies', libraryScope: LibraryScope = 'all', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let libraryRefreshedAt = 0;
+let manualLibraryRefresh = false;
 let lastRenderedTorrentsSignature = '';
 let transferRequestSequence = 0;
 let readiness: Map<string, boolean> | undefined;
@@ -337,7 +338,8 @@ function syncReviewToolbars() {
 function renderLibrary() {
   lastRenderedTorrentsSignature = currentTorrentsSignature();
   const path = folder.join('/'), atRoot = !path, query = $('library-filter').value.trim().toLowerCase();
-  const page = libraryPage(path), loading = page.loading;
+  const page = libraryPage(path);
+  const loading = page.loading && (!page.refreshing || page.loadingMore);
   const firstError = page.error;
   $('add-dialog').hidden = activeView !== 'library' || !atRoot;
   $('status-strip').hidden = activeView !== 'library' || !atRoot;
@@ -348,7 +350,7 @@ function renderLibrary() {
   $('library-up').hidden = atRoot;
   $('library-up').disabled = atRoot;
   $('library-refresh').hidden = false;
-  $('library-refresh').disabled = loading || libraryRestoring;
+  $('library-refresh').disabled = loading || manualLibraryRefresh || libraryRestoring;
   $('library-filter-clear').hidden = !query;
   $('library').setAttribute('aria-busy', String(loading));
 
@@ -620,11 +622,22 @@ async function loadLibrary(path = '', more = false) {
   const status = !path ? statusForScope(libraryScope) : '';
   return library.load(path, more, $('library-sort').value, path === folder.join('/') ? $('library-filter').value.trim() : '', status);
 }
-async function reloadLibrary() {
+async function reloadLibrary(manual = false) {
   libraryRefreshedAt = Date.now();
   libraryNeedsRefresh = false;
+  if (manual) {
+    manualLibraryRefresh = true;
+    renderLibrary();
+  }
   invalidateLibrary();
-  return resumeLibrary();
+  try {
+    return await resumeLibrary(!manual);
+  } finally {
+    if (manual) {
+      manualLibraryRefresh = false;
+      if (activeView === 'library') renderLibrary();
+    }
+  }
 }
 function removeLibraryEntry(path: string) {
   if ($('library-details').dataset.path === path) $('library-details').hidden = true;
@@ -677,7 +690,7 @@ async function openLibraryPath(path: string) {
     }
   }
 }
-async function resumeLibrary() {
+async function resumeLibrary(silent = false) {
   const path = folder.join('/'), revision = library.revision;
   async function resume(path: string): Promise<void> {
     if (activeView !== 'library' || revision !== library.revision) return;
@@ -689,7 +702,7 @@ async function resumeLibrary() {
     }
   }
   await resume(path);
-  renderLibrary();
+  if (!silent) renderLibrary();
 }
 function rememberFolder() {
   folderPositions.set(folder.join('/'), { scroll: scrollY, query: $('library-filter').value, sort: $('library-sort').value });
@@ -840,8 +853,12 @@ function render() {
     // Paginated rows are rendered by LibraryStore updates and navigation unless active torrent state changed.
     if (currentTorrentsSignature() !== lastRenderedTorrentsSignature) renderLibrary();
     const pages = [...library.nodes.entries()].filter(([path]) => path === folder.join('/') || library.expanded.has(path)).map(([, page]) => page);
-    const readinessStale = Date.now() - libraryRefreshedAt >= 5000 &&
-      pages.some(page => page.loaded && !page.error && page.items.some(file => file.Ready === false));
+    const torrents = Object.values(state.Torrents || {});
+    const mayVerifyProgress = torrents.length === 0 || torrents.some(torrent =>
+      torrent.Status === 'downloading' || torrent.Status === 'checking' ||
+      (!torrent.Status && torrent.Started && !downloadFinished(torrent)));
+    const readinessStale = mayVerifyProgress && Date.now() - libraryRefreshedAt >= 5000 &&
+      pages.some(page => page.loaded && !page.error && page.items.some(file => file.Ready === false && !file.Incomplete));
     if ((libraryNeedsRefresh || readinessStale) && !libraryRestoring && !pages.some(page => page.loading)) {
       reloadLibrary();
       return;
@@ -1612,7 +1629,7 @@ $('library-delete-selected').addEventListener('click', async event => {
   } catch (error) { report(error); }
 });
 $('library-sort').addEventListener('change', searchLibrary);
-$('library-refresh').addEventListener('click', reloadLibrary);
+$('library-refresh').addEventListener('click', () => { void reloadLibrary(true); });
 $('torrent-source').addEventListener('paste', event => {
   const pasted = event.clipboardData?.getData('text/plain') || '';
   if (/[\r\n]/.test(pasted) && /(?:ed2k:\/\/\||magnet:\?|https?:\/\/)/i.test(pasted)) {

@@ -246,3 +246,37 @@ test('root status filters forward status across pagination while preserving unfi
   assert.equal(store.page('').items.length, 2);
 });
 
+test('preserved refresh keeps nextCursor, suppresses start/no-op onChange, and notifies on change', async () => {
+  let changes = 0;
+  let ready = false;
+  const store = new LibraryStore(() => { changes++; }, async () => ({
+    items: [{ Name: 'film.mkv', Path: 'film.mkv', Ready: ready }],
+    total: 2,
+    nextCursor: 'page-two',
+  }));
+  await store.load('');
+  assert.equal(changes, 2); // start + finish of initial load
+  changes = 0;
+
+  // Identical background refresh should not clear nextCursor or fire onChange.
+  store.invalidate({ preserve: true });
+  assert.equal(store.page('').refreshing, true);
+  assert.equal(store.page('').nextCursor, 'page-two');
+  const noopRefresh = store.load('');
+  assert.equal(changes, 0);
+  await noopRefresh;
+  assert.equal(changes, 0);
+  assert.equal(store.page('').refreshing, false);
+  assert.equal(store.page('').nextCursor, 'page-two');
+
+  // Background refresh with a changed item should stay silent while in flight and notify once on completion.
+  ready = true;
+  store.invalidate({ preserve: true });
+  const changedRefresh = store.load('');
+  assert.equal(changes, 0);
+  await changedRefresh;
+  assert.equal(changes, 1);
+  assert.equal(store.page('').items[0].Ready, true);
+});
+
+

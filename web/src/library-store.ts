@@ -16,6 +16,8 @@ interface LibraryPage {
   refreshPages: number;
   loaded: boolean;
   loading: boolean;
+  refreshing: boolean;
+  loadingMore: boolean;
   error: string;
   status: number;
   retryMore: boolean;
@@ -36,7 +38,7 @@ export class LibraryStore {
   page(path = '') {
     let page = this.nodes.get(path);
     if (!page) {
-      page = { items: [], nextCursor: '', total: 0, pages: 0, refreshPages: 0, loaded: false, loading: false, error: '', status: 0, retryMore: false, promise: null, controller: null };
+      page = { items: [], nextCursor: '', total: 0, pages: 0, refreshPages: 0, loaded: false, loading: false, refreshing: false, loadingMore: false, error: '', status: 0, retryMore: false, promise: null, controller: null };
       this.nodes.set(path, page);
     }
     return page;
@@ -48,6 +50,7 @@ export class LibraryStore {
       page.controller = null;
       page.promise = null;
       page.loading = false;
+      page.loadingMore = false;
     }
   }
   invalidate({ preserve = false } = {}) {
@@ -56,8 +59,8 @@ export class LibraryStore {
     for (const [path, page] of this.nodes) {
       if (path && !this.expanded.has(path)) { this.nodes.delete(path); continue; }
       page.refreshPages = Math.max(page.pages, page.refreshPages);
+      page.refreshing = page.loaded || page.refreshing;
       page.loaded = false;
-      page.nextCursor = '';
       page.error = '';
       page.status = 0;
       page.retryMore = false;
@@ -98,8 +101,13 @@ export class LibraryStore {
     if (more && !page.nextCursor) return Promise.resolve();
     const revision = this.revision;
     const controller = new AbortController();
+    const silentRefresh = !more && page.refreshing;
+    const prevSignature = silentRefresh
+      ? JSON.stringify([page.items, page.nextCursor, page.total, page.error, !path ? this.rootSummary : null])
+      : '';
     page.controller = controller;
     page.loading = true;
+    page.loadingMore = more;
     page.error = '';
     page.status = 0;
     page.retryMore = false;
@@ -111,6 +119,7 @@ export class LibraryStore {
       if (query) params.set('q', query);
       if (normalizedStatus) params.set('status', normalizedStatus);
       if (more) params.set('cursor', page.nextCursor);
+      let changed = !silentRefresh;
       try {
         const requestedPages = more ? 1 : Math.max(1, page.refreshPages);
         const items = new Map(more ? page.items.map(file => [file.Path, file]) : []);
@@ -128,8 +137,15 @@ export class LibraryStore {
           params.set('cursor', data.nextCursor);
         } while (pages < requestedPages);
         // Replace a refreshed folder atomically, keeping its old rows on failure.
-        page.items = [...items.values()];
-        page.nextCursor = data.nextCursor || '';
+        const nextItems = [...items.values()];
+        const nextCursor = data.nextCursor || '';
+        const nextSummary = !path && data.summary && (!query || !this.rootSummary) ? data.summary : this.rootSummary;
+        if (silentRefresh) {
+          const nextSignature = JSON.stringify([nextItems, nextCursor, data.total, '', !path ? nextSummary : null]);
+          changed = nextSignature !== prevSignature;
+        }
+        page.items = nextItems;
+        page.nextCursor = nextCursor;
         page.total = data.total;
         if (!path && data.summary && (!query || !this.rootSummary)) this.rootSummary = data.summary;
         page.pages = more ? page.pages + pages : pages;
@@ -140,18 +156,21 @@ export class LibraryStore {
         page.error = errorMessage(error);
         page.status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 0;
         page.retryMore = more;
+        changed = true;
       } finally {
         if (current()) {
           page.loading = false;
+          page.loadingMore = false;
+          page.refreshing = false;
           page.promise = null;
           page.controller = null;
           this.trim();
-          this.onChange();
+          if (changed) this.onChange();
         }
       }
     });
     this.queue = page.promise;
-    this.onChange();
+    if (!silentRefresh) this.onChange();
     return page.promise;
   }
 }

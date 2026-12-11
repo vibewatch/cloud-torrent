@@ -5234,9 +5234,21 @@ test('partial audio readiness refreshes loaded pages without cancelling slow sca
   });
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Details for track.mp3', exact: true })).toBeVisible();
-  await page.locator('[data-key="Album/track.mp3"]').evaluate(row => { window.audioRow = row; window.audioScroll = scrollY; });
+  await page.locator('[data-key="Album/track.mp3"]').evaluate(row => {
+    window.audioRow = row;
+    window.audioScroll = scrollY;
+    window.libraryLoadingFlashes = 0;
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.textContent?.includes('Loading files')) window.libraryLoadingFlashes++;
+      }
+    }).observe(document.querySelector('#library'), { childList: true, subtree: true });
+  });
   verified = true;
   await expect.poll(() => !!release, { timeout: 10000 }).toBe(true);
+  await expect(page.locator('#library-view').getByText('Loading files…', { exact: true })).toHaveCount(0);
+  await expect(page.locator('#library')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#library-refresh')).toBeEnabled();
   const before = scans;
   const polls = f.polls();
   await expect.poll(f.polls, { timeout: 10000 }).toBeGreaterThan(polls + 2);
@@ -5247,7 +5259,8 @@ test('partial audio readiness refreshes loaded pages without cancelling slow sca
   expect(await page.evaluate(() => ({
     same: window.audioRow === document.querySelector('[data-key="Album/track.mp3"]'),
     scroll: scrollY - window.audioScroll,
-  }))).toEqual({ same: true, scroll: 0 });
+    flashes: window.libraryLoadingFlashes,
+  }))).toEqual({ same: true, scroll: 0, flashes: 0 });
   await expect(page.locator('#library-count')).toHaveText('2 / 2');
   await page.locator('.main-nav [data-view="movies"]').click();
   const finished = scans, after = f.polls();

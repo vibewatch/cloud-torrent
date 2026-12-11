@@ -314,7 +314,7 @@ export function LibraryTree(props: Props) {
         {props.rootEntries.map(entry => entry.file ?
           renderFileEntry(entry.file, '', 0, entry.hash, entry.torrent) :
           entry.torrent && entry.hash ? renderTransferEntry(entry.hash, entry.torrent) : null)}
-        {paginated && page.loading && <p className="library-node-status" role="status">{t('Loading files…')}</p>}
+        {paginated && page.loading && (!page.refreshing || page.loadingMore) && <p className="library-node-status" role="status">{t('Loading files…')}</p>}
         {paginated && page.error ? <>
           <p className="library-node-status torrent-error" role="alert">{page.error}</p>
           <button type="button" className="small secondary library-node-more" data-action="folder-retry" data-path={path} disabled={busy({ action: 'folder-retry', path })}>{t('Retry')}</button>
@@ -356,12 +356,12 @@ export function LibraryTree(props: Props) {
         renderFileEntry(entry.file, path, depth) :
         renderPendingChildEntry(entry.info, path, depth)) :
         items.map(file => renderFileEntry(file, path, depth))}
-      {paginated && page.loading && <p className="library-node-status" role="status">{t('Loading files…')}</p>}
+      {paginated && page.loading && (!page.refreshing || page.loadingMore) && <p className="library-node-status" role="status">{t('Loading files…')}</p>}
       {paginated && page.error ? <>
         <p className="library-node-status torrent-error" role="alert">{page.error}</p>
         <button type="button" className="small secondary library-node-more" data-action="folder-retry" data-path={path} disabled={busy({ action: 'folder-retry', path })}>{t('Retry')}</button>
       </> : paginated && page.nextCursor && <button type="button" className="small secondary library-node-more" data-action="library-more" data-path={path} disabled={busy({ action: 'library-more', path })}>{t('Load more')}</button>}
-      {depth > 0 && !(paginated && (page.loading || page.error || !page.loaded)) && !rawItems.length && !unmatched.length && <p className="library-node-status">{t('Empty folder')}</p>}
+      {depth > 0 && !(paginated && ((page.loading && !page.refreshing) || page.error || (!page.loaded && !page.refreshing))) && !rawItems.length && !unmatched.length && <p className="library-node-status">{t('Empty folder')}</p>}
     </>;
   }
   return folder(props.path);
