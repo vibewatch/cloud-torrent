@@ -22,8 +22,8 @@ export function AppShell() {
       </div>
       <nav className="main-nav" aria-label={t("Main navigation")}>
         <button className="nav active" data-view="movies" aria-current="page" aria-label={t("Movies & TV")}><span className="nav-icon">{actionIcon('browse')}</span><span className="nav-label">{t("Movies & TV")}</span><span className="nav-label-compact" aria-hidden="true">{t("Discover")}</span></button>
-        <button className="nav" data-view="discover" aria-label={t("Search torrents")}><span className="nav-icon">{actionIcon('search')}</span><span className="nav-label">{t("Search torrents")}</span><span className="nav-label-compact" aria-hidden="true">{t("Search")}</span></button>
-        <button className="nav" data-view="library" aria-label={t("Files & downloads")}><span className="nav-icon">{actionIcon('folder')}</span><span className="nav-label">{t("Files & downloads")}</span><span className="nav-label-compact" aria-hidden="true">{t("Files")}</span><span id="nav-download-badge" className="nav-badge" aria-hidden="true" hidden>0</span></button>
+        <button className="nav" data-view="discover" aria-label={t("Resource search")}><span className="nav-icon">{actionIcon('search')}</span><span className="nav-label">{t("Resource search")}</span><span className="nav-label-compact" aria-hidden="true">{t("Search")}</span></button>
+        <button className="nav" data-view="library" aria-label={t("Downloads")}><span className="nav-icon">{actionIcon('download')}</span><span className="nav-label">{t("Downloads")}</span><span className="nav-label-compact" aria-hidden="true">{t("Downloads")}</span><span id="nav-download-badge" className="nav-badge" aria-hidden="true" hidden>0</span></button>
         <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
       </nav>
       <div className="header-actions">
@@ -484,7 +484,7 @@ export function AppShell() {
         <div className="section-heading library-heading">
           <div className="library-heading-copy">
             <div className="library-title-group">
-              <h2 id="library-heading-title">{t("Files & downloads")}</h2>
+              <h2 id="library-heading-title">{t("Downloads")}</h2>
               <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")} hidden></nav>
               <span id="library-count" className="badge">0</span>
             </div>
@@ -497,7 +497,7 @@ export function AppShell() {
             </div>
           </div>
           <div className="toolbar library-toolbar">
-            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search files and downloads…")} aria-describedby="library-filter-help" /></label>
+            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
             <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
             <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
             <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
@@ -512,15 +512,15 @@ export function AppShell() {
         <p id="library-filter-help" className="library-filter-help" hidden>{t("Searches names in this folder, including items not yet loaded. Subfolders are not searched.")}</p>
         <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
-        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search for torrents")}</button></div>
+        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search resources")}</button></div>
       </section>
       <section id="file-media-inspector" className="file-media-inspector" aria-label={t("Inspect media")} hidden></section>
     </div>
 
     <section id="discover-view" className="panel" hidden>
-      <div className="section-heading"><div><h2>{t("Search torrents")}</h2><p>{t("Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.")}</p></div></div>
+      <div className="section-heading"><div><h2>{t("Resource search")}</h2><p>{t("Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.")}</p></div></div>
       <form id="search-form" className="discover-search">
-        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
         <fieldset id="search-filters" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>

@@ -20,7 +20,7 @@ test.describe('real integrated media server', () => {
     });
     await page.goto(server);
     await expect(page.locator('#connection')).toHaveText('Connected');
-    await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+    await page.getByRole('button', { name: 'Downloads', exact: true }).click();
   });
   test.afterEach(async ({ page }) => {
     if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
@@ -432,7 +432,7 @@ test.describe('real integrated media server', () => {
     ]));
     const nativeCategory = options.categories.find(category => category.provider && category.provider !== 'yts');
     expect(nativeCategory).toBeTruthy();
-    await page.locator('.main-nav').getByRole('button', { name: 'Search torrents', exact: true }).click();
+    await page.locator('.main-nav').getByRole('button', { name: 'Resource search', exact: true }).click();
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
     await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 33');
     await page.locator('#search-provider-summary').click();
@@ -650,7 +650,7 @@ test.describe('real integrated media server', () => {
     const id = item.id;
     await page.getByRole('button', { name: 'Media library', exact: true }).click();
     await expect(page.locator(`.media-list-card[data-media-id="${id}"]`)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+    await page.getByRole('button', { name: 'Downloads', exact: true }).click();
     await page.locator(`#library [data-id="${id}"].library-file-target`).click();
     const editor = page.locator('.media-import-editor');
     await editor.getByLabel('Title', { exact: true }).fill('Archive Feature');
@@ -937,7 +937,7 @@ test.describe('real integrated media server', () => {
 
       await page.goto(server);
       await expect(page.locator('#connection')).toHaveText('Connected');
-      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.getByRole('button', { name: 'Downloads', exact: true }).click();
       await page.locator('#library .row').filter({ hasText: mkvName }).getByRole('button', { name: `Play ${mkvName}`, exact: true }).click();
       await expect(page.locator('#player-title')).toHaveText(mkvName);
       await playAndAdvance(page);
@@ -976,7 +976,7 @@ test.describe('real integrated media server', () => {
       // 1. Seed watch progress on real Go server via real playback, reload browser, and verify Video.js 10 resumes cleanly.
       await page.goto(server);
       await expect(page.locator('#connection')).toHaveText('Connected');
-      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.getByRole('button', { name: 'Downloads', exact: true }).click();
       await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
       await playAndAdvance(page);
       await page.evaluate(() => {
@@ -993,7 +993,7 @@ test.describe('real integrated media server', () => {
 
       await page.reload();
       await expect(page.locator('#connection')).toHaveText('Connected');
-      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.getByRole('button', { name: 'Downloads', exact: true }).click();
       await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
       await expect.poll(() => mediaTech(page).evaluate(v => v.currentTime), { timeout: 15000 }).toBeGreaterThanOrEqual(7);
       await page.getByLabel('Close player').click();
@@ -1059,7 +1059,7 @@ test.describe('real integrated media server', () => {
 
       await page.goto(server);
       await expect(page.locator('#connection')).toHaveText('Connected');
-      await page.getByRole('button', { name: 'Files & downloads', exact: true }).click();
+      await page.getByRole('button', { name: 'Downloads', exact: true }).click();
       await page.locator('#library .row').filter({ hasText: clipName }).getByRole('button', { name: `Play ${clipName}`, exact: true }).click();
       await playAndAdvance(page);
       const subSelect = page.getByLabel('Subtitles', { exact: true });

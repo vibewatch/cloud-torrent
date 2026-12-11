@@ -1010,7 +1010,7 @@ export class SearchView {
         <div className="row-actions">
           {source && /^(magnet:\?|ed2k:\/\/|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>
             <button type="button" className="row-action-icon" disabled aria-label={t('Added')} title={t('Added')}>{actionIcon('check')}</button>
-            {this.button(actionIcon('folder'), 'view-transfers', {}, 'row-action-icon primary', { 'aria-label': t('Open Files & downloads'), title: t('Open Files & downloads') })}
+            {this.button(actionIcon('download'), 'view-transfers', {}, 'row-action-icon primary', { 'aria-label': t('Open Downloads'), title: t('Open Downloads') })}
           </> : <>
             {this.button(actionIcon('download'), 'search-add', { source, ...(this.catalogContext || {}) }, 'row-action-icon primary', {
               'aria-label': this.catalogContext?.['another-version'] ? t('Download another version') : t('Add torrent'),

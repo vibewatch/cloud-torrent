@@ -32,8 +32,8 @@
 
 ```mermaid
 flowchart LR
-    Discover["1. Movies & TV\n(Discovery & Watchlist)"] -->|"Pick edition /\nAuto-upgrade"| Workspace["3. Files & downloads\n(Live Transfers + Staging Tree)"]
-    Search["2. Search torrents\n(BT / eD2K / HTTP)"] -->|"Add link /\nChoose files"| Workspace
+    Discover["1. Movies & TV\n(Discovery & Watchlist)"] -->|"Pick edition /\nAuto-upgrade"| Workspace["3. Downloads\n(Live Transfers + Staging Tree)"]
+    Search["2. Resource search\n(BT / eD2K / KAD / HTTP)"] -->|"Add link /\nChoose files"| Workspace
     Workspace -->|"Preview -> Confirm Import\n(or Auto-Import)"| Library["4. Media library\n(Movies / TV / Music)"]
     Workspace -.->|"Direct / Sequential\nStream"| Player["Cinema Player\n(WebGPU · Web Audio · PGS/Bilingual Subs)"]
     Library -->|"Continue Watching /\nAuto-Next"| Player
@@ -74,7 +74,7 @@ go run ./cmd/cloud-torrent --host 127.0.0.1 --port 3000
 | --- | --- | --- | --- |
 | **Docs Hub** | [docs/README.md](docs/README.md) | [docs/README.zh-CN.md](docs/README.zh-CN.md) | Complete index and reading paths for users & developers |
 | **Getting Started** | [Getting Started](docs/guide/getting-started.md) | [入门与部署](docs/guide/getting-started.zh-CN.md) | Docker, binary install, CLI flags, env vars, HTTPS proxy, systemd |
-| **Discovery & Downloads** | [Discovery & Downloads](docs/guide/discovery-and-downloads.md) | [发现、搜索与下载](docs/guide/discovery-and-downloads.zh-CN.md) | Movies & TV, Watchlist, Search, Magnet/eD2K/HTTP, Files & downloads |
+| **Discovery & Downloads** | [Discovery & Downloads](docs/guide/discovery-and-downloads.md) | [发现、搜索与下载](docs/guide/discovery-and-downloads.zh-CN.md) | Movies & TV, Watchlist, Resource search, Magnet/eD2K/KAD/HTTP, Downloads |
 | **Media Library & Import** | [Media Library & Import](docs/guide/media-library-and-import.md) | [媒体库与入库](docs/guide/media-library-and-import.zh-CN.md) | 12-frame previews, Match metadata, preview-token import, naming rules |
 | **Cinema Player** | [Cinema Player](docs/guide/cinema-player.md) | [影院播放器指南](docs/guide/cinema-player.zh-CN.md) | 3-tier playback, GPU/DSP studio, text/PGS/bilingual subtitles, shortcuts |
 | **Settings & FAQ** | [Settings & Troubleshooting](docs/guide/settings-and-troubleshooting.md) | [设置与常见问题](docs/guide/settings-and-troubleshooting.zh-CN.md) | Storage, API keys, custom indexers, low-memory tuning, diagnostics, FAQ |

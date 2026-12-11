@@ -917,7 +917,7 @@ export class MediaLibraryView {
           <h3>{this.loading ? t('Loading your library…') : t('Could not load media')}</h3>
           {!this.loading && <p>{t('Retry to load your media. Nothing has been changed.')}</p>}
           <button type="button" className="text-button" data-media-action={this.inspection || this.detailOpen ? 'back' : 'files'} disabled={this.working}>
-            {this.inspection ? t('Back to files') : this.detailOpen ? t('Back to media library') : t('Open Files & downloads')}
+            {this.inspection ? t('Back to files') : this.detailOpen ? t('Back to media library') : t('Open Downloads')}
           </button>
         </div>);
         return;
@@ -925,8 +925,8 @@ export class MediaLibraryView {
       renderInto(this.content, <div className="media-detail-empty">
         <span aria-hidden="true">◫</span>
         <h3>{this.catalogSelection ? t('Title unavailable') : this.query ? t('No matching media') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
-        <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : t('Import completed audio and video from Files & downloads to build your media library.')}</p>
-        <button type="button" className="primary" data-media-action={this.inspection || this.catalogSelection ? 'back' : this.query ? 'clear-search' : 'files'} disabled={this.working}>{this.inspection ? t('Back to files') : this.catalogSelection ? t('Back to media library') : this.query ? t('Clear filter') : t('Open Files & downloads')}</button>
+        <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : t('Import completed audio and video from Downloads to build your media library.')}</p>
+        <button type="button" className="primary" data-media-action={this.inspection || this.catalogSelection ? 'back' : this.query ? 'clear-search' : 'files'} disabled={this.working}>{this.inspection ? t('Back to files') : this.catalogSelection ? t('Back to media library') : this.query ? t('Clear filter') : t('Open Downloads')}</button>
       </div>);
       return;
     }
@@ -989,7 +989,7 @@ export class MediaLibraryView {
         </dl>
         <p id="media-storage-description" className="muted">
         {item.importBlocked ? t('Another import or deletion is using this folder. Wait for it to finish, then retry the import.') :
-          item.storageState === 'stored' ? t('Stored media is managed here. New imports start in Files & downloads.') :
+          item.storageState === 'stored' ? t('Stored media is managed here. New imports start in Downloads.') :
           importing ? t('Import requested. Files remain available while they are moved to the library.') :
           t('Only a confirmed import moves and renames media. Other files stay in downloads.')}
         </p>

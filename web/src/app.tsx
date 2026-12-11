@@ -291,7 +291,7 @@ function renderLibrary() {
   $('add-dialog').hidden = activeView !== 'library' || !atRoot;
   $('status-strip').hidden = activeView !== 'library' || !atRoot;
   $('library-heading-title').hidden = !atRoot;
-  text('library-heading-title', t('Files & downloads'));
+  text('library-heading-title', t('Downloads'));
   $('library-breadcrumbs').hidden = atRoot;
   $('library-scope-switch').hidden = !atRoot;
   $('library-up').hidden = atRoot;
@@ -700,7 +700,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   } else $('settings-button').removeAttribute('aria-current');
   $('library-workspace').hidden = activeView !== 'library';
   $('library-view').hidden = activeView !== 'library';
-  text('page-title', { library: t('Files & downloads'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Search torrents'), settings: t('Settings') }[activeView]);
+  text('page-title', { library: t('Downloads'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Resource search'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
   if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'library' || folder.length > 0;
@@ -1292,13 +1292,13 @@ document.addEventListener('click', async event => {
         const seeding = canSeedTransfer(torrent, state.Config);
         await confirmAction(
           seeding ? t('Stop seeding?') : t('Remove download task?'),
-          seeding ? t`Stop seeding “${name}”? Your downloaded files will stay in Files & downloads.` :
-            t`Remove “${name}” from the transfer list? Your downloaded files will stay in Files & downloads.`,
+          seeding ? t`Stop seeding “${name}”? Your downloaded files will stay in Downloads.` :
+            t`Remove “${name}” from the transfer list? Your downloaded files will stay in Downloads.`,
           seeding ? t('Stop seeding') : t('Remove download task'),
           target,
           () => mutate('/api/torrent', `delete:${hash}`), { destructive: false });
       } else if (hasDiskData) {
-        await confirmAction(t('Cancel download?'), t`“${name}” is not finished yet. Delete its incomplete files, or keep them in Files & downloads?`, t('Cancel & delete files'), target,
+        await confirmAction(t('Cancel download?'), t`“${name}” is not finished yet. Delete its incomplete files, or keep them in Downloads?`, t('Cancel & delete files'), target,
           async () => {
             if (rootName) await player.closeForDelete(rootName);
             await mutate('/api/torrent', `purge:${hash}`, 'POST', () => {

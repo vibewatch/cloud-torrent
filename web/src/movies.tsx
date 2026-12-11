@@ -805,7 +805,7 @@ export class MovieView {
           <p className="inline-error" role="alert">{t`Torrent options unavailable: ${state.error}`}</p>
           {this.button(t('Reload torrent options'), 'catalog-downloads', { id: movie.id, kind: movie.kind }, 'small secondary')}
         </> : !state.items.length ?
-          <p className="muted">{t('No torrent options are available for this title. Search torrent sites instead.')}</p> :
+          <p className="muted">{t('No download options are available for this title. Search all sources instead.')}</p> :
           state.items.map(option => {
             const source = option.magnet || option.ed2k || option.torrent || '', pending = this.pendingSources.has(source), added = this.addedSources.has(source);
             const isDirectHTTP = option.type?.toUpperCase() === 'HTTP' || (!option.magnet && !option.ed2k && isDirectHTTPSourceUrl(option.torrent));
