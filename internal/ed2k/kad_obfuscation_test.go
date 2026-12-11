@@ -606,7 +606,7 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 		if err != nil {
 			return
 		}
-		if err := WritePacket(obfConn, ProtoEDonkey, OpHello, buildHelloPayload(peerHash, 4662, false)); err != nil {
+		if err := WritePacket(obfConn, ProtoEDonkey, OpHello, buildHelloPayload(peerHash, 0, 4662, false)); err != nil {
 			return
 		}
 		// Read OP_HELLOANSWER from our inbound listener.
@@ -687,3 +687,343 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 		t.Fatalf("downloaded data mismatch (received %d/%d bytes)", received, len(fileData))
 	}
 }
+
+func TestHelloPayloadHighIDAndEMuleMiscOptions1Bitfield(t *testing.T) {
+	uh := NewUserHash()
+	highID := binary.LittleEndian.Uint32([]byte{139, 217, 229, 154})
+	payload := buildHelloPayload(uh, highID, 50008, true)
+
+	if len(payload) < 27 || payload[0] != 16 {
+		t.Fatalf("unexpected OP_HELLO prefix len=%d", len(payload))
+	}
+	if gotID := binary.LittleEndian.Uint32(payload[17:21]); gotID != highID {
+		t.Fatalf("clientID = %d, want HighID %d", gotID, highID)
+	}
+	if gotPort := binary.LittleEndian.Uint16(payload[21:23]); gotPort != 50008 {
+		t.Fatalf("listenPort = %d, want 50008", gotPort)
+	}
+	r := bytes.NewReader(payload[23:])
+	var tagCount uint32
+	if err := binary.Read(r, binary.LittleEndian, &tagCount); err != nil {
+		t.Fatalf("read tagCount: %v", err)
+	}
+	tags, err := ReadTags(r, tagCount)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	var misc1 uint32
+	foundMisc1 := false
+	for _, tag := range tags {
+		if tag.ID == CTEMuleMiscOpts1 {
+			misc1 = uint32(tag.Uint64)
+			foundMisc1 = true
+		}
+	}
+	if !foundMisc1 {
+		t.Fatal("missing CT_EMULE_MISCOPTIONS1 tag in OP_HELLO")
+	}
+	if (misc1>>16)&0x0F != 0 {
+		t.Fatalf("SupportSecIdent must be 0, got %d (misc1=0x%08x)", (misc1>>16)&0x0F, misc1)
+	}
+	if (misc1>>8)&0x0F != 0 {
+		t.Fatalf("ExtendedRequestsVer must be 0, got %d (misc1=0x%08x)", (misc1>>8)&0x0F, misc1)
+	}
+	if (misc1>>28)&0x01 != 1 {
+		t.Fatalf("UnicodeSupport bit 28 must be 1 (misc1=0x%08x)", misc1)
+	}
+	if (misc1>>20)&0x0F != 1 {
+		t.Fatalf("DataCompVer must be 1 (misc1=0x%08x)", misc1)
+	}
+}
+
+func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testing.T) {
+	var targetFile [16]byte
+	for i := range targetFile {
+		targetFile[i] = byte(0x21 + i)
+	}
+	targetKad := KadIDFromHash(targetFile)
+
+	// Build KADEMLIA2_SEARCH_RES with 3 real-world eMule entries:
+	//  1. type=3 firewalled w/ KAD Buddy (0xFB=BuddyIP, 0xFA=BuddyPort, 0xF8=32-hex TAG_BUDDYHASH, + unknown BSOB tag)
+	//  2. type=6 firewalled w/ Direct UDP Callback (0xFE=IP, 0xFC=UDPPort, 0xF3=0x0B)
+	//  3. type=4 non-firewalled modern HighID TCP (0xFE=IP, 0xFD=TCPPort)
+	var body bytes.Buffer
+	body.Write(make([]byte, 16)) // senderID
+	body.Write(targetKad[:])
+	_ = binary.Write(&body, binary.LittleEndian, uint16(3))
+
+	writeTagHdr := func(tType, id byte) {
+		body.WriteByte(tType)
+		_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+		body.WriteByte(id)
+	}
+
+	// Entry 1: type=3 Buddy
+	var ans1 [16]byte
+	ans1[0] = 0x11
+	body.Write(ans1[:])
+	body.WriteByte(6) // 6 tags including BSOB
+	writeTagHdr(TagTypeUint8, kadTagSourceType)
+	body.WriteByte(3)
+	writeTagHdr(TagTypeUint32, kadTagServerIP)
+	_ = binary.Write(&body, binary.LittleEndian, uint32(0x501D54BC)) // 80.29.84.188
+	writeTagHdr(TagTypeUint16, kadTagServerPort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(41619))
+	writeTagHdr(TagTypeString, kadTagBuddyHash)
+	buddyHex := "F74D96F11AD2D207A39CAC1F5D21D86B"
+	_ = binary.Write(&body, binary.LittleEndian, uint16(len(buddyHex)))
+	body.WriteString(buddyHex)
+	writeTagHdr(TagTypeBSOB, 0xEE) // unknown BSOB tag must not break parsing
+	body.WriteByte(3)
+	body.Write([]byte{1, 2, 3})
+	writeTagHdr(TagTypeUint8, kadTagEncryption)
+	body.WriteByte(0x03)
+
+	// Entry 2: type=6 Direct UDP Callback
+	var ans2 [16]byte
+	ans2[0] = 0x22
+	body.Write(ans2[:])
+	body.WriteByte(4)
+	writeTagHdr(TagTypeUint8, kadTagSourceType)
+	body.WriteByte(6)
+	writeTagHdr(TagTypeUint32, kadTagSourceIP)
+	_ = binary.Write(&body, binary.LittleEndian, uint32(0x7D555728)) // 125.85.87.40
+	writeTagHdr(TagTypeUint16, kadTagSourceUPort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(38419))
+	writeTagHdr(TagTypeUint8, kadTagEncryption)
+	body.WriteByte(PeerCryptSupports | PeerCryptRequests | PeerCryptDirectUDP)
+
+	// Entry 3: type=4 Direct TCP HighID
+	var ans3 [16]byte
+	ans3[0] = 0x33
+	body.Write(ans3[:])
+	body.WriteByte(3)
+	writeTagHdr(TagTypeUint8, kadTagSourceType)
+	body.WriteByte(4)
+	writeTagHdr(TagTypeUint32, kadTagSourceIP)
+	_ = binary.Write(&body, binary.LittleEndian, uint32(0x1BDF3EBE)) // 27.223.62.190
+	writeTagHdr(TagTypeUint16, kadTagSourcePort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(22929))
+
+	gotTarget, srcs := parseKadSearchRes(body.Bytes(), false)
+	if gotTarget != targetKad {
+		t.Fatalf("target mismatch")
+	}
+	if len(srcs) != 3 {
+		t.Fatalf("expected 3 parsed KAD sources, got %d: %+v", len(srcs), srcs)
+	}
+	if !srcs[0].HasBuddy || srcs[0].BuddyAddr != "80.29.84.188:41619" || srcs[0].Addr != "" {
+		t.Fatalf("unexpected type=3 buddy source: %+v", srcs[0])
+	}
+	if !srcs[1].HasDirectUDP || srcs[1].UDPAddr != "125.85.87.40:38419" || srcs[1].Addr != "" {
+		t.Fatalf("unexpected type=6 direct UDP source: %+v", srcs[1])
+	}
+	if !srcs[2].IsHighID() || srcs[2].Addr != "27.223.62.190:22929" {
+		t.Fatalf("unexpected type=4 HighID source: %+v", srcs[2])
+	}
+
+	// Verify RequestBuddyCallback sends fileHash in CUInt128 order AND RequestDirectCallback sends 0xC5 0x95.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer pc.Close()
+	node, err := StartKadNode(KadNodeConfig{
+		ListenAddr:    "127.0.0.1:0",
+		ID:            NewRandomKadID(),
+		TCPPort:       50008,
+		AllowLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("StartKadNode: %v", err)
+	}
+	defer node.Close()
+
+	if err := node.RequestBuddyCallback(pc.LocalAddr().String(), srcs[0].BuddyID, targetFile, 50008); err != nil {
+		t.Fatalf("RequestBuddyCallback: %v", err)
+	}
+	buf := make([]byte, 256)
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read buddy callback: %v", err)
+	}
+	if n != 36 || buf[0] != ProtoKad || buf[1] != OpKadCallbackReq {
+		t.Fatalf("unexpected buddy callback header: n=%d proto=0x%x op=0x%x", n, buf[0], buf[1])
+	}
+	if !bytes.Equal(buf[18:34], targetKad[:]) {
+		t.Fatalf("buddy callback fileHash not in CUInt128 wire order: got %x want %x", buf[18:34], targetKad[:])
+	}
+
+	uh := NewUserHash()
+	if err := node.RequestDirectCallback(pc.LocalAddr().String(), uh, 50008, PeerCryptSupports|PeerCryptRequests); err != nil {
+		t.Fatalf("RequestDirectCallback: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read direct callback: %v", err)
+	}
+	if n != 21 || buf[0] != ProtoEMule || buf[1] != OpDirectCallbackReq {
+		t.Fatalf("unexpected direct callback packet: n=%d proto=0x%x op=0x%x", n, buf[0], buf[1])
+	}
+	if gotPort := binary.LittleEndian.Uint16(buf[2:4]); gotPort != 50008 {
+		t.Fatalf("direct callback tcp port = %d, want 50008", gotPort)
+	}
+	if !bytes.Equal(buf[4:20], uh[:]) || buf[20] != (PeerCryptSupports|PeerCryptRequests) {
+		t.Fatalf("direct callback userHash/crypt mismatch")
+	}
+}
+
+func TestDownloadFromPeerConnQueuedAndImmediateAcceptCallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	fileData := bytes.Repeat([]byte("EMULE-CALLBACK-DATA-"), 256)
+	fileHash := MD4Sum(fileData)
+	peerHash := NewUserHash()
+	ourHash := NewUserHash()
+
+	tcpPair := func(t *testing.T) (net.Conn, net.Conn) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			c, aErr := ln.Accept()
+			if aErr == nil {
+				accepted <- c
+			}
+		}()
+		client, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		return client, <-accepted
+	}
+
+	// Part A: Outbound dial receives OP_QUEUERANKING + SX2 rich peer, invokes OnQueued(peerHash, rank=7) and OnRichSources.
+	c1, c2 := tcpPair(t)
+	go func() {
+		defer c2.Close()
+		for {
+			_, op, _, err := ReadPacket(c2)
+			if err != nil {
+				return
+			}
+			switch op {
+			case OpHello:
+				_ = WritePacket(c2, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(peerHash, 0x01020304, 4662, false))
+			case OpRequestFileName:
+				var ans bytes.Buffer
+				ans.Write(fileHash[:])
+				_ = binary.Write(&ans, binary.LittleEndian, uint16(4))
+				ans.WriteString("a.ts")
+				_ = WritePacket(c2, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
+			case OpSetReqFileID:
+				var st bytes.Buffer
+				st.Write(fileHash[:])
+				_ = binary.Write(&st, binary.LittleEndian, uint16(0))
+				_ = WritePacket(c2, ProtoEDonkey, OpFileStatus, st.Bytes())
+			case OpRequestSources2:
+				// SX2 v2 record (29 bytes): ip + port + srvIP + srvPort + 16B hash + 1B crypt
+				var sx bytes.Buffer
+				sx.WriteByte(2)
+				sx.Write(fileHash[:])
+				_ = binary.Write(&sx, binary.LittleEndian, uint16(1))
+				sx.Write([]byte{8, 8, 8, 8})
+				_ = binary.Write(&sx, binary.LittleEndian, uint16(4662))
+				sx.Write(make([]byte, 6))
+				sx.Write(peerHash[:])
+				sx.WriteByte(PeerCryptSupports | PeerCryptRequests)
+				_ = WritePacket(c2, ProtoEMule, OpAnswerSources2, sx.Bytes())
+			case OpStartUploadReq:
+				var qr [12]byte
+				binary.LittleEndian.PutUint16(qr[0:2], 7)
+				_ = WritePacket(c2, ProtoEMule, OpQueueRanking, qr[:])
+				return // Real eMule closes TCP after placing client in upload queue
+			}
+		}
+	}()
+
+	var gotQueuedHash [16]byte
+	var gotRank uint16
+	var gotSX []PeerSource
+	_ = DownloadFromPeerConn(ctx, c1, ourHash, 50008, false, PeerCallbacks{
+		FileHash: fileHash,
+		FileSize: int64(len(fileData)),
+		FileName: "a.ts",
+		OnRichSources: func(srcs []PeerSource) {
+			gotSX = append(gotSX, srcs...)
+		},
+		OnQueued: func(remoteUserHash [16]byte, hasUserHash bool, queueRank uint16) {
+			if hasUserHash {
+				gotQueuedHash = remoteUserHash
+			}
+			gotRank = queueRank
+		},
+	})
+	_ = c1.Close()
+
+	if gotQueuedHash != peerHash || gotRank != 7 {
+		t.Fatalf("OnQueued mismatch: hashMatch=%v rank=%d", gotQueuedHash == peerHash, gotRank)
+	}
+	if len(gotSX) != 1 || !gotSX[0].HasUserHash || gotSX[0].UserHash != peerHash || gotSX[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
+		t.Fatalf("SX2 rich source mismatch: %+v", gotSX)
+	}
+
+	// Part B: Inbound callback peer immediately sends OP_ACCEPTUPLOADREQ (0x55) right after OP_HELLOANSWER!
+	in1, in2 := tcpPair(t)
+	go func() {
+		defer in2.Close()
+		// Peer immediately grants upload slot without waiting for OP_STARTUPLOADREQ.
+		_ = WritePacket(in2, ProtoEDonkey, OpAcceptUploadReq, nil)
+		for {
+			_, op, payload, err := ReadPacket(in2)
+			if err != nil {
+				return
+			}
+			if op == OpRequestParts && len(payload) >= 40 {
+				start0 := binary.LittleEndian.Uint32(payload[16:20])
+				end0 := binary.LittleEndian.Uint32(payload[28:32])
+				var out bytes.Buffer
+				out.Write(fileHash[:])
+				_ = binary.Write(&out, binary.LittleEndian, start0)
+				_ = binary.Write(&out, binary.LittleEndian, end0)
+				out.Write(fileData[start0:end0])
+				_ = WritePacket(in2, ProtoEDonkey, OpSendingPart, out.Bytes())
+				return
+			}
+		}
+	}()
+
+	got := make([]byte, len(fileData))
+	claimed := false
+	err := DownloadFromPeerConn(ctx, in1, ourHash, 50008, true, PeerCallbacks{
+		FileHash: fileHash,
+		FileSize: int64(len(fileData)),
+		ClaimPart: func(peerBitmap []bool) (int, []BlockRange, bool) {
+			if claimed {
+				return 0, nil, false
+			}
+			claimed = true
+			return 0, []BlockRange{{Start: 0, End: int64(len(fileData))}}, true
+		},
+		ReleasePart: func(partIndex int, completed bool) {},
+		OnBlockData: func(offset int64, data []byte) error {
+			copy(got[offset:], data)
+			return nil
+		},
+	})
+	_ = in1.Close()
+	if err != nil && err != io.EOF {
+		t.Fatalf("inbound immediate accept download failed: %v", err)
+	}
+	if !bytes.Equal(got, fileData) {
+		t.Fatal("inbound immediate accept downloaded bytes mismatch")
+	}
+}
+

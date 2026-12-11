@@ -609,7 +609,7 @@ func TestFileNameOnlySeedAckDelimitedLinksAndTagStringClamp(t *testing.T) {
 			}
 			switch {
 			case proto == ProtoEDonkey && opcode == OpHello:
-				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 4662, false))
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, false))
 			case proto == ProtoEDonkey && opcode == OpRequestFileName:
 				var ans bytes.Buffer
 				ans.Write(fileHash[:])
@@ -896,7 +896,7 @@ func TestSingleQueryBannerFloodPackedPeerRequestsAndDelayedBitmap(t *testing.T) 
 			}
 			switch opcode {
 			case OpHello:
-				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 4662, false))
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, false))
 			case OpRequestFileName:
 				var ans bytes.Buffer
 				ans.Write(multiHash[:])

@@ -99,6 +99,7 @@ const (
 	OpAnswerSources    byte = 0x82
 	OpRequestSources2  byte = 0x83
 	OpAnswerSources2   byte = 0x84
+	OpDirectCallbackReq byte = 0x95 // UDP: [uint16 tcpPort][16B userHash][byte cryptOpts]
 	OpSendingPartI64   byte = 0xA1
 	OpRequestPartsI64  byte = 0xA2
 	OpCompressedPart64 byte = 0xA3
@@ -106,15 +107,17 @@ const (
 
 // Tag types and common tag IDs.
 const (
-	TagTypeHash    byte = 0x01
-	TagTypeString  byte = 0x02
-	TagTypeUint32  byte = 0x03
-	TagTypeFloat32 byte = 0x04
-	TagTypeBool    byte = 0x05
-	TagTypeBlob    byte = 0x07
-	TagTypeUint16  byte = 0x08
-	TagTypeUint8   byte = 0x09
-	TagTypeUint64  byte = 0x0B
+	TagTypeHash      byte = 0x01
+	TagTypeString    byte = 0x02
+	TagTypeUint32    byte = 0x03
+	TagTypeFloat32   byte = 0x04
+	TagTypeBool      byte = 0x05
+	TagTypeBoolArray byte = 0x06
+	TagTypeBlob      byte = 0x07
+	TagTypeUint16    byte = 0x08
+	TagTypeUint8     byte = 0x09
+	TagTypeBSOB      byte = 0x0A
+	TagTypeUint64    byte = 0x0B
 
 	// Short string tag base: 0x11..0x20 encode strings of length 1..16.
 	TagTypeShortStrMin byte = 0x11
@@ -167,9 +170,11 @@ type ServerEntry struct {
 }
 
 // PeerSource describes an eD2K/KAD peer endpoint along with optional obfuscation,
-// LowID server callback, and KAD buddy callback metadata.
+// LowID server callback, KAD buddy callback, and Direct UDP callback metadata.
 type PeerSource struct {
 	Addr         string
+	UDPAddr      string
+	HasDirectUDP bool
 	ClientID     uint32
 	Port         uint16
 	UserHash     [16]byte

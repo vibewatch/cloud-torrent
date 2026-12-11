@@ -67,19 +67,25 @@ func buildLoginPacket(userHash [16]byte, listenPort uint16) []byte {
 	return buf.Bytes()
 }
 
-func buildHelloPayload(userHash [16]byte, listenPort uint16, includeHashSize bool) []byte {
+func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, includeHashSize bool) []byte {
 	var buf bytes.Buffer
 	if includeHashSize {
 		buf.WriteByte(16)
 	}
 	buf.Write(userHash[:])
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&buf, binary.LittleEndian, clientID)
 	_ = binary.Write(&buf, binary.LittleEndian, listenPort)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(5)) // 5 tags
 	WriteTagString(&buf, CTName, "CloudTorrent")
 	WriteTagUint32(&buf, CTVersion, 0x3C)
-	// MiscOptions1: DataCompVer v1 (bits 20..23 = 1), UnicodeSupport (bit 16), SourceExchange1 v3 (bits 12..15 = 3), ExtendedRequests v2 (bits 8..11 = 2)
-	misc1 := uint32((1 << 20) | (1 << 16) | (3 << 12) | (2 << 8))
+	// MiscOptions1 (eMule BaseClient.cpp layout):
+	//   bit 28: UnicodeSupport=1
+	//   bits 24..27: UDPVer=4
+	//   bits 20..23: DataCompVer=1
+	//   bits 16..19: SupportSecIdent=0 (do not advertise RSA SUI)
+	//   bits 12..15: SourceExchange1Ver=3
+	//   bits 8..11: ExtendedRequestsVer=0 (standard 16-byte OP_REQUESTFILENAME)
+	misc1 := uint32((1 << 28) | (4 << 24) | (1 << 20) | (3 << 12))
 	// MiscOptions2: KadVersion=8 (bits 0..3), LargeFiles (bit 4), CryptLayerSupported (bit 7), CryptLayerRequested (bit 8), SourceEx2 (bit 10)
 	misc2 := uint32(kadProtocolVersion | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10))
 	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
@@ -260,8 +266,13 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 		}
 		delete(pending, hash)
 		if len(pending) == 0 {
-			// Allow a brief tail window for an optional companion OP_FOUNDSOURCES_OBF packet.
-			_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(120*time.Millisecond)))
+			// Allow a brief tail window for companion OP_FOUNDSOURCES_OBF packets,
+			// and longer when LowID callbacks were requested so the server finishes relaying.
+			tail := 120 * time.Millisecond
+			if lowIDCallbacksSent > 0 {
+				tail = 1500 * time.Millisecond
+			}
+			_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(tail)))
 		}
 	}
 	return result, nil
@@ -638,7 +649,7 @@ func appendUniquePeerSources(existing, incoming []PeerSource) []PeerSource {
 	return existing
 }
 
-func parseSourceExchangePayload(payload []byte, v2 bool) ([16]byte, []string) {
+func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource) {
 	var hash [16]byte
 	var count int
 	var body []byte
@@ -679,17 +690,47 @@ func parseSourceExchangePayload(payload []byte, v2 bool) ([16]byte, []string) {
 	case !v2 && rem > count*12 && rem >= count*28:
 		entrySize = 28
 	}
-	var peers []string
+	var peers []PeerSource
 	for i := 0; i < count && (i+1)*entrySize <= len(body); i++ {
 		rec := body[i*entrySize : (i+1)*entrySize]
 		var ipRaw [4]byte
 		copy(ipRaw[:], rec[0:4])
 		port := binary.LittleEndian.Uint16(rec[4:6])
-		if addr, ok := HighIDToPeerAddr(ipRaw, port); ok {
-			peers = append(peers, addr)
+		addr, ok := HighIDToPeerAddr(ipRaw, port)
+		if !ok {
+			continue
 		}
+		ps := PeerSource{
+			Addr:     addr,
+			ClientID: binary.LittleEndian.Uint32(ipRaw[:]),
+			Port:     port,
+		}
+		switch entrySize {
+		case 13:
+			ps.CryptOptions = rec[12]
+		case 28:
+			copy(ps.UserHash[:], rec[12:28])
+			ps.HasUserHash = true
+		case 29:
+			copy(ps.UserHash[:], rec[12:28])
+			ps.HasUserHash = true
+			ps.CryptOptions = rec[28]
+		}
+		peers = append(peers, ps)
 	}
 	return hash, peers
+}
+
+func parseSourceExchangePayload(payload []byte, v2 bool) ([16]byte, []string) {
+	hash, rich := parseSourceExchangeSources(payload, v2)
+	if len(rich) == 0 {
+		return hash, nil
+	}
+	addrs := make([]string, 0, len(rich))
+	for _, s := range rich {
+		addrs = append(addrs, s.Addr)
+	}
+	return hash, addrs
 }
 
 func appendUniqueAddrs(existing, incoming []string) []string {
@@ -714,14 +755,87 @@ type BlockRange struct {
 
 // PeerCallbacks connects an active PeerDownloadSession to the owning transfer state.
 type PeerCallbacks struct {
-	FileHash     [16]byte
-	FileSize     int64
-	NeedHashSet  func() bool
-	OnHashSet    func(hashes [][16]byte) error
-	OnSources    func(addrs []string)
-	ClaimPart    func(peerBitmap []bool) (partIndex int, blocks []BlockRange, ok bool)
-	ReleasePart  func(partIndex int, completed bool)
-	OnBlockData  func(offset int64, data []byte) error
+	FileHash        [16]byte
+	FileSize        int64
+	FileName        string
+	ClientID        uint32
+	AlreadyAccepted bool
+	NeedHashSet     func() bool
+	OnHashSet       func(hashes [][16]byte) error
+	OnSources       func(addrs []string)
+	OnRichSources   func(srcs []PeerSource)
+	OnQueued        func(remoteUserHash [16]byte, hasUserHash bool, queueRank uint16)
+	OnNoFile        func()
+	ClaimPart       func(peerBitmap []bool) (partIndex int, blocks []BlockRange, ok bool)
+	ReleasePart     func(partIndex int, completed bool)
+	OnBlockData     func(offset int64, data []byte) error
+}
+
+func deliverSXSources(cb PeerCallbacks, payload []byte, v2 bool) {
+	h, rich := parseSourceExchangeSources(payload, v2)
+	if h != cb.FileHash || len(rich) == 0 {
+		return
+	}
+	if cb.OnRichSources != nil {
+		cb.OnRichSources(rich)
+		return
+	}
+	if cb.OnSources != nil {
+		addrs := make([]string, 0, len(rich))
+		for _, s := range rich {
+			addrs = append(addrs, s.Addr)
+		}
+		cb.OnSources(addrs)
+	}
+}
+
+func handleBiDirectionalPeerReq(conn net.Conn, proto, opcode byte, payload []byte, cb PeerCallbacks, totalParts int) bool {
+	if proto == ProtoEMule && opcode == OpEMuleInfo {
+		writeEMuleInfoAnswer(conn)
+		return true
+	}
+	if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpRequestFileName && len(payload) >= 16 {
+		var h [16]byte
+		copy(h[:], payload[:16])
+		if h == cb.FileHash && cb.FileName != "" {
+			name := cb.FileName
+			if len(name) > 4096 {
+				name = truncateFilenameUTF8(name, 4096)
+			}
+			var ans bytes.Buffer
+			ans.Write(h[:])
+			_ = binary.Write(&ans, binary.LittleEndian, uint16(len(name)))
+			ans.WriteString(name)
+			_ = WritePacket(conn, ProtoEDonkey, OpReqFileNameAns, ans.Bytes())
+		} else {
+			_ = WritePacket(conn, ProtoEDonkey, OpFileReqAnsNoFil, h[:])
+		}
+		return true
+	}
+	if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpSetReqFileID && len(payload) >= 16 {
+		var h [16]byte
+		copy(h[:], payload[:16])
+		if h == cb.FileHash && totalParts > 0 {
+			var st bytes.Buffer
+			st.Write(h[:])
+			_ = binary.Write(&st, binary.LittleEndian, uint16(totalParts))
+			bmBytes := (totalParts + 7) / 8
+			st.Write(make([]byte, bmBytes))
+			_ = WritePacket(conn, ProtoEDonkey, OpFileStatus, st.Bytes())
+		} else {
+			_ = WritePacket(conn, ProtoEDonkey, OpFileReqAnsNoFil, h[:])
+		}
+		return true
+	}
+	return false
+}
+
+func sendRequestSources2(conn net.Conn, fileHash [16]byte) {
+	var req [19]byte
+	req[0] = 2 // Source Exchange v2
+	binary.LittleEndian.PutUint16(req[1:3], 0)
+	copy(req[3:19], fileHash[:])
+	_ = WritePacket(conn, ProtoEMule, OpRequestSources2, req[:])
 }
 
 // DownloadFromPeer connects to a single eD2K/eMule peer over TCP, negotiates the file
@@ -769,35 +883,36 @@ func DownloadFromPeerSource(ctx context.Context, dial DialFunc, src PeerSource, 
 
 // DownloadFromPeerConn runs the eD2K/eMule client download protocol over an established
 // connection (either an outbound connection with alreadyHelloed=false or an inbound
-// LowID/KAD callback connection with alreadyHelloed=true).
+// LowID/KAD/queued-upload callback connection with alreadyHelloed=true).
 func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte, listenPort uint16, alreadyHelloed bool, cb PeerCallbacks) error {
 	stopCancel := bindConnContext(ctx, conn)
 	defer stopCancel()
 
+	var remoteUserHash [16]byte
+	hasRemoteUserHash := false
+	totalParts := DataPartCount(cb.FileSize)
+
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if !alreadyHelloed {
-		if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, listenPort, true)); err != nil {
+		if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, cb.ClientID, listenPort, true)); err != nil {
 			return err
 		}
 
 		// Wait for OP_HELLOANSWER (or OP_HELLO)
 		greeted := false
 		for range 8 {
-			proto, opcode, _, err := ReadPacket(conn)
+			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
 				return err
 			}
 			if proto == ProtoEMule && opcode == OpEMuleInfo {
-				var reply bytes.Buffer
-				reply.WriteByte(0x50)
-				reply.WriteByte(0x01)
-				_ = binary.Write(&reply, binary.LittleEndian, uint32(0))
-				_ = WritePacket(conn, ProtoEMule, OpEMuleInfoAnswer, reply.Bytes())
+				writeEMuleInfoAnswer(conn)
 				continue
 			}
 			if proto == ProtoEDonkey && (opcode == OpHelloAnswer || opcode == OpHello) {
+				remoteUserHash, hasRemoteUserHash = parseHelloUserHash(payload)
 				if opcode == OpHello {
-					_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false))
+					_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, cb.ClientID, listenPort, false))
 				}
 				greeted = true
 				break
@@ -808,78 +923,85 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 	}
 
-	// Request file name, status, source exchange, and hashset if needed.
-	if err := WritePacket(conn, ProtoEDonkey, OpRequestFileName, cb.FileHash[:]); err != nil {
-		return err
-	}
-	if err := WritePacket(conn, ProtoEDonkey, OpSetReqFileID, cb.FileHash[:]); err != nil {
-		return err
-	}
-	_ = WritePacket(conn, ProtoEMule, OpRequestSources, cb.FileHash[:])
-
-	totalParts := DataPartCount(cb.FileSize)
+	accepted := cb.AlreadyAccepted
 	var peerBitmap []bool // nil means all parts available (complete seed)
 
-	// Read status replies until we get OP_FILESTATUS or OP_REQFILENAMEANSWER.
-	// Note: ReadPacket inflates ProtoPacked (0xD4) into ProtoEMule (0xC5), so non-colliding
-	// standard opcodes (0x50, 0x52, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
-	gotFileAck := false
-	handshakeDeadline := time.Now().Add(15 * time.Second)
-	if deadline, ok := ctx.Deadline(); ok && deadline.Before(handshakeDeadline) {
-		handshakeDeadline = deadline
-	}
-	for range 16 {
-		if gotFileAck {
-			wait := 250 * time.Millisecond
-			if totalParts > 1 {
-				wait = 1200 * time.Millisecond
-			}
-			_ = conn.SetReadDeadline(minTime(handshakeDeadline, time.Now().Add(wait)))
+	needHashSet := cb.FileSize >= PartSize && cb.NeedHashSet != nil && cb.NeedHashSet()
+	if !accepted || needHashSet {
+		// Request file name, status, and source exchange (SX2 + SX1 fallback handled on receive).
+		if err := WritePacket(conn, ProtoEDonkey, OpRequestFileName, cb.FileHash[:]); err != nil {
+			return err
 		}
-		proto, opcode, payload, err := ReadPacket(conn)
-		if err != nil {
-			if gotFileAck && ctx.Err() == nil {
-				var netErr net.Error
-				if errors.As(err, &netErr) && netErr.Timeout() {
+		if err := WritePacket(conn, ProtoEDonkey, OpSetReqFileID, cb.FileHash[:]); err != nil {
+			return err
+		}
+		sendRequestSources2(conn, cb.FileHash)
+
+		// Read status replies until we get OP_FILESTATUS, OP_REQFILENAMEANSWER, or immediate OP_ACCEPTUPLOADREQ.
+		// Note: ReadPacket inflates ProtoPacked (0xD4) into ProtoEMule (0xC5), so non-colliding
+		// standard opcodes (0x50, 0x52, 0x55, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
+		gotFileAck := accepted
+		handshakeDeadline := time.Now().Add(15 * time.Second)
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(handshakeDeadline) {
+			handshakeDeadline = deadline
+		}
+		for range 16 {
+			if gotFileAck {
+				wait := 250 * time.Millisecond
+				if totalParts > 1 && !accepted {
+					wait = 1200 * time.Millisecond
+				}
+				_ = conn.SetReadDeadline(minTime(handshakeDeadline, time.Now().Add(wait)))
+			}
+			proto, opcode, payload, err := ReadPacket(conn)
+			if err != nil {
+				if gotFileAck && ctx.Err() == nil {
+					var netErr net.Error
+					if errors.As(err, &netErr) && netErr.Timeout() {
+						break
+					}
+				}
+				return err
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
+				if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+					if cb.OnNoFile != nil {
+						cb.OnNoFile()
+					}
+					return errors.New("peer does not share requested ed2k file")
+				}
+				continue
+			}
+			if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
+				continue
+			}
+			if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
+				deliverSXSources(cb, payload, opcode == OpAnswerSources2)
+				continue
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq {
+				accepted = true
+				gotFileAck = true
+				continue
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns && len(payload) >= 16 {
+				var h [16]byte
+				copy(h[:], payload[:16])
+				if h == cb.FileHash {
+					gotFileAck = true
+				}
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
+				if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
+					peerBitmap = bm
+					gotFileAck = true
 					break
 				}
 			}
-			return err
 		}
-		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
-			if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
-				return errors.New("peer does not share requested ed2k file")
-			}
-			continue
+		if !gotFileAck {
+			return errors.New("peer did not confirm requested ed2k file")
 		}
-		if proto == ProtoEMule && opcode == OpEMuleInfo {
-			writeEMuleInfoAnswer(conn)
-			continue
-		}
-		if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
-			h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
-			if h == cb.FileHash && len(addrs) > 0 && cb.OnSources != nil {
-				cb.OnSources(addrs)
-			}
-			continue
-		}
-		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns && len(payload) >= 16 {
-			var h [16]byte
-			copy(h[:], payload[:16])
-			if h == cb.FileHash {
-				gotFileAck = true
-			}
-		}
-		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
-			if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
-				peerBitmap = bm
-				gotFileAck = true
-				break
-			}
-		}
-	}
-	if !gotFileAck {
-		return errors.New("peer did not confirm requested ed2k file")
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 
@@ -895,12 +1017,18 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
 				if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+					if cb.OnNoFile != nil {
+						cb.OnNoFile()
+					}
 					return errors.New("peer does not share requested ed2k file")
 				}
 				continue
 			}
-			if proto == ProtoEMule && opcode == OpEMuleInfo {
-				writeEMuleInfoAnswer(conn)
+			if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
+				continue
+			}
+			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq {
+				accepted = true
 				continue
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
@@ -910,10 +1038,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 				continue
 			}
 			if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
-				h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
-				if h == cb.FileHash && len(addrs) > 0 && cb.OnSources != nil {
-					cb.OnSources(addrs)
-				}
+				deliverSXSources(cb, payload, opcode == OpAnswerSources2)
 				continue
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpHashSetAnswer && len(payload) >= 18 {
@@ -943,14 +1068,15 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 	}
 
-	// Request upload slot!
-	if err := WritePacket(conn, ProtoEDonkey, OpStartUploadReq, cb.FileHash[:]); err != nil {
-		return err
+	// Request upload slot (unless peer already sent OP_ACCEPTUPLOADREQ on an inbound callback!).
+	if !accepted {
+		if err := WritePacket(conn, ProtoEDonkey, OpStartUploadReq, cb.FileHash[:]); err != nil {
+			return err
+		}
 	}
 
-	accepted := false
 	inUploadQueue := false
-	queueDeadline := time.Now().Add(45 * time.Second)
+	queueDeadline := time.Now().Add(30 * time.Second)
 	queuePackets := 0
 	for !accepted {
 		if ctx.Err() != nil {
@@ -962,8 +1088,6 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 		readDeadline := minTime(queueDeadline, time.Now().Add(20*time.Second))
 		if inUploadQueue {
-			// Once the peer confirms we are in its upload queue, wait until queueDeadline
-			// instead of aborting idle queued connections prematurely after 20s.
 			readDeadline = queueDeadline
 		}
 		_ = conn.SetReadDeadline(readDeadline)
@@ -971,8 +1095,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		if err != nil {
 			return err
 		}
-		if proto == ProtoEMule && opcode == OpEMuleInfo {
-			writeEMuleInfoAnswer(conn)
+		if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
 			continue
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
@@ -982,10 +1105,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			continue
 		}
 		if proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2) {
-			h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
-			if h == cb.FileHash && len(addrs) > 0 && cb.OnSources != nil {
-				cb.OnSources(addrs)
-			}
+			deliverSXSources(cb, payload, opcode == OpAnswerSources2)
 			continue
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq {
@@ -994,6 +1114,9 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 		if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil {
 			if len(payload) < 16 || bytes.Equal(payload[:16], cb.FileHash[:]) {
+				if cb.OnNoFile != nil {
+					cb.OnNoFile()
+				}
 				return errors.New("peer does not share requested ed2k file")
 			}
 			continue
@@ -1002,11 +1125,26 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			return errors.New("ed2k peer reported out of part requests")
 		}
 		if (proto == ProtoEDonkey && opcode == OpQueueRank) || (proto == ProtoEMule && opcode == OpQueueRanking) {
-			// Peer placed us in its upload queue; keep waiting until queueDeadline or ctx cancellation.
+			var rank uint16
+			if opcode == OpQueueRanking && len(payload) >= 2 {
+				rank = binary.LittleEndian.Uint16(payload[0:2])
+			} else if opcode == OpQueueRank && len(payload) >= 4 {
+				r32 := binary.LittleEndian.Uint32(payload[0:4])
+				if r32 > 0xFFFF {
+					rank = 0xFFFF
+				} else {
+					rank = uint16(r32)
+				}
+			}
+			if cb.OnQueued != nil {
+				cb.OnQueued(remoteUserHash, hasRemoteUserHash, rank)
+			}
+			// Peer placed us in its upload queue; wait briefly for an immediate slot or clean EOF,
+			// then rely on our registered inbound TCP callback when our turn reaches the front.
 			if !inUploadQueue {
 				inUploadQueue = true
-				extended := time.Now().Add(60 * time.Second)
-				if extended.After(queueDeadline) {
+				extended := time.Now().Add(25 * time.Second)
+				if extended.Before(queueDeadline) {
 					queueDeadline = extended
 				}
 			}
@@ -1028,7 +1166,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			return nil
 		}
 		partDone := false
-		partErr := downloadPartBlocksWithSources(ctx, conn, cb.FileHash, blocks, cb.OnBlockData, cb.OnSources)
+		partErr := downloadPartBlocksWithCallbacks(ctx, conn, cb, totalParts, blocks)
 		if partErr == nil {
 			partDone = true
 		}
@@ -1068,10 +1206,12 @@ func acceptRawSubBlock(states []*blockRecvState, start, end int64) bool {
 }
 
 func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, blocks []BlockRange, onBlockData func(offset int64, data []byte) error) error {
-	return downloadPartBlocksWithSources(ctx, conn, fileHash, blocks, onBlockData, nil)
+	return downloadPartBlocksWithCallbacks(ctx, conn, PeerCallbacks{FileHash: fileHash, OnBlockData: onBlockData}, 0, blocks)
 }
 
-func downloadPartBlocksWithSources(ctx context.Context, conn net.Conn, fileHash [16]byte, blocks []BlockRange, onBlockData func(offset int64, data []byte) error, onSources func(addrs []string)) error {
+func downloadPartBlocksWithCallbacks(ctx context.Context, conn net.Conn, cb PeerCallbacks, totalParts int, blocks []BlockRange) error {
+	fileHash := cb.FileHash
+	onBlockData := cb.OnBlockData
 	for idx := 0; idx < len(blocks); idx += 3 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1242,15 +1382,15 @@ func downloadPartBlocksWithSources(ctx context.Context, conn net.Conn, fileHash 
 				}
 
 			case proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2):
-				h, addrs := parseSourceExchangePayload(payload, opcode == OpAnswerSources2)
-				if h == fileHash && len(addrs) > 0 && onSources != nil {
-					onSources(addrs)
-				}
+				deliverSXSources(cb, payload, opcode == OpAnswerSources2)
 
 			case (proto == ProtoEDonkey || proto == ProtoEMule) && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
 				return errors.New("peer ended block transfer")
 
 			default:
+				if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
+					continue
+				}
 				ignoredPackets++
 				if ignoredPackets > 64 {
 					return errors.New("excessive non-data packets during ed2k block transfer")

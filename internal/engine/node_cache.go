@@ -511,6 +511,16 @@ func (e *Engine) ED2KServersForQuery(limit int) []ed2k.ServerEntry {
 	return active
 }
 
+func (e *Engine) recordED2KClientID(engineCancel chan struct{}, clientID uint32) {
+	if clientID < 16777216 || !e.lockIfActive(engineCancel) {
+		return
+	}
+	e.ed2kClientID = clientID
+	e.ed2kHighID = true
+	e.ed2kHighIDAt = time.Now().Unix()
+	e.mut.Unlock()
+}
+
 func (e *Engine) recordED2KServerOutcome(engineCancel chan struct{}, addr string, ok bool, rtt time.Duration, highID bool) {
 	if addr == "" || !e.lockIfActive(engineCancel) {
 		return

@@ -53,6 +53,7 @@ type Engine struct {
 	kadNode            *ed2k.KadNode
 	ed2kHighID         bool
 	ed2kHighIDAt       int64
+	ed2kClientID       uint32
 	lastNodesDatSync   int64
 	lastServerMetSync  int64
 	btDHTCached        []btDHTNodeEntry
@@ -68,6 +69,8 @@ type Engine struct {
 	ed2kCallbackMu     sync.Mutex
 	ed2kActiveHooks    map[[16]byte]*ed2kTransferHook
 	ed2kExpectedCB     map[[16]byte]ed2kExpectedCallback
+	ed2kExpectedIPCB   map[string]ed2kExpectedCallback
+	ed2kExpectedAnonCB map[[16]byte]time.Time
 }
 
 func New() *Engine {

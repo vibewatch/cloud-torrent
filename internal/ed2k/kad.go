@@ -27,20 +27,21 @@ const DefaultNodesDatURL = "http://upd.emule-security.org/nodes.dat"
 const DefaultServerMetURL = "http://upd.emule-security.org/server.met"
 
 const (
-	kadMaxContacts        = 512
-	kadMaxPacketSize      = 8192
-	kadMaxInflatedSize    = 64 << 10
-	kadProtocolVersion    = 8
-	kadReqFindValue       = 0x02
-	kadReqFindNode        = 0x0B
-	kadTagSourceType      = 0xFF
-	kadTagSourceIP        = 0xFE
-	kadTagSourcePort      = 0xFD
-	kadTagSourceUPort     = 0xFC
-	kadTagBuddyID         = 0xFB
-	kadTagBuddyPort       = 0xFA
-	kadTagBuddyIP         = 0xF9
-	kadTagEncryption      = 0xF3
+	kadMaxContacts     = 512
+	kadMaxPacketSize   = 8192
+	kadMaxInflatedSize = 64 << 10
+	kadProtocolVersion = 8
+	kadReqFindValue    = 0x02
+	kadReqFindNode     = 0x0B
+	kadTagSourceType   = 0xFF
+	kadTagSourceIP     = 0xFE
+	kadTagSourcePort   = 0xFD
+	kadTagSourceUPort  = 0xFC
+	kadTagServerIP     = 0xFB // Buddy IP for sourceType=3/5 (uint32)
+	kadTagServerPort   = 0xFA // Buddy UDP port for sourceType=3/5 (uint16)
+	kadTagServerUDP    = 0xF9 // Legacy Buddy IP fallback if TagTypeUint32
+	kadTagBuddyHash    = 0xF8 // Buddy UserHash/KadID (32-char hex string)
+	kadTagEncryption   = 0xF3
 )
 
 // KadID represents a 128-bit Kademlia identifier in eMule CUInt128 wire order:
@@ -879,6 +880,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 		src.UserHash = answerID.ToHash()
 		src.HasUserHash = true
 		var srcIP uint32
+		var srcUDPPort uint16
 		var buddyIP uint32
 		var buddyPort uint16
 		var hasBuddyID bool
@@ -909,6 +911,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 			}
 			var uval uint64
 			var bval []byte
+			var sval string
 			switch tType {
 			case TagTypeHash:
 				bval = make([]byte, 16)
@@ -919,8 +922,13 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 				var sl uint16
 				if err := binary.Read(r, binary.LittleEndian, &sl); err != nil || int(sl) > r.Len() {
 					okTags = false
-				} else {
-					_, _ = r.Seek(int64(sl), io.SeekCurrent)
+				} else if sl > 0 {
+					sb := make([]byte, sl)
+					if _, err := io.ReadFull(r, sb); err != nil {
+						okTags = false
+					} else {
+						sval = string(sb)
+					}
 				}
 			case TagTypeUint32, TagTypeFloat32:
 				var v uint32
@@ -940,6 +948,18 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 					okTags = false
 				}
 				uval = uint64(v)
+			case TagTypeBoolArray:
+				var bits uint16
+				if err := binary.Read(r, binary.LittleEndian, &bits); err != nil {
+					okTags = false
+				} else {
+					nBytes := (int(bits) + 7) / 8
+					if nBytes > r.Len() {
+						okTags = false
+					} else {
+						_, _ = r.Seek(int64(nBytes), io.SeekCurrent)
+					}
+				}
 			case TagTypeUint64:
 				if err := binary.Read(r, binary.LittleEndian, &uval); err != nil {
 					okTags = false
@@ -951,13 +971,25 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 				} else {
 					_, _ = r.Seek(int64(bl), io.SeekCurrent)
 				}
+			case TagTypeBSOB:
+				bl, err := r.ReadByte()
+				if err != nil || int(bl) > r.Len() {
+					okTags = false
+				} else {
+					_, _ = r.Seek(int64(bl), io.SeekCurrent)
+				}
 			default:
 				if tType >= TagTypeShortStrMin && tType <= TagTypeShortStrMax {
 					sl := int(tType - TagTypeShortStrMin + 1)
 					if sl > r.Len() {
 						okTags = false
 					} else {
-						_, _ = r.Seek(int64(sl), io.SeekCurrent)
+						sb := make([]byte, sl)
+						if _, err := io.ReadFull(r, sb); err != nil {
+							okTags = false
+						} else {
+							sval = string(sb)
+						}
 					}
 				} else {
 					okTags = false
@@ -973,38 +1005,70 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 				srcIP = uint32(uval)
 			case kadTagSourcePort:
 				src.Port = uint16(uval)
+			case kadTagSourceUPort:
+				srcUDPPort = uint16(uval)
 			case kadTagEncryption:
 				src.CryptOptions = byte(uval)
-			case kadTagBuddyIP:
-				buddyIP = uint32(uval)
-			case kadTagBuddyPort:
+			case kadTagServerIP:
+				if tType == TagTypeHash && len(bval) == 16 {
+					copy(src.BuddyID[:], bval)
+					hasBuddyID = true
+				} else if uval != 0 {
+					buddyIP = uint32(uval)
+				}
+			case kadTagServerPort:
 				buddyPort = uint16(uval)
-			case kadTagBuddyID:
+			case kadTagServerUDP:
+				if tType == TagTypeUint32 && buddyIP == 0 {
+					buddyIP = uint32(uval)
+				}
+			case kadTagBuddyHash:
 				if len(bval) == 16 {
 					copy(src.BuddyID[:], bval)
 					hasBuddyID = true
+				} else if len(sval) == 32 {
+					if raw, dErr := hex.DecodeString(sval); dErr == nil && len(raw) == 16 {
+						var rawArr [16]byte
+						copy(rawArr[:], raw)
+						id := KadIDFromHash(rawArr)
+						copy(src.BuddyID[:], id[:])
+						hasBuddyID = true
+					}
 				}
 			}
 		}
 		if !okTags {
 			break
 		}
-		// Direct connectable sources: type 1 (legacy non-firewalled), 6 (modern non-firewalled), or 0/2 with valid IP+port.
-		if src.SourceType != 4 && src.SourceType != 5 && srcIP != 0 && src.Port != 0 {
-			ip := kadUint32ToIP(srcIP)
-			if isUsableKadIP(ip, allowLoopback) {
-				src.Addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(src.Port)))
-				out = append(out, src)
-				continue
+		switch src.SourceType {
+		case 3, 5:
+			// Firewalled source reachable via KAD Buddy callback (eMule TAG_SOURCETYPE=3 or 5).
+			if buddyIP != 0 && buddyPort != 0 && hasBuddyID {
+				bip := kadUint32ToIP(buddyIP)
+				if isUsableKadIP(bip, allowLoopback) {
+					src.BuddyAddr = net.JoinHostPort(bip.String(), strconv.Itoa(int(buddyPort)))
+					src.HasBuddy = true
+					out = append(out, src)
+				}
 			}
-		}
-		// Firewalled source reachable via KAD buddy callback (type 4/5).
-		if (src.SourceType == 4 || src.SourceType == 5) && buddyIP != 0 && buddyPort != 0 && hasBuddyID {
-			bip := kadUint32ToIP(buddyIP)
-			if isUsableKadIP(bip, allowLoopback) {
-				src.BuddyAddr = net.JoinHostPort(bip.String(), strconv.Itoa(int(buddyPort)))
-				src.HasBuddy = true
-				out = append(out, src)
+		case 6:
+			// Firewalled source supporting Direct UDP Callback (OP_DIRECTCALLBACKREQ).
+			if srcIP != 0 && srcUDPPort != 0 {
+				ip := kadUint32ToIP(srcIP)
+				if isUsableKadIP(ip, allowLoopback) {
+					src.UDPAddr = net.JoinHostPort(ip.String(), strconv.Itoa(int(srcUDPPort)))
+					src.HasDirectUDP = true
+					out = append(out, src)
+				}
+			}
+		default:
+			// Direct connectable HighID sources: type 1 (legacy non-firewalled), 4 (modern non-firewalled), or 0/2.
+			if srcIP != 0 && src.Port != 0 {
+				ip := kadUint32ToIP(srcIP)
+				if isUsableKadIP(ip, allowLoopback) {
+					src.Addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(src.Port)))
+					out = append(out, src)
+				}
 			}
 		}
 	}
@@ -1238,11 +1302,18 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 		return list
 	}
 
-	// Phase 1: Up to 4 iterative KADEMLIA2_REQ hops to converge on the closest nodes.
-	for hop := 0; hop < 4 && ctx.Err() == nil; hop++ {
+	// Phase 1: Up to 6 iterative KADEMLIA2_REQ hops to converge deeply on the target zone.
+	// Use kadReqFindNode (11 contacts/reply) on early hops for rapid convergence, then kadReqFindValue.
+	var prevTop KadID
+	stagnantHops := 0
+	for hop := 0; hop < 6 && ctx.Err() == nil; hop++ {
 		batch := sortShortlist(true, 10)
 		if len(batch) == 0 {
 			break
+		}
+		reqType := byte(kadReqFindNode)
+		if hop >= 4 {
+			reqType = kadReqFindValue
 		}
 		for _, c := range batch {
 			queriedRoute[c.addrKey()] = true
@@ -1251,12 +1322,12 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 				continue
 			}
 			var req [33]byte
-			req[0] = kadReqFindValue
+			req[0] = reqType
 			copy(req[1:17], target[:])
 			copy(req[17:33], c.ID[:])
 			_ = n.sendKad(ua, OpKad2Req, req[:])
 		}
-		hopTimer := time.NewTimer(900 * time.Millisecond)
+		hopTimer := time.NewTimer(650 * time.Millisecond)
 		hopReplies := 0
 	hopLoop:
 		for hopReplies < len(batch) {
@@ -1283,6 +1354,17 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 			}
 		}
 		hopTimer.Stop()
+		if top := sortShortlist(false, 1); len(top) > 0 {
+			if hop > 0 && top[0].ID == prevTop {
+				stagnantHops++
+				if stagnantHops >= 2 {
+					break
+				}
+			} else {
+				prevTop = top[0].ID
+				stagnantHops = 0
+			}
+		}
 	}
 
 searchPhase:
@@ -1307,6 +1389,8 @@ searchPhase:
 		key := src.Addr
 		if key == "" && src.HasBuddy {
 			key = "buddy:" + src.BuddyAddr + ":" + hex.EncodeToString(src.UserHash[:])
+		} else if key == "" && src.HasDirectUDP {
+			key = "dudp:" + src.UDPAddr + ":" + hex.EncodeToString(src.UserHash[:])
 		}
 		if key == "" || seenKey[key] {
 			return
@@ -1352,6 +1436,8 @@ collectLoop:
 
 // RequestBuddyCallback sends a KADEMLIA_CALLBACK_REQ (0x52) UDP packet to a firewalled
 // peer's KAD buddy, asking the firewalled peer to connect back to our inbound TCP port.
+// buddyID is in CUInt128 wire order (as parsed from TAG_BUDDYHASH); fileHash is standard
+// MD4 order and converted to CUInt128 wire order per eMule KademliaUDPListener.cpp.
 func (n *KadNode) RequestBuddyCallback(buddyAddr string, buddyID [16]byte, fileHash [16]byte, ourTCPPort uint16) error {
 	if buddyAddr == "" || ourTCPPort == 0 {
 		return errors.New("invalid buddy callback parameters")
@@ -1363,9 +1449,33 @@ func (n *KadNode) RequestBuddyCallback(buddyAddr string, buddyID [16]byte, fileH
 	if !isUsableKadIP(ua.IP, n.allowLoopback) {
 		return errors.New("disallowed buddy IP address")
 	}
+	fileKadID := KadIDFromHash(fileHash)
 	var payload [34]byte
 	copy(payload[0:16], buddyID[:])
-	copy(payload[16:32], fileHash[:])
+	copy(payload[16:32], fileKadID[:])
 	binary.LittleEndian.PutUint16(payload[32:34], ourTCPPort)
 	return n.sendKad(ua, OpKadCallbackReq, payload[:])
+}
+
+// RequestDirectCallback sends an eMule OP_DIRECTCALLBACKREQ (0xC5 0x95) UDP datagram
+// to a type=6 firewalled peer, asking it to connect back directly to our inbound TCP port.
+func (n *KadNode) RequestDirectCallback(udpAddr string, ourUserHash [16]byte, ourTCPPort uint16, ourCryptOptions byte) error {
+	if udpAddr == "" || ourTCPPort == 0 {
+		return errors.New("invalid direct callback parameters")
+	}
+	ua, err := net.ResolveUDPAddr("udp4", udpAddr)
+	if err != nil {
+		return err
+	}
+	if !isUsableKadIP(ua.IP, n.allowLoopback) {
+		return errors.New("disallowed direct callback IP address")
+	}
+	var pkt [21]byte
+	pkt[0] = ProtoEMule
+	pkt[1] = OpDirectCallbackReq
+	binary.LittleEndian.PutUint16(pkt[2:4], ourTCPPort)
+	copy(pkt[4:20], ourUserHash[:])
+	pkt[20] = ourCryptOptions
+	_, err = n.conn.WriteTo(pkt[:], ua)
+	return err
 }

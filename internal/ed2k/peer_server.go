@@ -26,11 +26,13 @@ type SharedFile struct {
 type LookupSharedFile func(hash [16]byte) *SharedFile
 
 // PeerServerOptions configures inbound eD2K peer handling, including optional
-// LowID/KAD callback handoff to active downloads.
+// LowID/KAD/queued-upload callback handoff to active downloads.
 type PeerServerOptions struct {
-	Lookup         LookupSharedFile
-	OnUpload       func(hash [16]byte, n int64)
-	OnCallbackPeer func(conn net.Conn, remoteUserHash [16]byte) bool
+	ClientID         uint32
+	Lookup           LookupSharedFile
+	OnUpload         func(hash [16]byte, n int64)
+	OnCallbackPeer   func(conn net.Conn, remoteUserHash [16]byte) bool
+	OnUploadAccepted func(conn net.Conn, remoteUserHash [16]byte) bool
 }
 
 // ServePeerConn handles an inbound eD2K/eMule TCP peer connection, serving
@@ -79,6 +81,7 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 	onUpload := opts.OnUpload
 
 	var activeHash [16]byte
+	var remoteHash [16]byte
 	for {
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
@@ -88,11 +91,17 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 
 		switch {
 		case proto == ProtoEDonkey && opcode == OpHello:
-			remoteHash, _ := parseHelloUserHash(payload)
-			if err := WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, listenPort, false)); err != nil {
+			remoteHash, _ = parseHelloUserHash(payload)
+			if err := WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, opts.ClientID, listenPort, false)); err != nil {
 				return
 			}
 			if opts.OnCallbackPeer != nil && opts.OnCallbackPeer(conn, remoteHash) {
+				handedOff = true
+				return
+			}
+
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq:
+			if opts.OnUploadAccepted != nil && opts.OnUploadAccepted(conn, remoteHash) {
 				handedOff = true
 				return
 			}
