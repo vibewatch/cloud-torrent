@@ -1314,6 +1314,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			err := ed2k.DownloadFromPeerConn(peerCtx, conn, userHash, incomingPort, true,
 				buildPeerCallbacks(remoteAddr, alreadyAccepted, peerCancel, &activePart, &activeClaim, &peerBytes, &peerQueued, &peerNoFile, &gotHashSet))
 			peerCancel()
+			hadActivePart := activePart >= 0
 			if activePart >= 0 {
 				finalizePart(activePart, activeClaim, false)
 			}
@@ -1327,8 +1328,9 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			}
 			if peerBytes > 0 {
 				log.Printf("[transfer-ed2k] id=%s inbound peer=%s transferred %d bytes", t.InfoHash[:12], remoteAddr, peerBytes)
+			} else if err != nil && (hadActivePart || alreadyAccepted) && swarmCtx.Err() == nil {
+				log.Printf("[transfer-ed2k] id=%s inbound peer=%s transfer ended after 0 bytes: %v", t.InfoHash[:12], remoteAddr, err)
 			}
-			_ = err
 			return peerBytes > 0 || peerQueued || gotHashSet
 		},
 	}

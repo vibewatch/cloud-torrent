@@ -376,7 +376,12 @@ func TestRejectOutOfBoundsAndDuplicatePartBlocksAnd64BitCompressed(t *testing.T)
 		t.Fatalf("expected duplicate OP_SENDINGPART rejection after 1 write, err=%v writes=%d", err, writes)
 	}
 
-	// 3. >4 GiB 64-bit OP_REQUESTPARTS_I64 + OP_COMPRESSEDPART_I64 (0xA3) round-trip!
+	// 3. >4 GiB 64-bit wire-opcode compliance (official eMule opcodes.h):
+	//    OP_COMPRESSEDPART_I64 = 0xA1, OP_SENDINGPART_I64 = 0xA2, OP_REQUESTPARTS_I64 = 0xA3.
+	if OpCompressedPart64 != 0xA1 || OpSendingPartI64 != 0xA2 || OpRequestPartsI64 != 0xA3 {
+		t.Fatalf("large-file opcodes diverged from eMule opcodes.h: comp64=0x%02X send64=0x%02X req64=0x%02X",
+			OpCompressedPart64, OpSendingPartI64, OpRequestPartsI64)
+	}
 	const highOffset int64 = (5 << 30) + 12345 // > 5 GiB
 	expectedPayload := bytes.Repeat([]byte("64bit-ed2k-compressed-block-"), 1000)
 	virtualSize := highOffset + int64(len(expectedPayload))
@@ -414,6 +419,49 @@ func TestRejectOutOfBoundsAndDuplicatePartBlocksAnd64BitCompressed(t *testing.T)
 	}
 	if gotOff != highOffset || !bytes.Equal(gotHigh, expectedPayload) {
 		t.Fatalf("64-bit payload mismatch: off=%d len=%d", gotOff, len(gotHigh))
+	}
+
+	// 3b. Raw wire verification: client MUST send literal 0xA3 (OP_REQUESTPARTS_I64) and accept literal 0xA2 (OP_SENDINGPART_I64).
+	c3b, s3b := net.Pipe()
+	defer c3b.Close()
+	defer s3b.Close()
+	wireErrCh := make(chan error, 1)
+	rawChunk := []byte("raw-emule-i64-block-crossing-4gib")
+	crossStart := int64((1 << 32) - 8)
+	crossEnd := crossStart + int64(len(rawChunk))
+	go func() {
+		defer s3b.Close()
+		proto, op, payload, rErr := ReadPacket(s3b)
+		if rErr != nil {
+			wireErrCh <- rErr
+			return
+		}
+		if proto != ProtoEMule || op != 0xA3 || len(payload) != 64 {
+			wireErrCh <- fmt.Errorf("expected OP_REQUESTPARTS_I64 (proto=0xC5 op=0xA3 len=64), got proto=0x%02X op=0x%02X len=%d", proto, op, len(payload))
+			return
+		}
+		var resp bytes.Buffer
+		resp.Write(fileHash[:])
+		_ = binary.Write(&resp, binary.LittleEndian, uint64(crossStart))
+		_ = binary.Write(&resp, binary.LittleEndian, uint64(crossEnd))
+		resp.Write(rawChunk)
+		wireErrCh <- WritePacket(s3b, ProtoEMule, 0xA2, resp.Bytes())
+	}()
+	var gotCross []byte
+	if err := downloadPartBlocks(context.Background(), c3b, fileHash, []BlockRange{{Start: crossStart, End: crossEnd}}, func(off int64, data []byte) error {
+		if off != crossStart {
+			return fmt.Errorf("unexpected cross-4GiB offset %d", off)
+		}
+		gotCross = append(gotCross, data...)
+		return nil
+	}); err != nil {
+		t.Fatalf("raw 0xA3/0xA2 cross-4GiB transfer failed: %v", err)
+	}
+	if wErr := <-wireErrCh; wErr != nil {
+		t.Fatalf("wire peer check failed: %v", wErr)
+	}
+	if !bytes.Equal(gotCross, rawChunk) {
+		t.Fatalf("raw 0xA2 payload mismatch: got %q want %q", gotCross, rawChunk)
 	}
 
 	// 4. Context cancellation aborts stalled SearchServerTCP promptly!

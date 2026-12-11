@@ -105,9 +105,9 @@ const (
 	OpFileNotFound      byte = 0x92 // UDP: empty
 	OpQueueFull         byte = 0x93 // UDP: empty
 	OpDirectCallbackReq byte = 0x95 // UDP: [uint16 tcpPort][16B userHash][byte cryptOpts]
-	OpSendingPartI64   byte = 0xA1
-	OpRequestPartsI64  byte = 0xA2
-	OpCompressedPart64 byte = 0xA3
+	OpCompressedPart64  byte = 0xA1 // Official eMule OP_COMPRESSEDPART_I64
+	OpSendingPartI64    byte = 0xA2 // Official eMule OP_SENDINGPART_I64
+	OpRequestPartsI64   byte = 0xA3 // Official eMule OP_REQUESTPARTS_I64
 )
 
 // Tag types and common tag IDs.
