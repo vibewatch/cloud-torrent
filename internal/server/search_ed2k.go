@@ -83,10 +83,11 @@ func (s *Server) usesMockHTTPTransport() bool {
 	if s.ed2kDialer != nil {
 		return false
 	}
-	if s.remote == nil || s.remote.Transport == nil {
+	client := s.httpClient()
+	if client == nil || client.Transport == nil {
 		return false
 	}
-	_, isStd := s.remote.Transport.(*http.Transport)
+	_, isStd := client.Transport.(*http.Transport)
 	return !isStd
 }
 

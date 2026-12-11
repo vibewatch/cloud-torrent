@@ -229,7 +229,7 @@ func (s *Server) fetchProviderData(
 	case host == "movie.douban.com" || strings.HasSuffix(host, ".doubanio.com"):
 		request.Header.Set("Referer", "https://movie.douban.com/")
 	}
-	client := providerHTTPClient(s.remote, hosts...)
+	client := providerHTTPClient(s.httpClient(), hosts...)
 	started := time.Now()
 	response, err := client.Do(request)
 	rtt := time.Since(started)
@@ -288,7 +288,7 @@ func (s *Server) postProviderJSON(
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", providerUserAgent)
-	client := providerHTTPClient(s.remote, hosts...)
+	client := providerHTTPClient(s.httpClient(), hosts...)
 	started := time.Now()
 	response, err := client.Do(request)
 	rtt := time.Since(started)

@@ -49,6 +49,7 @@ type Server struct {
 	static                   http.Handler
 	media                    *mediaManager
 	mediaLibrary             *mediaLibraryManager
+	remoteMu                 sync.RWMutex
 	remote                   *http.Client
 	ed2kDialer               func(ctx context.Context, network, addr string) (net.Conn, error)
 	opMu                     sync.Mutex
@@ -160,6 +161,7 @@ func (s *Server) Run(version string) error {
 	s.eventLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()
+	s.applyOutboundProxy()
 	s.engine = engine.New()
 	defer func() {
 		if err := s.engine.Close(); err != nil {
@@ -205,8 +207,8 @@ func (s *Server) Run(version string) error {
 	defer func() {
 		stop()
 		workers.Wait()
-		if s.remote != nil {
-			s.remote.CloseIdleConnections()
+		if c := s.httpClient(); c != nil {
+			c.CloseIdleConnections()
 		}
 	}()
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))

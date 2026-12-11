@@ -565,6 +565,7 @@ export function AppShell() {
       <div className="search-result-filters">
         <div id="search-result-protocol-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by protocol")} hidden></div>
         <div id="search-result-size-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by size")} hidden></div>
+        <button id="search-subscribe" type="button" className="small secondary search-subscribe-btn" hidden>{t("Subscribe")}</button>
       </div>
       <div id="search-results" className="rows"></div>
       <div id="search-result-actions" className="search-result-actions" hidden>

@@ -63,7 +63,7 @@ func (s *Server) knabenSearchProvider() *knabenProvider {
 }
 
 func (s *Server) searchKnaben(ctx context.Context, query string, page int) ([]searchResult, bool, error) {
-	return s.knabenSearchProvider().search(ctx, s.remote, query, page)
+	return s.knabenSearchProvider().search(ctx, s.httpClient(), query, page)
 }
 
 func (provider *knabenProvider) clearCache() {

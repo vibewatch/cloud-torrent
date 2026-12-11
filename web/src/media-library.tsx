@@ -100,11 +100,12 @@ function MediaDescription({ defaultOpen, children }: { defaultOpen: boolean; chi
   </details>;
 }
 
-function LibraryArtwork({ poster, preview, label, kind, badge }: {
-  poster?: string; preview?: string; label: string; kind?: string; badge: { label: string; tone: MediaStatusTone };
+function LibraryArtwork({ poster, preview, label, kind, badge, progressPct, favorite }: {
+  poster?: string; preview?: string; label: string; kind?: string; badge: { label: string; tone: MediaStatusTone }; progressPct?: number; favorite?: boolean;
 }) {
   const [failed, setFailed] = useState<string[]>([]);
   const source = [poster, preview].find(url => url && !failed.includes(url));
+  const showProgress = typeof progressPct === 'number' && progressPct > 0 && progressPct < 100;
   return <span className={`media-list-poster${source && source !== poster ? ' media-list-preview' : ''}`}>
     {source ? <img key={source} src={source} alt="" loading="lazy"
       onError={() => setFailed(previous => [...previous, source])} /> :
@@ -114,8 +115,12 @@ function LibraryArtwork({ poster, preview, label, kind, badge }: {
       </span>}
     <span className="media-card-badges">
       <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>
+      {favorite && <span className="media-fav-badge" aria-label={t('Favorite')} title={t('Favorite')}>★</span>}
       {!source && kind && <span className="media-placeholder-kind" aria-hidden="true">{kind}</span>}
     </span>
+    {showProgress && <span className="media-card-progress" aria-hidden="true">
+      <span style={{ width: `${progressPct}%` }} />
+    </span>}
   </span>;
 }
 
@@ -258,6 +263,75 @@ export function mediaWatchState(members: LibraryItem[], history: WatchHistoryIte
   }
   if (watchedCount > 0) return watchedCount >= pool.length ? 'watched' : 'watching';
   return undefined;
+}
+
+export function mediaWatchSummary(members: LibraryItem[], history: WatchHistoryItem[]): {
+  state?: MediaWatchState;
+  progressPct: number;
+  favorite: boolean;
+} {
+  const byId = new Map<string, WatchHistoryItem>();
+  for (const entry of history) if (entry.itemId && !byId.has(entry.itemId)) byId.set(entry.itemId, entry);
+  const ready = members.filter(member => member.contentState === 'ready' && member.deleteState === 'active');
+  const pool = ready.length ? ready : members;
+  let watchedCount = 0;
+  let favorite = false;
+  let activeProgressPct = 0;
+  for (const member of pool) {
+    const entry = byId.get(member.id);
+    if (!entry) continue;
+    if (entry.favorite) favorite = true;
+    if (!entry.completed && entry.position >= 5) {
+      if (entry.duration && entry.duration > 0) {
+        const pct = Math.min(98, Math.max(3, Math.round((entry.position / entry.duration) * 100)));
+        if (pct > activeProgressPct) activeProgressPct = pct;
+      } else if (activeProgressPct === 0) {
+        activeProgressPct = 12;
+      }
+    }
+    if (entry.completed) watchedCount++;
+  }
+  const state = mediaWatchState(members, history);
+  let progressPct = activeProgressPct;
+  if (progressPct === 0 && watchedCount > 0 && watchedCount < pool.length) {
+    progressPct = Math.min(98, Math.max(4, Math.round((watchedCount / pool.length) * 100)));
+  }
+  return { state, progressPct, favorite };
+}
+
+export function mediaNextUnwatched(members: LibraryItem[], history: WatchHistoryItem[]): LibraryItem | undefined {
+  const ready = members.filter(member => member.contentState === 'ready' && member.deleteState === 'active');
+  if (ready.length <= 1) return undefined;
+  const byId = new Map<string, WatchHistoryItem>();
+  for (const entry of history) if (entry.itemId && !byId.has(entry.itemId)) byId.set(entry.itemId, entry);
+  // First, resume the most recently in-progress episode.
+  let bestInProgress: { item: LibraryItem; updatedAt: number } | undefined;
+  for (const member of ready) {
+    const entry = byId.get(member.id);
+    if (entry && !entry.completed && entry.position >= 5) {
+      if (!bestInProgress || entry.updatedAt > bestInProgress.updatedAt) {
+        bestInProgress = { item: member, updatedAt: entry.updatedAt };
+      }
+    }
+  }
+  if (bestInProgress) return bestInProgress.item;
+  // Otherwise, find the first unwatched episode after the last watched episode (or first unwatched overall).
+  let lastWatchedIdx = -1;
+  for (let i = 0; i < ready.length; i++) {
+    if (byId.get(ready[i].id)?.completed) lastWatchedIdx = i;
+  }
+  if (lastWatchedIdx < 0) return undefined;
+  for (let i = lastWatchedIdx + 1; i < ready.length; i++) {
+    if (!byId.get(ready[i].id)?.completed) return ready[i];
+  }
+  return ready.find(member => !byId.get(member.id)?.completed);
+}
+
+export function mediaEpisodeShortLabel(item: LibraryItem): string {
+  const ep = item.organization?.episode || item.catalog?.episode;
+  const season = item.organization?.season ?? item.catalog?.season ?? 0;
+  if (ep && ep > 0) return `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}`;
+  return item.groupMemberName || item.fileName;
 }
 
 export function mediaItemStatus(item: LibraryItem, watchState?: MediaWatchState): { label: string; tone: MediaStatusTone } {
@@ -957,7 +1031,8 @@ export class MediaLibraryView {
       const countLabel = isSeries ? t('{0} episodes', group.members.length) :
         isAudio ? t('{0} tracks', group.members.length) : t('{0} media files', group.members.length);
       const year = item.organization?.year || item.catalog?.year;
-      const badge = mediaItemStatus(item, mediaWatchState(group.members, this.watchHistory));
+      const watchSummary = mediaWatchSummary(group.members, this.watchHistory);
+      const badge = mediaItemStatus(item, watchSummary.state);
       const folderMatchesCatalog = !isAudio && group.folder && !!original.catalog?.name &&
         (titleCompareKey(group.name) === titleCompareKey(original.catalog.name) ||
           (!!original.catalog.originalName && titleCompareKey(group.name) === titleCompareKey(original.catalog.originalName)));
@@ -971,6 +1046,8 @@ export class MediaLibraryView {
         poster: item.catalog?.poster,
         preview: isAudio ? undefined : item.previewThumbnail,
         badge,
+        progressPct: watchSummary.progressPct,
+        favorite: watchSummary.favorite,
       };
     });
     const signature = JSON.stringify([this.selected, this.working, rows]);
@@ -978,7 +1055,7 @@ export class MediaLibraryView {
       renderInto(this.list, rows.map(row => <button type="button" className={`media-list-card${row.active ? ' active' : ''}`}
         data-media-id={row.id} data-key={row.key} key={row.key} disabled={this.working}
         aria-pressed={row.active} aria-controls="media-detail">
-        <LibraryArtwork poster={row.poster} preview={row.preview} label={row.title} kind={row.kind} badge={row.badge} />
+        <LibraryArtwork poster={row.poster} preview={row.preview} label={row.title} kind={row.kind} badge={row.badge} progressPct={row.progressPct} favorite={row.favorite} />
         <span className="media-list-copy">
           <strong>{row.title}</strong>
           {row.description && <small>{row.description}</small>}
@@ -1117,6 +1194,13 @@ export class MediaLibraryView {
                 <button type="button" className={secondaryPlay ? 'secondary' : 'primary'} data-media-action="play"
                   aria-label={playing ? audio ? t('Close player') : t('Back to previews') : t('Play')} aria-expanded={playing} aria-controls="media-player-slot"
                   disabled={unavailable || item.contentState !== 'ready'}>{actionIcon(playing ? (audio ? 'close' : 'browse') : 'play')}{playing ? audio ? t('Close player') : t('Previews') : t('Play')}</button>
+                {!this.inspection && !audio && multiMember && group && (() => {
+                  const nextEpisode = mediaNextUnwatched(group.members, this.watchHistory);
+                  if (!nextEpisode || nextEpisode.id === item.id) return null;
+                  const epLabel = mediaEpisodeShortLabel(nextEpisode);
+                  return <button type="button" className="secondary" data-media-action="play-next-unwatched" data-media-target={nextEpisode.id}
+                    disabled={unavailable} title={t`Continue ${epLabel}`}>{actionIcon('play')}{t`Next: ${epLabel}`}</button>;
+                })()}
                 {!this.inspection && item.storageState === 'stored' && (() => {
                   const wh = this.watchHistory.find(e => e.itemId === item.id);
                   const isFav = !!wh?.favorite;
@@ -1334,6 +1418,20 @@ export class MediaLibraryView {
     }
     if (action === 'browse') {
       document.querySelector<HTMLElement>('[data-view="movies"]')?.click();
+      return;
+    }
+    if (action === 'play-next-unwatched') {
+      const target = this.items.find(member => member.id === control.dataset.mediaTarget && member.contentState === 'ready' && member.deleteState === 'active');
+      if (target) {
+        this.selected = target.id;
+        this.armedDelete = '';
+        this.armedGroupDelete = '';
+        this.closePreview();
+        this.previewController?.abort();
+        this.render();
+        void this.playMember(target, true, control);
+        void this.loadPreviews();
+      }
       return;
     }
     if (action === 'select-member') {

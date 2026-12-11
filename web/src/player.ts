@@ -306,6 +306,8 @@ export class Player {
   onlineSubtitleResults: OnlineSubtitleResult[] = [];
   onlineSubtitlesSearched = false;
   onlineSubtitleLoading = '';
+  onlineSubtitleSaving = '';
+  onlineSubtitleSaved = new Set<string>();
   initialSubtitleKey = '';
   initialAudioTrack = '';
   transientConversionStatus = false;
@@ -2953,6 +2955,8 @@ export class Player {
       const loaded = this.captionTracks.some(track => track.value === value);
       const active = this.selectedSubtitle === value;
       const loading = this.onlineSubtitleLoading === item.id;
+      const saving = this.onlineSubtitleSaving === item.id;
+      const saved = this.onlineSubtitleSaved.has(item.id);
       const meta = [
         item.language || item.langCode,
         item.format ? item.format.toUpperCase() : '',
@@ -2960,20 +2964,62 @@ export class Player {
         item.hashMatched ? t('Exact file match') : '',
         item.downloads ? t`${item.downloads} downloads` : '',
       ].filter(Boolean).join(' · ');
+      const busy = Boolean(this.onlineSubtitleLoading || this.onlineSubtitleSaving);
       const btn = element('button', {
         type: 'button',
         class: 'small secondary',
-        disabled: Boolean(this.onlineSubtitleLoading) || active,
+        disabled: busy || active,
       }, active ? t('In use') : loading ? t('Loading…') : loaded ? t('Use') : t('Load'));
       btn.addEventListener('click', () => { void this.loadOnlineSubtitle(item); });
+      const saveBtn = element('button', {
+        type: 'button',
+        class: 'small secondary',
+        disabled: busy || saved,
+        title: t('Save subtitle file next to video'),
+      }, saving ? t('Saving…') : saved ? t('Saved') : t('Save'));
+      saveBtn.addEventListener('click', () => { void this.saveOnlineSubtitle(item); });
       return element('div', { class: 'player-online-subtitle-row' },
         element('div', { class: 'player-online-subtitle-copy' },
           element('strong', {}, item.name),
           element('span', {}, meta),
         ),
-        btn,
+        element('div', { class: 'player-online-subtitle-actions' }, btn, saveBtn),
       );
     }));
+  }
+
+  async saveOnlineSubtitle(item: OnlineSubtitleResult): Promise<void> {
+    if (!this.path || this.onlineSubtitleSaving || this.onlineSubtitleLoading) return;
+    this.onlineSubtitleSaving = item.id;
+    this.renderOnlineSubtitleResults();
+    const statusNode = $('online-subtitles-status');
+    statusNode.hidden = false;
+    statusNode.textContent = t('Saving subtitle next to video…');
+    try {
+      const response = await request('/api/subtitles/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: item.id,
+          itemId: this.itemId || '',
+          path: this.path,
+          langCode: item.langCode || '',
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+      const data = await response.json() as { fileName?: string };
+      this.onlineSubtitleSaved.add(item.id);
+      const savedName = data?.fileName || item.name;
+      statusNode.hidden = false;
+      statusNode.textContent = t`Saved subtitle: ${savedName}`;
+      this.status(t`Saved subtitle: ${savedName}`);
+    } catch (error) {
+      statusNode.hidden = false;
+      statusNode.textContent = t`Could not save subtitle: ${errorMessage(error)}`;
+    } finally {
+      this.onlineSubtitleSaving = '';
+      if (this.path) this.renderOnlineSubtitleResults();
+    }
   }
 
   async searchOnlineSubtitles(queryOverride = ''): Promise<void> {
@@ -3931,6 +3977,8 @@ export class Player {
     this.onlineSubtitleResults = [];
     this.onlineSubtitlesSearched = false;
     this.onlineSubtitleLoading = '';
+    this.onlineSubtitleSaving = '';
+    this.onlineSubtitleSaved.clear();
     this.lastNonEmptySubtitle = '';
     this.initialSubtitleKey = '';
     this.initialAudioTrack = '';

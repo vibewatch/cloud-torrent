@@ -372,6 +372,7 @@ export interface IntegrationsState {
   openSubtitles: KeyCredentialStatus;
   openSubtitlesUserAgent: string;
   assrt?: KeyCredentialStatus;
+  outboundProxy?: KeyCredentialStatus;
   preferHardwareAccel: boolean;
   preferDirectStream: boolean;
   autoImportCatalog: boolean;

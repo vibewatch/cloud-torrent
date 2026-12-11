@@ -363,7 +363,7 @@ func (s *Server) fetchRemote(ctx context.Context, address string, limit int64) (
 		return nil, errors.New("invalid URL")
 	}
 	req.Header.Set("User-Agent", "Cloud-Torrent")
-	resp, err := s.remote.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return nil, errors.New("remote request failed (only public internet addresses are allowed)")
 	}

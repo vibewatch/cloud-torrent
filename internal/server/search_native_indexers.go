@@ -492,10 +492,7 @@ func (s *Server) resolveProviderMagnetRedirect(ctx context.Context, address stri
 		return ""
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
-	base := s.remote
-	if base == nil {
-		base = remoteClient()
-	}
+	base := s.httpClient()
 	client := *base
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse

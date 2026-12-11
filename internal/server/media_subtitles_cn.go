@@ -90,7 +90,7 @@ func (s *Server) searchShooterSubtitles(ctx context.Context, shooterHash, fileNa
 	req.Header.Set("User-Agent", "SPlayer Build 1543")
 
 	started := time.Now()
-	resp, err := providerHTTPClient(s.remote, "www.shooter.cn").Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), "www.shooter.cn").Do(req)
 	rtt := time.Since(started)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
@@ -187,7 +187,7 @@ func (s *Server) searchASSRTSubtitles(ctx context.Context, queryText string) ([]
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
 	started := time.Now()
-	resp, err := providerHTTPClient(s.remote, "api.assrt.net").Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), "api.assrt.net").Do(req)
 	rtt := time.Since(started)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
@@ -285,7 +285,7 @@ func (s *Server) downloadASSRTSubtitle(ctx context.Context, subID string) ([]byt
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
-	resp, err := providerHTTPClient(s.remote, "api.assrt.net").Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), "api.assrt.net").Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -311,15 +311,17 @@ func (s *Server) downloadASSRTSubtitle(ctx context.Context, subID string) ([]byt
 	}
 	sub := detail.Sub.Subs[0]
 	var chosenURL, chosenExt string
+	bestScore := -1000
 	for _, f := range sub.FileList {
 		ext := supportedSidecarExt(f.F)
-		if ext == "" || ext == "sup" {
+		if ext == "" || ext == "sup" || strings.TrimSpace(f.URL) == "" {
 			continue
 		}
-		if strings.TrimSpace(f.URL) != "" {
+		score := scoreSubtitleCandidateName(f.F, ext)
+		if chosenURL == "" || score > bestScore {
 			chosenURL = strings.TrimSpace(f.URL)
 			chosenExt = ext
-			break
+			bestScore = score
 		}
 	}
 	if chosenURL == "" {
@@ -337,7 +339,7 @@ func (s *Server) downloadASSRTSubtitle(ctx context.Context, subID string) ([]byt
 		return nil, "", err
 	}
 	dlReq.Header.Set("User-Agent", providerUserAgent)
-	dlResp, err := providerHTTPClient(s.remote, parsed.Hostname()).Do(dlReq)
+	dlResp, err := providerHTTPClient(s.httpClient(), parsed.Hostname()).Do(dlReq)
 	if err != nil {
 		return nil, "", err
 	}

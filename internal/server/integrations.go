@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ type integrationsFile struct {
 	OpenSubtitlesAPIKey    string                            `json:"openSubtitlesApiKey,omitempty"`
 	OpenSubtitlesUserAgent string                            `json:"openSubtitlesUserAgent,omitempty"`
 	ASSRTAPIToken          string                            `json:"assrtApiToken,omitempty"`
+	OutboundProxy          string                            `json:"outboundProxy,omitempty"`
 	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
 	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
 	AutoImportCatalog      bool                              `json:"autoImportCatalog,omitempty"`
@@ -44,6 +46,7 @@ type integrationsResponse struct {
 	OpenSubtitles          keyCredentialStatus      `json:"openSubtitles"`
 	OpenSubtitlesUserAgent string                   `json:"openSubtitlesUserAgent"`
 	ASSRT                  keyCredentialStatus      `json:"assrt"`
+	OutboundProxy          outboundProxyStatus      `json:"outboundProxy"`
 	PreferHardwareAccel    bool                     `json:"preferHardwareAccel"`
 	PreferDirectStream     bool                     `json:"preferDirectStream"`
 	AutoImportCatalog      bool                     `json:"autoImportCatalog"`
@@ -67,6 +70,8 @@ type integrationsUpdateRequest struct {
 	OpenSubtitlesUserAgent *string                           `json:"openSubtitlesUserAgent,omitempty"`
 	ASSRTAPIToken          *string                           `json:"assrtApiToken,omitempty"`
 	ClearASSRTAPIToken     bool                              `json:"clearAssrtApiToken,omitempty"`
+	OutboundProxy          *string                           `json:"outboundProxy,omitempty"`
+	ClearOutboundProxy     bool                              `json:"clearOutboundProxy,omitempty"`
 	PreferHardwareAccel    *bool                             `json:"preferHardwareAccel,omitempty"`
 	PreferDirectStream     *bool                             `json:"preferDirectStream,omitempty"`
 	AutoImportCatalog      *bool                             `json:"autoImportCatalog,omitempty"`
@@ -310,6 +315,7 @@ func (s *Server) buildIntegrationsResponse() integrationsResponse {
 		OpenSubtitles:          credentialStatus(cfg.OpenSubtitlesAPIKey, os.Getenv("OPENSUBTITLES_API_KEY")),
 		OpenSubtitlesUserAgent: cmp.Or(strings.TrimSpace(cfg.OpenSubtitlesUserAgent), strings.TrimSpace(os.Getenv("OPENSUBTITLES_USER_AGENT")), defaultOpenSubtitlesUA),
 		ASSRT:                  credentialStatus(cfg.ASSRTAPIToken, os.Getenv("ASSRT_API_TOKEN")),
+		OutboundProxy:          outboundProxyStatusFrom(cfg.OutboundProxy, os.Getenv("OUTBOUND_PROXY")),
 		PreferHardwareAccel:    preferHW,
 		PreferDirectStream:     preferDirect,
 		AutoImportCatalog:      cfg.AutoImportCatalog,
@@ -381,6 +387,20 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+		}
+
+		var validatedOutboundProxy string
+		outboundProxyChanged := false
+		if req.ClearOutboundProxy {
+			outboundProxyChanged = true
+		} else if req.OutboundProxy != nil {
+			cleaned, err := validateOutboundProxyURL(*req.OutboundProxy)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			validatedOutboundProxy = cleaned
+			outboundProxyChanged = true
 		}
 
 		var validatedRateSchedule *rateScheduleSettings
@@ -456,6 +476,11 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 			s.integrations.ASSRTAPIToken = ""
 		} else if req.ASSRTAPIToken != nil && strings.TrimSpace(*req.ASSRTAPIToken) != "" {
 			s.integrations.ASSRTAPIToken = boundedSearchValue(strings.TrimSpace(*req.ASSRTAPIToken), 256)
+		}
+		if req.ClearOutboundProxy {
+			s.integrations.OutboundProxy = ""
+		} else if req.OutboundProxy != nil {
+			s.integrations.OutboundProxy = validatedOutboundProxy
 		}
 		if req.PreferHardwareAccel != nil {
 			val := *req.PreferHardwareAccel
@@ -622,6 +647,9 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 		if validatedRateSchedule != nil {
 			s.applyEffectiveRateLimits()
 		}
+		if outboundProxyChanged {
+			s.applyOutboundProxy()
+		}
 
 		if ((req.AutoImportCatalog != nil && *req.AutoImportCatalog) || (req.AutoImportAllMedia != nil && *req.AutoImportAllMedia)) && s.mediaLibrary != nil {
 			select {
@@ -715,7 +743,7 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 		reqHTTP.Header.Set("Api-Key", key)
 		reqHTTP.Header.Set("User-Agent", ua)
 		reqHTTP.Header.Set("Accept", "application/json")
-		resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(reqHTTP)
+		resp, err := providerHTTPClient(s.httpClient(), "api.opensubtitles.com").Do(reqHTTP)
 		if err != nil {
 			http.Error(w, "OpenSubtitles connection failed", http.StatusBadGateway)
 			return
@@ -726,6 +754,46 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "provider": "opensubtitles", "detail": "OpenSubtitles REST API v1 connected"})
+	case "proxy":
+		rawProxy := strings.TrimSpace(req.URL)
+		if rawProxy == "" {
+			rawProxy = s.effectiveOutboundProxy()
+		}
+		if rawProxy == "" {
+			http.Error(w, "Enter an outbound proxy URL first", http.StatusBadRequest)
+			return
+		}
+		testClient, err := newRemoteHTTPClient(rawProxy)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer testClient.CloseIdleConnections()
+		probeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.wikidata.org/robots.txt", nil)
+		if err != nil {
+			http.Error(w, "Invalid proxy probe request", http.StatusBadRequest)
+			return
+		}
+		probeReq.Header.Set("User-Agent", providerUserAgent)
+		started := time.Now()
+		probeResp, err := testClient.Do(probeReq)
+		if err != nil {
+			http.Error(w, "Proxy test failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer probeResp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(probeResp.Body, 4<<10))
+		if probeResp.StatusCode < 200 || probeResp.StatusCode >= 400 {
+			http.Error(w, fmt.Sprintf("Proxy probe returned HTTP %d", probeResp.StatusCode), http.StatusBadGateway)
+			return
+		}
+		latencyMs := time.Since(started).Milliseconds()
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"provider":  "proxy",
+			"latencyMs": latencyMs,
+			"detail":    fmt.Sprintf("Proxy connected (%d ms)", latencyMs),
+		})
 	case "assrt":
 		token := cmp.Or(strings.TrimSpace(req.APIKey), s.assrtAPIToken())
 		if token == "" {

@@ -281,10 +281,7 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 		req.Header.Set("Cookie", cookie)
 	}
 
-	baseClient := s.remote
-	if baseClient == nil {
-		baseClient = remoteClient()
-	}
+	baseClient := s.httpClient()
 	client := *baseClient
 	client.Timeout = searchProviderTimeout
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {

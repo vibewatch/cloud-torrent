@@ -30,6 +30,7 @@ func (s *Server) setNetworkDialer(dial func(ctx context.Context, network, addr s
 	if s.engine != nil {
 		s.engine.SetNetworkDialer(dial)
 	}
+	s.remoteMu.Lock()
 	if s.remote != nil {
 		if tr, ok := s.remote.Transport.(*http.Transport); ok {
 			cloned := tr.Clone()
@@ -37,6 +38,7 @@ func (s *Server) setNetworkDialer(dial func(ctx context.Context, network, addr s
 			s.remote.Transport = cloned
 		}
 	}
+	s.remoteMu.Unlock()
 }
 
 func parseED2KFileLink(raw string) (*ed2k.Link, error) {
@@ -169,11 +171,7 @@ func (s *Server) probeURLSubmission(ctx context.Context, rawURL string, allowDir
 	}
 	req.Header.Set("User-Agent", "Cloud-Torrent")
 	req.Header.Set("Accept-Encoding", "identity")
-	client := s.remote
-	if client == nil {
-		client = remoteClient()
-	}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return probedURLResult{}, errors.New("remote request failed (only public internet addresses are allowed)")
 	}
@@ -382,10 +380,7 @@ func (s *Server) addExplicitHTTP(ctx context.Context, rawPayload string, review 
 	if len(urls) > maxBatchTransferURLs {
 		return fmt.Errorf("batch HTTP submission cannot exceed %d URLs", maxBatchTransferURLs)
 	}
-	client := s.remote
-	if client == nil {
-		client = remoteClient()
-	}
+	client := s.httpClient()
 
 	var prepared []struct {
 		raw  string

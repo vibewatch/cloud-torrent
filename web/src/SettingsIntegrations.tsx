@@ -49,6 +49,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
   const [osKeyDraft, setOsKeyDraft] = useState('');
   const [osUaDraft, setOsUaDraft] = useState('');
   const [assrtDraft, setAssrtDraft] = useState('');
+  const [proxyDraft, setProxyDraft] = useState('');
 
   // Scheduled rate limit drafts
   const [schedEnabled, setSchedEnabled] = useState(false);
@@ -75,6 +76,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
 
   // Subscriptions state & drafts
   const [subscriptions, setSubscriptions] = useState<SubscriptionRule[]>([]);
+  const [editingSubId, setEditingSubId] = useState('');
   const [subName, setSubName] = useState('');
   const [subKind, setSubKind] = useState<'rss' | 'search'>('rss');
   const [subUrl, setSubUrl] = useState('');
@@ -352,6 +354,52 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         'assrtApiToken',
         'clearAssrtApiToken',
       )}
+      {(() => {
+        const proxyStatus = data.outboundProxy || { configured: false, source: 'none' };
+        const busy = busyKey === 'proxy' || busyKey === 'test:proxy';
+        const msg = feedback.proxy;
+        return <div className="settings-card" data-integration-provider="proxy">
+          <div className="settings-card-header">
+            <div>
+              <h3>{t('Outbound network proxy')}</h3>
+              <p className="muted">{t('Optional HTTP, HTTPS, or SOCKS5 proxy for TMDB, Wikidata, movie posters, online subtitles, RSS feeds, and search indexers.')}</p>
+            </div>
+            <span className="status-pill" data-status={proxyStatus.configured ? 'complete' : 'waiting'}>
+              {proxyStatus.configured ? `${proxyStatus.source === 'env' ? t('Environment proxy') : t('Saved proxy')} · ${proxyStatus.preview || '••••'}` : t('Direct connection')}
+            </span>
+          </div>
+          <div className="settings-grid">
+            <label htmlFor="integration-outbound-proxy">
+              {t('Proxy URL')}
+              <input
+                id="integration-outbound-proxy"
+                autoComplete="off"
+                value={proxyDraft}
+                placeholder={proxyStatus.configured ? t('Enter new proxy URL to replace saved value') : 'socks5h://127.0.0.1:1080 or http://127.0.0.1:7890'}
+                onChange={event => setProxyDraft(event.currentTarget.value)}
+              />
+            </label>
+          </div>
+          <div className="settings-inline-actions">
+            <button type="button" className="small primary" disabled={busy || !proxyDraft.trim()}
+              onClick={async () => {
+                const ok = await savePatch('proxy', { outboundProxy: proxyDraft.trim() }, t('Outbound proxy saved.'));
+                if (ok) setProxyDraft('');
+              }}>
+              {t('Save')}
+            </button>
+            <button type="button" className="small secondary" disabled={busy || (!proxyDraft.trim() && !proxyStatus.configured)}
+              onClick={() => { void runTest('proxy', { provider: 'proxy', url: proxyDraft.trim() || undefined }); }}>
+              {t('Test')}
+            </button>
+            {proxyStatus.source === 'saved' && <button type="button" className="small secondary" disabled={busy}
+              onClick={() => { void savePatch('proxy', { clearOutboundProxy: true }, t('Outbound proxy cleared.')); }}>
+              {t('Clear')}
+            </button>}
+            {msg?.text && <span className={msg.error ? 'torrent-error' : 'muted'} role={msg.error ? 'alert' : 'status'}>{msg.text}</span>}
+          </div>
+        </div>;
+      })()}
     </>;
   }
 
@@ -655,11 +703,43 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
     if (Array.isArray(parsed.items)) setSubscriptions(parsed.items);
   };
 
+  const resetSubscriptionDraft = () => {
+    setEditingSubId('');
+    setSubName('');
+    setSubKind('rss');
+    setSubUrl('');
+    setSubQuery('');
+    setSubProtocol('all');
+    setSubInclude('');
+    setSubExclude('');
+    setSubMinQuality('');
+    setSubInterval('30');
+    setSubAutoDownload(true);
+    setSubPreferZh(false);
+  };
+
+  const startEditSubscription = (rule: SubscriptionRule) => {
+    setEditingSubId(rule.id);
+    setSubName(rule.name);
+    setSubKind(rule.kind);
+    setSubUrl(rule.url || '');
+    setSubQuery(rule.query || '');
+    setSubProtocol((rule.protocol as 'all' | 'bt' | 'p2p') || 'all');
+    setSubInclude((rule.includeKeywords || []).join(', '));
+    setSubExclude((rule.excludeKeywords || []).join(', '));
+    setSubMinQuality(rule.minQuality || '');
+    setSubInterval(String(rule.intervalMinutes || 30));
+    setSubAutoDownload(rule.autoDownload);
+    setSubPreferZh(Boolean(rule.preferChineseSub));
+  };
+
   const createSubscription = async (event: FormEvent) => {
     event.preventDefault();
     if (!subName.trim()) return;
     if (subKind === 'rss' && !subUrl.trim()) return;
     if (subKind === 'search' && !subQuery.trim()) return;
+    const isEditing = Boolean(editingSubId);
+    const existingRule = isEditing ? subscriptions.find(item => item.id === editingSubId) : undefined;
     setBusyKey('sub:add');
     setFeedback(prev => ({ ...prev, subscriptions: { text: '', error: false } }));
     try {
@@ -668,6 +748,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          id: isEditing ? editingSubId : undefined,
           name: subName.trim(),
           kind: subKind,
           url: subKind === 'rss' ? subUrl.trim() : undefined,
@@ -678,19 +759,16 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
           minQuality: subMinQuality,
           preferChineseSub: subPreferZh,
           intervalMinutes: Math.max(5, Number(subInterval) || 30),
-          enabled: true,
+          enabled: existingRule ? existingRule.enabled : true,
           autoDownload: subAutoDownload,
         }),
         signal: AbortSignal.timeout(12000),
       });
       await refreshSubscriptions();
-      setSubName('');
-      setSubUrl('');
-      setSubQuery('');
-      setSubInclude('');
-      setSubExclude('');
-      setFeedback(prev => ({ ...prev, subscriptions: { text: t('Subscription added.'), error: false } }));
-      onNotice(t('Subscription added.'));
+      resetSubscriptionDraft();
+      const message = isEditing ? t('Subscription updated.') : t('Subscription added.');
+      setFeedback(prev => ({ ...prev, subscriptions: { text: message, error: false } }));
+      onNotice(message);
     } catch (err) {
       setFeedback(prev => ({ ...prev, subscriptions: { text: errorMessage(err), error: true } }));
     } finally {
@@ -744,6 +822,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         method: 'DELETE',
         signal: AbortSignal.timeout(10000),
       });
+      if (editingSubId === rule.id) resetSubscriptionDraft();
       await refreshSubscriptions();
       onNotice(t('Subscription removed.'));
     } catch (err) {
@@ -958,6 +1037,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
               {rule.lastError && <p className="torrent-error" role="alert">{rule.lastError}</p>}
               <div className="settings-inline-actions">
                 <button type="button" className="small secondary" disabled={busy} onClick={() => { void runSubscriptionNow(rule); }}>{t('Run now')}</button>
+                <button type="button" className="small secondary" disabled={busy} onClick={() => startEditSubscription(rule)}>{t('Edit')}</button>
                 <button type="button" className="small secondary" disabled={busy} onClick={() => { void toggleSubscription(rule); }}>{rule.enabled ? t('Disable') : t('Enable')}</button>
                 <button type="button" className="small danger" disabled={busy} onClick={() => { void deleteSubscription(rule); }}>{t('Remove')}</button>
               </div>
@@ -1037,7 +1117,8 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
           </SwitchField>
         </div>
         <div className="settings-inline-actions">
-          <button type="submit" className="small primary" disabled={busyKey === 'sub:add' || !subName.trim()}>{t('Add subscription')}</button>
+          <button type="submit" className="small primary" disabled={busyKey === 'sub:add' || !subName.trim()}>{editingSubId ? t('Save rule') : t('Add subscription')}</button>
+          {editingSubId && <button type="button" className="small secondary" onClick={resetSubscriptionDraft}>{t('Cancel')}</button>}
           {feedback.subscriptions?.text && <span className={feedback.subscriptions.error ? 'torrent-error' : 'muted'} role={feedback.subscriptions.error ? 'alert' : 'status'}>{feedback.subscriptions.text}</span>}
         </div>
       </form>

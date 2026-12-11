@@ -339,9 +339,13 @@ func (s *Server) postNotificationJSON(ctx context.Context, targetURL string, pay
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
-	client := s.remote
-	if client == nil {
-		client = remoteClient()
+	base := s.httpClient()
+	client := &http.Client{
+		Transport: base.Transport,
+		Timeout:   15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {

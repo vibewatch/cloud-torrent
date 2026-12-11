@@ -54,6 +54,8 @@ func (s *Server) serveSubtitlesAPI(w http.ResponseWriter, r *http.Request, actio
 		s.serveOnlineSubtitleSearch(w, r)
 	case "download":
 		s.serveOnlineSubtitleDownload(w, r)
+	case "save":
+		s.serveOnlineSubtitleSave(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -169,6 +171,27 @@ func (s *Server) serveOnlineSubtitleSearch(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) downloadAndUnpackOnlineSubtitle(ctx context.Context, entry cachedSubtitleDownload) ([]byte, string, error) {
+	var raw []byte
+	var err error
+	fallbackFmt := entry.format
+	if fileIDStr, isV1 := strings.CutPrefix(entry.downloadURL, "osv1:"); isV1 {
+		raw, err = s.downloadOpenSubtitlesV1(ctx, fileIDStr)
+	} else if subIDStr, isASSRT := strings.CutPrefix(entry.downloadURL, "assrt:"); isASSRT {
+		var detectedExt string
+		raw, detectedExt, err = s.downloadASSRTSubtitle(ctx, subIDStr)
+		if detectedExt != "" {
+			fallbackFmt = detectedExt
+		}
+	} else {
+		raw, err = s.fetchOpenSubtitlesRaw(ctx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return unpackOnlineSubtitleArchive(raw, fallbackFmt)
+}
+
 func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodError(w, "GET")
@@ -188,27 +211,13 @@ func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	var raw []byte
-	var err error
-	fallbackFmt := entry.format
-	if fileIDStr, isV1 := strings.CutPrefix(entry.downloadURL, "osv1:"); isV1 {
-		raw, err = s.downloadOpenSubtitlesV1(ctx, fileIDStr)
-	} else if subIDStr, isASSRT := strings.CutPrefix(entry.downloadURL, "assrt:"); isASSRT {
-		var detectedExt string
-		raw, detectedExt, err = s.downloadASSRTSubtitle(ctx, subIDStr)
-		if detectedExt != "" {
-			fallbackFmt = detectedExt
+	unpacked, format, err := s.downloadAndUnpackOnlineSubtitle(ctx, entry)
+	if err != nil {
+		if strings.Contains(err.Error(), "archive") || strings.Contains(err.Error(), "gzip") || strings.Contains(err.Error(), "5 MB") {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		} else {
+			http.Error(w, "Unable to download online subtitle", http.StatusBadGateway)
 		}
-	} else {
-		raw, err = s.fetchOpenSubtitlesRaw(ctx, entry.downloadURL, maxSubtitleBytes, entry.allowedHost)
-	}
-	if err != nil {
-		http.Error(w, "Unable to download online subtitle", http.StatusBadGateway)
-		return
-	}
-	unpacked, format, err := unpackOnlineSubtitleArchive(raw, fallbackFmt)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	vtt, err := convertSubtitleToWebVTT(unpacked, format)
@@ -219,6 +228,255 @@ func (s *Server) serveOnlineSubtitleDownload(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, max-age=600")
 	w.Write(vtt)
+}
+
+func sanitizeSavedSubtitleLang(raw string) string {
+	clean := strings.TrimSpace(raw)
+	switch strings.ToLower(clean) {
+	case "zh-cn", "zh_cn", "zh-hans", "chs", "sc", "chi", "zho":
+		return "zh-CN"
+	case "zh-tw", "zh_tw", "zh-hk", "zh-hant", "cht", "tc":
+		return "zh-TW"
+	case "zh", "zhe":
+		return "zh"
+	case "en", "eng", "en-us", "en-gb":
+		return "en"
+	}
+	var b strings.Builder
+	for _, r := range clean {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 12 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "sub"
+	}
+	return out
+}
+
+func inferSavedSubtitleExt(formatHint, decodedText string) string {
+	trimmed := strings.TrimSpace(decodedText)
+	if strings.HasPrefix(trimmed, "WEBVTT") {
+		return "vtt"
+	}
+	if looksLikeASSSubtitle(trimmed) {
+		if strings.EqualFold(formatHint, "ssa") {
+			return "ssa"
+		}
+		return "ass"
+	}
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(formatHint), ".")) {
+	case "srt", "ass", "ssa", "vtt":
+		return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(formatHint), "."))
+	default:
+		return "srt"
+	}
+}
+
+func (s *Server) serveOnlineSubtitleSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodError(w, "POST")
+		return
+	}
+	var req struct {
+		ID       string `json:"id"`
+		ItemID   string `json:"itemId"`
+		Path     string `json:"path"`
+		LangCode string `json:"langCode"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		http.Error(w, "Missing subtitle id", http.StatusBadRequest)
+		return
+	}
+	entry, ok := s.lookupSubtitleDownloadToken(id)
+	if !ok {
+		http.Error(w, "Subtitle token expired; search subtitles again", http.StatusNotFound)
+		return
+	}
+
+	var directory, relVideoPath string
+	itemID := strings.TrimSpace(req.ItemID)
+	mediaPath := strings.TrimSpace(req.Path)
+	s.opMu.Lock()
+	if itemID != "" && s.mediaLibrary != nil {
+		if item, found := s.mediaLibrary.playbackItem(itemID); found {
+			directory = item.DownloadDirectory
+			relVideoPath = item.Path
+		}
+	}
+	if relVideoPath == "" && mediaPath != "" {
+		directory = s.engine.Config().DownloadDirectory
+		relVideoPath = mediaPath
+	}
+	s.opMu.Unlock()
+
+	if directory == "" || !validDownloadPath(relVideoPath) {
+		http.Error(w, "Valid media target is required to save subtitles", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	unpacked, format, err := s.downloadAndUnpackOnlineSubtitle(ctx, entry)
+	if err != nil {
+		http.Error(w, "Unable to download online subtitle", http.StatusBadGateway)
+		return
+	}
+	if _, err := convertSubtitleToWebVTT(unpacked, format); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	decoded := strings.TrimPrefix(decodeSubtitleBytes(unpacked), "\uFEFF")
+	decoded = strings.ReplaceAll(decoded, "\r\n", "\n")
+	saveExt := inferSavedSubtitleExt(format, decoded)
+	langTag := sanitizeSavedSubtitleLang(req.LangCode)
+
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		http.Error(w, "Unable to access media directory", http.StatusInternalServerError)
+		return
+	}
+	defer root.Close()
+	videoInfo, err := root.Lstat(relVideoPath)
+	if err != nil || videoInfo.IsDir() || videoInfo.Mode()&os.ModeSymlink != 0 {
+		http.Error(w, "Target media file not found", http.StatusNotFound)
+		return
+	}
+	if parent := path.Dir(relVideoPath); parent != "." {
+		checked, err := openDownloadRoot(directory, parent)
+		if err != nil {
+			http.Error(w, "Target directory unavailable", http.StatusForbidden)
+			return
+		}
+		checked.Close()
+	}
+
+	stem := strings.TrimSuffix(relVideoPath, path.Ext(relVideoPath))
+	var sidecarRel string
+	for attempt := 1; attempt <= 50; attempt++ {
+		candidate := stem + "." + langTag + "." + saveExt
+		if attempt > 1 {
+			candidate = stem + "." + langTag + "." + strconv.Itoa(attempt) + "." + saveExt
+		}
+		if !validDownloadPath(candidate) {
+			http.Error(w, "Invalid subtitle path", http.StatusBadRequest)
+			return
+		}
+		if _, statErr := root.Lstat(candidate); errors.Is(statErr, os.ErrNotExist) {
+			sidecarRel = candidate
+			break
+		}
+	}
+	if sidecarRel == "" {
+		http.Error(w, "Too many saved subtitle files for this video", http.StatusConflict)
+		return
+	}
+
+	tmpRel := sidecarRel + ".ct-sub-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
+	out, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		http.Error(w, "Unable to write subtitle file", http.StatusInternalServerError)
+		return
+	}
+	if _, err := io.WriteString(out, decoded); err != nil {
+		out.Close()
+		_ = root.Remove(tmpRel)
+		http.Error(w, "Unable to write subtitle file", http.StatusInternalServerError)
+		return
+	}
+	if err := out.Close(); err != nil {
+		_ = root.Remove(tmpRel)
+		http.Error(w, "Unable to finalize subtitle file", http.StatusInternalServerError)
+		return
+	}
+	if err := root.Rename(tmpRel, sidecarRel); err != nil {
+		_ = root.Remove(tmpRel)
+		http.Error(w, "Unable to save subtitle file", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, struct {
+		SavedPath string `json:"savedPath"`
+		FileName  string `json:"fileName"`
+		Format    string `json:"format"`
+		LangCode  string `json:"langCode"`
+	}{
+		SavedPath: sidecarRel,
+		FileName:  path.Base(sidecarRel),
+		Format:    saveExt,
+		LangCode:  langTag,
+	})
+}
+
+func scoreSubtitleCandidateName(name, ext string) int {
+	lower := strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+	base := path.Base(lower)
+	score := 0
+
+	// Strongly prefer Simplified Chinese / Bilingual tracks in multi-subtitle archives.
+	bilingualHints := []string{"简英", "简中英", "双语", "中英", "chs&eng", "eng&chs", "chs.eng", "eng.chs", "chs_eng", "sc&en", "sc_en", "gb_eng", "gb&eng", "bilingual"}
+	for _, h := range bilingualHints {
+		if strings.Contains(base, h) {
+			score += 100
+			break
+		}
+	}
+	if score == 0 {
+		chsHints := []string{"简体", "简中", ".chs", "_chs", "-chs", "chs.", ".sc.", "_sc.", "-sc.", "zh-cn", "zh_cn", "zh-hans", "hans", ".gb.", "_gb.", "gbk"}
+		for _, h := range chsHints {
+			if strings.Contains(base, h) {
+				score += 75
+				break
+			}
+		}
+	}
+	if score == 0 {
+		cnGeneric := []string{"中文", "中字", ".zh.", "_zh.", ".chi.", ".cn."}
+		for _, h := range cnGeneric {
+			if strings.Contains(base, h) {
+				score += 55
+				break
+			}
+		}
+	}
+	if score == 0 {
+		chtHints := []string{"繁体", "繁體", "繁英", "繁中", ".cht", "_cht", "-cht", "cht.", ".tc.", "_tc.", "zh-tw", "zh-hk", "zh-hant", "hant", "big5"}
+		for _, h := range chtHints {
+			if strings.Contains(base, h) {
+				score += 45
+				break
+			}
+		}
+	}
+
+	switch strings.ToLower(ext) {
+	case "ass":
+		score += 8
+	case "srt":
+		score += 6
+	case "vtt":
+		score += 4
+	case "ssa":
+		score += 3
+	}
+
+	penalties := []string{"forced", "commentary", "trailer", "sample", "readme"}
+	for _, p := range penalties {
+		if strings.Contains(base, p) {
+			score -= 40
+		}
+	}
+	return score
 }
 
 func unpackOnlineSubtitleArchive(data []byte, fallbackFormat string) ([]byte, string, error) {
@@ -239,7 +497,14 @@ func unpackOnlineSubtitleArchive(data []byte, fallbackFormat string) ([]byte, st
 		if err != nil {
 			return nil, "", errors.New("corrupt zip subtitle archive")
 		}
-		for _, f := range zr.File {
+		type zipCandidate struct {
+			file  *zip.File
+			ext   string
+			score int
+			index int
+		}
+		var candidates []zipCandidate
+		for idx, f := range zr.File {
 			if f.FileInfo().IsDir() {
 				continue
 			}
@@ -252,14 +517,28 @@ func unpackOnlineSubtitleArchive(data []byte, fallbackFormat string) ([]byte, st
 			if ext == "" || ext == "sup" || f.UncompressedSize64 > maxSubtitleBytes {
 				continue
 			}
-			rc, err := f.Open()
+			candidates = append(candidates, zipCandidate{
+				file:  f,
+				ext:   ext,
+				score: scoreSubtitleCandidateName(cleanName, ext),
+				index: idx,
+			})
+		}
+		slices.SortStableFunc(candidates, func(a, b zipCandidate) int {
+			if a.score != b.score {
+				return cmp.Compare(b.score, a.score)
+			}
+			return cmp.Compare(a.index, b.index)
+		})
+		for _, c := range candidates {
+			rc, err := c.file.Open()
 			if err != nil {
 				continue
 			}
 			out, readErr := io.ReadAll(io.LimitReader(rc, maxSubtitleBytes+1))
 			rc.Close()
 			if readErr == nil && len(out) <= maxSubtitleBytes && len(out) > 0 {
-				return out, ext, nil
+				return out, c.ext, nil
 			}
 		}
 		return nil, "", errors.New("zip archive contained no supported subtitle file")
@@ -641,7 +920,7 @@ func (s *Server) fetchOpenSubtitlesRaw(ctx context.Context, address string, limi
 	req.Header.Set("X-User-Agent", s.effectiveOpenSubtitlesUA())
 
 	started := time.Now()
-	resp, err := providerHTTPClient(s.remote, allowedHost).Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), allowedHost).Do(req)
 	rtt := time.Since(started)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
@@ -737,7 +1016,7 @@ func (s *Server) fetchOpenSubtitlesV1Query(
 	req.Header.Set("Accept", "application/json")
 
 	started := time.Now()
-	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), "api.opensubtitles.com").Do(req)
 	rtt := time.Since(started)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
@@ -977,7 +1256,7 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	req.Header.Set("Accept", "application/json")
 
 	started := time.Now()
-	resp, err := providerHTTPClient(s.remote, "api.opensubtitles.com").Do(req)
+	resp, err := providerHTTPClient(s.httpClient(), "api.opensubtitles.com").Do(req)
 	rtt := time.Since(started)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
@@ -1018,7 +1297,7 @@ func (s *Server) downloadOpenSubtitlesV1(ctx context.Context, fileIDStr string) 
 	}
 	dlReq.Header.Set("User-Agent", s.effectiveOpenSubtitlesUA())
 	dlStarted := time.Now()
-	dlFileResp, err := providerHTTPClient(s.remote, parsedLink.Hostname()).Do(dlReq)
+	dlFileResp, err := providerHTTPClient(s.httpClient(), parsedLink.Hostname()).Do(dlReq)
 	dlRTT := time.Since(dlStarted)
 	if err != nil {
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, dlRTT) {

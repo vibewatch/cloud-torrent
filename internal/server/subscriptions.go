@@ -574,11 +574,7 @@ func (s *Server) addRemoteTorrentURL(ctx context.Context, rawURL string) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "CloudTorrent-RSS/1.0")
-	client := s.remote
-	if client == nil {
-		client = remoteClient()
-	}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -617,11 +613,7 @@ func (s *Server) fetchRSSSubscriptionCandidates(ctx context.Context, feedURL str
 	}
 	req.Header.Set("User-Agent", "CloudTorrent-RSS/1.0")
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8")
-	client := s.remote
-	if client == nil {
-		client = remoteClient()
-	}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

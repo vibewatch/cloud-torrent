@@ -302,11 +302,14 @@ export class SearchView {
   resultSizeFilter: ResultSizeFilter = 'all';
   copiedSource = '';
   private copiedTimer = 0;
+  subscribing = false;
+  subscribedQueries = new Set<string>();
   probing = false;
   readonly form = requiredElement<HTMLFormElement>('search-form');
   readonly status = requiredElement('search-status');
   readonly resultProtocolBar = requiredElement('search-result-protocol-bar');
   readonly resultSizeBar = requiredElement('search-result-size-bar');
+  readonly subscribeButton = requiredElement<HTMLButtonElement>('search-subscribe');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
   readonly protocolSwitch = requiredElement('search-protocol-switch');
@@ -353,6 +356,7 @@ export class SearchView {
       this.visibleResults = RESULT_BATCH_SIZE;
       this.renderResults();
     });
+    this.subscribeButton.addEventListener('click', () => { void this.subscribeCurrentSearch(); });
     this.list.addEventListener('click', event => {
       const copyBtn = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-copy-source]');
       const source = copyBtn?.dataset.copySource;
@@ -997,8 +1001,64 @@ export class SearchView {
     if (forgetRemovedSources(this.addedSources, previous, current).length) this.renderResults();
   }
 
+  private currentSubscribeKey(): string {
+    const q = this.query.trim().toLowerCase();
+    const proto = this.activeProtocol === 'p2p' ? 'p2p' : this.activeProtocol === 'bt' ? 'bt' : 'all';
+    return q ? `${proto}:${q}` : '';
+  }
+
+  private updateSubscribeButton(): void {
+    const q = this.query.trim();
+    const show = Boolean(q) && (this.results.length > 0 || !this.controller);
+    this.subscribeButton.hidden = !show;
+    if (!show) return;
+    const subscribed = this.subscribedQueries.has(this.currentSubscribeKey());
+    this.subscribeButton.disabled = this.subscribing || subscribed;
+    this.subscribeButton.textContent = this.subscribing
+      ? t('Saving…')
+      : subscribed
+        ? t('Subscribed')
+        : t('Subscribe');
+    this.subscribeButton.title = subscribed
+      ? t('This search is already saved as a subscription')
+      : t('Save this search as an automatic subscription');
+  }
+
+  async subscribeCurrentSearch(): Promise<void> {
+    const q = this.query.trim();
+    const key = this.currentSubscribeKey();
+    if (!q || this.subscribing || this.subscribedQueries.has(key)) return;
+    const protocol = this.activeProtocol === 'p2p' ? 'p2p' : this.activeProtocol === 'bt' ? 'bt' : 'all';
+    this.subscribing = true;
+    this.updateSubscribeButton();
+    try {
+      await request('/api/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: q,
+          kind: 'search',
+          query: q,
+          protocol,
+          intervalMinutes: 30,
+          enabled: true,
+          autoDownload: true,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      this.subscribedQueries.add(key);
+      this.setStatus(t`Subscribed to "${q}". Manage subscriptions in Settings.`);
+    } catch (error) {
+      this.setStatus(t`Could not save subscription: ${errorMessage(error)}`, true);
+    } finally {
+      this.subscribing = false;
+      this.updateSubscribeButton();
+    }
+  }
+
   renderResults(): void {
     this.list.setAttribute('aria-busy', String(!!this.controller));
+    this.updateSubscribeButton();
     let btCount = 0, p2pCount = 0;
     for (const result of this.results) {
       if (isP2PResult(result)) p2pCount++;

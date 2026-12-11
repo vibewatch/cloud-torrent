@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	chineseMetadataFile    = "chinese-metadata.json"
-	chineseMetadataTTL     = 7 * 24 * time.Hour
-	chineseMetadataTimeout = 18 * time.Second
-	chineseMetadataFlights = 4
+	chineseMetadataFile            = "chinese-metadata.json"
+	chineseMetadataTTL             = 7 * 24 * time.Hour
+	chineseMetadataTimeout         = 18 * time.Second
+	chineseMetadataFlights         = 4
+	chineseMetadataNegativeBackoff = 60 * time.Second
 )
 
 var (
@@ -85,10 +86,24 @@ type chineseMetadataFlight struct {
 	err   error
 }
 
+type chineseMetadataFailure struct {
+	until time.Time
+	err   error
+}
+
 type chineseMetadataCache struct {
 	path    string
 	entries map[string]chineseMetadataEntry
 	flights map[string]*chineseMetadataFlight
+	failed  map[string]chineseMetadataFailure
+}
+
+func (s *Server) clearChineseMetadataFailures() {
+	s.chineseMetadataMu.Lock()
+	defer s.chineseMetadataMu.Unlock()
+	if s.chineseMetadata != nil && s.chineseMetadata.failed != nil {
+		clear(s.chineseMetadata.failed)
+	}
 }
 
 // This is an overlay only: catalog identity, search queries and downloads stay unchanged.
@@ -245,6 +260,15 @@ func (s *Server) loadChineseMetadataKey(ctx context.Context, imdb string, fetch 
 		s.chineseMetadataMu.Unlock()
 		return entry, nil
 	}
+	if !ok && cache.failed != nil {
+		if fail, hasFail := cache.failed[imdb]; hasFail {
+			if time.Now().Before(fail.until) {
+				s.chineseMetadataMu.Unlock()
+				return chineseMetadataEntry{}, fail.err
+			}
+			delete(cache.failed, imdb)
+		}
+	}
 	flight := cache.flights[imdb]
 	if flight == nil {
 		if len(cache.flights) >= chineseMetadataFlights {
@@ -287,6 +311,9 @@ func (s *Server) fetchAndCacheChineseMetadata(parent context.Context, cache *chi
 		}
 		if err == nil {
 			cache.entries = entries
+			if cache.failed != nil {
+				delete(cache.failed, imdb)
+			}
 		} else {
 			err = fmt.Errorf("persist Chinese metadata cache: %w", err)
 		}
@@ -294,6 +321,18 @@ func (s *Server) fetchAndCacheChineseMetadata(parent context.Context, cache *chi
 	if err != nil {
 		// Keep the original timestamp and disk snapshot so a later request retries refresh.
 		entry = cache.entries[imdb]
+		if !entry.Metadata.available() && strings.Contains(err.Error(), "provider host cooling down") {
+			if cache.failed == nil {
+				cache.failed = make(map[string]chineseMetadataFailure)
+			}
+			if len(cache.failed) >= 1024 {
+				clear(cache.failed)
+			}
+			cache.failed[imdb] = chineseMetadataFailure{
+				until: time.Now().Add(chineseMetadataNegativeBackoff),
+				err:   err,
+			}
+		}
 	}
 	flight.entry, flight.err = entry, err
 	delete(cache.flights, imdb)
