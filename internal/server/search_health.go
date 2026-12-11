@@ -250,6 +250,12 @@ var providerProfiles = map[string]providerProfile{
 		domainBoost: map[string]float64{"video": 1.18, "archive": 1.25, "software": 1.12},
 		probeQuery:  "1080p",
 	},
+	"kad": {
+		domains:     []string{"video", "archive", "software"},
+		baseWeight:  1.04,
+		domainBoost: map[string]float64{"video": 1.18, "archive": 1.24, "software": 1.10},
+		probeQuery:  "1080p",
+	},
 }
 
 type providerHealthRecord struct {
@@ -924,6 +930,31 @@ func mergeDuplicateSearchResult(dst *searchResult, src searchResult) {
 	}
 	if dst.Size <= 0 && src.Size > 0 {
 		dst.Size = src.Size
+	}
+	dstProto := inferSearchResultProtocol(*dst)
+	srcProto := inferSearchResultProtocol(src)
+	if len(dst.Protocols) == 0 && dstProto != "" {
+		dst.Protocols = []string{dstProto}
+	}
+	if len(src.Protocols) > 0 {
+		for _, p := range src.Protocols {
+			if p != "" && !slices.Contains(dst.Protocols, p) {
+				dst.Protocols = append(dst.Protocols, p)
+			}
+		}
+	} else if srcProto != "" && !slices.Contains(dst.Protocols, srcProto) {
+		dst.Protocols = append(dst.Protocols, srcProto)
+	}
+	if dst.Protocol == "" {
+		dst.Protocol = dstProto
+	}
+	if src.Sources != nil && (dst.Sources == nil || *src.Sources > *dst.Sources) {
+		v := *src.Sources
+		dst.Sources = &v
+	}
+	if src.CompleteSources != nil && (dst.CompleteSources == nil || *src.CompleteSources > *dst.CompleteSources) {
+		v := *src.CompleteSources
+		dst.CompleteSources = &v
 	}
 	if src.Seeders != nil && (dst.Seeders == nil || *src.Seeders > *dst.Seeders) {
 		seeders := *src.Seeders

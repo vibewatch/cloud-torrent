@@ -34,20 +34,24 @@ var searchSlowProviderGrace = 3500 * time.Millisecond
 type catalogProviderRequest struct{}
 
 type searchResult struct {
-	infoHash   string
-	ed2kHash   string
-	Name       string `json:"name"`
-	Magnet     string `json:"magnet,omitempty"`
-	ED2K       string `json:"ed2k,omitempty"`
-	Torrent    string `json:"torrent,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Provider   string `json:"provider"`
-	Indexer    string `json:"indexer,omitempty"`
-	Size       int64  `json:"size,omitempty"`
-	Seeders    *int   `json:"seeders,omitempty"`
-	Leechers   *int   `json:"leechers,omitempty"`
-	Published  string `json:"published,omitempty"`
-	Categories []int  `json:"categories,omitempty"`
+	infoHash        string
+	ed2kHash        string
+	Name            string   `json:"name"`
+	Magnet          string   `json:"magnet,omitempty"`
+	ED2K            string   `json:"ed2k,omitempty"`
+	Torrent         string   `json:"torrent,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	Provider        string   `json:"provider"`
+	Protocol        string   `json:"protocol,omitempty"`
+	Protocols       []string `json:"protocols,omitempty"`
+	Indexer         string   `json:"indexer,omitempty"`
+	Size            int64    `json:"size,omitempty"`
+	Seeders         *int     `json:"seeders,omitempty"`
+	Leechers        *int     `json:"leechers,omitempty"`
+	Sources         *int     `json:"sources,omitempty"`
+	CompleteSources *int     `json:"completeSources,omitempty"`
+	Published       string   `json:"published,omitempty"`
+	Categories      []int    `json:"categories,omitempty"`
 }
 
 type searchResponse struct {
@@ -201,7 +205,46 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 	if successes > 1 {
 		response.Results = s.rankMultiProviderSearchResults(response.Results, query, selection.categories, providerIDByName)
 	}
+	normalizeSearchResultProtocols(response.Results)
 	writeJSON(w, response)
+}
+
+func inferSearchResultProtocol(result searchResult) string {
+	if result.Protocol != "" {
+		return result.Protocol
+	}
+	if result.ED2K != "" && result.Magnet == "" {
+		if strings.EqualFold(result.Provider, "KAD Network") {
+			return "kad"
+		}
+		return "ed2k"
+	}
+	if result.Magnet == "" && result.ED2K == "" && isDirectHTTPSourceURL(result.Torrent) {
+		return "http"
+	}
+	return "bt"
+}
+
+func isDirectHTTPSourceURL(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	lowerPath := strings.ToLower(u.Path)
+	return !strings.HasSuffix(lowerPath, ".torrent") && !strings.Contains(lowerPath, "/download") && !strings.Contains(lowerPath, "/torrent")
+}
+
+func normalizeSearchResultProtocols(results []searchResult) {
+	for i := range results {
+		p := inferSearchResultProtocol(results[i])
+		results[i].Protocol = p
+		if len(results[i].Protocols) == 0 {
+			results[i].Protocols = []string{p}
+		}
+	}
 }
 
 func (s *Server) acquireSearchSlot() bool {

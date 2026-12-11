@@ -3,6 +3,7 @@ export interface SearchCategory { id: number; name: string; parent?: number; pro
 export interface SearchProvider {
   id: string;
   name: string;
+  protocol?: string;
   categories?: number[];
   categoryFiltering?: string;
   domains?: string[];
@@ -15,13 +16,20 @@ export interface SearchOptions {
   providers: SearchProvider[];
   categories: SearchCategory[];
   healthyTrackers?: number;
+  kadContacts?: number;
+  kadVerifiedContacts?: number;
+  ed2kServers?: number;
 }
 export function searchCategoryMaps(options: SearchOptions) {
   const invalid = () => { throw new Error(t('Invalid search filter response.')); };
   if (!options || !Array.isArray(options.providers) || !options.providers.length || !Array.isArray(options.categories) ||
     (options.healthyTrackers != null && (!Number.isSafeInteger(options.healthyTrackers) || options.healthyTrackers < 0)) ||
+    (options.kadContacts != null && (!Number.isSafeInteger(options.kadContacts) || options.kadContacts < 0)) ||
+    (options.kadVerifiedContacts != null && (!Number.isSafeInteger(options.kadVerifiedContacts) || options.kadVerifiedContacts < 0)) ||
+    (options.ed2kServers != null && (!Number.isSafeInteger(options.ed2kServers) || options.ed2kServers < 0)) ||
     !options.providers.every(provider => provider && typeof provider.id === 'string' && provider.id &&
       typeof provider.name === 'string' && provider.name &&
+      (provider.protocol == null || typeof provider.protocol === 'string') &&
       (provider.categories == null || Array.isArray(provider.categories) && provider.categories.every(Number.isSafeInteger)) &&
       (provider.domains == null || Array.isArray(provider.domains) && provider.domains.every(domain => typeof domain === 'string')) &&
       (provider.weight == null || typeof provider.weight === 'number' && Number.isFinite(provider.weight)) &&

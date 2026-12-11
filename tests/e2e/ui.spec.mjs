@@ -9591,3 +9591,113 @@ test('Video.js 10 emits media errors once and clears video src synchronously on 
   expect(await page.evaluate(() => window.__vjsErrorCount)).toBe(1);
   expect(f.errors).toEqual([]);
 });
+
+test('unified BT, eD2K and KAD search groups providers, switches protocol presets, renders badges and filters results locally', async ({ page }) => {
+  const ed2kMerged = 'ed2k://|file|Interstellar.2014.1080p.mkv|2147483648|0123456789abcdef0123456789abcdef|/';
+  const kadOnly = 'ed2k://|file|Interstellar.OST.flac|524288000|fedcba9876543210fedcba9876543210|/';
+  const searchOptions = {
+    kadContacts: 42,
+    kadVerifiedContacts: 18,
+    ed2kServers: 5,
+    healthyTrackers: 8,
+    categories: [
+      { id: 2000, name: 'Movies' },
+      { id: 3000, name: 'Audio' },
+    ],
+    providers: [
+      { id: 'yts', name: 'YTS', protocol: 'bt', categories: [2000], domains: ['video'], status: 'healthy', weight: 92, latencyMs: 140 },
+      { id: 'ed2k', name: 'eD2K Network', protocol: 'ed2k', categories: [2000, 3000], domains: ['video', 'archive'] },
+      { id: 'kad', name: 'KAD Network', protocol: 'kad', categories: [2000, 3000], domains: ['video', 'archive'] },
+    ],
+  };
+  let searchCalls = 0;
+  const f = await fixture(page, {
+    url: '/?view=discover',
+    searchOptions,
+    search: route => {
+      searchCalls++;
+      return route.fulfill({
+        json: {
+          results: [
+            {
+              name: 'Interstellar.2014.2160p.BluRay',
+              magnet: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Interstellar',
+              provider: 'YTS',
+              protocol: 'bt',
+              protocols: ['bt'],
+              size: 4294967296,
+              seeders: 120,
+              leechers: 15,
+            },
+            {
+              name: 'Interstellar.2014.1080p.mkv',
+              ed2k: ed2kMerged,
+              provider: 'eD2K Network',
+              protocol: 'ed2k',
+              protocols: ['ed2k', 'kad'],
+              size: 2147483648,
+              seeders: 19,
+              sources: 48,
+              completeSources: 19,
+            },
+            {
+              name: 'Interstellar.OST.flac',
+              ed2k: kadOnly,
+              provider: 'KAD Network',
+              protocol: 'kad',
+              protocols: ['kad'],
+              size: 524288000,
+              seeders: 11,
+              sources: 11,
+              completeSources: 0,
+            },
+          ],
+        },
+      });
+    },
+  });
+
+  // 1. Provider panel groups P2P networks separately and shows live KAD nodes + eD2K server counts.
+  await page.locator('#search-provider-summary').click();
+  await expect(page.locator('#search-provider-list .search-provider-group')).toHaveCount(2);
+  await expect(page.locator('#search-health-summary')).toContainText('KAD · 42 nodes');
+  await expect(page.locator('#search-health-summary')).toContainText('5 eD2K servers');
+  await expect(page.locator('.search-provider-choice[data-key="kad"]')).toContainText('42 nodes');
+  await expect(page.locator('.search-provider-choice[data-key="ed2k"]')).toContainText('5 servers');
+
+  // 2. Protocol preset switch selects only eD2K/KAD or BT providers and updates sort label.
+  await page.locator('#search-protocol-switch [data-search-protocol="p2p"]').click();
+  expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['ed2k', 'kad']);
+  await expect(page.locator('#search-sort option[value="seeders"]')).toHaveText('Most sources');
+
+  await page.locator('#search-protocol-switch [data-search-protocol="bt"]').click();
+  expect(await page.locator('#search-provider-list input:checked').evaluateAll(inputs => inputs.map(i => i.value))).toEqual(['yts']);
+  await expect(page.locator('#search-sort option[value="seeders"]')).toHaveText('Most seeders');
+
+  await page.locator('#search-protocol-switch [data-search-protocol="all"]').click();
+  expect(await page.locator('#search-provider-list input:checked')).toHaveCount(3);
+
+  // 3. Search results render protocol badges, accurate eD2K/KAD source metrics, and filter locally without extra requests.
+  await page.locator('#search-query').fill('Interstellar');
+  await page.locator('#search-query').press('Enter');
+  await expect(page.locator('#search-results .row')).toHaveCount(3);
+  await expect(page.locator('#search-results .row').nth(0).locator('.search-proto-badge')).toHaveText('BT');
+  await expect(page.locator('#search-results .row').nth(0)).toContainText('120 seeders');
+  await expect(page.locator('#search-results .row').nth(1).locator('.search-proto-badge')).toHaveText('eD2K · KAD');
+  await expect(page.locator('#search-results .row').nth(1)).toContainText('19 complete');
+  await expect(page.locator('#search-results .row').nth(1)).toContainText('48 sources');
+  await expect(page.locator('#search-results .row').nth(2).locator('.search-proto-badge')).toHaveText('KAD');
+  await expect(page.locator('#search-results .row').nth(2)).toContainText('11 sources');
+
+  const callsBeforeFilter = searchCalls;
+  await expect(page.locator('#search-result-protocol-bar')).toBeVisible();
+  await page.locator('#search-result-protocol-bar [data-result-protocol="p2p"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await page.locator('#search-result-protocol-bar [data-result-protocol="bt"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await page.locator('#search-result-protocol-bar [data-result-protocol="all"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(3);
+  expect(searchCalls).toBe(callsBeforeFilter);
+  expect(f.errors).toEqual([]);
+});
+

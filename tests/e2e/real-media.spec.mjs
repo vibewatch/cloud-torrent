@@ -436,7 +436,7 @@ test.describe('real integrated media server', () => {
     await expect(page.getByLabel('Category', { exact: true })).toBeEnabled();
     await expect(page.locator('#search-provider-summary')).toHaveText('Providers \u00b7 All 33');
     await page.locator('#search-provider-summary').click();
-    await expect(page.locator('#search-provider-list input:checked')).toHaveCount(33);
+    await expect(page.locator('#search-provider-list input:checked')).toHaveCount(34);
     await expect(page.locator('#search-category option')).toHaveCount(options.categories.length + 1);
     const categoryIDs = await page.locator('#search-category option').evaluateAll(nodes => nodes.map(node => Number(node.value)).filter(Boolean));
     expect(categoryIDs.sort((a, b) => a - b)).toEqual(options.categories.map(category => category.id).sort((a, b) => a - b));

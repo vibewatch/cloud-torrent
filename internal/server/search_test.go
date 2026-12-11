@@ -236,6 +236,8 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 				<div>Size: 27 MiB Added: 2025-09-16</div></article></html>`), nil
 		case "ed2k-index.local":
 			return searchHTTPResponse(`{"files":[{"ed2k":"ed2k://|file|eD2K.example.2025.1080p.mkv|29360128|31D6CFE0D16AE931B73C59D7E0C089C0|/","fileType":"Video","sources":15,"completeSources":12}]}`), nil
+		case "kad-index.local":
+			return searchHTTPResponse(`{"files":[{"ed2k":"ed2k://|file|KAD.example.2025.1080p.mkv|30408704|41D6CFE0D16AE931B73C59D7E0C089C1|/","fileType":"Video","sources":22,"completeSources":14}]}`), nil
 		default:
 			t.Errorf("unexpected provider host: %s", r.URL.Host)
 			return searchHTTPResponse(""), nil
@@ -250,7 +252,7 @@ func TestBuiltInSearchAggregatesProviders(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Results) != 33 || !result.More || len(result.Warnings) != 0 {
+	if len(result.Results) != 34 || !result.More || len(result.Warnings) != 0 {
 		t.Fatalf("unexpected aggregate response: len=%d more=%v warnings=%v", len(result.Results), result.More, result.Warnings)
 	}
 	byProvider := make(map[string]searchResult, len(result.Results))
@@ -755,6 +757,52 @@ func TestHTMLProviderRejectsChallengePage(t *testing.T) {
 	})}
 	if _, _, err := s.search1337x(context.Background(), "example", 1); err == nil {
 		t.Fatal("interactive challenge page was accepted")
+	}
+}
+
+func TestSearchED2KAndKADMergeByMD4(t *testing.T) {
+	s := testServer(t)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "ed2k-index.local":
+			return searchHTTPResponse(`{"files":[{"ed2k":"ed2k://|file|Shared.Movie.2026.2160p.mkv|4294967296|31D6CFE0D16AE931B73C59D7E0C089C0|/","fileType":"Video","sources":12,"completeSources":5}]}`), nil
+		case "kad-index.local":
+			return searchHTTPResponse(`{"files":[
+				{"ed2k":"ed2k://|file|Shared.Movie.2026.2160p.mkv|4294967296|31D6CFE0D16AE931B73C59D7E0C089C0|/","fileType":"Video","sources":28,"completeSources":19},
+				{"ed2k":"ed2k://|file|KAD.Only.Movie.2026.1080p.mkv|2147483648|41D6CFE0D16AE931B73C59D7E0C089C1|/","fileType":"Video","sources":9,"completeSources":4}
+			]}`), nil
+		default:
+			t.Errorf("unexpected host: %s", r.URL.Host)
+			return searchHTTPResponse(""), nil
+		}
+	})}
+	w := request(s, "GET", "/api/search?q=Movie&page=1&provider=ed2k&provider=kad", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("search failed: %d %s", w.Code, w.Body)
+	}
+	var resp searchResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 2 {
+		t.Fatalf("expected 2 merged results (1 shared eD2K+KAD, 1 KAD-only), got %d: %+v", len(resp.Results), resp.Results)
+	}
+	var shared, kadOnly *searchResult
+	for i := range resp.Results {
+		if strings.Contains(resp.Results[i].Name, "Shared.Movie") {
+			shared = &resp.Results[i]
+		} else if strings.Contains(resp.Results[i].Name, "KAD.Only") {
+			kadOnly = &resp.Results[i]
+		}
+	}
+	if shared == nil || kadOnly == nil {
+		t.Fatalf("missing expected results: %+v", resp.Results)
+	}
+	if len(shared.Protocols) != 2 || shared.Sources == nil || *shared.Sources != 28 || shared.CompleteSources == nil || *shared.CompleteSources != 19 {
+		t.Fatalf("expected merged eD2K+KAD result with max sources=28 complete=19, got %+v", *shared)
+	}
+	if kadOnly.Protocol != "kad" || len(kadOnly.Protocols) != 1 || kadOnly.Protocols[0] != "kad" {
+		t.Fatalf("expected KAD-only protocol metadata, got %+v", *kadOnly)
 	}
 }
 

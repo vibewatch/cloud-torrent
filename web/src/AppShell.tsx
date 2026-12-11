@@ -518,19 +518,26 @@ export function AppShell() {
     </div>
 
     <section id="discover-view" className="panel" hidden>
-      <div className="section-heading"><div><h2>{t("Search torrents")}</h2><p>{t("Search torrent sites for films, TV, music and other files.")}</p></div></div>
+      <div className="section-heading"><div><h2>{t("Search torrents")}</h2><p>{t("Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.")}</p></div></div>
       <form id="search-form" className="discover-search">
-        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search torrents")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Search torrents")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
         <fieldset id="search-filters" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>
-          <div id="search-domain-switch" className="search-domain-switch" role="group" aria-label={t("Server channels")}>
-            <button type="button" className="small active" data-search-domain="all" aria-pressed="true">{t("All channels")}</button>
-            <button type="button" className="small" data-search-domain="video" aria-pressed="false">{t("Film & TV")}</button>
-            <button type="button" className="small" data-search-domain="archive" aria-pressed="false">{t("Books & Archives")}</button>
-            <button type="button" className="small" data-search-domain="games" aria-pressed="false">{t("Games")}</button>
-            <button type="button" className="small" data-search-domain="anime" aria-pressed="false">{t("Anime")}</button>
-            <button type="button" className="small" data-search-domain="software" aria-pressed="false">{t("Software & OS")}</button>
+          <div className="search-switch-row">
+            <div id="search-protocol-switch" className="search-domain-switch search-protocol-switch" role="group" aria-label={t("Network protocol")}>
+              <button type="button" className="small active" data-search-protocol="all" aria-pressed="true">{t("All networks")}</button>
+              <button type="button" className="small" data-search-protocol="bt" aria-pressed="false">{t("BT / Magnet")}</button>
+              <button type="button" className="small" data-search-protocol="p2p" aria-pressed="false">{t("eD2K / KAD")}</button>
+            </div>
+            <div id="search-domain-switch" className="search-domain-switch" role="group" aria-label={t("Server channels")}>
+              <button type="button" className="small active" data-search-domain="all" aria-pressed="true">{t("All channels")}</button>
+              <button type="button" className="small" data-search-domain="video" aria-pressed="false">{t("Film & TV")}</button>
+              <button type="button" className="small" data-search-domain="archive" aria-pressed="false">{t("Books & Archives")}</button>
+              <button type="button" className="small" data-search-domain="games" aria-pressed="false">{t("Games")}</button>
+              <button type="button" className="small" data-search-domain="anime" aria-pressed="false">{t("Anime")}</button>
+              <button type="button" className="small" data-search-domain="software" aria-pressed="false">{t("Software & OS")}</button>
+            </div>
           </div>
           <div className="search-filter-bar">
             <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
@@ -548,6 +555,7 @@ export function AppShell() {
         </fieldset>
       </form>
       <div id="search-status" role="status" className="muted search-status"></div>
+      <div id="search-result-protocol-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by protocol")} hidden></div>
       <div id="search-results" className="rows"></div>
       <div id="search-result-actions" className="search-result-actions" hidden>
         <p id="search-page-status" role="status" hidden></p>

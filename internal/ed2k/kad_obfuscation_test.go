@@ -806,7 +806,7 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	writeTagHdr(TagTypeUint16, kadTagSourcePort)
 	_ = binary.Write(&body, binary.LittleEndian, uint16(22929))
 
-	gotTarget, srcs := parseKadSearchRes(body.Bytes(), false)
+	gotTarget, srcs, _ := parseKadSearchRes(body.Bytes(), false)
 	if gotTarget != targetKad {
 		t.Fatalf("target mismatch")
 	}
@@ -1156,5 +1156,180 @@ func TestUDPObfuscationRoundTripKadInboundAndStaleEviction(t *testing.T) {
 		t.Fatal("expected persistently dead verified contact to be evicted after 8 failures")
 	}
 }
+
+func TestKadSearchKeywordsAndReaskPing(t *testing.T) {
+	// 1. Verify primary keyword selection prefers title tokens over generic resolution/year tags.
+	primary, tokens := KadKeywordTokens("消失的人 2160p WEB-DL")
+	if primary != "消失的人" || len(tokens) != 4 {
+		t.Fatalf("unexpected CJK tokenization: primary=%q tokens=%v", primary, tokens)
+	}
+	primaryEn, tokensEn := KadKeywordTokens("Dune 2024 1080p")
+	if primaryEn != "dune" || len(tokensEn) != 3 {
+		t.Fatalf("unexpected EN tokenization: primary=%q tokens=%v", primaryEn, tokensEn)
+	}
+
+	// 2. End-to-end SearchKeywords with outbound KAD UDP encryption enabled.
+	targetKeywordID := KadKeywordID("消失的人")
+	responderID := targetKeywordID
+	responderID[15] ^= 0x01
+
+	pcResp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen responder: %v", err)
+	}
+	defer pcResp.Close()
+	respPort := uint16(pcResp.LocalAddr().(*net.UDPAddr).Port)
+
+	var fileHashA, fileHashB [16]byte
+	fileHashA[0], fileHashA[15] = 0xAA, 0x01
+	fileHashB[0], fileHashB[15] = 0xBB, 0x02
+	fileKadA := KadIDFromHash(fileHashA)
+	fileKadB := KadIDFromHash(fileHashB)
+
+	sawEncryptedKeyReq := make(chan bool, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			_ = pcResp.SetReadDeadline(time.Now().Add(4 * time.Second))
+			n, from, err := pcResp.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pkt := buf[:n]
+			wasEncrypted := false
+			if pkt[0] != ProtoKad {
+				plain, isKad, _, _, ok := DecryptClientUDPPacket(pkt, responderID, [16]byte{}, from.(*net.UDPAddr).IP, 0)
+				if !ok || !isKad || len(plain) < 2 {
+					continue
+				}
+				pkt = plain
+				wasEncrypted = true
+			}
+			switch pkt[1] {
+			case OpKad2Req:
+				var out bytes.Buffer
+				out.Write(targetKeywordID[:])
+				out.WriteByte(0)
+				resp := append([]byte{ProtoKad, OpKad2Res}, out.Bytes()...)
+				_, _ = pcResp.WriteTo(resp, from)
+			case OpKad2SearchKeyReq:
+				select {
+				case sawEncryptedKeyReq <- wasEncrypted:
+				default:
+				}
+				var out bytes.Buffer
+				out.Write(responderID[:])
+				out.Write(targetKeywordID[:])
+				_ = binary.Write(&out, binary.LittleEndian, uint16(2))
+				writeTag := func(tagType, tagID byte) {
+					out.WriteByte(tagType)
+					_ = binary.Write(&out, binary.LittleEndian, uint16(1))
+					out.WriteByte(tagID)
+				}
+				// Hit A: matches both "消失的人" and "2160p", >4GiB size via FTFileSize + FTFileSizeHi
+				out.Write(fileKadA[:])
+				out.WriteByte(6)
+				nameA := "消失的人.2026.2160p.WEB-DL.mkv"
+				writeTag(TagTypeString, FTFileName)
+				_ = binary.Write(&out, binary.LittleEndian, uint16(len(nameA)))
+				out.WriteString(nameA)
+				writeTag(TagTypeUint32, FTFileSize)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(0x10000000))
+				writeTag(TagTypeUint32, FTFileSizeHi)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(1)) // 4GiB + 256MiB
+				writeTag(TagTypeString, FTFileType)
+				_ = binary.Write(&out, binary.LittleEndian, uint16(len("Video")))
+				out.WriteString("Video")
+				writeTag(TagTypeUint32, FTSources)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(25))
+				writeTag(TagTypeUint32, FTCompleteSources)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(12))
+
+				// Hit B: matches only "消失的人" (not "2160p"), should be filtered out when exact match exists
+				out.Write(fileKadB[:])
+				out.WriteByte(3)
+				nameB := "消失的人.720p.mp4"
+				writeTag(TagTypeString, FTFileName)
+				_ = binary.Write(&out, binary.LittleEndian, uint16(len(nameB)))
+				out.WriteString(nameB)
+				writeTag(TagTypeUint32, FTFileSize)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(500<<20))
+				writeTag(TagTypeUint32, FTSources)
+				_ = binary.Write(&out, binary.LittleEndian, uint32(3))
+
+				resp := append([]byte{ProtoKad, OpKad2SearchRes}, out.Bytes()...)
+				_, _ = pcResp.WriteTo(resp, from)
+			}
+		}
+	}()
+
+	node, err := StartKadNode(KadNodeConfig{
+		ID:                NewRandomKadID(),
+		UserHash:          NewUserHash(),
+		ListenAddr:        "127.0.0.1:0",
+		TCPPort:           50008,
+		AllowLoopback:     true,
+		ObfuscateOutbound: true,
+	})
+	if err != nil {
+		t.Fatalf("StartKadNode: %v", err)
+	}
+	defer node.Close()
+	node.AddContacts([]KadContact{{
+		ID:       responderID,
+		IP:       "127.0.0.1",
+		UDPPort:  respPort,
+		TCPPort:  4662,
+		Version:  8,
+		Verified: true,
+	}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	hits, err := node.SearchKeywords(ctx, "消失的人 2160p")
+	if err != nil {
+		t.Fatalf("SearchKeywords: %v", err)
+	}
+	select {
+	case enc := <-sawEncryptedKeyReq:
+		if !enc {
+			t.Fatal("expected outbound KADEMLIA2_SEARCH_KEY_REQ to be RC4-MD5 encrypted for v8 contact")
+		}
+	default:
+		t.Fatal("responder never received KADEMLIA2_SEARCH_KEY_REQ")
+	}
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 exact multi-token KAD hit, got %d: %+v", len(hits), hits)
+	}
+	wantSize := int64((uint64(1) << 32) | 0x10000000)
+	if hits[0].Hash != fileHashA || hits[0].Size != wantSize || hits[0].Sources != 25 || hits[0].CompleteSources != 12 || hits[0].FileType != "Video" {
+		t.Fatalf("unexpected KAD hit: %+v (wantSize=%d)", hits[0], wantSize)
+	}
+
+	// 3. End-to-end SendReaskFilePing receiving OP_REASKACK with queue rank 42.
+	pcPeer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen peer udp: %v", err)
+	}
+	defer pcPeer.Close()
+	go func() {
+		buf := make([]byte, 256)
+		_ = pcPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, from, err := pcPeer.ReadFrom(buf)
+		if err != nil || n < 18 || buf[0] != ProtoEMule || buf[1] != OpReaskFilePing {
+			return
+		}
+		var ack [4]byte
+		ack[0] = ProtoEMule
+		ack[1] = OpReaskAck
+		binary.LittleEndian.PutUint16(ack[2:4], 42)
+		_, _ = pcPeer.WriteTo(ack[:], from)
+	}()
+	reaskRes, err := node.SendReaskFilePing(ctx, pcPeer.LocalAddr().String(), fileHashA, [16]byte{}, false, 0)
+	if err != nil || !reaskRes.Responded || reaskRes.QueueRank != 42 || reaskRes.NotFound {
+		t.Fatalf("unexpected SendReaskFilePing result: %+v err=%v", reaskRes, err)
+	}
+}
+
 
 

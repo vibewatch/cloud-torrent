@@ -246,16 +246,24 @@ func (s *Server) fetchED2KSearchResults(ctx context.Context, query string) ([]se
 		entry := byHash[h].file
 		lnk := entry.Link()
 		sources := max(entry.Sources, 0)
-		incomplete := max(sources-max(entry.CompleteSources, 0), 0)
+		complete := max(entry.CompleteSources, 0)
+		if complete > sources && sources > 0 {
+			complete = sources
+		}
+		incomplete := max(sources-complete, 0)
 		results = append(results, searchResult{
-			ed2kHash:   lnk.TransferID(),
-			Name:       boundedSearchValue(lnk.Name, 500),
-			ED2K:       lnk.String(),
-			Provider:   "eD2K Network",
-			Size:       entry.Size,
-			Seeders:    &sources,
-			Leechers:   &incomplete,
-			Categories: ed2kFileTypeCategories(entry.FileType, lnk.Name),
+			ed2kHash:        lnk.TransferID(),
+			Name:            boundedSearchValue(lnk.Name, 500),
+			ED2K:            lnk.String(),
+			Provider:        "eD2K Network",
+			Protocol:        "ed2k",
+			Protocols:       []string{"ed2k"},
+			Size:            entry.Size,
+			Seeders:         &sources,
+			Leechers:        &incomplete,
+			Sources:         &sources,
+			CompleteSources: &complete,
+			Categories:      ed2kFileTypeCategories(entry.FileType, lnk.Name),
 		})
 	}
 	return results, nil
@@ -289,16 +297,21 @@ func (s *Server) fetchMockED2KSearchResults(ctx context.Context, query string) (
 				continue
 			}
 			sources := max(item.Sources, 0)
-			leechers := max(sources-max(item.CompleteSources, 0), 0)
+			complete := max(item.CompleteSources, 0)
+			leechers := max(sources-complete, 0)
 			results = append(results, searchResult{
-				ed2kHash:   link.TransferID(),
-				Name:       boundedSearchValue(link.Name, 500),
-				ED2K:       link.String(),
-				Provider:   "eD2K Network",
-				Size:       link.Size,
-				Seeders:    &sources,
-				Leechers:   &leechers,
-				Categories: ed2kFileTypeCategories(item.FileType, link.Name),
+				ed2kHash:        link.TransferID(),
+				Name:            boundedSearchValue(link.Name, 500),
+				ED2K:            link.String(),
+				Provider:        "eD2K Network",
+				Protocol:        "ed2k",
+				Protocols:       []string{"ed2k"},
+				Size:            link.Size,
+				Seeders:         &sources,
+				Leechers:        &leechers,
+				Sources:         &sources,
+				CompleteSources: &complete,
+				Categories:      ed2kFileTypeCategories(item.FileType, link.Name),
 			})
 		}
 		return results, nil
@@ -310,16 +323,21 @@ func (s *Server) fetchMockED2KSearchResults(ctx context.Context, query string) (
 			continue
 		}
 		sources := 1
+		complete := 0
 		leechers := 0
 		results = append(results, searchResult{
-			ed2kHash:   link.TransferID(),
-			Name:       boundedSearchValue(link.Name, 500),
-			ED2K:       link.String(),
-			Provider:   "eD2K Network",
-			Size:       link.Size,
-			Seeders:    &sources,
-			Leechers:   &leechers,
-			Categories: ed2kFileTypeCategories("", link.Name),
+			ed2kHash:        link.TransferID(),
+			Name:            boundedSearchValue(link.Name, 500),
+			ED2K:            link.String(),
+			Provider:        "eD2K Network",
+			Protocol:        "ed2k",
+			Protocols:       []string{"ed2k"},
+			Size:            link.Size,
+			Seeders:         &sources,
+			Leechers:        &leechers,
+			Sources:         &sources,
+			CompleteSources: &complete,
+			Categories:      ed2kFileTypeCategories("", link.Name),
 		})
 	}
 	return results, nil

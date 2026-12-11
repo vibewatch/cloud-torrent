@@ -1038,6 +1038,101 @@ func TestBogusAcceptRangesFallbackMisrangedResumeAndFixedSizeSeekEnd(t *testing.
 	}
 }
 
+func TestED2KBatchedServerQueryAndLowIDTotalPeers(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	requireOK(t, err)
+	defer ln.Close()
+
+	var loginCount atomic.Int32
+	var mu sync.Mutex
+	seenHashes := make(map[[16]byte]int)
+
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+				for {
+					_, opcode, payload, rErr := ed2k.ReadPacket(c)
+					if rErr != nil {
+						return
+					}
+					switch opcode {
+					case ed2k.OpLoginRequest:
+						loginCount.Add(1)
+						// Reply OP_IDCHANGE with HighID clientID=0x01020304 + TCP flags
+						var idBody [8]byte
+						binary.LittleEndian.PutUint32(idBody[0:4], 0x01020304)
+						binary.LittleEndian.PutUint32(idBody[4:8], 0x00000001)
+						_ = ed2k.WritePacket(c, ed2k.ProtoEDonkey, ed2k.OpIDChange, idBody[:])
+					case ed2k.OpGetSources:
+						if len(payload) < 16 {
+							continue
+						}
+						var fh [16]byte
+						copy(fh[:], payload[:16])
+						mu.Lock()
+						seenHashes[fh]++
+						mu.Unlock()
+						// Return one LowID peer source (clientID=123456 < 16777216, port=4662).
+						var ans bytes.Buffer
+						ans.Write(fh[:])
+						ans.WriteByte(1)
+						var cid [4]byte
+						binary.LittleEndian.PutUint32(cid[:], 123456)
+						ans.Write(cid[:])
+						var port [2]byte
+						binary.LittleEndian.PutUint16(port[:], 4662)
+						ans.Write(port[:])
+						_ = ed2k.WritePacket(c, ed2k.ProtoEDonkey, ed2k.OpFoundSources, ans.Bytes())
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	cfg := testConfig(t)
+	cfg.AutoStart = true
+	e := testEngine(t, cfg)
+	allowLocalTestDialer(e)
+	e.mut.Lock()
+	e.ed2kServers = []ed2k.ServerEntry{{Name: "mock", Addr: ln.Addr().String()}}
+	e.mut.Unlock()
+
+	h1, _, _, err := ed2k.ComputeHashes(bytes.NewReader([]byte("batched-file-one")), 16)
+	requireOK(t, err)
+	h2, _, _, err := ed2k.ComputeHashes(bytes.NewReader([]byte("batched-file-two")), 16)
+	requireOK(t, err)
+	uri1 := fmt.Sprintf("ed2k://|file|batch1.bin|16|%s|/", hex.EncodeToString(h1[:]))
+	uri2 := fmt.Sprintf("ed2k://|file|batch2.bin|16|%s|/", hex.EncodeToString(h2[:]))
+
+	id1, err := e.NewED2K(uri1)
+	requireOK(t, err)
+	id2, err := e.NewED2K(uri2)
+	requireOK(t, err)
+
+	waitFor(t, "both transfers queried and counted LowID TotalPeers", func() bool {
+		ts := e.GetTorrents()
+		t1, t2 := ts[id1], ts[id2]
+		return t1 != nil && t2 != nil && t1.TotalPeers >= 1 && t2.TotalPeers >= 1
+	})
+
+	mu.Lock()
+	c1, c2 := seenHashes[h1], seenHashes[h2]
+	mu.Unlock()
+	if c1 == 0 || c2 == 0 {
+		t.Fatalf("expected mock server to receive OP_GETSOURCES for both files, got h1=%d h2=%d", c1, c2)
+	}
+	if logins := loginCount.Load(); logins != 1 {
+		t.Fatalf("expected 1 batched TCP login for simultaneous eD2K transfers, got %d", logins)
+	}
+}
+
+
 func TestExternalRetryOnReAddSymlinkStreamGuardAndVerifiedSegmentCount(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.AutoStart = true

@@ -71,6 +71,7 @@ type Engine struct {
 	ed2kExpectedCB     map[[16]byte]map[[16]byte]time.Time
 	ed2kExpectedIPCB   map[string]map[[16]byte]time.Time
 	ed2kExpectedAnonCB map[[16]byte]time.Time
+	ed2kSrvWake        chan struct{}
 }
 
 func New() *Engine {

@@ -19,6 +19,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+
+	"golang.org/x/crypto/md4"
 )
 
 // DefaultNodesDatURL is the canonical community-maintained KAD v2 bootstrap contact list.
@@ -266,11 +269,20 @@ func parseNodesDat(data []byte, allowLoopback bool) ([]KadContact, error) {
 
 // KadNodeConfig configures a persistent Kademlia v2 UDP node.
 type KadNodeConfig struct {
-	ID            KadID
-	UserHash      [16]byte // optional eD2K user hash for client UDP obfuscation decryption
-	ListenAddr    string   // e.g. ":50008" or ":0"
-	TCPPort       uint16   // our inbound eD2K TCP port advertised to KAD peers
-	AllowLoopback bool     // for local unit tests only
+	ID                KadID
+	UserHash          [16]byte // optional eD2K user hash for client UDP obfuscation decryption
+	ListenAddr        string   // e.g. ":50008" or ":0"
+	TCPPort           uint16   // our inbound eD2K TCP port advertised to KAD peers
+	AllowLoopback     bool     // for local unit tests only
+	ObfuscateOutbound bool     // force outbound KAD UDP encryption even on loopback (always on when !AllowLoopback)
+}
+
+// ReaskResult holds the reply from an eMule UDP OP_REASKFILEPING probe.
+type ReaskResult struct {
+	Responded bool
+	QueueRank uint16
+	NotFound  bool
+	QueueFull bool
 }
 
 // KadStats summarizes the live health of the Kademlia v2 node.
@@ -294,17 +306,19 @@ type kadEvent struct {
 	senderID KadID
 	contacts []KadContact
 	sources  []PeerSource
+	hits     []SearchFile
 	extIP    string
 }
 
 // KadNode implements an active Kademlia v2 UDP node with persistent routing table,
-// incoming request responder, iterative source lookup, and buddy callback signaling.
+// incoming request responder, iterative source/keyword lookup, and buddy callback signaling.
 type KadNode struct {
-	id              KadID
-	userHash        [16]byte
-	udpVerifySecret uint32
-	tcpPort         uint16
-	allowLoopback   bool
+	id                KadID
+	userHash          [16]byte
+	udpVerifySecret   uint32
+	tcpPort           uint16
+	allowLoopback     bool
+	obfuscateOutbound bool
 
 	conn net.PacketConn
 	port int
@@ -320,6 +334,7 @@ type KadNode struct {
 	routeWait       map[KadID]map[*kadWaiter]struct{}
 	searchWait      map[KadID]map[*kadWaiter]struct{}
 	firewalledWait  map[*kadWaiter]struct{}
+	reaskWait       map[string]chan ReaskResult
 	pendingSentTime map[string]time.Time
 
 	lookups      atomic.Int64
@@ -361,21 +376,23 @@ func StartKadNode(cfg KadNodeConfig) (*KadNode, error) {
 		verifySecret = 0x5A3C9617
 	}
 	n := &KadNode{
-		id:              id,
-		userHash:        cfg.UserHash,
-		udpVerifySecret: verifySecret,
-		tcpPort:         cfg.TCPPort,
-		allowLoopback:   cfg.AllowLoopback,
-		conn:            conn,
-		port:            udpPort,
-		contacts:        make(map[string]*KadContact),
-		firewalled:      true,
-		bootstrapWait:   make(map[*kadWaiter]struct{}),
-		routeWait:       make(map[KadID]map[*kadWaiter]struct{}),
-		searchWait:      make(map[KadID]map[*kadWaiter]struct{}),
-		firewalledWait:  make(map[*kadWaiter]struct{}),
-		pendingSentTime: make(map[string]time.Time),
-		stopCh:          make(chan struct{}),
+		id:                id,
+		userHash:          cfg.UserHash,
+		udpVerifySecret:   verifySecret,
+		tcpPort:           cfg.TCPPort,
+		allowLoopback:     cfg.AllowLoopback,
+		obfuscateOutbound: !cfg.AllowLoopback || cfg.ObfuscateOutbound,
+		conn:              conn,
+		port:              udpPort,
+		contacts:          make(map[string]*KadContact),
+		firewalled:        true,
+		bootstrapWait:     make(map[*kadWaiter]struct{}),
+		routeWait:         make(map[KadID]map[*kadWaiter]struct{}),
+		searchWait:        make(map[KadID]map[*kadWaiter]struct{}),
+		firewalledWait:    make(map[*kadWaiter]struct{}),
+		reaskWait:         make(map[string]chan ReaskResult),
+		pendingSentTime:   make(map[string]time.Time),
+		stopCh:            make(chan struct{}),
 	}
 	n.wg.Add(1)
 	go n.readLoop()
@@ -548,6 +565,29 @@ func (n *KadNode) sendKad(addr *net.UDPAddr, opcode byte, payload []byte) error 
 	pkt[0] = ProtoKad
 	pkt[1] = opcode
 	copy(pkt[2:], payload)
+	return n.sendRawUDP(addr, pkt)
+}
+
+func (n *KadNode) sendKadToContact(c KadContact, opcode byte, payload []byte) error {
+	ip := net.ParseIP(c.IP)
+	if ip == nil || c.UDPPort == 0 {
+		return errors.New("invalid kad contact address")
+	}
+	ua := &net.UDPAddr{IP: ip, Port: int(c.UDPPort)}
+	plain := make([]byte, 2+len(payload))
+	plain[0] = ProtoKad
+	plain[1] = opcode
+	copy(plain[2:], payload)
+	wire := plain
+	if n.obfuscateOutbound && c.Version >= 6 && (!c.ID.IsZero() || c.UDPKey != 0) {
+		if enc, err := EncryptKadUDPPacket(plain, c.ID, c.UDPKey, n.udpVerifyKeyForIP(ip)); err == nil {
+			wire = enc
+		}
+	}
+	return n.sendRawUDP(ua, wire)
+}
+
+func (n *KadNode) sendRawUDP(addr *net.UDPAddr, pkt []byte) error {
 	key := addr.String()
 	n.waitMu.Lock()
 	if len(n.pendingSentTime) > 1024 {
@@ -565,6 +605,10 @@ func (n *KadNode) sendKad(addr *net.UDPAddr, opcode byte, payload []byte) error 
 }
 
 func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpPort uint16, version uint8) {
+	n.recordContactRespondedWithKey(from, senderID, tcpPort, version, 0)
+}
+
+func (n *KadNode) recordContactRespondedWithKey(from *net.UDPAddr, senderID KadID, tcpPort uint16, version uint8, peerUDPKey uint32) {
 	if from == nil || !isUsableKadIP(from.IP, n.allowLoopback) || from.Port <= 0 || from.Port > 65535 {
 		return
 	}
@@ -593,6 +637,9 @@ func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpP
 		if version > c.Version {
 			c.Version = version
 		}
+		if peerUDPKey != 0 {
+			c.UDPKey = peerUDPKey
+		}
 		c.Verified = true
 		c.LastGood = now
 		c.SuccessCount++
@@ -615,6 +662,7 @@ func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpP
 		UDPPort:      uint16(from.Port),
 		TCPPort:      tcpPort,
 		Version:      version,
+		UDPKey:       peerUDPKey,
 		Verified:     true,
 		LastGood:     now,
 		RTTMs:        rttMs,
@@ -679,16 +727,29 @@ func (n *KadNode) readLoop() {
 			continue
 		}
 		pkt := buf[:cnt]
-		if pkt[0] != ProtoKad && pkt[0] != ProtoKadPacked {
-			plain, isKad, _, _, decrypted := DecryptClientUDPPacket(pkt, n.id, n.userHash, from.IP, n.udpVerifyKeyForIP(from.IP))
-			if !decrypted || !isKad || len(plain) < 2 {
+		var peerSendKey uint32
+		if pkt[0] != ProtoKad && pkt[0] != ProtoKadPacked && pkt[0] != ProtoEMule {
+			plain, isKad, _, sendKey, decrypted := DecryptClientUDPPacket(pkt, n.id, n.userHash, from.IP, n.udpVerifyKeyForIP(from.IP))
+			if !decrypted || len(plain) < 2 {
 				continue
 			}
+			if !isKad && plain[0] == ProtoEMule {
+				n.handleEMuleUDPPacket(from, plain[1], plain[2:])
+				continue
+			}
+			if !isKad {
+				continue
+			}
+			peerSendKey = sendKey
 			pkt = plain
 		}
 		proto := pkt[0]
 		opcode := pkt[1]
 		body := pkt[2:]
+		if proto == ProtoEMule {
+			n.handleEMuleUDPPacket(from, opcode, body)
+			continue
+		}
 		if proto == ProtoKadPacked {
 			zr, zErr := zlib.NewReader(bytes.NewReader(body))
 			if zErr != nil {
@@ -703,7 +764,43 @@ func (n *KadNode) readLoop() {
 		} else if proto != ProtoKad {
 			continue
 		}
+		if peerSendKey != 0 {
+			n.recordContactRespondedWithKey(from, KadID{}, 0, 0, peerSendKey)
+		}
 		n.handlePacket(from, opcode, body)
+	}
+}
+
+func (n *KadNode) handleEMuleUDPPacket(from *net.UDPAddr, opcode byte, body []byte) {
+	if from == nil || from.IP.To4() == nil {
+		return
+	}
+	key := net.JoinHostPort(from.IP.To4().String(), strconv.Itoa(from.Port))
+	var res ReaskResult
+	switch opcode {
+	case OpReaskAck:
+		res.Responded = true
+		if len(body) >= 2 {
+			// UDP v3/v4 puts the 2-byte queue rank at the end (after optional part status bitmap).
+			res.QueueRank = binary.LittleEndian.Uint16(body[len(body)-2:])
+		}
+	case OpFileNotFound:
+		res.Responded = true
+		res.NotFound = true
+	case OpQueueFull:
+		res.Responded = true
+		res.QueueFull = true
+	default:
+		return
+	}
+	n.waitMu.Lock()
+	ch := n.reaskWait[key]
+	n.waitMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- res:
+		default:
+		}
 	}
 }
 
@@ -804,10 +901,10 @@ func (n *KadNode) handlePacket(from *net.UDPAddr, opcode byte, body []byte) {
 		n.broadcastTarget(n.routeWait, target, kadEvent{opcode: opcode, from: from, contacts: contacts})
 
 	case OpKad2SearchRes:
-		target, sources := parseKadSearchRes(body, n.allowLoopback)
+		target, sources, hits := parseKadSearchRes(body, n.allowLoopback)
 		n.recordContactResponded(from, KadID{}, 0, 0)
-		if len(sources) > 0 {
-			n.broadcastTarget(n.searchWait, target, kadEvent{opcode: opcode, from: from, sources: sources})
+		if len(sources) > 0 || len(hits) > 0 {
+			n.broadcastTarget(n.searchWait, target, kadEvent{opcode: opcode, from: from, sources: sources, hits: hits})
 		}
 
 	case OpKad2FirewalledRes:
@@ -904,10 +1001,10 @@ func parseKadContactList(data []byte, count int, allowLoopback bool) []KadContac
 	return out
 }
 
-func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
+func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []SearchFile) {
 	var target KadID
 	if len(body) < 34 {
-		return target, nil
+		return target, nil, nil
 	}
 	// Layout: [16B senderID][16B targetID][uint16 resultCount]
 	copy(target[:], body[16:32])
@@ -917,6 +1014,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 	}
 	r := bytes.NewReader(body[34:])
 	var out []PeerSource
+	var hits []SearchFile
 	for range count {
 		if r.Len() < 17 {
 			break
@@ -937,6 +1035,13 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 		var buddyIP uint32
 		var buddyPort uint16
 		var hasBuddyID bool
+		var hasSourceTag bool
+		var fileName string
+		var fileType string
+		var fileSizeLo uint64
+		var fileSizeHi uint64
+		var fileSources int
+		var fileComplete int
 		var okTags = true
 		for range int(tagCountByte) {
 			tType, err := r.ReadByte()
@@ -1052,12 +1157,35 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 				break
 			}
 			switch tagID {
+			case FTFileName:
+				if sval != "" {
+					fileName = sval
+				}
+			case FTFileSize:
+				if tType == TagTypeUint64 {
+					fileSizeLo = uval
+				} else {
+					fileSizeLo = uval & 0xFFFFFFFF
+				}
+			case FTFileSizeHi:
+				fileSizeHi = uval & 0xFFFFFFFF
+			case FTFileType:
+				if sval != "" {
+					fileType = sval
+				}
+			case FTSources:
+				fileSources = int(uval)
+			case FTCompleteSources:
+				fileComplete = int(uval)
 			case kadTagSourceType:
 				src.SourceType = byte(uval)
+				hasSourceTag = true
 			case kadTagSourceIP:
 				srcIP = uint32(uval)
+				hasSourceTag = true
 			case kadTagSourcePort:
 				src.Port = uint16(uval)
+				hasSourceTag = true
 			case kadTagSourceUPort:
 				srcUDPPort = uint16(uval)
 			case kadTagEncryption:
@@ -1092,6 +1220,21 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 		if !okTags {
 			break
 		}
+		totalSize := fileSizeLo
+		if fileSizeHi > 0 && fileSizeLo <= 0xFFFFFFFF {
+			totalSize = (fileSizeHi << 32) | fileSizeLo
+		}
+		if !hasSourceTag && fileName != "" && totalSize > 0 && totalSize <= (1<<50) {
+			hits = append(hits, SearchFile{
+				Hash:            answerID.ToHash(),
+				Name:            strings.TrimSpace(fileName),
+				Size:            int64(totalSize),
+				FileType:        strings.TrimSpace(fileType),
+				Sources:         fileSources,
+				CompleteSources: fileComplete,
+			})
+			continue
+		}
 		switch src.SourceType {
 		case 3, 5:
 			// Firewalled source reachable via KAD Buddy callback (eMule TAG_SOURCETYPE=3 or 5).
@@ -1124,7 +1267,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 			}
 		}
 	}
-	return target, out
+	return target, out, hits
 }
 
 func (n *KadNode) addBootstrapWaiter() (*kadWaiter, func()) {
@@ -1312,27 +1455,18 @@ func (n *KadNode) probeFirewallPeers(ctx context.Context, peers []*net.UDPAddr, 
 	return n.Stats().ExternalIP
 }
 
-// FindSources performs an iterative Kademlia v2 routing traversal toward the file hash
-// and queries the closest nodes with KADEMLIA2_SEARCH_SOURCE_REQ to find eD2K peers.
-func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize int64) ([]PeerSource, error) {
-	if fileSize <= 0 {
-		return nil, errors.New("invalid file size for KAD lookup")
-	}
-	target := KadIDFromHash(fileHash)
-	n.lookups.Add(1)
-
+// routeClosest runs up to maxHops iterative KADEMLIA2_REQ traversals toward target,
+// returning up to 24 closest responsive/unqueried contacts (plus dead-contact keys to demote).
+func (n *KadNode) routeClosest(ctx context.Context, target KadID, maxHops int, hopWait time.Duration) ([]KadContact, []string, error) {
 	routeWaiter, closeRoute := n.addTargetWaiter(n.routeWait, target)
 	defer closeRoute()
-	searchWaiter, closeSearch := n.addTargetWaiter(n.searchWait, target)
-	defer closeSearch()
 
-	// Seed candidate shortlist from local routing table.
 	candidates := make(map[string]KadContact)
 	for _, c := range n.closestContacts(target, 32) {
 		candidates[c.addrKey()] = c
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	queriedRoute := make(map[string]bool)
@@ -1354,42 +1488,36 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 		return list
 	}
 
-	// Phase 1: Up to 6 iterative KADEMLIA2_REQ hops to converge deeply on the target zone.
-	// Use kadReqFindNode (11 contacts/reply) on early hops for rapid convergence, then kadReqFindValue.
 	var prevTop KadID
 	stagnantHops := 0
-	for hop := 0; hop < 6 && ctx.Err() == nil; hop++ {
+	for hop := 0; hop < maxHops && ctx.Err() == nil; hop++ {
 		batch := sortShortlist(true, 10)
 		if len(batch) == 0 {
 			break
 		}
 		reqType := byte(kadReqFindNode)
-		if hop >= 4 {
+		if hop >= maxHops-2 && maxHops > 2 {
 			reqType = kadReqFindValue
 		}
 		for _, c := range batch {
 			queriedRoute[c.addrKey()] = true
-			ua := &net.UDPAddr{IP: net.ParseIP(c.IP), Port: int(c.UDPPort)}
-			if ua.IP == nil {
-				continue
-			}
 			var req [33]byte
 			req[0] = reqType
 			copy(req[1:17], target[:])
 			copy(req[17:33], c.ID[:])
-			_ = n.sendKad(ua, OpKad2Req, req[:])
+			_ = n.sendKadToContact(c, OpKad2Req, req[:])
 		}
-		hopTimer := time.NewTimer(650 * time.Millisecond)
+		hopTimer := time.NewTimer(hopWait)
 		hopReplies := 0
 	hopLoop:
 		for hopReplies < len(batch) {
 			select {
 			case <-ctx.Done():
 				hopTimer.Stop()
-				goto searchPhase
+				goto doneRoute
 			case <-n.stopCh:
 				hopTimer.Stop()
-				return nil, errors.New("kad node closed")
+				return nil, nil, errors.New("kad node closed")
 			case <-hopTimer.C:
 				break hopLoop
 			case ev := <-routeWaiter.ch:
@@ -1419,9 +1547,7 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 		}
 	}
 
-searchPhase:
-	// Phase 2: Send KADEMLIA2_SEARCH_SOURCE_REQ to the 24 closest responsive or unqueried nodes,
-	// falling back to Phase 1 non-responders only if fewer than 24 live/unqueried candidates exist.
+doneRoute:
 	liveList := make([]KadContact, 0, len(candidates))
 	deadList := make([]KadContact, 0, len(candidates))
 	for k, c := range candidates {
@@ -1448,17 +1574,42 @@ searchPhase:
 	if len(closest) > 24 {
 		closest = closest[:24]
 	}
+	var failed []string
+	for k := range queriedRoute {
+		if !respondedRoute[k] {
+			failed = append(failed, k)
+		}
+	}
+	return closest, failed, nil
+}
+
+// FindSources performs an iterative Kademlia v2 routing traversal toward the file hash
+// and queries the closest nodes with KADEMLIA2_SEARCH_SOURCE_REQ to find eD2K peers.
+func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize int64) ([]PeerSource, error) {
+	if fileSize <= 0 {
+		return nil, errors.New("invalid file size for KAD lookup")
+	}
+	target := KadIDFromHash(fileHash)
+	n.lookups.Add(1)
+
+	searchWaiter, closeSearch := n.addTargetWaiter(n.searchWait, target)
+	defer closeSearch()
+
+	closest, failed, err := n.routeClosest(ctx, target, 6, 650*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	if len(closest) == 0 {
+		return nil, nil
+	}
+
 	var sreq [26]byte
 	copy(sreq[0:16], target[:])
 	binary.LittleEndian.PutUint16(sreq[16:18], 0) // startPos = 0
 	binary.LittleEndian.PutUint64(sreq[18:26], uint64(fileSize))
 
 	for _, c := range closest {
-		ua := &net.UDPAddr{IP: net.ParseIP(c.IP), Port: int(c.UDPPort)}
-		if ua.IP == nil {
-			continue
-		}
-		_ = n.sendKad(ua, OpKad2SearchSourceReq, sreq[:])
+		_ = n.sendKadToContact(c, OpKad2SearchSourceReq, sreq[:])
 	}
 
 	var sources []PeerSource
@@ -1498,18 +1649,285 @@ collectLoop:
 		}
 	}
 
-	var failed []string
-	for k := range queriedRoute {
-		if !respondedRoute[k] {
-			failed = append(failed, k)
-		}
-	}
 	n.markContactsFailed(failed)
 
 	if len(sources) > 0 {
 		n.sourcesFound.Add(int64(len(sources)))
 	}
 	return sources, nil
+}
+
+func isGenericKadKeyword(tok string) bool {
+	switch tok {
+	case "1080p", "2160p", "720p", "480p", "4k", "uhd", "hd", "fhd", "hdr", "hdr10",
+		"web", "dl", "webrip", "bdrip", "bluray", "remux", "hdtv", "dvdrip",
+		"x264", "x265", "h264", "h265", "hevc", "avc", "aac", "dts", "ac3", "flac", "mp3",
+		"mkv", "mp4", "avi", "mov", "wmv", "iso", "zip", "rar", "7z",
+		"chs", "cht", "eng", "sub", "subs", "srt", "ass", "the", "and", "for", "with":
+		return true
+	}
+	if len(tok) == 4 {
+		if y, err := strconv.Atoi(tok); err == nil && y >= 1900 && y <= 2099 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCJKRunes(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return true
+		}
+	}
+	return false
+}
+
+// KadKeywordTokens splits a user search query into eMule-compatible KAD keyword tokens
+// and selects the most selective primary keyword for KADEMLIA2_SEARCH_KEY_REQ.
+func KadKeywordTokens(query string) (string, []string) {
+	raw := strings.FieldsFunc(strings.TrimSpace(query), func(r rune) bool {
+		return !(unicode.IsLetter(r) || unicode.IsNumber(r))
+	})
+	seen := make(map[string]bool, len(raw))
+	tokens := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		low := strings.ToLower(tok)
+		runeCount := len([]rune(low))
+		if runeCount < 2 && !(runeCount == 1 && hasCJKRunes(low)) {
+			continue
+		}
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		tokens = append(tokens, low)
+	}
+	if len(tokens) == 0 {
+		trimmed := strings.ToLower(strings.TrimSpace(query))
+		if trimmed == "" {
+			return "", nil
+		}
+		return trimmed, []string{trimmed}
+	}
+	scoreToken := func(tok string) int {
+		s := len([]rune(tok)) * 10
+		if hasCJKRunes(tok) {
+			s += 40
+		}
+		if isGenericKadKeyword(tok) {
+			s -= 100
+		}
+		return s
+	}
+	primary := tokens[0]
+	bestScore := scoreToken(primary)
+	for _, tok := range tokens[1:] {
+		if sc := scoreToken(tok); sc > bestScore {
+			primary = tok
+			bestScore = sc
+		}
+	}
+	return primary, tokens
+}
+
+// KadKeywordID computes the 128-bit KAD target ID for a keyword per eMule specification:
+// KadIDFromHash(MD4(lowercase(keyword))).
+func KadKeywordID(keyword string) KadID {
+	h := md4.New()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(keyword))))
+	var sum [16]byte
+	copy(sum[:], h.Sum(nil))
+	return KadIDFromHash(sum)
+}
+
+// SearchKeywords performs a decentralized Kademlia v2 keyword search (KADEMLIA2_SEARCH_KEY_REQ)
+// for query and returns deduplicated, ranked eD2K file matches.
+func (n *KadNode) SearchKeywords(ctx context.Context, query string) ([]SearchFile, error) {
+	primary, tokens := KadKeywordTokens(query)
+	if primary == "" {
+		return nil, errors.New("empty KAD search query")
+	}
+	target := KadKeywordID(primary)
+	n.lookups.Add(1)
+
+	searchWaiter, closeSearch := n.addTargetWaiter(n.searchWait, target)
+	defer closeSearch()
+
+	closest, failed, err := n.routeClosest(ctx, target, 5, 500*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	if len(closest) == 0 {
+		return nil, nil
+	}
+
+	// KADEMLIA2_SEARCH_KEY_REQ payload: [16B targetID][uint16 startPos=0 (bit15=0 -> no filter tree)]
+	var kreq [18]byte
+	copy(kreq[0:16], target[:])
+	binary.LittleEndian.PutUint16(kreq[16:18], 0)
+
+	for _, c := range closest {
+		_ = n.sendKadToContact(c, OpKad2SearchKeyReq, kreq[:])
+	}
+
+	merged := make(map[[16]byte]SearchFile)
+	responders := make(map[string]bool)
+	collectTimer := time.NewTimer(2200 * time.Millisecond)
+	defer collectTimer.Stop()
+collectLoop:
+	for {
+		select {
+		case <-ctx.Done():
+			break collectLoop
+		case <-n.stopCh:
+			break collectLoop
+		case <-collectTimer.C:
+			break collectLoop
+		case ev := <-searchWaiter.ch:
+			if ev.from != nil {
+				responders[ev.from.String()] = true
+			}
+			for _, hit := range ev.hits {
+				if hit.Name == "" || hit.Size <= 0 || hit.Hash == ([16]byte{}) {
+					continue
+				}
+				if prev, ok := merged[hit.Hash]; ok {
+					if hit.Sources > prev.Sources {
+						prev.Sources = hit.Sources
+					}
+					if hit.CompleteSources > prev.CompleteSources {
+						prev.CompleteSources = hit.CompleteSources
+					}
+					if prev.FileType == "" && hit.FileType != "" {
+						prev.FileType = hit.FileType
+					}
+					if len(hit.Name) > len(prev.Name) {
+						prev.Name = hit.Name
+					}
+					merged[hit.Hash] = prev
+				} else {
+					merged[hit.Hash] = hit
+				}
+			}
+			if len(merged) >= 120 && len(responders) >= 6 {
+				break collectLoop
+			}
+		}
+	}
+
+	n.markContactsFailed(failed)
+
+	type rankedHit struct {
+		file    SearchFile
+		matched int
+		allHit  bool
+	}
+	ranked := make([]rankedHit, 0, len(merged))
+	allMatchedCount := 0
+	for _, f := range merged {
+		lowName := strings.ToLower(f.Name)
+		matches := 0
+		for _, tok := range tokens {
+			if strings.Contains(lowName, tok) {
+				matches++
+			}
+		}
+		allHit := matches == len(tokens)
+		if allHit {
+			allMatchedCount++
+		}
+		ranked = append(ranked, rankedHit{file: f, matched: matches, allHit: allHit})
+	}
+	// When multi-token queries yield exact all-token matches, drop partial-only noise;
+	// otherwise retain matches that hit at least the primary keyword.
+	filtered := make([]rankedHit, 0, len(ranked))
+	for _, rh := range ranked {
+		if allMatchedCount > 0 {
+			if !rh.allHit {
+				continue
+			}
+		} else if len(tokens) > 1 && rh.matched == 0 {
+			continue
+		}
+		filtered = append(filtered, rh)
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].matched != filtered[j].matched {
+			return filtered[i].matched > filtered[j].matched
+		}
+		if filtered[i].file.CompleteSources != filtered[j].file.CompleteSources {
+			return filtered[i].file.CompleteSources > filtered[j].file.CompleteSources
+		}
+		if filtered[i].file.Sources != filtered[j].file.Sources {
+			return filtered[i].file.Sources > filtered[j].file.Sources
+		}
+		return filtered[i].file.Size > filtered[j].file.Size
+	})
+	if len(filtered) > 100 {
+		filtered = filtered[:100]
+	}
+	out := make([]SearchFile, len(filtered))
+	for i, rh := range filtered {
+		out[i] = rh.file
+	}
+	return out, nil
+}
+
+// SendReaskFilePing sends a lightweight eMule UDP OP_REASKFILEPING (0xC5 0x90)
+// to keep an upload queue position alive without opening a TCP connection.
+func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHash [16]byte, remoteUserHash [16]byte, hasRemoteHash bool, remoteCryptOptions byte) (ReaskResult, error) {
+	if udpAddr == "" {
+		return ReaskResult{}, errors.New("empty UDP address")
+	}
+	ua, err := net.ResolveUDPAddr("udp4", udpAddr)
+	if err != nil {
+		return ReaskResult{}, err
+	}
+	if !isUsableKadIP(ua.IP, n.allowLoopback) {
+		return ReaskResult{}, errors.New("disallowed peer IP address")
+	}
+	key := net.JoinHostPort(ua.IP.To4().String(), strconv.Itoa(ua.Port))
+	ch := make(chan ReaskResult, 1)
+	n.waitMu.Lock()
+	n.reaskWait[key] = ch
+	n.waitMu.Unlock()
+	defer func() {
+		n.waitMu.Lock()
+		if n.reaskWait[key] == ch {
+			delete(n.reaskWait, key)
+		}
+		n.waitMu.Unlock()
+	}()
+
+	var pkt [18]byte
+	pkt[0] = ProtoEMule
+	pkt[1] = OpReaskFilePing
+	copy(pkt[2:18], fileHash[:])
+	wire := pkt[:]
+	if hasRemoteHash && (remoteCryptOptions&(PeerCryptRequests|PeerCryptRequires)) != 0 {
+		n.mu.RLock()
+		extIPStr := n.externalIP
+		n.mu.RUnlock()
+		if extIP := net.ParseIP(extIPStr); extIP != nil {
+			if enc, encErr := EncryptED2KUDPPacket(pkt[:], remoteUserHash, extIP); encErr == nil {
+				wire = enc
+			}
+		}
+	}
+	if _, err := n.conn.WriteTo(wire, ua); err != nil {
+		return ReaskResult{}, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-waitCtx.Done():
+		return ReaskResult{}, nil
+	case <-n.stopCh:
+		return ReaskResult{}, errors.New("kad node closed")
+	}
 }
 
 // RequestBuddyCallback sends a KADEMLIA_CALLBACK_REQ (0x52) UDP packet to a firewalled

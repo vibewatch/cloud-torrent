@@ -17,9 +17,13 @@ interface SearchResult {
   name?: string;
   provider?: string;
   indexer?: string;
+  protocol?: string;
+  protocols?: string[];
   size?: number;
   seeders?: number;
   leechers?: number;
+  sources?: number;
+  completeSources?: number;
   published?: string;
   categories?: number[];
 }
@@ -28,10 +32,67 @@ interface SearchResponse { results: SearchResult[]; warnings?: string[]; more?: 
 type CategoryMaps = ReturnType<typeof searchCategoryMaps>;
 type SearchCategory = CategoryMaps['categories'] extends Map<number, infer C> ? C : never;
 type SearchProvider = CategoryMaps['providers'] extends Map<string, infer P> ? P : never;
-interface SearchOptions { categories: SearchCategory[]; providers: SearchProvider[]; healthyTrackers?: number }
+interface SearchOptions {
+  categories: SearchCategory[];
+  providers: SearchProvider[];
+  healthyTrackers?: number;
+  kadContacts?: number;
+  kadVerifiedContacts?: number;
+  ed2kServers?: number;
+}
 type SearchButton = (label: ReactNode, action: string, data?: ActionData, className?: string, props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
 interface SearchFilters { providers: string[]; category: string }
 type SearchDomainPreset = '' | 'all' | 'video' | 'archive' | 'games' | 'anime' | 'software';
+type SearchProtocolPreset = '' | 'all' | 'bt' | 'p2p';
+type ResultProtocolFilter = 'all' | 'bt' | 'p2p';
+
+function providerProtocol(provider: SearchProvider): 'bt' | 'ed2k' | 'kad' {
+  const proto = (provider.protocol || '').toLowerCase();
+  if (proto === 'ed2k' || proto === 'kad' || proto === 'bt') return proto;
+  if (provider.id === 'kad') return 'kad';
+  if (provider.id === 'ed2k') return 'ed2k';
+  return 'bt';
+}
+
+function isP2PProvider(provider: SearchProvider): boolean {
+  const proto = providerProtocol(provider);
+  return proto === 'ed2k' || proto === 'kad';
+}
+
+function resultProtocols(result: SearchResult, isDirectHTTP: boolean): string[] {
+  const set = new Set<string>();
+  for (const proto of result.protocols || []) {
+    const clean = proto.trim().toLowerCase();
+    if (clean) set.add(clean);
+  }
+  if (result.protocol) set.add(result.protocol.trim().toLowerCase());
+  if (!set.size) {
+    if (result.ed2k && !result.magnet) set.add(result.provider?.toLowerCase().includes('kad') ? 'kad' : 'ed2k');
+    else if (isDirectHTTP) set.add('http');
+    else set.add('bt');
+  }
+  const ordered: string[] = [];
+  for (const proto of ['ed2k', 'kad', 'bt', 'http']) {
+    if (set.has(proto)) ordered.push(proto);
+  }
+  return ordered.length ? ordered : ['bt'];
+}
+
+function isP2PResult(result: SearchResult): boolean {
+  if (result.ed2k && !result.magnet) return true;
+  if (result.protocol === 'ed2k' || result.protocol === 'kad') return true;
+  return (result.protocols || []).some(p => p === 'ed2k' || p === 'kad');
+}
+
+function protocolBadge(protocols: string[]): { label: string; className: string } {
+  const hasED2K = protocols.includes('ed2k');
+  const hasKAD = protocols.includes('kad');
+  if (hasED2K && hasKAD) return { label: 'eD2K \u00b7 KAD', className: 'search-proto-badge p2p-merged' };
+  if (hasKAD) return { label: 'KAD', className: 'search-proto-badge kad' };
+  if (hasED2K) return { label: 'eD2K', className: 'search-proto-badge ed2k' };
+  if (protocols.includes('http')) return { label: 'HTTP', className: 'search-proto-badge http' };
+  return { label: 'BT', className: 'search-proto-badge bt' };
+}
 
 const DOMAIN_FALLBACK_CATEGORIES: Record<Exclude<SearchDomainPreset, '' | 'all'>, number[]> = {
   video: [2000, 5000, 9000],
@@ -62,8 +123,9 @@ function errorMessage(error: unknown): string { return error instanceof Error ? 
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
 function isSearchResult(value: unknown): value is SearchResult {
   return record(value) &&
-    ['magnet', 'ed2k', 'torrent', 'url', 'name', 'provider', 'indexer', 'published'].every(key => value[key] == null || typeof value[key] === 'string') &&
-    ['size', 'seeders', 'leechers'].every(key => value[key] == null || typeof value[key] === 'number') &&
+    ['magnet', 'ed2k', 'torrent', 'url', 'name', 'provider', 'indexer', 'protocol', 'published'].every(key => value[key] == null || typeof value[key] === 'string') &&
+    ['size', 'seeders', 'leechers', 'sources', 'completeSources'].every(key => value[key] == null || typeof value[key] === 'number') &&
+    (value.protocols == null || Array.isArray(value.protocols) && value.protocols.every(proto => typeof proto === 'string')) &&
     (value.categories == null || Array.isArray(value.categories) && value.categories.every(Number.isSafeInteger));
 }
 function isSearchResponse(value: unknown): value is SearchResponse {
@@ -220,11 +282,15 @@ export class SearchView {
   catalogContext: ActionData | null = null;
   catalogQuery = '';
   activeDomain: SearchDomainPreset = 'all';
+  activeProtocol: SearchProtocolPreset = 'all';
+  resultProtocolFilter: ResultProtocolFilter = 'all';
   probing = false;
   readonly form = requiredElement<HTMLFormElement>('search-form');
   readonly status = requiredElement('search-status');
+  readonly resultProtocolBar = requiredElement('search-result-protocol-bar');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
+  readonly protocolSwitch = requiredElement('search-protocol-switch');
   readonly domainSwitch = requiredElement('search-domain-switch');
   readonly healthSummary = requiredElement('search-health-summary');
   readonly probeButton = requiredElement<HTMLButtonElement>('search-provider-probe');
@@ -247,14 +313,27 @@ export class SearchView {
       if (focus) this.focusNewResults(previous);
     });
     this.moreButton.addEventListener('click', () => { void this.search(true); });
+    this.protocolSwitch.addEventListener('click', event => {
+      const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-search-protocol]');
+      const protocol = target?.dataset.searchProtocol as SearchProtocolPreset | undefined;
+      if (protocol) this.applyProtocolPreset(protocol);
+    });
+    this.resultProtocolBar.addEventListener('click', event => {
+      const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-result-protocol]');
+      const filter = target?.dataset.resultProtocol as ResultProtocolFilter | undefined;
+      if (!filter || filter === this.resultProtocolFilter) return;
+      this.resultProtocolFilter = filter;
+      this.visibleResults = RESULT_BATCH_SIZE;
+      this.renderResults();
+    });
     this.domainSwitch.addEventListener('click', event => {
       const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-search-domain]');
       const domain = target?.dataset.searchDomain as SearchDomainPreset | undefined;
       if (domain) this.applyDomainPreset(domain);
     });
-    this.category.addEventListener('change', () => { this.syncDomainButtons(); this.updateCategoryAvailability(); this.filtersChanged(); });
+    this.category.addEventListener('change', () => { this.syncDomainButtons(); this.syncProtocolButtons(); this.updateCategoryAvailability(); this.filtersChanged(); });
     this.sort.addEventListener('change', () => this.renderResults());
-    this.providerList.addEventListener('change', () => { this.syncDomainButtons(); this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
+    this.providerList.addEventListener('change', () => { this.syncDomainButtons(); this.syncProtocolButtons(); this.updateProviderSummary(); this.updateCategoryAvailability(); this.filtersChanged(); });
     requiredElement('search-provider-all').addEventListener('click', () => this.selectProviders(true, true));
     requiredElement('search-provider-none').addEventListener('click', () => this.selectProviders(false, true));
     this.healthyButton.addEventListener('click', () => { void this.selectHealthyProviders(); });
@@ -275,6 +354,8 @@ export class SearchView {
       requiredElement<HTMLInputElement>('search-provider-filter').value = '';
       this.filterProviders();
       this.setActiveDomain('all');
+      this.setActiveProtocol('all');
+      this.resultProtocolFilter = 'all';
       this.selectProviders(true);
     });
   }
@@ -291,6 +372,80 @@ export class SearchView {
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+  }
+
+  private setActiveProtocol(protocol: SearchProtocolPreset): void {
+    this.activeProtocol = protocol;
+    for (const button of this.protocolSwitch.querySelectorAll<HTMLButtonElement>('button[data-search-protocol]')) {
+      const active = button.dataset.searchProtocol === protocol;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    this.updateSortLabels();
+  }
+
+  private updateSortLabels(): void {
+    const opt = this.sort.querySelector<HTMLOptionElement>('option[value="seeders"]');
+    if (!opt) return;
+    const hasP2P = (this.options?.providers || []).some(isP2PProvider);
+    const nextLabel = this.activeProtocol === 'p2p' ? t('Most sources') :
+      hasP2P && this.activeProtocol !== 'bt' ? t('Most seeders / sources') : t('Most seeders');
+    if (opt.textContent !== nextLabel) {
+      opt.textContent = nextLabel;
+      this.sort.dispatchEvent(new Event('custom-select-sync'));
+    }
+  }
+
+  private syncProtocolButtons(): void {
+    const providers = this.options?.providers || [];
+    const hasP2P = providers.some(isP2PProvider);
+    this.protocolSwitch.hidden = !hasP2P;
+    if (!hasP2P) {
+      this.setActiveProtocol('bt');
+      return;
+    }
+    const selectedSet = new Set(this.selectedProviders());
+    if (!selectedSet.size) {
+      this.setActiveProtocol('');
+      return;
+    }
+    let hasSelectedBT = false, hasSelectedP2P = false;
+    for (const provider of providers) {
+      if (!selectedSet.has(provider.id)) continue;
+      if (isP2PProvider(provider)) hasSelectedP2P = true;
+      else hasSelectedBT = true;
+    }
+    if (hasSelectedBT && hasSelectedP2P) this.setActiveProtocol('all');
+    else if (hasSelectedP2P) this.setActiveProtocol('p2p');
+    else this.setActiveProtocol('bt');
+  }
+
+  applyProtocolPreset(protocol: SearchProtocolPreset): void {
+    if (!this.options || !protocol) return;
+    const providers = this.options.providers;
+    if (protocol === 'all') {
+      this.setActiveProtocol('all');
+      this.setActiveDomain('all');
+      this.selectProviders(true);
+      return;
+    }
+    const chosen = new Set(providers.filter(p => protocol === 'p2p' ? isP2PProvider(p) : !isP2PProvider(p)).map(p => p.id));
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
+      const input = choice.querySelector('input');
+      if (input) input.checked = chosen.has(input.value);
+    }
+    if (protocol === 'p2p' && this.category.value) {
+      const cat = this.categoryMaps.categories.get(Number(this.category.value));
+      if (cat?.provider && !chosen.has(cat.provider)) {
+        this.category.value = '';
+        this.category.dispatchEvent(new Event('custom-select-sync'));
+      }
+    }
+    this.setActiveProtocol(protocol);
+    this.syncDomainButtons();
+    this.updateProviderSummary();
+    this.updateCategoryAvailability();
+    this.filtersChanged();
   }
 
   private syncDomainButtons(): void {
@@ -311,7 +466,7 @@ export class SearchView {
     const matching = this.options.providers.filter(provider => providerMatchesDomain(provider, domain));
     const healthyMatching = matching.filter(provider => provider.status !== 'unavailable');
     const chosen = new Set((healthyMatching.length ? healthyMatching : matching.length ? matching : this.options.providers).map(provider => provider.id));
-    for (const choice of this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')) {
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
       const input = choice.querySelector('input');
       if (input) input.checked = chosen.has(input.value);
     }
@@ -327,12 +482,22 @@ export class SearchView {
     this.category.value = nextCategory;
     this.category.dispatchEvent(new Event('custom-select-sync'));
     this.setActiveDomain(domain);
+    this.syncProtocolButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
     this.filtersChanged();
   }
 
   private renderProviderHealthBadge(provider: SearchProvider): ReactNode {
+    if (provider.id === 'kad' && this.options && typeof this.options.kadContacts === 'number') {
+      if (this.options.kadContacts > 0) {
+        return <span className="search-provider-health healthy">{t`${this.options.kadContacts} nodes`}</span>;
+      }
+      return <span className="search-provider-health degraded">{t('Bootstrapping')}</span>;
+    }
+    if (provider.id === 'ed2k' && this.options && typeof this.options.ed2kServers === 'number' && this.options.ed2kServers > 0) {
+      return <span className="search-provider-health healthy">{t`${this.options.ed2kServers} servers`}</span>;
+    }
     const status = provider.status || '';
     const hasWeight = typeof provider.weight === 'number' && provider.weight > 0;
     if (!status && !hasWeight) return null;
@@ -371,6 +536,12 @@ export class SearchView {
       if (unavailable > 0) parts.push(t`${unavailable} unavailable`);
     }
     if (trackers > 0) parts.push(t`${trackers} fast trackers active`);
+    if (typeof this.options.kadContacts === 'number' && this.options.providers.some(p => p.id === 'kad')) {
+      parts.push(this.options.kadContacts > 0 ? t`KAD \u00b7 ${this.options.kadContacts} nodes` : t('KAD bootstrapping'));
+    }
+    if (typeof this.options.ed2kServers === 'number' && this.options.ed2kServers > 0) {
+      parts.push(t`${this.options.ed2kServers} eD2K servers`);
+    }
     this.healthSummary.textContent = parts.join(' \u00b7 ');
     this.healthSummary.hidden = parts.length === 0;
   }
@@ -381,6 +552,9 @@ export class SearchView {
       categories: [...maps.categories.values()],
       providers: [...maps.providers.values()],
       healthyTrackers: typeof data.healthyTrackers === 'number' ? data.healthyTrackers : undefined,
+      kadContacts: typeof data.kadContacts === 'number' ? data.kadContacts : undefined,
+      kadVerifiedContacts: typeof data.kadVerifiedContacts === 'number' ? data.kadVerifiedContacts : undefined,
+      ed2kServers: typeof data.ed2kServers === 'number' ? data.ed2kServers : undefined,
     };
     const categoryValue = this.category.value;
     const previousKnown = this.options ? new Set(this.options.providers.map(p => p.id)) : null;
@@ -389,6 +563,7 @@ export class SearchView {
       throw new Error(t('The selected category is no longer available. Choose All categories and retry filters.'));
     }
     this.categoryMaps = maps;
+    this.options = options;
     const option = (category: SearchCategory): ReactNode =>
       <option key={category.id} value={category.id}>{searchCategoryLabel(this.categoryMaps.categories, category.id)}</option>;
     renderInto(this.category, <>
@@ -403,7 +578,7 @@ export class SearchView {
     </>);
     this.category.value = categoryValue;
     const reachableIds = selectHealthy ? new Set(options.providers.filter(p => p.status !== 'unavailable').map(p => p.id)) : null;
-    renderInto(this.providerList, options.providers.map(provider => {
+    const renderChoice = (provider: SearchProvider): ReactNode => {
       const categories = (provider.categories || []).flatMap(id => {
         const category = this.categoryMaps.categories.get(id);
         return category ? [category] : [];
@@ -418,7 +593,7 @@ export class SearchView {
       if (native) summary.push(t`${native} provider ${native === 1 ? 'category' : 'categories'}`);
       const checked = reachableIds && reachableIds.size > 0 ? reachableIds.has(provider.id) :
         previousSelected ? (previousKnown?.has(provider.id) ? previousSelected.has(provider.id) : previousSelected.size > 0) : true;
-      return <label key={provider.id} className="search-provider-choice" data-key={provider.id} data-name={provider.name.toLowerCase()} data-status={provider.status || 'untested'}>
+      return <label key={provider.id} className="search-provider-choice" data-key={provider.id} data-protocol={providerProtocol(provider)} data-name={provider.name.toLowerCase()} data-status={provider.status || 'untested'}>
         <input type="checkbox" value={provider.id} defaultChecked={checked} aria-label={provider.name}
           ref={input => { if (input) input.checked = checked; }} />
         <span>
@@ -430,12 +605,30 @@ export class SearchView {
             ('categoryFiltering' in provider && provider.categoryFiltering === 'metadata' ? t('Categories appear after searching') : t('Unfiltered search'))}</small>
         </span>
       </label>;
-    }));
-    this.options = options;
+    };
+    const p2pProviders = options.providers.filter(isP2PProvider);
+    const btProviders = options.providers.filter(provider => !isP2PProvider(provider));
+    const grouped = p2pProviders.length > 0 && btProviders.length > 0;
+    this.providerList.classList.toggle('grouped', grouped);
+    if (grouped) {
+      renderInto(this.providerList, <>
+        <div className="search-provider-group" data-group="p2p">
+          <p className="search-provider-group-heading">{t('P2P networks · eD2K / KAD')}</p>
+          <div className="search-provider-group-grid">{p2pProviders.map(renderChoice)}</div>
+        </div>
+        <div className="search-provider-group" data-group="bt">
+          <p className="search-provider-group-heading">{t('BitTorrent indexers')}</p>
+          <div className="search-provider-group-grid">{btProviders.map(renderChoice)}</div>
+        </div>
+      </>);
+    } else {
+      renderInto(this.providerList, options.providers.map(renderChoice));
+    }
     this.updateProviderSummary();
     this.updateHealthSummary();
     this.updateCategoryAvailability();
     this.syncDomainButtons();
+    this.syncProtocolButtons();
     this.category.dispatchEvent(new Event('custom-select-sync'));
     this.filterProviders();
     this.renderResults();
@@ -453,11 +646,12 @@ export class SearchView {
       this.setStatus(t('No healthy servers are currently reachable. Try Test servers again.'));
       return;
     }
-    for (const choice of this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')) {
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
       const input = choice.querySelector('input');
       if (input) input.checked = reachable.has(input.value);
     }
     this.syncDomainButtons();
+    this.syncProtocolButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
     this.filtersChanged();
@@ -555,11 +749,12 @@ export class SearchView {
   }
 
   selectProviders(checked: boolean, shownOnly = false): void {
-    for (const choice of this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')) {
+    for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
       const input = choice.querySelector('input');
       if (input && (!shownOnly || !choice.hidden)) input.checked = checked;
     }
     this.syncDomainButtons();
+    this.syncProtocolButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
     this.filtersChanged();
@@ -580,8 +775,11 @@ export class SearchView {
 
   filterProviders(): void {
     const query = requiredElement<HTMLInputElement>('search-provider-filter').value.trim().toLowerCase();
-    const choices = [...this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')];
+    const choices = [...this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')];
     for (const choice of choices) choice.hidden = !(choice.dataset.name || '').includes(query);
+    for (const group of this.providerList.querySelectorAll<HTMLElement>('.search-provider-group')) {
+      group.hidden = [...group.querySelectorAll<HTMLElement>('.search-provider-choice')].every(choice => choice.hidden);
+    }
     const shown = choices.filter(choice => !choice.hidden).flatMap(choice => {
       const input = choice.querySelector('input'); return input ? [input] : [];
     });
@@ -598,7 +796,7 @@ export class SearchView {
 
   focusProvider(id?: string): void {
     requiredElement<HTMLDetailsElement>('search-providers').open = true;
-    const choice = [...this.providerList.querySelectorAll<HTMLElement>(':scope > .search-provider-choice')]
+    const choice = [...this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')]
       .find(choice => id ? choice.querySelector('input')?.value === id : !choice.hidden);
     if (choice?.hidden) {
       requiredElement<HTMLInputElement>('search-provider-filter').value = ''; this.filterProviders();
@@ -610,18 +808,34 @@ export class SearchView {
   filtersChanged(): void {
     this.controller?.abort(); this.controller = null; this.results = []; this.page = 0;
     this.more = false; this.loadingMore = false; this.pageError = ''; this.pageMessage = '';
+    this.resultProtocolFilter = 'all';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.renderResults();
     this.setStatus(this.query ? t('Filters changed. Search to apply them.') : '');
   }
 
   mergeResults(results: SearchResult[]): number {
-    const seen = new Set(this.results.flatMap(searchResultKeys));
+    const byKey = new Map<string, SearchResult>();
+    for (const existing of this.results) {
+      for (const key of searchResultKeys(existing)) byKey.set(key, existing);
+    }
     let added = 0;
     for (const result of results) {
-      const keys = searchResultKeys(result), duplicate = keys.some(key => seen.has(key));
-      for (const key of keys) seen.add(key);
-      if (duplicate) continue;
+      const keys = searchResultKeys(result);
+      const existing = keys.map(key => byKey.get(key)).find((match): match is SearchResult => !!match);
+      if (existing) {
+        const mergedProtos = new Set<string>([
+          ...resultProtocols(existing, !existing.magnet && !existing.ed2k && isDirectHTTPSourceUrl(existing.torrent)),
+          ...resultProtocols(result, !result.magnet && !result.ed2k && isDirectHTTPSourceUrl(result.torrent)),
+        ]);
+        existing.protocols = [...mergedProtos];
+        if (typeof result.sources === 'number' && result.sources > (existing.sources || 0)) existing.sources = result.sources;
+        if (typeof result.completeSources === 'number' && result.completeSources > (existing.completeSources || 0)) existing.completeSources = result.completeSources;
+        if (typeof result.seeders === 'number' && result.seeders > (existing.seeders || 0)) existing.seeders = result.seeders;
+        for (const key of keys) byKey.set(key, existing);
+        continue;
+      }
+      for (const key of keys) byKey.set(key, result);
       this.results.push(result); added++;
     }
     return added;
@@ -645,7 +859,7 @@ export class SearchView {
       if (query !== this.catalogQuery) this.catalogContext = null;
       this.query = query; this.filters = { providers, category: this.category.value };
       if (!repeatedSearch) {
-        this.page = 0; this.results = []; this.more = false; this.visibleResults = RESULT_BATCH_SIZE; this.renderResults();
+        this.page = 0; this.results = []; this.more = false; this.resultProtocolFilter = 'all'; this.visibleResults = RESULT_BATCH_SIZE; this.renderResults();
       }
     } else if (!this.more || !this.filters) return;
     const filters = this.filters;
@@ -726,7 +940,28 @@ export class SearchView {
 
   renderResults(): void {
     this.list.setAttribute('aria-busy', String(!!this.controller));
-    const rows = this.results.map((result, index) => ({ result, index }));
+    let btCount = 0, p2pCount = 0;
+    for (const result of this.results) {
+      if (isP2PResult(result)) p2pCount++;
+      else btCount++;
+    }
+    const showProtocolBar = this.results.length > 0 && btCount > 0 && p2pCount > 0;
+    if (!showProtocolBar && this.resultProtocolFilter !== 'all') this.resultProtocolFilter = 'all';
+    this.resultProtocolBar.hidden = !showProtocolBar;
+    if (showProtocolBar) {
+      renderInto(this.resultProtocolBar, <>
+        <button type="button" className={`small${this.resultProtocolFilter === 'all' ? ' active' : ''}`} data-result-protocol="all" aria-pressed={this.resultProtocolFilter === 'all' ? 'true' : 'false'}>{t`All (${this.results.length})`}</button>
+        <button type="button" className={`small${this.resultProtocolFilter === 'bt' ? ' active' : ''}`} data-result-protocol="bt" aria-pressed={this.resultProtocolFilter === 'bt' ? 'true' : 'false'}>{t`BT (${btCount})`}</button>
+        <button type="button" className={`small${this.resultProtocolFilter === 'p2p' ? ' active' : ''}`} data-result-protocol="p2p" aria-pressed={this.resultProtocolFilter === 'p2p' ? 'true' : 'false'}>{t`eD2K / KAD (${p2pCount})`}</button>
+      </>);
+    }
+    const rows = this.results
+      .map((result, index) => ({ result, index }))
+      .filter(({ result }) => {
+        if (this.resultProtocolFilter === 'bt') return !isP2PResult(result);
+        if (this.resultProtocolFilter === 'p2p') return isP2PResult(result);
+        return true;
+      });
     const numeric = (value: number | undefined): number => typeof value === 'number' && Number.isFinite(value) ? value : -Infinity;
     rows.sort((a, b) => {
       if (this.sort.value === 'name') return String(a.result.name).localeCompare(String(b.result.name)) || a.index - b.index;
@@ -734,7 +969,7 @@ export class SearchView {
       const value = (result: SearchResult): number | undefined => {
         switch (this.sort.value) {
           case 'newest': return Date.parse(result.published || '');
-          case 'seeders': return result.seeders;
+          case 'seeders': return isP2PResult(result) ? (result.completeSources || result.seeders || result.sources) : result.seeders;
           case 'leechers': return result.leechers;
           case 'size': return result.size;
           default: return undefined;
@@ -746,20 +981,31 @@ export class SearchView {
     renderInto(this.list, visibleRows.map(({ result, index }) => {
       const source = result.magnet || result.ed2k || result.torrent;
       const isDirectHTTP = !result.magnet && !result.ed2k && isDirectHTTPSourceUrl(result.torrent);
+      const protocols = resultProtocols(result, isDirectHTTP);
+      const badge = protocolBadge(protocols);
+      const p2p = isP2PResult(result);
       const metadata = [result.provider || t('Search provider')];
-      if (result.ed2k && !result.magnet && !/ed2k/i.test(result.provider || '')) metadata.push('eD2K');
-      else if (isDirectHTTP && !/\bhttp\b/i.test(result.provider || '')) metadata.push('HTTP');
       if (result.indexer) metadata.push(result.indexer);
       metadata.push(...searchResultCategoryLabels(this.categoryMaps.categories, result.categories || []));
       if (typeof result.size === 'number' && result.size > 0) metadata.push(bytes(result.size));
-      if (Number.isInteger(result.seeders) && (!isDirectHTTP || (result.seeders ?? 0) > 0)) metadata.push(t`${result.seeders} seeders`);
-      if (Number.isInteger(result.leechers) && (!isDirectHTTP || (result.leechers ?? 0) > 0)) metadata.push(t`${result.leechers} leechers`);
+      if (p2p) {
+        const totalSources = Math.max(result.sources || 0, result.seeders || 0);
+        const complete = result.completeSources || 0;
+        if (complete > 0) metadata.push(t`${complete} complete`);
+        if (totalSources > 0) metadata.push(t`${totalSources} sources`);
+      } else {
+        if (Number.isInteger(result.seeders) && (!isDirectHTTP || (result.seeders ?? 0) > 0)) metadata.push(t`${result.seeders} seeders`);
+        if (Number.isInteger(result.leechers) && (!isDirectHTTP || (result.leechers ?? 0) > 0)) metadata.push(t`${result.leechers} leechers`);
+      }
       const date = Date.parse(result.published || '');
       if (Number.isFinite(date)) metadata.push(new Date(date).toLocaleDateString(language()));
-      return <div key={index} className="row" data-key={String(index)} tabIndex={-1}>
+      return <div key={index} className="row" data-key={String(index)} data-protocol={protocols.join(',')} tabIndex={-1}>
         <div className="row-main">
           <span className="row-title">{result.name || t('Untitled')}</span>
-          <div className="row-meta">{metadata.map((value, index) => <span key={index}>{value}</span>)}</div>
+          <div className="row-meta">
+            <span className={badge.className}>{badge.label}</span>
+            {metadata.map((value, idx) => <span key={idx}>{value}</span>)}
+          </div>
         </div>
         <div className="row-actions">
           {source && /^(magnet:\?|ed2k:\/\/|https?:\/\/)/i.test(source) && (this.addedSources.has(source) ? <>

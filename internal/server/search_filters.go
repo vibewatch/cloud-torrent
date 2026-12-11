@@ -22,6 +22,7 @@ type searchCategory struct {
 type searchProviderOption struct {
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
+	Protocol          string   `json:"protocol,omitempty"`
 	Domains           []string `json:"domains,omitempty"`
 	Weight            int      `json:"weight,omitempty"`
 	Status            string   `json:"status,omitempty"`
@@ -33,9 +34,12 @@ type searchProviderOption struct {
 }
 
 type searchOptions struct {
-	Providers       []searchProviderOption `json:"providers"`
-	Categories      []searchCategory       `json:"categories"`
-	HealthyTrackers int                    `json:"healthyTrackers,omitempty"`
+	Providers           []searchProviderOption `json:"providers"`
+	Categories          []searchCategory       `json:"categories"`
+	HealthyTrackers     int                    `json:"healthyTrackers,omitempty"`
+	KadContacts         int                    `json:"kadContacts,omitempty"`
+	KadVerifiedContacts int                    `json:"kadVerifiedContacts,omitempty"`
+	ED2KServers         int                    `json:"ed2kServers,omitempty"`
 }
 
 func (s *Server) searchProviders() []searchProvider {
@@ -77,6 +81,7 @@ func (s *Server) builtinSearchProviders() []searchProvider {
 		{id: "tokyotosho", name: "Tokyo Toshokan", filtering: "native", maxPage: 1, search: s.searchTokyoTosho},
 		{id: "52bt", name: "52BT", filtering: "native", maxPage: 20, search: s.search52BT},
 		{id: "ed2k", name: "eD2K Network", categories: []int{2000, 3000, 4000, 5000, 7000, 8000, 9000, 10000}, filtering: "metadata", maxPage: 5, search: s.searchED2K},
+		{id: "kad", name: "KAD Network", categories: []int{2000, 3000, 4000, 5000, 7000, 8000, 9000, 10000}, filtering: "metadata", maxPage: 5, search: s.searchKAD},
 	}
 }
 
@@ -124,6 +129,14 @@ func (s *Server) currentSearchOptions() searchOptions {
 		Categories:      append(slices.Clone(searchCategories), observed...),
 		HealthyTrackers: len(s.rankedHealthyTrackers()),
 	}
+	if s.engine != nil {
+		if kad := s.engine.KADNode(); kad != nil {
+			st := kad.Stats()
+			options.KadContacts = st.Contacts
+			options.KadVerifiedContacts = st.VerifiedContacts
+		}
+		options.ED2KServers = len(s.engine.ED2KServersForQuery(32))
+	}
 	for _, provider := range s.searchProvidersWithObservedCategories(observed) {
 		filtering, note := provider.filtering, ""
 		switch filtering {
@@ -155,9 +168,17 @@ func (s *Server) currentSearchOptions() searchOptions {
 		}
 		profile := providerProfiles[provider.id]
 		status, weight, latencyMs, _ := s.providerStatusAndWeight(provider.id, nil)
+		protocol := "bt"
+		switch provider.id {
+		case "ed2k":
+			protocol = "ed2k"
+		case "kad":
+			protocol = "kad"
+		}
 		options.Providers = append(options.Providers, searchProviderOption{
 			ID:                provider.id,
 			Name:              provider.name,
+			Protocol:          protocol,
 			Domains:           slices.Clone(profile.domains),
 			Weight:            weight,
 			Status:            status,

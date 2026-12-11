@@ -276,12 +276,16 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 		delete(pending, hash)
 		if len(pending) == 0 {
 			// Allow a brief tail window for companion OP_FOUNDSOURCES_OBF packets,
-			// and longer when LowID callbacks were requested so the server finishes relaying.
-			tail := 120 * time.Millisecond
+			// and up to 5s when LowID callbacks were requested so the server finishes relaying.
 			if lowIDCallbacksSent > 0 {
-				tail = 1500 * time.Millisecond
+				cbDeadline := time.Now().Add(5 * time.Second)
+				if deadline, ok := ctx.Deadline(); ok && deadline.Before(cbDeadline) {
+					cbDeadline = deadline
+				}
+				_ = conn.SetReadDeadline(cbDeadline)
+			} else {
+				_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(120*time.Millisecond)))
 			}
-			_ = conn.SetReadDeadline(minTime(readDeadline, time.Now().Add(tail)))
 		}
 	}
 	return result, nil
@@ -787,6 +791,7 @@ type PeerCallbacks struct {
 	OnQueued        func(remoteUserHash [16]byte, hasUserHash bool, queueRank uint16)
 	OnNoFile        func()
 	HasNeededPart   func(peerBitmap []bool) bool
+	OnPeerBitmap    func(peerBitmap []bool)
 	CompletedBitmap func() []bool
 	OnProgress      func()
 	ClaimPart       func(peerBitmap []bool) (partIndex int, blocks []BlockRange, ok bool)
@@ -978,18 +983,25 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			handshakeDeadline = deadline
 		}
 		for range 16 {
-			if gotFileAck {
+			if gotFileAck || accepted {
 				wait := 250 * time.Millisecond
-				if totalParts > 1 && !accepted {
+				if accepted && !gotFileAck {
+					// OP_ACCEPTUPLOADREQ carries no fileHash; wait briefly for OP_REQFILENAMEANSWER,
+					// OP_FILESTATUS, or OP_FILEREQANSNOFIL so multi-file hooks don't hijack another file's slot.
+					wait = 600 * time.Millisecond
+				} else if totalParts > 1 && !accepted {
 					wait = 1200 * time.Millisecond
 				}
 				_ = conn.SetReadDeadline(minTime(handshakeDeadline, time.Now().Add(wait)))
 			}
 			proto, opcode, payload, err := ReadPacket(conn)
 			if err != nil {
-				if gotFileAck && ctx.Err() == nil {
+				if (gotFileAck || accepted) && ctx.Err() == nil {
 					var netErr net.Error
 					if errors.As(err, &netErr) && netErr.Timeout() {
+						if accepted && !gotFileAck {
+							gotFileAck = true
+						}
 						break
 					}
 				}
@@ -1013,7 +1025,6 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpAcceptUploadReq {
 				accepted = true
-				gotFileAck = true
 				continue
 			}
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpReqFileNameAns && len(payload) >= 16 {
@@ -1026,6 +1037,9 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
 				if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
 					peerBitmap = bm
+					if cb.OnPeerBitmap != nil {
+						cb.OnPeerBitmap(bm)
+					}
 					gotFileAck = true
 					break
 				}
@@ -1066,6 +1080,9 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 			if (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileStatus {
 				if bm, ok := parsePeerFileStatus(payload, cb.FileHash, totalParts); ok {
 					peerBitmap = bm
+					if cb.OnPeerBitmap != nil {
+						cb.OnPeerBitmap(bm)
+					}
 				}
 				continue
 			}

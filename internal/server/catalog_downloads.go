@@ -134,9 +134,9 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		categoryID = 5000
 	}
 
-	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "ed2k", "torrentscsv"}
+	preferred := []string{"therarbg", "knaben", "rutor", "bitsearch", "52bt", "ed2k", "kad", "torrentscsv"}
 	if isAsianRelease(release) {
-		preferred = []string{"torrentscsv", "ed2k", "52bt", "knaben", "bitsearch", "therarbg"}
+		preferred = []string{"torrentscsv", "ed2k", "kad", "52bt", "knaben", "bitsearch", "therarbg"}
 	}
 	for _, custom := range s.enabledCustomIndexers() {
 		preferred = append([]string{custom.providerID()}, preferred...)
@@ -167,13 +167,19 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 		if !ok {
 			continue
 		}
+		if spec.id == "kad" {
+			kadNode := s.engine.KADNode()
+			if kadNode == nil || kadNode.Stats().Contacts == 0 {
+				continue
+			}
+		}
 		status, _, _, effective := s.providerStatusAndWeight(spec.id, []int{categoryID})
 		if strings.HasPrefix(spec.id, "custom-") {
 			effective *= 1.65
 		}
 		if isAsianRelease(release) {
 			switch spec.id {
-			case "torrentscsv", "ed2k":
+			case "torrentscsv", "ed2k", "kad":
 				effective *= 1.6
 			case "52bt":
 				effective *= 1.4
@@ -191,7 +197,7 @@ func (s *Server) selectCatalogSupplementProviders(release movieRelease) []search
 	slices.SortStableFunc(pool, func(a, b candidate) int {
 		return cmp.Compare(b.weight, a.weight)
 	})
-	limit := min(len(pool), 4)
+	limit := min(len(pool), 5)
 	selected := make([]searchProvider, limit)
 	for i := range limit {
 		selected[i] = pool[i].spec

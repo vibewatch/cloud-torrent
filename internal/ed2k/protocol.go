@@ -60,6 +60,7 @@ const (
 	OpKad2HelloRes        byte = 0x19
 	OpKad2Req             byte = 0x21
 	OpKad2Res             byte = 0x29
+	OpKad2SearchKeyReq    byte = 0x33
 	OpKad2SearchSourceReq byte = 0x34
 	OpKad2SearchRes       byte = 0x3B
 	OpKad2FirewalledReq   byte = 0x50
@@ -97,8 +98,12 @@ const (
 	OpQueueRanking     byte = 0x60
 	OpRequestSources   byte = 0x81
 	OpAnswerSources    byte = 0x82
-	OpRequestSources2  byte = 0x83
-	OpAnswerSources2   byte = 0x84
+	OpRequestSources2   byte = 0x83
+	OpAnswerSources2    byte = 0x84
+	OpReaskFilePing     byte = 0x90 // UDP: [16B fileHash]
+	OpReaskAck          byte = 0x91 // UDP: [uint16 queueRank] or [partStatus][uint16 queueRank]
+	OpFileNotFound      byte = 0x92 // UDP: empty
+	OpQueueFull         byte = 0x93 // UDP: empty
 	OpDirectCallbackReq byte = 0x95 // UDP: [uint16 tcpPort][16B userHash][byte cryptOpts]
 	OpSendingPartI64   byte = 0xA1
 	OpRequestPartsI64  byte = 0xA2
