@@ -1067,6 +1067,8 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		t.ext.mu.Unlock()
 	}
 
+	kad := e.KADNode()
+	var wg sync.WaitGroup
 	enqueuePeerSources := func(srcs []ed2k.PeerSource) {
 		if len(srcs) == 0 {
 			return
@@ -1115,6 +1117,9 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			if nextAt, ok := peerNextAskAt[s.Addr]; ok && now.Before(nextAt) {
 				continue
 			}
+			if kad != nil && peerWasQueued[s.Addr] && s.UDPAddr != "" {
+				continue // The cooldown ticker probes queued peers over UDP first.
+			}
 			select {
 			case peerQueue <- s:
 				inFlightPeers[s.Addr] = true
@@ -1138,7 +1143,6 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	}
 	enqueueReadyKnownPeers := func() {
 		now := time.Now()
-		kad := e.KADNode()
 		var udpReask []ed2k.PeerSource
 		peerMu.Lock()
 		for addr, src := range knownRichPeers {
@@ -1149,8 +1153,10 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 				continue
 			}
 			if kad != nil && peerWasQueued[addr] && src.UDPAddr != "" {
-				inFlightPeers[addr] = true
-				udpReask = append(udpReask, src)
+				if len(udpReask) < ed2kMaxPeerWorkers {
+					inFlightPeers[addr] = true
+					udpReask = append(udpReask, src)
+				}
 				continue
 			}
 			select {
@@ -1161,20 +1167,35 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}
 		peerMu.Unlock()
 		for _, src := range udpReask {
+			wg.Add(1)
 			go func(ps ed2k.PeerSource) {
+				defer wg.Done()
 				rCtx, rCancel := context.WithTimeout(swarmCtx, 2500*time.Millisecond)
 				res, err := kad.SendReaskFilePing(rCtx, ps.UDPAddr, fileHash, ps.UserHash, ps.HasUserHash, ps.CryptOptions)
 				rCancel()
 				peerMu.Lock()
-				if err == nil && res.Responded {
+				if swarmCtx.Err() != nil {
 					delete(inFlightPeers, ps.Addr)
+					peerMu.Unlock()
+					return
+				}
+				if err == nil && res.Responded {
 					if res.NotFound {
+						delete(inFlightPeers, ps.Addr)
 						peerWasQueued[ps.Addr] = false
 						peerNextAskAt[ps.Addr] = time.Now().Add(ed2kNoFileCooldown)
 						peerMu.Unlock()
 						return
 					}
-					if !res.QueueFull && res.QueueRank > 0 {
+					if res.QueueFull {
+						delete(inFlightPeers, ps.Addr)
+						peerWasQueued[ps.Addr] = false
+						peerNextAskAt[ps.Addr] = time.Now().Add(ed2kQueuedReaskCooldown)
+						peerMu.Unlock()
+						return
+					}
+					if res.QueueRank > 0 {
+						delete(inFlightPeers, ps.Addr)
 						peerNextAskAt[ps.Addr] = time.Now().Add(ed2kQueuedReaskCooldown)
 						peerMu.Unlock()
 						if ps.HasUserHash {
@@ -1186,7 +1207,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 						return
 					}
 				}
-				// No UDP ack or queue full: fall back to standard TCP peer worker.
+				// Keep the in-flight reservation until the TCP worker finishes.
 				select {
 				case peerQueue <- ps:
 				default:
@@ -1207,6 +1228,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			FileSize:        fileSize,
 			FileName:        transferFileName,
 			ClientID:        e.ed2kPublicClientID(),
+			UDPPort:         uint16(kad.UDPPort()),
 			AlreadyAccepted: alreadyAccepted,
 			NeedHashSet: func() bool {
 				t.ext.mu.Lock()
@@ -1343,8 +1365,6 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	t.ext.mu.Unlock()
 	enqueuePeers(initialSources)
 
-	var wg sync.WaitGroup
-
 	// 1. Periodic known-peer cooldown wake ticker (server TCP/UDP source queries are batched
 	//    across all active eD2K transfers by the engine-level server query coordinator so
 	//    multiple downloads never race duplicate logins to the same eD2K server).
@@ -1365,7 +1385,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 
 	// 1b. Background KAD v2 iterative source lookup loop (discovers HighID peers plus
 	// firewalled peers reachable via KAD Buddy callbacks and Direct UDP callbacks!).
-	if kad := e.KADNode(); kad != nil {
+	if kad != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1759,6 +1779,7 @@ func (e *Engine) startED2KPeerListenerLocked() {
 
 	engineCancel := e.cancel
 	listenPort := uint16(e.ed2kPort)
+	udpPort := uint16(e.kadNode.UDPPort())
 	serverHash := e.ed2kUserHash
 
 	e.ed2kWG.Add(1)
@@ -2034,6 +2055,7 @@ func (e *Engine) startED2KPeerListenerLocked() {
 
 				ed2k.ServePeerConnWithOptions(c, serverHash, listenPort, ed2k.PeerServerOptions{
 					ClientID:         e.ed2kPublicClientID(),
+					UDPPort:          udpPort,
 					Lookup:           lookup,
 					OnUpload:         onUpload,
 					OnCallbackPeer:   onCallbackPeer,

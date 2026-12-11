@@ -556,7 +556,7 @@ func TestSourceExchangeV1V2AndHighIDFiltering(t *testing.T) {
 		Name:    "Matrix.mkv",
 		Size:    1024,
 		Hash:    fileHash,
-		Sources: []string{"45.82.80.155:4662"},
+		Sources: []string{"45.82.80.155:4662", "198.51.100.0:4662"},
 		Reader:  bytes.NewReader(make([]byte, 1024)),
 	}
 	go ServePeerConn(s, NewUserHash(), 4662, func(h [16]byte) *SharedFile {
@@ -580,6 +580,19 @@ func TestSourceExchangeV1V2AndHighIDFiltering(t *testing.T) {
 	ansHash, ansPeers := parseSourceExchangePayload(ansPayload, true)
 	if ansHash != fileHash || len(ansPeers) != 1 || ansPeers[0] != "45.82.80.155:4662" {
 		t.Fatalf("unexpected OpRequestSources2 answer: hash=%x peers=%+v", ansHash, ansPeers)
+	}
+	req2.Bytes()[0] = 4
+	if err := WritePacket(c, ProtoEMule, OpRequestSources2, req2.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	_, op, body, err := ReadPacket(c)
+	if err != nil || op != OpAnswerSources2 || len(body) != 19+2*29 || body[0] != 4 ||
+		!bytes.Equal(body[48:52], []byte{0, 100, 51, 198}) {
+		t.Fatalf("unexpected v4 hybrid ID reply: %x (%v)", body, err)
+	}
+	_, rich := parseSourceExchangeSources(body, true)
+	if len(rich) != 2 || !rich[1].IsHighID() || rich[1].HasUserHash || rich[1].Addr != "198.51.100.0:4662" {
+		t.Fatalf("unusable shared v4 source: %+v", rich)
 	}
 }
 
@@ -657,7 +670,7 @@ func TestFileNameOnlySeedAckDelimitedLinksAndTagStringClamp(t *testing.T) {
 			}
 			switch {
 			case proto == ProtoEDonkey && opcode == OpHello:
-				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, false))
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, 0, false))
 			case proto == ProtoEDonkey && opcode == OpRequestFileName:
 				var ans bytes.Buffer
 				ans.Write(fileHash[:])
@@ -960,7 +973,7 @@ func TestSingleQueryBannerFloodPackedPeerRequestsAndDelayedBitmap(t *testing.T) 
 			}
 			switch opcode {
 			case OpHello:
-				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, false))
+				_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(NewUserHash(), 0, 4662, 0, false))
 			case OpRequestFileName:
 				var ans bytes.Buffer
 				ans.Write(multiHash[:])
@@ -1154,8 +1167,11 @@ func TestSourceExchangeV2VersionsAndHelloUDPPorts(t *testing.T) {
 	}
 	_, srcsV4 := parseSourceExchangeSources(v4.Bytes(), true)
 	if len(srcsV4) != 2 || srcsV4[0].Addr != "203.0.113.42:5662" || srcsV4[1].Addr != "198.51.100.0:5662" ||
-		!srcsV4[0].HasUserHash || srcsV4[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
+		!srcsV4[1].IsHighID() || !srcsV4[0].HasUserHash || srcsV4[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
 		t.Fatalf("SX2 v4 hybrid-order parse mismatch: %+v", srcsV4)
+	}
+	if _, peers := parseSourceExchangeSources(v4.Bytes()[:19+3*28], true); len(peers) != 0 {
+		t.Fatalf("incomplete v4 records were mistaken for v2: %+v", peers)
 	}
 
 	// ReadTags must handle TagTypeBoolArray (0x06, (bits/8)+1 bytes) and TagTypeBSOB (0x0A, 1B len + data) without error.
@@ -1189,17 +1205,69 @@ func TestSourceExchangeV2VersionsAndHelloUDPPorts(t *testing.T) {
 		t.Fatalf("sendRequestSources2 mismatch: proto=0x%x op=0x%x len=%d ver=%v err=%v", proto, op, len(payload), payload[:1], err)
 	}
 
-	// buildHelloPayload with listenPort > 0 must include CT_EMULE_UDPPORTS (0xF9) with both ports set.
-	hello := buildHelloPayload(peerHash, 0, 50008, true)
+	// TCP and UDP can bind different ports.
+	hello := buildHelloPayload(peerHash, 0, 50008, 50123, true)
 	wantTag := []byte{TagTypeUint32, 0x01, 0x00, CTEMuleUDPPorts}
 	idx := bytes.Index(hello, wantTag)
 	if idx < 0 || idx+8 > len(hello) {
 		t.Fatalf("CT_EMULE_UDPPORTS tag missing in OP_HELLO payload")
 	}
 	gotPorts := binary.LittleEndian.Uint32(hello[idx+4 : idx+8])
-	wantPorts := (uint32(50008) << 16) | uint32(50008)
+	wantPorts := (uint32(50123) << 16) | uint32(50123)
 	if gotPorts != wantPorts {
 		t.Fatalf("CT_EMULE_UDPPORTS = 0x%x, want 0x%x", gotPorts, wantPorts)
+	}
+}
+
+func TestUDPSourceFragmentsAreScopedToCompleteRequestedRecords(t *testing.T) {
+	a, b := [16]byte{0xe3, 0x9b, 1}, [16]byte{2}
+	requested := map[[16]byte]bool{a: true, b: true}
+	found := map[[16]byte][]string{}
+	record := func(hash [16]byte, last byte) []byte {
+		return append(hash[:], 1, 203, 0, 113, last, 0x36, 0x12)
+	}
+	if n := collectUDPSourceRecords(record(a, 1), requested, found); n != 1 {
+		t.Fatalf("first reply answered %d queries", n)
+	}
+	body := append(record([16]byte{3}, 2), record(a, 3)...)
+	body = append(body, 0xe3, 0x9b)
+	body = append(body, record(b, 4)...)
+	if n := collectUDPSourceRecords(body[:len(body)-1], requested, found); n != 0 || !requested[b] || len(found) != 1 {
+		t.Fatalf("unsolicited or incomplete record accepted: answered=%d sources=%v", n, found)
+	}
+	if n := collectUDPSourceRecords(body, requested, found); n != 1 || len(found[a]) != 2 || len(found[b]) != 1 {
+		t.Fatalf("fragment lost or counted twice: answered=%d sources=%v", n, found)
+	}
+}
+
+func TestUDPQueryCollectsSplitRepliesForFinalHash(t *testing.T) {
+	hash := MD4Sum([]byte("split-reply"))
+	conn, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		defer server.Close()
+		if _, err := server.Read(make([]byte, 64)); err != nil {
+			return
+		}
+		for _, last := range []byte{1, 2} {
+			reply := append([]byte{ProtoEDonkey, OpGlobFoundSources}, hash[:]...)
+			reply = append(reply, 1, 203, 0, 113, last, 0x36, 0x12)
+			if _, err := server.Write(reply); err != nil {
+				return
+			}
+		}
+	}()
+	sources, err := QueryServerSourcesUDP(context.Background(), func(context.Context, string, string) (net.Conn, error) {
+		return conn, nil
+	}, "127.0.0.1:4661", []SourceQuery{{Hash: hash, Size: 42}})
+	if err != nil || len(sources[hash]) != 2 {
+		t.Fatalf("missing split UDP reply: %v (%v)", sources, err)
+	}
+}
+
+func TestReadTagsRejectsTruncatedFinalFloat(t *testing.T) {
+	if _, err := ReadTags(bytes.NewReader([]byte{0x84, 1, 0, 0, 0}), 1); err == nil {
+		t.Fatal("accepted a three-byte float")
 	}
 }
 

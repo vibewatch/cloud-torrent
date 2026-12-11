@@ -349,10 +349,7 @@ func (e *Engine) applyExternalLocked(t *Torrent) {
 	engineCancel := e.cancel
 	downloadDir := e.config.DownloadDirectory
 	limiter := e.downloadLimiter
-	incomingPort := uint16(e.config.IncomingPort)
-	if e.ed2kPort > 0 && e.ed2kPort <= 65535 {
-		incomingPort = uint16(e.ed2kPort)
-	}
+	incomingPort := uint16(e.ed2kPort)
 
 	e.workers.Add(1)
 	go func() {

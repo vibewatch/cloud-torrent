@@ -401,9 +401,10 @@ func ReadTags(r *bytes.Reader, count uint32) ([]Tag, error) {
 			}
 			tag.Uint64 = v
 		case tag.Type == TagTypeFloat32:
-			if _, err := r.Seek(4, io.SeekCurrent); err != nil {
-				return tags, err
+			if r.Len() < 4 {
+				return tags, io.ErrUnexpectedEOF
 			}
+			_, _ = r.Seek(4, io.SeekCurrent)
 		case tag.Type == TagTypeBool:
 			if _, err := r.ReadByte(); err != nil {
 				return tags, err

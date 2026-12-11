@@ -67,7 +67,7 @@ func buildLoginPacket(userHash [16]byte, listenPort uint16) []byte {
 	return buf.Bytes()
 }
 
-func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, includeHashSize bool) []byte {
+func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort, udpPort uint16, includeHashSize bool) []byte {
 	var buf bytes.Buffer
 	if includeHashSize {
 		buf.WriteByte(16)
@@ -76,7 +76,7 @@ func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, in
 	_ = binary.Write(&buf, binary.LittleEndian, clientID)
 	_ = binary.Write(&buf, binary.LittleEndian, listenPort)
 	tagCount := uint32(5)
-	if listenPort > 0 {
+	if udpPort > 0 {
 		tagCount = 6
 	}
 	_ = binary.Write(&buf, binary.LittleEndian, tagCount)
@@ -84,21 +84,24 @@ func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, in
 	WriteTagUint32(&buf, CTVersion, 0x3C)
 	// MiscOptions1 (eMule BaseClient.cpp layout):
 	//   bit 28: UnicodeSupport=1
-	//   bits 24..27: UDPVer=4
+	//   bits 24..27: UDPVer=4 if listening
 	//   bits 20..23: DataCompVer=1
 	//   bits 16..19: SupportSecIdent=0 (do not advertise RSA SUI)
-	//   bits 12..15: SourceExchange1Ver=3
+	//   bits 12..15: SourceExchange1Ver=2 (28-byte SX1 replies have no byte-order discriminator)
 	//   bits 8..11: ExtendedRequestsVer=0 (standard 16-byte OP_REQUESTFILENAME)
-	misc1 := uint32((1 << 28) | (4 << 24) | (1 << 20) | (3 << 12))
-	// MiscOptions2: KadVersion=8 (bits 0..3), LargeFiles (bit 4), CryptLayerSupported (bit 7), CryptLayerRequested (bit 8), SourceEx2 (bit 10)
-	misc2 := uint32(kadProtocolVersion | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10))
+	misc1 := uint32((1 << 28) | (1 << 20) | (2 << 12))
+	misc2 := uint32((1 << 4) | (1 << 7) | (1 << 8) | (1 << 10))
+	if udpPort != 0 {
+		misc1 |= 4 << 24
+		misc2 |= kadProtocolVersion
+	}
 	emuleVer := uint32((0 << 24) | (50 << 17) | (0 << 10))
 	WriteTagUint32(&buf, CTEMuleMiscOpts1, misc1)
 	WriteTagUint32(&buf, CTEMuleMiscOpts2, misc2)
 	WriteTagUint32(&buf, CTEMuleVersion, emuleVer)
-	if listenPort > 0 {
+	if udpPort > 0 {
 		// High 16 bits = Kad UDP port, low 16 bits = eMule UDP port (same UDP socket).
-		udpPorts := (uint32(listenPort) << 16) | uint32(listenPort)
+		udpPorts := (uint32(udpPort) << 16) | uint32(udpPort)
 		WriteTagUint32(&buf, CTEMuleUDPPorts, udpPorts)
 	}
 	// Trailing server IP (4B) + server Port (2B)
@@ -240,6 +243,7 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 	if len(pending) == 0 {
 		return result, nil
 	}
+	remaining := len(pending)
 
 	readDeadline := time.Now().Add(2500 * time.Millisecond)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
@@ -254,6 +258,12 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 			break
 		}
 		if opcode != OpFoundSources && opcode != OpFoundSourcesObf {
+			continue
+		}
+		if len(payload) < 17 {
+			continue
+		}
+		if _, requested := pending[[16]byte(payload[:16])]; !requested {
 			continue
 		}
 		hash, peers := parseFoundSourcesRichPayload(payload, opcode == OpFoundSourcesObf, serverAddr)
@@ -273,8 +283,11 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 				}
 			}
 		}
-		delete(pending, hash)
-		if len(pending) == 0 {
+		if pending[hash] {
+			pending[hash] = false
+			remaining--
+		}
+		if remaining == 0 {
 			// Allow a brief tail window for companion OP_FOUNDSOURCES_OBF packets,
 			// and up to 5s when LowID callbacks were requested so the server finishes relaying.
 			if lowIDCallbacksSent > 0 {
@@ -324,6 +337,7 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 	for _, q := range queries {
 		pending[q.Hash] = true
 	}
+	remaining := len(pending)
 	expectedPackets := 0
 	for start := 0; start < len(queries); start += maxQueriesPerPacket {
 		chunk := queries[start:min(start+maxQueriesPerPacket, len(queries))]
@@ -346,11 +360,14 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 	}
 
 	found := make(map[[16]byte][]string)
-	buf := make([]byte, 8192)
+	buf := make([]byte, 1<<16)
 	for range len(queries) + expectedPackets + 2 {
 		n, err := conn.Read(buf)
-		if err != nil || n < 4 {
+		if err != nil {
 			break
+		}
+		if n < 2 {
+			continue
 		}
 		if (buf[0] != ProtoEDonkey && buf[0] != ProtoPacked) || buf[1] != OpGlobFoundSources {
 			continue
@@ -368,55 +385,53 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 			}
 			body = inflated
 		}
-		if len(body) < 17 {
-			continue
+		remaining -= collectUDPSourceRecords(body, pending, found)
+		if remaining == 0 {
+			// A server can split the sources for one hash across several datagrams.
+			_ = conn.SetReadDeadline(minTime(overallDeadline, time.Now().Add(120*time.Millisecond)))
 		}
-		r := bytes.NewReader(body)
-		for entryIdx := 0; r.Len() >= 17; entryIdx++ {
-			// Official eMule UDPSocket.cpp: when a server packs multiple file
-			// responses into one OP_GLOBFOUNDSOURCES datagram, each subsequent
-			// entry is preceded by [0xE3 (ProtoEDonkey), 0x9B (OpGlobFoundSources)].
-			if entryIdx > 0 && r.Len() >= 19 {
-				pos := len(body) - r.Len()
-				var peekHash [16]byte
-				copy(peekHash[:], body[pos:pos+16])
-				if !pending[peekHash] && body[pos] == ProtoEDonkey && body[pos+1] == OpGlobFoundSources {
-					_, _ = r.Seek(2, io.SeekCurrent)
-				}
-			}
-			var hash [16]byte
-			if _, err := io.ReadFull(r, hash[:]); err != nil {
-				break
-			}
-			count, err := r.ReadByte()
-			if err != nil {
-				break
-			}
-			var peers []string
-			for range int(count) {
-				var ipRaw [4]byte
-				var port uint16
-				if _, err := io.ReadFull(r, ipRaw[:]); err != nil {
-					break
-				}
-				if err := binary.Read(r, binary.LittleEndian, &port); err != nil {
-					break
-				}
-				if addr, ok := HighIDToPeerAddr(ipRaw, port); ok {
-					peers = append(peers, addr)
-				}
-			}
-			delete(pending, hash)
-			if len(peers) > 0 {
-				found[hash] = appendUniqueAddrs(found[hash], peers)
-			}
-		}
-		if len(pending) == 0 {
-			break
-		}
-		_ = conn.SetReadDeadline(minTime(overallDeadline, time.Now().Add(250*time.Millisecond)))
 	}
 	return found, nil
+}
+
+// Keep answered hashes in pending (with value false) so split replies still contribute sources.
+func collectUDPSourceRecords(body []byte, pending map[[16]byte]bool, found map[[16]byte][]string) (answered int) {
+	for first := true; len(body) >= 17; first = false {
+		if !first && len(body) >= 19 && body[0] == ProtoEDonkey && body[1] == OpGlobFoundSources {
+			// Prefer a framed reply, but accept a bare requested hash starting with E3 9B.
+			_, framed := pending[[16]byte(body[2:18])]
+			_, bare := pending[[16]byte(body[:16])]
+			if framed || !bare {
+				body = body[2:]
+			}
+		}
+		hash, size := [16]byte(body[:16]), int(body[16])*6
+		body = body[17:]
+		if len(body) < size {
+			break
+		}
+		records := body[:size]
+		body = body[size:]
+		waiting, requested := pending[hash]
+		if !requested {
+			continue
+		}
+		if waiting {
+			pending[hash] = false
+			answered++
+		}
+		var peers []string
+		for len(records) != 0 {
+			if addr, ok := HighIDToPeerAddr([4]byte(records[:4]), binary.LittleEndian.Uint16(records[4:6])); ok {
+				peers = append(peers, addr)
+			}
+			records = records[6:]
+		}
+		if len(peers) != 0 {
+			found[hash] = appendUniqueAddrs(found[hash], peers)
+		}
+	}
+	return answered
 }
 
 // SearchServerTCP connects to an eD2K server and runs a keyword OP_SEARCHREQUEST (0x16).
@@ -619,7 +634,7 @@ func parseFoundSourcesRichPayload(payload []byte, obf bool, serverAddr string) (
 				if _, err := io.ReadFull(r, src.UserHash[:]); err != nil {
 					break
 				}
-				src.HasUserHash = true
+				src.HasUserHash = src.UserHash != ([16]byte{})
 			}
 		}
 		if addr, ok := HighIDToPeerAddr(ipRaw, port); ok {
@@ -697,40 +712,43 @@ func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource
 	if count <= 0 || len(body) < 12 {
 		return hash, nil
 	}
-	if count > 512 {
-		count = 512
-	}
 	// Official eMule SX2 record sizes (PartFile.cpp):
 	//   v1: 12B (ip+port+srvIP+srvPort)
 	//   v2/v3: 28B (+16B userHash)
-	//   v4+: 29B (+1B cryptOptions)
-	// Check exact multiples first so non-standard or SX1 payloads parse reliably.
+	//   v4: 29B (+1B cryptOptions)
 	entrySize := 12
 	rem := len(body)
-	switch {
-	case rem == count*29:
-		entrySize = 29
-	case rem == count*28:
-		entrySize = 28
-	case rem == count*13:
-		entrySize = 13
-	case rem == count*12:
-		entrySize = 12
-	case v2 && sxVer >= 4 && rem >= count*29:
-		entrySize = 29
-	case v2 && (sxVer == 2 || sxVer == 3) && rem >= count*28:
-		entrySize = 28
-	case v2 && sxVer == 1 && rem >= count*12:
-		entrySize = 12
-	case !v2 && rem > count*12 && rem >= count*28:
-		entrySize = 28
+	if v2 {
+		switch sxVer {
+		case 1:
+			if rem == count*13 {
+				entrySize = 13
+			}
+		case 2, 3:
+			entrySize = 28
+			if rem == count*29 {
+				entrySize = 29
+			}
+		case 4:
+			entrySize = 29
+		default:
+			return hash, nil
+		}
+		if rem < count*entrySize {
+			return hash, nil
+		}
+	} else {
+		entrySize = rem / count
+		if rem%count != 0 || (entrySize != 12 && entrySize != 13 && entrySize != 28 && entrySize != 29) {
+			return hash, nil
+		}
 	}
 	// Official eMule/aMule PartFile.cpp: SX v3/v4 serialize dwID in hybrid (host)
 	// byte order (so HighID *.*.*.0 is >= 16777216 and not mistaken for LowID),
 	// whereas SX v1/v2 serialize dwID in ED2K network byte order.
 	hybridID := (v2 && sxVer >= 3) || (!v2 && entrySize == 29)
 	var peers []PeerSource
-	for i := 0; i < count && (i+1)*entrySize <= len(body); i++ {
+	for i := 0; i < min(count, 512) && (i+1)*entrySize <= len(body); i++ {
 		rec := body[i*entrySize : (i+1)*entrySize]
 		port := binary.LittleEndian.Uint16(rec[4:6])
 		var addr string
@@ -749,7 +767,7 @@ func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource
 				continue
 			}
 			addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
-			clientID = binary.LittleEndian.Uint32(ipRaw[:])
+			clientID = dwID
 		} else {
 			var ipRaw [4]byte
 			copy(ipRaw[:], rec[0:4])
@@ -768,13 +786,12 @@ func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource
 		switch entrySize {
 		case 13:
 			ps.CryptOptions = rec[12]
-		case 28:
+		case 28, 29:
 			copy(ps.UserHash[:], rec[12:28])
-			ps.HasUserHash = true
-		case 29:
-			copy(ps.UserHash[:], rec[12:28])
-			ps.HasUserHash = true
-			ps.CryptOptions = rec[28]
+			ps.HasUserHash = ps.UserHash != ([16]byte{})
+			if entrySize == 29 {
+				ps.CryptOptions = rec[28]
+			}
 		}
 		peers = append(peers, ps)
 	}
@@ -819,6 +836,7 @@ type PeerCallbacks struct {
 	FileSize        int64
 	FileName        string
 	ClientID        uint32
+	UDPPort         uint16
 	AlreadyAccepted bool
 	NeedHashSet     func() bool
 	OnHashSet       func(hashes [][16]byte) error
@@ -926,6 +944,9 @@ func DownloadFromPeerSource(ctx context.Context, dial DialFunc, src PeerSource, 
 	}
 	wantObf := src.HasUserHash && (src.CryptOptions&(PeerCryptSupports|PeerCryptRequests|PeerCryptRequires) != 0)
 	requireObf := src.CryptOptions&PeerCryptRequires != 0
+	if requireObf && !src.HasUserHash {
+		return errors.New("peer requires obfuscation but has no user hash")
+	}
 
 	if wantObf {
 		rawConn, err := dial(ctx, "tcp", src.Addr)
@@ -967,7 +988,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if !alreadyHelloed {
-		if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, cb.ClientID, listenPort, true)); err != nil {
+		if err := WritePacket(conn, ProtoEDonkey, OpHello, buildHelloPayload(userHash, cb.ClientID, listenPort, cb.UDPPort, true)); err != nil {
 			return err
 		}
 
@@ -983,9 +1004,12 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 				continue
 			}
 			if proto == ProtoEDonkey && (opcode == OpHelloAnswer || opcode == OpHello) {
-				remoteUserHash, hasRemoteUserHash = parseHelloUserHash(payload)
+				remoteUserHash, hasRemoteUserHash = parseHelloUserHash(payload, opcode)
+				if !hasRemoteUserHash {
+					return errors.New("invalid eD2K hello hash")
+				}
 				if opcode == OpHello {
-					_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, cb.ClientID, listenPort, false))
+					_ = WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, cb.ClientID, listenPort, cb.UDPPort, false))
 				}
 				greeted = true
 				break

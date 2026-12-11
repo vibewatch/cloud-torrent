@@ -548,6 +548,9 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 				binary.Write(&resp, binary.LittleEndian, uint16(4662))
 				resp.WriteByte(PeerCryptSupports | PeerCryptRequests | PeerCryptHasHash)
 				resp.Write(peerHash[:])
+				unrequested := bytes.Clone(resp.Bytes())
+				unrequested[0] ^= 0xff
+				_ = WritePacket(conn, ProtoEDonkey, OpFoundSourcesObf, unrequested)
 				_ = WritePacket(conn, ProtoEDonkey, OpFoundSourcesObf, resp.Bytes())
 			case OpCallbackRequest:
 				if len(payload) >= 4 {
@@ -576,7 +579,7 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryServerSourcesRichTCP: %v", err)
 	}
-	if !res.HighID {
+	if !res.HighID || len(res.Sources) != 1 {
 		t.Fatalf("expected HighID=true, got %+v", res)
 	}
 	gotSrcs := res.Sources[fileHash]
@@ -607,7 +610,7 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 		if err != nil {
 			return
 		}
-		if err := WritePacket(obfConn, ProtoEDonkey, OpHello, buildHelloPayload(peerHash, 0, 4662, false)); err != nil {
+		if err := WritePacket(obfConn, ProtoEDonkey, OpHello, buildHelloPayload(peerHash, 0, 4662, 0, true)); err != nil {
 			return
 		}
 		// Read OP_HELLOANSWER from our inbound listener.
@@ -692,7 +695,7 @@ func TestQueryServerSourcesRichAndLowIDCallbackDownload(t *testing.T) {
 func TestHelloPayloadHighIDAndEMuleMiscOptions1Bitfield(t *testing.T) {
 	uh := NewUserHash()
 	highID := binary.LittleEndian.Uint32([]byte{139, 217, 229, 154})
-	payload := buildHelloPayload(uh, highID, 50008, true)
+	payload := buildHelloPayload(uh, highID, 50008, 50008, true)
 
 	if len(payload) < 27 || payload[0] != 16 {
 		t.Fatalf("unexpected OP_HELLO prefix len=%d", len(payload))
@@ -902,6 +905,7 @@ func TestDownloadFromPeerConnQueuedAndImmediateAcceptCallback(t *testing.T) {
 	fileData := bytes.Repeat([]byte("EMULE-CALLBACK-DATA-"), 256)
 	fileHash := MD4Sum(fileData)
 	peerHash := NewUserHash()
+	peerHash[0] = 16 // In HELLOANSWER this is a hash byte, not a length prefix.
 	ourHash := NewUserHash()
 
 	tcpPair := func(t *testing.T) (net.Conn, net.Conn) {
@@ -936,7 +940,7 @@ func TestDownloadFromPeerConnQueuedAndImmediateAcceptCallback(t *testing.T) {
 			}
 			switch op {
 			case OpHello:
-				_ = WritePacket(c2, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(peerHash, 0x01020304, 4662, false))
+				_ = WritePacket(c2, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(peerHash, 0x01020304, 4662, 0, false))
 			case OpRequestFileName:
 				var ans bytes.Buffer
 				ans.Write(fileHash[:])
@@ -1172,6 +1176,88 @@ func TestUDPObfuscationRoundTripKadInboundAndStaleEviction(t *testing.T) {
 	}
 }
 
+func TestReaskRepliesStayWithOriginalFile(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	// Force UDP to choose another port on the requested interface.
+	node, err := StartKadNode(KadNodeConfig{ListenAddr: peer.LocalAddr().String(), AllowLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	if addr := node.conn.LocalAddr().(*net.UDPAddr); !addr.IP.IsLoopback() || addr.Port == peer.LocalAddr().(*net.UDPAddr).Port {
+		t.Fatalf("unexpected UDP fallback: %v", addr)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	type reply struct {
+		ReaskResult
+		err error
+	}
+	first := make(chan reply, 1)
+	go func() {
+		res, err := node.SendReaskFilePing(ctx, peer.LocalAddr().String(), [16]byte{1}, [16]byte{}, false, 0)
+		first <- reply{res, err}
+	}()
+	var packet [64]byte
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	_, from, err := peer.ReadFromUDP(packet[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := node.SendReaskFilePing(ctx, peer.LocalAddr().String(), [16]byte{2}, [16]byte{}, false, 0); err == nil {
+		t.Fatal("sent a second file request to a peer with a pending reply")
+	}
+	// The first ACK declares nine parts but omits their bitmap.
+	node.handleEMuleUDPPacket(peer.LocalAddr().(*net.UDPAddr), OpReaskAck, []byte{9, 0, 7, 0})
+	if _, err := peer.WriteToUDP([]byte{ProtoEMule, OpReaskAck, 9, 0, 0xff, 1, 42, 0}, from); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-first; got.err != nil || !got.Responded || got.QueueRank != 42 {
+		t.Fatalf("original file got %+v", got)
+	}
+}
+
+func TestRequiredObfuscationDoesNotFallBackToPlaintext(t *testing.T) {
+	src := PeerSource{Addr: "127.0.0.1:4662", CryptOptions: PeerCryptRequires}
+	err := DownloadFromPeerSource(context.Background(), func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("dialed despite missing required peer hash")
+		return nil, nil
+	}, src, NewUserHash(), 4662, PeerCallbacks{})
+	if err == nil {
+		t.Fatal("accepted a peer missing its required hash")
+	}
+	node, err := StartKadNode(KadNodeConfig{ListenAddr: "127.0.0.1:0", AllowLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	call := func(hash [16]byte, flags byte) error {
+		return node.RequestDirectCallbackWithOptions(peer.LocalAddr().String(), hash, 4662, 0, NewUserHash(), true, flags)
+	}
+	if err := call([16]byte{1}, PeerCryptRequires); err == nil {
+		t.Fatal("sent required-obfuscation callback without a public IP")
+	}
+	if err := call([16]byte{2}, PeerCryptRequests); err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	var packet [64]byte
+	n, _, err := peer.ReadFrom(packet[:])
+	if err != nil || n != 21 || packet[0] != ProtoEMule || packet[4] != 2 {
+		t.Fatalf("expected only the optional callback, got %x (%v)", packet[:n], err)
+	}
+}
+
 func TestKadSearchKeywordsAndReaskPing(t *testing.T) {
 	// 1. Verify primary keyword selection prefers title tokens over generic resolution/year tags.
 	primary, tokens := KadKeywordTokens("消失的人 2160p WEB-DL")
@@ -1332,7 +1418,8 @@ func TestKadSearchKeywordsAndReaskPing(t *testing.T) {
 		_ = pcPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, from, err := pcPeer.ReadFrom(buf)
 		// UDPv4 OP_REASKFILEPING is 22 bytes: [0xC5][0x90][16B hash][2B partCount=0][2B completeSources=0]
-		if err != nil || n != 22 || buf[0] != ProtoEMule || buf[1] != OpReaskFilePing {
+		if err != nil || n != 22 || buf[0] != ProtoEMule || buf[1] != OpReaskFilePing ||
+			[16]byte(buf[2:18]) != fileHashA || binary.LittleEndian.Uint32(buf[18:22]) != 0 {
 			return
 		}
 		var ack [4]byte

@@ -29,6 +29,7 @@ type LookupSharedFile func(hash [16]byte) *SharedFile
 // LowID/KAD/queued-upload callback handoff to active downloads.
 type PeerServerOptions struct {
 	ClientID         uint32
+	UDPPort          uint16
 	Lookup           LookupSharedFile
 	OnUpload         func(hash [16]byte, n int64)
 	OnCallbackPeer   func(conn net.Conn, remoteUserHash [16]byte) bool
@@ -44,17 +45,17 @@ func ServePeerConn(conn net.Conn, userHash [16]byte, listenPort uint16, lookup L
 	})
 }
 
-func parseHelloUserHash(payload []byte) ([16]byte, bool) {
-	var h [16]byte
-	if len(payload) >= 17 && payload[0] == 16 {
-		copy(h[:], payload[1:17])
-		return h, true
+func parseHelloUserHash(payload []byte, opcode byte) ([16]byte, bool) {
+	if opcode == OpHello {
+		if len(payload) < 17 || payload[0] != 16 {
+			return [16]byte{}, false
+		}
+		payload = payload[1:]
 	}
-	if len(payload) >= 16 {
-		copy(h[:], payload[0:16])
-		return h, true
+	if len(payload) < 16 {
+		return [16]byte{}, false
 	}
-	return h, false
+	return [16]byte(payload[:16]), true
 }
 
 // ServePeerConnWithOptions handles an inbound eD2K/eMule TCP peer connection with
@@ -91,8 +92,11 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 
 		switch {
 		case proto == ProtoEDonkey && opcode == OpHello:
-			remoteHash, _ = parseHelloUserHash(payload)
-			if err := WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, opts.ClientID, listenPort, false)); err != nil {
+			var ok bool
+			if remoteHash, ok = parseHelloUserHash(payload, opcode); !ok {
+				return
+			}
+			if err := WritePacket(conn, ProtoEDonkey, OpHelloAnswer, buildHelloPayload(userHash, opts.ClientID, listenPort, opts.UDPPort, false)); err != nil {
 				return
 			}
 			if opts.OnCallbackPeer != nil && opts.OnCallbackPeer(conn, remoteHash) {
@@ -169,10 +173,12 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 
 		case proto == ProtoEMule && (opcode == OpRequestSources || opcode == OpRequestSources2):
 			var h [16]byte
+			version := byte(1)
 			if opcode == OpRequestSources2 {
-				if len(payload) < 19 {
+				if len(payload) < 19 || payload[0] == 0 {
 					continue
 				}
+				version = min(payload[0], 4)
 				copy(h[:], payload[3:19])
 			} else {
 				if len(payload) < 16 {
@@ -190,18 +196,28 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 					break
 				}
 				ip4, port, ok := splitIPv4HostPort(src)
-				if !ok {
+				if !ok || ip4[0] == 0 || ip4[0] >= 224 || (version < 3 && ip4[3] == 0) {
 					continue
 				}
-				var item [12]byte
+				var item [29]byte
 				copy(item[0:4], ip4)
+				if version >= 3 {
+					binary.LittleEndian.PutUint32(item[:4], binary.BigEndian.Uint32(ip4))
+				}
 				binary.LittleEndian.PutUint16(item[4:6], port)
-				encoded = append(encoded, item[:])
+				size := 12
+				if version >= 2 {
+					size = 28 // No known user hash for an address-only source.
+				}
+				if version == 4 {
+					size++
+				}
+				encoded = append(encoded, item[:size])
 			}
 			if len(encoded) > 0 {
 				var out bytes.Buffer
 				if opcode == OpRequestSources2 {
-					out.WriteByte(1) // SX2 version 1 (12-byte ED2K network-order entries)
+					out.WriteByte(version)
 				}
 				out.Write(h[:])
 				_ = binary.Write(&out, binary.LittleEndian, uint16(len(encoded)))

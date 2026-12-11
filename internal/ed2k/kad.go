@@ -358,8 +358,8 @@ func StartKadNode(cfg KadNodeConfig) (*KadNode, error) {
 	conn, err := net.ListenPacket("udp4", listenAddr)
 	if err != nil {
 		// Fall back to any available ephemeral UDP port if preferred port is busy.
-		if listenAddr != ":0" {
-			conn, err = net.ListenPacket("udp4", ":0")
+		if host, port, splitErr := net.SplitHostPort(listenAddr); splitErr == nil && port != "0" {
+			conn, err = net.ListenPacket("udp4", net.JoinHostPort(host, "0"))
 		}
 		if err != nil {
 			return nil, err
@@ -402,8 +402,13 @@ func StartKadNode(cfg KadNodeConfig) (*KadNode, error) {
 // ID returns the node's 128-bit KAD identifier.
 func (n *KadNode) ID() KadID { return n.id }
 
-// UDPPort returns the locally bound UDP port.
-func (n *KadNode) UDPPort() int { return n.port }
+// UDPPort returns the locally bound UDP port, or zero when KAD is disabled.
+func (n *KadNode) UDPPort() int {
+	if n == nil {
+		return 0
+	}
+	return n.port
+}
 
 // Close shuts down the UDP socket and waits for the receive loop to exit.
 func (n *KadNode) Close() error {
@@ -779,11 +784,14 @@ func (n *KadNode) handleEMuleUDPPacket(from *net.UDPAddr, opcode byte, body []by
 	var res ReaskResult
 	switch opcode {
 	case OpReaskAck:
-		res.Responded = true
-		if len(body) >= 2 {
-			// UDP v3/v4 puts the 2-byte queue rank at the end (after optional part status bitmap).
-			res.QueueRank = binary.LittleEndian.Uint16(body[len(body)-2:])
+		if len(body) != 2 {
+			// UDPv4 adds a uint16 part count and its bitmap before the rank.
+			if len(body) < 4 || len(body) != 4+(int(binary.LittleEndian.Uint16(body))+7)/8 {
+				return
+			}
 		}
+		res.Responded = true
+		res.QueueRank = binary.LittleEndian.Uint16(body[len(body)-2:])
 	case OpFileNotFound:
 		res.Responded = true
 		res.NotFound = true
@@ -1029,7 +1037,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 		}
 		var src PeerSource
 		src.UserHash = answerID.ToHash()
-		src.HasUserHash = true
+		src.HasUserHash = src.UserHash != ([16]byte{})
 		var srcIP uint32
 		var srcUDPPort uint16
 		var buddyIP uint32
@@ -1237,9 +1245,6 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 			continue
 		}
 		switch src.SourceType {
-		case 2:
-			// Official eMule DownloadQueue.cpp: sourceType 2 is deprecated and ignored.
-			continue
 		case 3, 5:
 			// Firewalled source reachable via KAD Buddy callback (eMule TAG_SOURCETYPE=3 or 5).
 			// Official eMule Search.cpp / DownloadQueue.cpp store TAG_SERVERIP directly from
@@ -1262,7 +1267,7 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 					out = append(out, src)
 				}
 			}
-		default:
+		case 0, 1, 4:
 			// Direct connectable HighID sources: type 1 (legacy non-firewalled), 4 (modern non-firewalled), or 0.
 			if srcIP != 0 && src.Port != 0 {
 				ip := kadUint32ToIP(srcIP)
@@ -1886,6 +1891,9 @@ collectLoop:
 // SendReaskFilePing sends a lightweight eMule UDP OP_REASKFILEPING (0xC5 0x90)
 // to keep an upload queue position alive without opening a TCP connection.
 func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHash [16]byte, remoteUserHash [16]byte, hasRemoteHash bool, remoteCryptOptions byte) (ReaskResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ReaskResult{}, err
+	}
 	if udpAddr == "" {
 		return ReaskResult{}, errors.New("empty UDP address")
 	}
@@ -1899,6 +1907,11 @@ func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHas
 	key := net.JoinHostPort(ua.IP.To4().String(), strconv.Itoa(ua.Port))
 	ch := make(chan ReaskResult, 1)
 	n.waitMu.Lock()
+	// ACK, QUEUEFULL and FILENOTFOUND identify only the endpoint, not the file.
+	if n.reaskWait[key] != nil {
+		n.waitMu.Unlock()
+		return ReaskResult{}, errors.New("UDP reask already pending for peer")
+	}
 	n.reaskWait[key] = ch
 	n.waitMu.Unlock()
 	defer func() {
@@ -1916,18 +1929,7 @@ func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHas
 	pkt[1] = OpReaskFilePing
 	copy(pkt[2:18], fileHash[:])
 	// pkt[18:22] are already zero (partCount=0, completeSourcesCount=0).
-	wire := pkt[:]
-	if hasRemoteHash && (remoteCryptOptions&(PeerCryptRequests|PeerCryptRequires)) != 0 {
-		n.mu.RLock()
-		extIPStr := n.externalIP
-		n.mu.RUnlock()
-		if extIP := net.ParseIP(extIPStr); extIP != nil {
-			if enc, encErr := EncryptED2KUDPPacket(pkt[:], remoteUserHash, extIP); encErr == nil {
-				wire = enc
-			}
-		}
-	}
-	if _, err := n.conn.WriteTo(wire, ua); err != nil {
+	if err := n.writePeerUDP(ua, pkt[:], remoteUserHash, hasRemoteHash, remoteCryptOptions); err != nil {
 		return ReaskResult{}, err
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -1936,7 +1938,7 @@ func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHas
 	case res := <-ch:
 		return res, nil
 	case <-waitCtx.Done():
-		return ReaskResult{}, nil
+		return ReaskResult{}, ctx.Err()
 	case <-n.stopCh:
 		return ReaskResult{}, errors.New("kad node closed")
 	}
@@ -1991,17 +1993,24 @@ func (n *KadNode) RequestDirectCallbackWithOptions(udpAddr string, ourUserHash [
 	binary.LittleEndian.PutUint16(pkt[2:4], ourTCPPort)
 	copy(pkt[4:20], ourUserHash[:])
 	pkt[20] = ourCryptOptions
-	wire := pkt[:]
-	if hasRemoteHash && (remoteCryptOptions&(PeerCryptRequests|PeerCryptRequires)) != 0 {
+	return n.writePeerUDP(ua, pkt[:], remoteUserHash, hasRemoteHash, remoteCryptOptions)
+}
+
+func (n *KadNode) writePeerUDP(addr *net.UDPAddr, wire []byte, remoteHash [16]byte, hasHash bool, options byte) error {
+	if options&(PeerCryptRequests|PeerCryptRequires) != 0 {
 		n.mu.RLock()
-		extIPStr := n.externalIP
+		ip := net.ParseIP(n.externalIP)
 		n.mu.RUnlock()
-		if extIP := net.ParseIP(extIPStr); extIP != nil {
-			if enc, encErr := EncryptED2KUDPPacket(pkt[:], remoteUserHash, extIP); encErr == nil {
-				wire = enc
+		if hasHash && ip.To4() != nil {
+			enc, err := EncryptED2KUDPPacket(wire, remoteHash, ip)
+			if err != nil {
+				return err
 			}
+			wire = enc
+		} else if options&PeerCryptRequires != 0 {
+			return errors.New("peer requires UDP obfuscation but user hash or public IPv4 is unavailable")
 		}
 	}
-	_, err = n.conn.WriteTo(wire, ua)
+	_, err := n.conn.WriteTo(wire, addr)
 	return err
 }
