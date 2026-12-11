@@ -33,12 +33,54 @@ const (
 	defaultSubscriptionMinInt = 60
 )
 
+type flexibleKeywords string
+
+func (k *flexibleKeywords) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*k = ""
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		var cleaned []string
+		for _, item := range list {
+			if item = strings.TrimSpace(item); item != "" {
+				cleaned = append(cleaned, item)
+			}
+		}
+		*k = flexibleKeywords(strings.Join(cleaned, ", "))
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return err
+	}
+	*k = flexibleKeywords(s)
+	return nil
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func isP2PProviderID(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "ed2k", "kad":
+		return true
+	default:
+		return false
+	}
+}
+
 type subscriptionRule struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	Kind             string   `json:"kind"` // "rss" | "search"
 	FeedURL          string   `json:"feedUrl,omitempty"`
 	Query            string   `json:"query,omitempty"`
+	Protocol         string   `json:"protocol,omitempty"` // "all" | "bt" | "p2p"
 	Providers        []string `json:"providers,omitempty"`
 	IncludeKeywords  string   `json:"includeKeywords,omitempty"`
 	ExcludeKeywords  string   `json:"excludeKeywords,omitempty"`
@@ -47,6 +89,7 @@ type subscriptionRule struct {
 	MaxSizeMB        int64    `json:"maxSizeMb,omitempty"`
 	PreferChineseSub bool     `json:"preferChineseSub,omitempty"`
 	Enabled          bool     `json:"enabled"`
+	AutoDownload     *bool    `json:"autoDownload,omitempty"`
 	IntervalMinutes  int      `json:"intervalMinutes,omitempty"`
 	GrabbedHashes    []string `json:"grabbedHashes,omitempty"`
 	LastRunAt        string   `json:"lastRunAt,omitempty"`
@@ -55,6 +98,10 @@ type subscriptionRule struct {
 	LastError        string   `json:"lastError,omitempty"`
 	CreatedAt        string   `json:"createdAt"`
 	UpdatedAt        string   `json:"updatedAt"`
+}
+
+func (r subscriptionRule) autoDownloadEnabled() bool {
+	return r.AutoDownload == nil || *r.AutoDownload
 }
 
 type subscriptionCandidate struct {
@@ -112,6 +159,12 @@ func (s *Server) ensureSubscriptionsLoadedLocked() {
 	}
 	for _, rule := range saved.Items {
 		if rule.ID != "" && (rule.Kind == "rss" || rule.Kind == "search") {
+			if rule.AutoDownload == nil {
+				rule.AutoDownload = boolPtr(true)
+			}
+			if rule.Kind == "search" && rule.Protocol == "" {
+				rule.Protocol = "all"
+			}
 			s.subscriptions[rule.ID] = rule
 		}
 	}
@@ -183,20 +236,23 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		defer r.Body.Close()
 		var req struct {
-			ID               string   `json:"id"`
-			Name             string   `json:"name"`
-			Kind             string   `json:"kind"`
-			FeedURL          string   `json:"feedUrl"`
-			Query            string   `json:"query"`
-			Providers        []string `json:"providers"`
-			IncludeKeywords  string   `json:"includeKeywords"`
-			ExcludeKeywords  string   `json:"excludeKeywords"`
-			MinQuality       string   `json:"minQuality"`
-			MinSizeMB        int64    `json:"minSizeMb"`
-			MaxSizeMB        int64    `json:"maxSizeMb"`
-			PreferChineseSub bool     `json:"preferChineseSub"`
-			Enabled          *bool    `json:"enabled"`
-			IntervalMinutes  int      `json:"intervalMinutes"`
+			ID               string           `json:"id"`
+			Name             string           `json:"name"`
+			Kind             string           `json:"kind"`
+			FeedURL          string           `json:"feedUrl"`
+			URL              string           `json:"url"`
+			Query            string           `json:"query"`
+			Protocol         string           `json:"protocol"`
+			Providers        []string         `json:"providers"`
+			IncludeKeywords  flexibleKeywords `json:"includeKeywords"`
+			ExcludeKeywords  flexibleKeywords `json:"excludeKeywords"`
+			MinQuality       string           `json:"minQuality"`
+			MinSizeMB        int64            `json:"minSizeMb"`
+			MaxSizeMB        int64            `json:"maxSizeMb"`
+			PreferChineseSub bool             `json:"preferChineseSub"`
+			Enabled          *bool            `json:"enabled"`
+			AutoDownload     *bool            `json:"autoDownload"`
+			IntervalMinutes  int              `json:"intervalMinutes"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Invalid subscription JSON", http.StatusBadRequest)
@@ -212,10 +268,10 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "name is required", http.StatusBadRequest)
 			return
 		}
-		var feedURL, query string
+		var feedURL, query, protocol string
 		if kind == "rss" {
 			var err error
-			feedURL, err = validateSubscriptionFeedURL(req.FeedURL)
+			feedURL, err = validateSubscriptionFeedURL(cmp.Or(req.FeedURL, req.URL))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -224,6 +280,15 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 			query = boundedSearchValue(strings.TrimSpace(req.Query), 160)
 			if len([]rune(query)) < 2 {
 				http.Error(w, "query must be at least 2 characters", http.StatusBadRequest)
+				return
+			}
+			protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
+			switch protocol {
+			case "", "all":
+				protocol = "all"
+			case "bt", "p2p":
+			default:
+				http.Error(w, "protocol must be all, bt, or p2p", http.StatusBadRequest)
 				return
 			}
 		}
@@ -244,6 +309,10 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
+		}
+		autoDownload := true
+		if req.AutoDownload != nil {
+			autoDownload = *req.AutoDownload
 		}
 		var providers []string
 		for _, p := range req.Providers {
@@ -271,14 +340,16 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 			Kind:             kind,
 			FeedURL:          feedURL,
 			Query:            query,
+			Protocol:         protocol,
 			Providers:        providers,
-			IncludeKeywords:  boundedSearchValue(strings.TrimSpace(req.IncludeKeywords), 240),
-			ExcludeKeywords:  boundedSearchValue(strings.TrimSpace(req.ExcludeKeywords), 240),
+			IncludeKeywords:  boundedSearchValue(strings.TrimSpace(string(req.IncludeKeywords)), 240),
+			ExcludeKeywords:  boundedSearchValue(strings.TrimSpace(string(req.ExcludeKeywords)), 240),
 			MinQuality:       minQuality,
 			MinSizeMB:        req.MinSizeMB,
 			MaxSizeMB:        req.MaxSizeMB,
 			PreferChineseSub: req.PreferChineseSub,
 			Enabled:          enabled,
+			AutoDownload:     boolPtr(autoDownload),
 			IntervalMinutes:  interval,
 			GrabbedHashes:    prev.GrabbedHashes,
 			LastRunAt:        prev.LastRunAt,
@@ -367,13 +438,17 @@ func (s *Server) serveSubscriptionsRun(w http.ResponseWriter, r *http.Request) {
 	s.subscriptionsMu.Unlock()
 
 	outcomes := make([]subscriptionRunOutcome, 0, len(targets))
+	totalMatched := 0
 	totalAdded := 0
 	for _, rule := range targets {
 		outcome := s.evaluateSubscriptionRule(ctx, rule)
+		totalMatched += outcome.Matched
 		totalAdded += outcome.Added
 		outcomes = append(outcomes, outcome)
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"checked": len(outcomes),
+		"matched": totalMatched,
 		"added":   totalAdded,
 		"results": outcomes,
 	})
@@ -476,7 +551,7 @@ func (s *Server) evaluateSubscriptionRule(ctx context.Context, rule subscription
 	if rule.Kind == "rss" {
 		candidates, err = s.fetchRSSSubscriptionCandidates(ctx, rule.FeedURL)
 	} else {
-		candidates, err = s.fetchSearchSubscriptionCandidates(ctx, rule.Query, rule.Providers)
+		candidates, err = s.fetchSearchSubscriptionCandidates(ctx, rule.Query, rule.Protocol, rule.Providers)
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -501,6 +576,7 @@ func (s *Server) evaluateSubscriptionRule(ctx context.Context, rule subscription
 
 	var newlyGrabbed []string
 	var lastHit string
+	autoDownload := rule.autoDownloadEnabled()
 	for _, cand := range candidates {
 		if !candidateMatchesRule(cand, rule) {
 			continue
@@ -510,16 +586,18 @@ func (s *Server) evaluateSubscriptionRule(ctx context.Context, rule subscription
 		if _, already := grabbedSet[key]; already {
 			continue
 		}
-		if outcome.Added >= 5 {
+		if len(newlyGrabbed) >= 5 {
 			break // Cap per-run grabs to avoid flooding the queue on a brand-new broad feed.
 		}
-		if err := s.enqueueSubscriptionCandidate(ctx, cand); err != nil {
-			log.Printf("[subscription] rule=%s enqueue %q failed: %v", rule.Name, cand.Title, err)
-			continue
+		if autoDownload {
+			if err := s.enqueueSubscriptionCandidate(ctx, cand); err != nil {
+				log.Printf("[subscription] rule=%s enqueue %q failed: %v", rule.Name, cand.Title, err)
+				continue
+			}
+			outcome.Added++
 		}
 		grabbedSet[key] = struct{}{}
 		newlyGrabbed = append(newlyGrabbed, key)
-		outcome.Added++
 		lastHit = cand.Title
 		s.notifyWatchlistMatch("subscription_match", rule.Name, cand.Title)
 	}
@@ -776,7 +854,7 @@ func parseSubscriptionFeedXML(raw []byte) ([]subscriptionCandidate, error) {
 	return nil, errors.New("unsupported or empty RSS/Atom feed")
 }
 
-func (s *Server) fetchSearchSubscriptionCandidates(ctx context.Context, query string, providerFilter []string) ([]subscriptionCandidate, error) {
+func (s *Server) fetchSearchSubscriptionCandidates(ctx context.Context, query, protocol string, providerFilter []string) ([]subscriptionCandidate, error) {
 	allProviders := s.searchProviders()
 	var selected []searchProvider
 	if len(providerFilter) > 0 {
@@ -786,6 +864,14 @@ func (s *Server) fetchSearchSubscriptionCandidates(ctx context.Context, query st
 		}
 		for _, p := range allProviders {
 			if _, ok := want[strings.ToLower(p.id)]; ok {
+				selected = append(selected, p)
+			}
+		}
+	} else if proto := strings.ToLower(strings.TrimSpace(protocol)); proto == "p2p" || proto == "bt" {
+		for _, p := range allProviders {
+			if proto == "p2p" && isP2PProviderID(p.id) {
+				selected = append(selected, p)
+			} else if proto == "bt" && !isP2PProviderID(p.id) {
 				selected = append(selected, p)
 			}
 		}

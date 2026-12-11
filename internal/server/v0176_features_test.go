@@ -244,14 +244,16 @@ func TestRSSSubscriptionsCRUDFilterAndDedup(t *testing.T) {
 		t.Fatalf("POST /api/subscriptions/run returned %d: %s", rw1.Code, rw1.Body.String())
 	}
 	var run1 struct {
+		Checked int                      `json:"checked"`
+		Matched int                      `json:"matched"`
 		Added   int                      `json:"added"`
 		Results []subscriptionRunOutcome `json:"results"`
 	}
 	if err := json.Unmarshal(rw1.Body.Bytes(), &run1); err != nil {
 		t.Fatalf("decode run1: %v", err)
 	}
-	if run1.Added != 1 || len(run1.Results) != 1 || run1.Results[0].Matched != 1 {
-		t.Fatalf("expected 1 match and 1 grab, got %+v", run1)
+	if run1.Checked != 1 || run1.Matched != 1 || run1.Added != 1 || len(run1.Results) != 1 || run1.Results[0].Matched != 1 {
+		t.Fatalf("expected checked=1 matched=1 added=1, got %+v", run1)
 	}
 
 	// Second run deduplicates and adds 0.
@@ -262,6 +264,57 @@ func TestRSSSubscriptionsCRUDFilterAndDedup(t *testing.T) {
 	_ = json.Unmarshal(rw2.Body.Bytes(), &run2)
 	if run2.Added != 0 {
 		t.Fatalf("expected 0 grabs on duplicate RSS run, got %d", run2.Added)
+	}
+
+	// Verify url alias, array keywords, and autoDownload=false (matches without enqueuing).
+	notifyOnlyBody := `{
+		"name": "Notify Only RSS",
+		"kind": "rss",
+		"url": "https://feeds.example.org/movies.xml",
+		"includeKeywords": ["Great.Movie", "1080p"],
+		"excludeKeywords": ["CAM"],
+		"autoDownload": false,
+		"intervalMinutes": 30
+	}`
+	nw := request(s, http.MethodPost, "/api/subscriptions", notifyOnlyBody)
+	if nw.Code != http.StatusOK {
+		t.Fatalf("POST notify-only subscription returned %d: %s", nw.Code, nw.Body.String())
+	}
+	var notifyRule subscriptionRule
+	if err := json.Unmarshal(nw.Body.Bytes(), &notifyRule); err != nil {
+		t.Fatalf("decode notifyRule: %v", err)
+	}
+	if notifyRule.FeedURL != "https://feeds.example.org/movies.xml" || notifyRule.IncludeKeywords != "Great.Movie, 1080p" || notifyRule.autoDownloadEnabled() {
+		t.Fatalf("unexpected notifyRule: %+v", notifyRule)
+	}
+	nrw := request(s, http.MethodPost, "/api/subscriptions/run", `{"id":"`+notifyRule.ID+`"}`)
+	if nrw.Code != http.StatusOK {
+		t.Fatalf("run notifyRule returned %d: %s", nrw.Code, nrw.Body.String())
+	}
+	var notifyRun struct {
+		Checked int `json:"checked"`
+		Matched int `json:"matched"`
+		Added   int `json:"added"`
+	}
+	if err := json.Unmarshal(nrw.Body.Bytes(), &notifyRun); err != nil {
+		t.Fatalf("decode notifyRun: %v", err)
+	}
+	if notifyRun.Checked != 1 || notifyRun.Matched != 1 || notifyRun.Added != 0 {
+		t.Fatalf("expected autoDownload=false to match without adding, got %+v", notifyRun)
+	}
+
+	// Verify search rule protocol persistence and validation.
+	sw := request(s, http.MethodPost, "/api/subscriptions", `{"name":"P2P Query","kind":"search","query":"Interstellar","protocol":"p2p"}`)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("POST search subscription returned %d: %s", sw.Code, sw.Body.String())
+	}
+	var searchRule subscriptionRule
+	if err := json.Unmarshal(sw.Body.Bytes(), &searchRule); err != nil || searchRule.Protocol != "p2p" {
+		t.Fatalf("expected protocol=p2p, got %+v (err=%v)", searchRule, err)
+	}
+	badProto := request(s, http.MethodPost, "/api/subscriptions", `{"name":"Bad Proto","kind":"search","query":"Interstellar","protocol":"ftp"}`)
+	if badProto.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid protocol, got %d", badProto.Code)
 	}
 
 	// Delete rule cleanly.

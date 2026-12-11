@@ -21,8 +21,8 @@ This document defines Cloud Torrent's product principles, information architectu
 
 ```mermaid
 flowchart LR
-    A["Movies & TV\n(?view=movies)"] -->|"Pick edition /\nWatchlist"| C["Files & downloads\n(/?view=library)"]
-    B["Search torrents\n(?view=discover)"] -->|"Add link /\nChoose files"| C
+    A["Movies & TV\n(?view=movies)"] -->|"Pick edition /\nWatchlist"| C["Downloads\n(/?view=library)"]
+    B["Resource search\n(?view=discover)"] -->|"Add link /\nChoose files"| C
     C -->|"Inspect -> Preview -> Confirm\n(or Auto-Import)"| D["Media library\n(?view=media)"]
     C -.->|"Direct / Sequential Stream"| P["Cinema Player"]
     D -->|"Continue Watching / Gallery"| P
@@ -31,8 +31,8 @@ flowchart LR
 | View | Desktop Label | Mobile Label | Boundary |
 | --- | --- | --- | --- |
 | `?view=movies` | **Movies & TV** | **Discover** | Current-year discovery wall + Watchlist; never exposes disk paths. |
-| `?view=discover` | **Search torrents** | **Search** | Multi-protocol federated search with domain channel presets. |
-| `/?view=library` (default) | **Files & downloads** | **Files** | Unified live transfers + download directory + media inspection & import. |
+| `?view=discover` | **Resource search** | **Search** | Multi-protocol federated search (BitTorrent, Magnet, eD2K, KAD) with domain channel presets. |
+| `/?view=library` (default) | **Downloads** | **Downloads** | Unified live transfers + download directory + media inspection & import. |
 | `?view=media` | **Media library** | **Library** | Stored-only Movies / TV Series / Music gallery (`storage=stored`); zero staging actions. |
 | `?view=settings` | **Settings** | **Settings** | Four focused tabs with sticky dirty-state save/discard bar. |
 
@@ -88,6 +88,18 @@ External trackers, scrapers, and metadata providers frequently throttle or drop 
 | **Scoped User Action Failure** (clicking **Test** on an API key, unreachable `.torrent` URL, 0 online subtitle hits) | **Calm inline message** next to the owning control with one-click **Retry**. | Server request log + `X-Request-ID` |
 | **Action-Required Blocker** (disk full, overlapping import lock, unplayable format without FFmpeg, destructive delete) | **Explicit warning or confirmation dialog** with plain-language next step (`Cancel` focused by default). | `/healthz`, `/api/diagnostics`, server error log |
 
+### 4.1 UI Interaction & Feedback Best Practices
+
+Every view, form, filter bar, modal, and background poller must adhere to these seven lifecycle invariants:
+
+1. **Bounded Inline Error Lifecycle:** Inline validation and submission errors (`.dialog-error`, `.torrent-error`, `#search-status[role="alert"]`) stay visible while the user reads them (never auto-disappearing on a short toast timer), provide an explicit dismiss control (`×`) on persistent error banners, and **automatically clear** as soon as the user edits the offending field, switches tabs/views, closes the owning modal, or completes a successful submission.
+2. **Non-Destructive Filtering & State Continuity:** Switching client-side filters or protocol/channel presets after loading results must filter in place when the current payload already covers the scope, or seamlessly re-query when switching to unfetched providers—never silently discarding results into an empty screen. Starting a new search or clicking **Reset** must reset all secondary client filters (`protocol`, `size`) together.
+3. **Zero-Flicker Background Polling:** Periodic polling and WebSocket updates must diff data signatures before touching the DOM, preserve keyboard focus, scroll position, open menus, and unsaved form drafts, and never replay entrance animations or unmount/remount active controls.
+4. **Clean Modal Hygiene:** Closing any detail, matcher, or confirmation modal must clear transient per-modal error/status banners, restore scroll position without reloading the underlying page, and return keyboard focus to the trigger control.
+5. **Single-Contract Frontend↔Backend Schemas:** Every form field name, value type, validation bound (e.g., interval minimums), and response summary count must match the Go handler contract and be covered by automated Go + E2E tests.
+6. **Predictable Loading & Optimistic Transitions:** Disable only the submitting control (with clear progress text such as `Saving…` / `Searching…`) while keeping surrounding navigation responsive; cancel superseded requests via `AbortController`.
+7. **Token & Bilingual Parity by Construction:** Use semantic tokens from `web/src/tokens.css` (never raw colors/font-sizes/radii in component CSS) and translate every new label, error, and `aria-label` in `web/src/zh-CN.ts`.
+
 ---
 
 ## 5. Interaction & Player OSD Contracts
@@ -109,8 +121,8 @@ All text translates through `t(...)` during React render or controller updates�
 | --- | --- | --- |
 | Discovery Catalog | `Movies & TV` | `影视发现` |
 | Watchlist | `Watchlist` | `追剧关注` |
-| Federated Search | `Search torrents` | `种子搜索` |
-| Unified Transfer & Staging Workspace | `Files & downloads` | `文件与下载` |
+| Federated Search | `Resource search` | `资源搜索` |
+| Unified Transfer & Staging Workspace | `Downloads` | `下载` |
 | Stored Media Gallery | `Media library` | `媒体库` |
 | Explicit Organization Flow | `Organize & import` | `整理并入库` |
 | Metadata Binding Tool | `Match metadata` | `匹配影视信息` |

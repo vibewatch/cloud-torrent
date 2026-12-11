@@ -719,6 +719,7 @@ export class MovieView {
 
   closeDetails(restore = true): void {
     if (!this.dialog.open) return;
+    if (this.selected) this.messages.delete(releaseKey(this.selected));
     this.dialog.close();
     this.renderDetails();
     this.selected = null;

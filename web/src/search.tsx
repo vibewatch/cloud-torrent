@@ -328,6 +328,11 @@ export class SearchView {
   constructor(button: SearchButton) {
     this.button = button;
     this.form.addEventListener('submit', event => { event.preventDefault(); void this.search(); });
+    requiredElement<HTMLInputElement>('search-query').addEventListener('input', () => {
+      if (this.status.getAttribute('role') === 'alert' || (!this.results.length && !this.controller)) {
+        this.setStatus('');
+      }
+    });
     this.showMoreButton.addEventListener('click', () => {
       const previous = new Set(this.list.children), focus = document.activeElement === this.showMoreButton;
       this.visibleResults += RESULT_BATCH_SIZE;
@@ -422,6 +427,7 @@ export class SearchView {
       this.setActiveDomain('all');
       this.setActiveProtocol('all');
       this.resultProtocolFilter = 'all';
+      this.resultSizeFilter = 'all';
       this.selectProviders(true);
     });
   }
@@ -553,28 +559,28 @@ export class SearchView {
 
   applyDomainPreset(domain: SearchDomainPreset): void {
     if (!this.options || !domain) return;
-    if (domain === 'all') {
-      this.category.value = '';
-      this.category.dispatchEvent(new Event('custom-select-sync'));
-      this.setActiveDomain('all');
-      this.selectProviders(true);
-      return;
-    }
-    const matching = this.options.providers.filter(provider => providerMatchesDomain(provider, domain));
-    const healthyMatching = matching.filter(provider => provider.status !== 'unavailable');
-    const chosen = new Set((healthyMatching.length ? healthyMatching : matching.length ? matching : this.options.providers).map(provider => provider.id));
-    for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
-      const input = choice.querySelector('input');
-      if (input) input.checked = chosen.has(input.value);
-    }
     let nextCategory = '';
-    if (domain === 'video') {
-      if (this.categoryMaps.categories.has(9000)) nextCategory = '9000';
-      else if (this.categoryMaps.categories.has(2000) && !this.categoryMaps.categories.has(5000)) nextCategory = '2000';
-    } else if (domain === 'anime' && this.categoryMaps.categories.has(5070)) {
-      nextCategory = '5070';
-    } else if (domain === 'software' && this.categoryMaps.categories.has(4000)) {
-      nextCategory = '4000';
+    if (domain === 'all') {
+      for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
+        const input = choice.querySelector('input');
+        if (input) input.checked = true;
+      }
+    } else {
+      const matching = this.options.providers.filter(provider => providerMatchesDomain(provider, domain));
+      const healthyMatching = matching.filter(provider => provider.status !== 'unavailable');
+      const chosen = new Set((healthyMatching.length ? healthyMatching : matching.length ? matching : this.options.providers).map(provider => provider.id));
+      for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
+        const input = choice.querySelector('input');
+        if (input) input.checked = chosen.has(input.value);
+      }
+      if (domain === 'video') {
+        if (this.categoryMaps.categories.has(9000)) nextCategory = '9000';
+        else if (this.categoryMaps.categories.has(2000) && !this.categoryMaps.categories.has(5000)) nextCategory = '2000';
+      } else if (domain === 'anime' && this.categoryMaps.categories.has(5070)) {
+        nextCategory = '5070';
+      } else if (domain === 'software' && this.categoryMaps.categories.has(4000)) {
+        nextCategory = '4000';
+      }
     }
     this.category.value = nextCategory;
     this.category.dispatchEvent(new Event('custom-select-sync'));
@@ -582,6 +588,18 @@ export class SearchView {
     this.syncProtocolButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
+    const currentQuery = requiredElement<HTMLInputElement>('search-query').value.trim();
+    const selected = this.selectedProviders();
+    if (this.filters && this.query && this.query === currentQuery) {
+      const sameScope = this.filters.category === nextCategory &&
+        this.filters.providers.length === selected.length &&
+        selected.every(id => this.filters!.providers.includes(id));
+      if (sameScope) return;
+      if (currentQuery.length >= 2 && selected.length > 0) {
+        void this.search();
+        return;
+      }
+    }
     this.filtersChanged();
   }
 
@@ -793,6 +811,21 @@ export class SearchView {
     if (discoverView && !discoverView.hidden) void this.loadOptions({ refresh: true });
   }
 
+  private async loadSubscribedQueries(): Promise<void> {
+    try {
+      const resp = await request('/api/subscriptions', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const data = await resp.json() as { items?: { kind?: string; query?: string; protocol?: string }[] };
+      if (!Array.isArray(data.items)) return;
+      this.subscribedQueries.clear();
+      for (const item of data.items) {
+        if (item.kind !== 'search' || !item.query) continue;
+        const proto = item.protocol === 'p2p' ? 'p2p' : item.protocol === 'bt' ? 'bt' : 'all';
+        this.subscribedQueries.add(`${proto}:${item.query.trim().toLowerCase()}`);
+      }
+      this.updateSubscribeButton();
+    } catch { /* silent: subscription hydration is best-effort */ }
+  }
+
   loadOptions({ refresh = false } = {}): Promise<void> | null {
     const shouldRefresh = refresh || this.optionsStale;
     if (this.optionsTask || this.options && !shouldRefresh) return this.optionsTask;
@@ -808,6 +841,7 @@ export class SearchView {
         requiredElement<HTMLFieldSetElement>('search-filters').disabled = false;
         requiredElement<HTMLButtonElement>('search-submit').disabled = false;
         state.hidden = true;
+        void this.loadSubscribedQueries();
       } catch (error) {
         status.textContent = `${this.options ? t('Category list refresh failed') : t('Search filters unavailable')}: ${errorMessage(error)}`;
         retry.hidden = false;
@@ -906,6 +940,7 @@ export class SearchView {
     this.controller?.abort(); this.controller = null; this.filters = null; this.results = []; this.page = 0;
     this.more = false; this.loadingMore = false; this.pageError = ''; this.pageMessage = '';
     this.resultProtocolFilter = 'all';
+    this.resultSizeFilter = 'all';
     this.visibleResults = RESULT_BATCH_SIZE;
     this.renderResults();
     this.setStatus(this.query ? t('Filters changed. Search to apply them.') : '');
@@ -956,7 +991,7 @@ export class SearchView {
       if (query !== this.catalogQuery) this.catalogContext = null;
       this.query = query; this.filters = { providers, category: this.category.value };
       if (!repeatedSearch) {
-        this.page = 0; this.results = []; this.more = false; this.resultProtocolFilter = 'all'; this.visibleResults = RESULT_BATCH_SIZE; this.renderResults();
+        this.page = 0; this.results = []; this.more = false; this.resultProtocolFilter = 'all'; this.resultSizeFilter = 'all'; this.visibleResults = RESULT_BATCH_SIZE; this.renderResults();
       }
     } else if (!this.more || !this.filters) return;
     const filters = this.filters;

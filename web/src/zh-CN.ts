@@ -1579,5 +1579,6 @@ export default {
   'Favorite': '已收藏',
   'Continue {0}': '续播 {0}',
   'Next: {0}': '下一集：{0}',
+  'Dismiss error': '关闭错误提示',
 };
 

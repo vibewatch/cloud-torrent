@@ -9762,3 +9762,121 @@ test('unified BT, eD2K and KAD search groups providers, switches protocol preset
   expect(f.errors).toEqual([]);
 });
 
+test('inline errors clear on edit, dismiss, and navigation, and subscriptions round-trip cleanly', async ({ page }) => {
+  const subscriptions = [];
+  const f = await fixture(page, {
+    url: '/?view=library',
+    searchOptions: {
+      categories: [{ id: 2000, name: 'Movies' }, { id: 5070, name: 'Anime' }],
+      providers: [
+        { id: 'yts', name: 'YTS', protocol: 'bt', categories: [2000], domains: ['video'] },
+        { id: 'nyaa', name: 'Nyaa', protocol: 'bt', categories: [5070], domains: ['anime'] },
+      ],
+    },
+    search: route => route.fulfill({
+      json: {
+        results: [
+          {
+            name: 'Dune.2026.2160p.WEB-DL',
+            magnet: 'magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Dune',
+            provider: 'YTS',
+            protocol: 'bt',
+            size: 6442450944,
+            seeders: 80,
+          },
+        ],
+      },
+    }),
+  });
+  await page.route('**/api/subscriptions', async route => {
+    const req = route.request();
+    if (req.method() === 'GET') {
+      return route.fulfill({ json: { items: subscriptions } });
+    }
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON();
+      const idx = subscriptions.findIndex(item => item.id === body.id);
+      const saved = {
+        id: body.id || `sub_${subscriptions.length + 1}`,
+        name: body.name,
+        kind: body.kind,
+        feedUrl: body.feedUrl || '',
+        query: body.query || '',
+        protocol: body.protocol || '',
+        includeKeywords: typeof body.includeKeywords === 'string' ? body.includeKeywords : '',
+        excludeKeywords: typeof body.excludeKeywords === 'string' ? body.excludeKeywords : '',
+        minQuality: body.minQuality || 'any',
+        intervalMinutes: body.intervalMinutes || 30,
+        enabled: body.enabled !== false,
+        autoDownload: body.autoDownload !== false,
+        lastMatchCount: idx >= 0 ? subscriptions[idx].lastMatchCount : 0,
+        lastMatchTitle: idx >= 0 ? subscriptions[idx].lastMatchTitle : '',
+      };
+      if (idx >= 0) subscriptions[idx] = saved;
+      else subscriptions.push(saved);
+      return route.fulfill({ json: saved });
+    }
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/subscriptions/run', async route => {
+    for (const rule of subscriptions) {
+      rule.lastMatchCount = 2;
+      rule.lastMatchTitle = 'Dune.2026.2160p.WEB-DL';
+    }
+    return route.fulfill({ json: { checked: subscriptions.length, matched: 2, added: 1, results: [] } });
+  });
+
+  // 1. Quick-add inline error is dismissible and clears on input or navigation.
+  await page.locator('#torrent-source').fill('not-a-valid-link');
+  await page.locator('#add-submit').click();
+  await expect(page.locator('#add-dialog .dialog-error')).toBeVisible();
+  await page.locator('#add-dialog .dialog-error-dismiss').click();
+  await expect(page.locator('#add-dialog .dialog-error')).toHaveCount(0);
+
+  await page.locator('#add-submit').click();
+  await expect(page.locator('#add-dialog .dialog-error')).toBeVisible();
+  await page.locator('#torrent-source').fill('magnet:?xt=urn:btih:1234');
+  await expect(page.locator('#add-dialog .dialog-error')).toHaveCount(0);
+
+  await page.locator('#torrent-source').fill('bad-again');
+  await page.locator('#add-submit').click();
+  await expect(page.locator('#add-dialog .dialog-error')).toBeVisible();
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('#add-dialog .dialog-error')).toHaveCount(0);
+
+  // 2. Resource search validation clears on edit and domain preset switches re-query instead of clearing results.
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await page.locator('#search-query').fill('   ');
+  await page.locator('#search-submit').click();
+  await expect(page.locator('#search-status')).toContainText('2-200');
+  await page.locator('#search-query').fill('Dune');
+  await expect(page.locator('#search-status')).toHaveText('');
+  await page.locator('#search-submit').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await page.locator('#search-domain-switch [data-search-domain="anime"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+
+  // 3. Subscriptions form creates, displays, edits, and runs using canonical feedUrl/keywords/lastMatchTitle contract.
+  await page.locator('#settings-button').click();
+  await page.locator('[data-settings-tab="playback"]').click();
+  await page.locator('#sub-name').fill('4K Sci-Fi RSS');
+  await page.locator('#sub-url').fill('https://feeds.example.org/scifi.xml');
+  await page.locator('#sub-include').fill('2160p, WEB-DL');
+  await page.locator('#sub-exclude').fill('CAM');
+  await page.locator('[data-settings-subscriptions="true"] button[type="submit"]').click();
+  await expect(page.locator('[data-settings-subscriptions="true"]')).toContainText('https://feeds.example.org/scifi.xml');
+
+  await page.locator('[data-settings-subscriptions="true"] button', { hasText: 'Edit' }).click();
+  await expect(page.locator('#sub-url')).toHaveValue('https://feeds.example.org/scifi.xml');
+  await expect(page.locator('#sub-include')).toHaveValue('2160p, WEB-DL');
+  await page.locator('[data-settings-subscriptions="true"] button', { hasText: 'Cancel' }).click();
+
+  await page.locator('[data-settings-subscriptions="true"] button', { hasText: 'Run now' }).click();
+  await expect(page.locator('[data-settings-subscriptions="true"]')).toContainText('Checked 1 rules · 2 matched · 1 added.');
+  await expect(page.locator('[data-settings-subscriptions="true"]')).toContainText('Latest match: Dune.2026.2160p.WEB-DL');
+  await expect(page.locator('[data-settings-subscriptions="true"]')).toContainText('2 matched');
+  expect(f.errors).toEqual([]);
+});
+
+

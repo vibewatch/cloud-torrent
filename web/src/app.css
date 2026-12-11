@@ -779,7 +779,30 @@ input.readonly-input:hover { border-color: var(--control-border); }
 .settings-actions p[data-dirty="true"] { color: var(--orange); }
 .settings-actions p:empty { display: none; }
 #settings-form :is(input, button, summary):not(.settings-actions button) { scroll-margin-bottom: calc(var(--bottom-clearance) + var(--settings-actions-height, 100px) + var(--space-6)); }
-.dialog-error { margin-top: var(--space-5); padding-top: var(--space-5); border-top: var(--border-width) solid var(--line-danger); color: var(--red); font-size: var(--text-meta); }
+.dialog-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+  padding-top: var(--space-5);
+  border-top: var(--border-width) solid var(--line-danger);
+  color: var(--red);
+  font-size: var(--text-meta);
+}
+.dialog-error-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.dialog-error-dismiss {
+  flex: none;
+  min-width: var(--control-compact);
+  min-height: var(--control-compact);
+  padding: 0;
+  border-color: var(--line-danger);
+  background: transparent;
+  color: var(--red);
+  font-size: var(--text-control);
+  line-height: var(--leading-glyph);
+}
+.dialog-error-dismiss:hover { background: var(--red-soft); }
 
 .player-panel { position: relative; overflow: hidden; padding: 0; background: var(--player-surface); border-color: var(--player-glass-border); color: var(--ink-inverse); box-shadow: var(--shadow-player-stage); }
 .panel-heading.player-heading {

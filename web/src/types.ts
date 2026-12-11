@@ -348,21 +348,25 @@ export interface SubscriptionRule {
   id: string;
   name: string;
   kind: 'rss' | 'search';
+  feedUrl?: string;
   url?: string;
   query?: string;
   protocol?: 'all' | 'bt' | 'p2p' | string;
-  includeKeywords?: string[];
-  excludeKeywords?: string[];
+  includeKeywords?: string | string[];
+  excludeKeywords?: string | string[];
   minQuality?: string;
   preferChineseSub?: boolean;
   minSizeMb?: number;
   maxSizeMb?: number;
   intervalMinutes: number;
   enabled: boolean;
-  autoDownload: boolean;
+  autoDownload?: boolean;
+  lastRunAt?: string;
   lastCheckedAt?: string;
   lastMatchedAt?: string;
+  lastMatchTitle?: string;
   lastMatchedName?: string;
+  lastMatchCount?: number;
   lastError?: string;
   matchCount?: number;
 }

@@ -151,6 +151,14 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    setFeedback({});
+  }, [tab]);
+
+  const clearFeedback = (key: string) => {
+    setFeedback(prev => prev[key]?.text ? { ...prev, [key]: { text: '', error: false } } : prev);
+  };
+
   const savePatch = async (key: string, payload: Record<string, unknown>, successMsg?: string) => {
     setBusyKey(key);
     setFeedback(prev => ({ ...prev, [key]: { text: '', error: false } }));
@@ -261,7 +269,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
               autoComplete="off"
               value={draft}
               placeholder={status.configured ? `${t('Keep existing key')} (${status.preview || '••••'})` : t('Paste API key')}
-              onChange={event => setDraft(event.currentTarget.value)}
+              onChange={event => { setDraft(event.currentTarget.value); clearFeedback(id); }}
             />
           </label>
           {extra}
@@ -376,7 +384,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
                 autoComplete="off"
                 value={proxyDraft}
                 placeholder={proxyStatus.configured ? t('Enter new proxy URL to replace saved value') : 'socks5h://127.0.0.1:1080 or http://127.0.0.1:7890'}
-                onChange={event => setProxyDraft(event.currentTarget.value)}
+                onChange={event => { setProxyDraft(event.currentTarget.value); clearFeedback('proxy'); }}
               />
             </label>
           </div>
@@ -562,7 +570,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
           })}
         </div>}
 
-        <form className="settings-custom-indexer-form" onSubmit={submitCustom}>
+        <form className="settings-custom-indexer-form" onSubmit={submitCustom} onInput={() => clearFeedback('custom:add')} onChange={() => clearFeedback('custom:add')}>
           <div className="settings-grid">
             <label htmlFor="custom-indexer-name">
               {t('Indexer name')}
@@ -718,18 +726,21 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
     setSubPreferZh(false);
   };
 
+  const keywordsText = (value?: string | string[]) => Array.isArray(value) ? value.join(', ') : (value || '');
+
   const startEditSubscription = (rule: SubscriptionRule) => {
+    clearFeedback('subscriptions');
     setEditingSubId(rule.id);
     setSubName(rule.name);
     setSubKind(rule.kind);
-    setSubUrl(rule.url || '');
+    setSubUrl(rule.feedUrl || rule.url || '');
     setSubQuery(rule.query || '');
     setSubProtocol((rule.protocol as 'all' | 'bt' | 'p2p') || 'all');
-    setSubInclude((rule.includeKeywords || []).join(', '));
-    setSubExclude((rule.excludeKeywords || []).join(', '));
-    setSubMinQuality(rule.minQuality || '');
+    setSubInclude(keywordsText(rule.includeKeywords));
+    setSubExclude(keywordsText(rule.excludeKeywords));
+    setSubMinQuality(!rule.minQuality || rule.minQuality === 'any' ? '' : rule.minQuality);
     setSubInterval(String(rule.intervalMinutes || 30));
-    setSubAutoDownload(rule.autoDownload);
+    setSubAutoDownload(rule.autoDownload !== false);
     setSubPreferZh(Boolean(rule.preferChineseSub));
   };
 
@@ -743,7 +754,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
     setBusyKey('sub:add');
     setFeedback(prev => ({ ...prev, subscriptions: { text: '', error: false } }));
     try {
-      const splitList = (raw: string) => raw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      const normalizeKeywords = (raw: string) => raw.split(/[,，]/).map(s => s.trim()).filter(Boolean).join(', ');
       await request('/api/subscriptions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -751,14 +762,14 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
           id: isEditing ? editingSubId : undefined,
           name: subName.trim(),
           kind: subKind,
-          url: subKind === 'rss' ? subUrl.trim() : undefined,
+          feedUrl: subKind === 'rss' ? subUrl.trim() : undefined,
           query: subKind === 'search' ? subQuery.trim() : undefined,
           protocol: subKind === 'search' ? subProtocol : undefined,
-          includeKeywords: splitList(subInclude),
-          excludeKeywords: splitList(subExclude),
-          minQuality: subMinQuality,
+          includeKeywords: normalizeKeywords(subInclude),
+          excludeKeywords: normalizeKeywords(subExclude),
+          minQuality: subMinQuality || 'any',
           preferChineseSub: subPreferZh,
-          intervalMinutes: Math.max(5, Number(subInterval) || 30),
+          intervalMinutes: Math.max(15, Number(subInterval) || 30),
           enabled: existingRule ? existingRule.enabled : true,
           autoDownload: subAutoDownload,
         }),
@@ -885,7 +896,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         role={feedback.playback.error ? 'alert' : 'status'}>{feedback.playback.text}</p>}
     </div>
 
-    <form className="settings-card" data-settings-rate-schedule="true" onSubmit={saveRateSchedule}>
+    <form className="settings-card" data-settings-rate-schedule="true" onSubmit={saveRateSchedule} onInput={() => clearFeedback('rateSchedule')} onChange={() => clearFeedback('rateSchedule')}>
       <div className="settings-card-header">
         <div>
           <h3>{t('Scheduled speed limits')}</h3>
@@ -931,7 +942,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
       </div>
     </form>
 
-    <form className="settings-card" data-settings-notifications="true" onSubmit={saveNotifications}>
+    <form className="settings-card" data-settings-notifications="true" onSubmit={saveNotifications} onInput={() => clearFeedback('notifications')} onChange={() => clearFeedback('notifications')}>
       <div className="settings-card-header">
         <div>
           <h3>{t('Notifications')}</h3>
@@ -1029,11 +1040,11 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
                 {rule.minQuality && <span className="badge">{rule.minQuality}</span>}
                 {rule.preferChineseSub && <span className="badge">{t('Chinese sub')}</span>}
                 <span className="status-pill" data-status={!rule.enabled ? 'paused' : rule.lastError ? 'error' : 'complete'}>
-                  {!rule.enabled ? t('Disabled') : t`${rule.matchCount || 0} matched`}
+                  {!rule.enabled ? t('Disabled') : t`${rule.lastMatchCount ?? rule.matchCount ?? 0} matched`}
                 </span>
               </div>
-              <p className="muted settings-indexer-url">{rule.kind === 'rss' ? rule.url : `${rule.query} (${rule.protocol || 'all'})`}</p>
-              {rule.lastMatchedName && <p className="muted">{t`Latest match: ${rule.lastMatchedName}`}</p>}
+              <p className="muted settings-indexer-url">{rule.kind === 'rss' ? (rule.feedUrl || rule.url || '') : `${rule.query} (${rule.protocol || 'all'})`}</p>
+              {(rule.lastMatchTitle || rule.lastMatchedName) && <p className="muted">{t`Latest match: ${rule.lastMatchTitle || rule.lastMatchedName}`}</p>}
               {rule.lastError && <p className="torrent-error" role="alert">{rule.lastError}</p>}
               <div className="settings-inline-actions">
                 <button type="button" className="small secondary" disabled={busy} onClick={() => { void runSubscriptionNow(rule); }}>{t('Run now')}</button>
@@ -1046,7 +1057,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
         })}
       </div>}
 
-      <form className="settings-custom-indexer-form" onSubmit={createSubscription}>
+      <form className="settings-custom-indexer-form" onSubmit={createSubscription} onInput={() => clearFeedback('subscriptions')} onChange={() => clearFeedback('subscriptions')}>
         <div className="settings-grid">
           <label htmlFor="sub-name">
             {t('Rule name')}
@@ -1104,7 +1115,7 @@ export function SettingsIntegrations({ tab, mediaAvailable, onNotice, onIndexers
           </label>
           <label htmlFor="sub-interval">
             {t('Check interval (minutes)')}
-            <input id="sub-interval" type="number" min="5" max="1440" value={subInterval}
+            <input id="sub-interval" type="number" min="15" max="1440" value={subInterval}
               onChange={event => setSubInterval(event.currentTarget.value)} />
           </label>
         </div>

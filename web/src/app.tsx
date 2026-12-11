@@ -223,13 +223,30 @@ function notice(message: string, error = false) {
   resumeNotice();
 }
 document.addEventListener('player-notice', event => notice((event as CustomEvent<string>).detail));
+function clearPanelError(panel?: HTMLElement | null) {
+  panel?.querySelector('.dialog-error')?.remove();
+}
 function report(error: unknown, panel?: HTMLElement) {
   const message = errorMessage(error);
   notice(message, true);
   if (panel && !panel.hidden) {
-    let local = panel.querySelector('.dialog-error');
-    if (!local) { local = nativeElement('p', { class: 'dialog-error', role: 'alert' }); panel.append(local); }
-    local.textContent = message;
+    let local = panel.querySelector<HTMLElement>('.dialog-error');
+    if (!local) {
+      local = nativeElement('div', { class: 'dialog-error', role: 'alert' });
+      const textEl = nativeElement('span', { class: 'dialog-error-text' });
+      const dismiss = nativeElement('button', {
+        type: 'button',
+        class: 'dialog-error-dismiss',
+        'aria-label': t('Dismiss error'),
+        title: t('Dismiss error'),
+      }, '\u00d7');
+      dismiss.addEventListener('click', () => local?.remove());
+      local.append(textEl, dismiss);
+      panel.append(local);
+    }
+    const textEl = local.querySelector('.dialog-error-text');
+    if (textEl) textEl.textContent = message;
+    else local.textContent = message;
   }
 }
 mediaLibraryView = new MediaLibraryView(player, notice, report, response =>
@@ -742,6 +759,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   closeConfirmation(false);
   movieView.closeDetails(false);
   if (activeView === 'library') rememberFolder();
+  if (view !== activeView) clearPanelError($('add-dialog'));
   if (view === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
   activeView = ['library', 'media', 'movies', 'discover', 'settings'].includes(view) ? view as View : 'movies';
   if (activeView !== 'library' && activeView !== 'media') player.close(false);
@@ -1639,8 +1657,10 @@ $('torrent-source').addEventListener('paste', event => {
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? input.value.length;
     input.value = `${input.value.slice(0, start)}${flattened}${input.value.slice(end)}`;
+    clearPanelError($('add-dialog'));
   }
 });
+$('torrent-source').addEventListener('input', () => clearPanelError($('add-dialog')));
 $('add-form').addEventListener('submit', async event => {
   event.preventDefault(); const submit = $('add-submit'); submit.disabled = true;
   const source = $('torrent-source').value;
@@ -1648,15 +1668,15 @@ $('add-form').addEventListener('submit', async event => {
     const review = $('add-review').checked;
     const resp = await addSource(source, review);
     if ($('torrent-source').value === source) $('torrent-source').value = '';
-    $('add-dialog').querySelector('.dialog-error')?.remove();
+    clearPanelError($('add-dialog'));
     const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(source.trim()) ? 'ed2k' : null);
     notice(transferAddedNotice(proto, review, source));
   }
   catch (error) { report(error, $('add-dialog')); }
   finally { submit.disabled = false; }
 });
-$('add-review').addEventListener('change', renderAdd);
-$('torrent-upload').addEventListener('change', () => upload([...($('torrent-upload').files || [])]));
+$('add-review').addEventListener('change', () => { clearPanelError($('add-dialog')); renderAdd(); });
+$('torrent-upload').addEventListener('change', () => { clearPanelError($('add-dialog')); void upload([...($('torrent-upload').files || [])]); });
 let dragDepth = 0;
 const draggingFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files');
 function endFileDrag() { dragDepth = 0; $('drop-overlay').hidden = true; }
@@ -1813,7 +1833,8 @@ $('settings-form').addEventListener('submit', async event => {
   catch (error) { report(error, configDraft === draft ? $('settings-dialog') : undefined); }
   finally { settingsSaving = false; submit.disabled = false; renderSettingsStatus(); }
 });
-$('settings-form').addEventListener('input', () => { settingsRevision++; renderSettingsStatus(); });
+$('settings-form').addEventListener('input', () => { settingsRevision++; clearPanelError($('settings-dialog')); renderSettingsStatus(); });
+$('settings-form').addEventListener('change', () => { clearPanelError($('settings-dialog')); });
 document.addEventListener('before-language-change', event => {
   if (!settingsDirty() && !settingsSaving) return;
   event.preventDefault();
