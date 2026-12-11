@@ -528,6 +528,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .search-status { padding: 0 var(--space-6) var(--space-4); }
 .search-status[role="alert"] { color: var(--red); }
 .search-status:empty { display: none; }
+.search-empty-filter { margin: 0; padding: var(--space-6); }
 .search-proto-badge { display: inline-flex; align-items: center; padding: 0 var(--space-3); border: var(--border-width) solid var(--line); border-radius: var(--radius-pill); font-size: var(--text-caption); font-weight: var(--weight-badge); line-height: var(--leading-caption); color: var(--ink-secondary); background: var(--surface-raised); }
 .search-proto-badge.ed2k { color: var(--orange); border-color: var(--line-warning); background: var(--surface-warm); }
 .search-proto-badge.kad, .search-proto-badge.p2p-merged { color: var(--green); border-color: var(--line-success); background: var(--green-soft); }

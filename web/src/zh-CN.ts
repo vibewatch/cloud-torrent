@@ -957,6 +957,7 @@ export default {
   'All networks': '全部网络',
   'BT / Magnet': 'BT 种子',
   'eD2K / KAD': 'eD2K / KAD',
+  'No results match the current filter.': '当前筛选条件下暂无结果。',
   'Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.': '在 BitTorrent、eD2K 和 KAD 网络中搜索电影、剧集、音乐和其他文件。',
   'Search BT, eD2K or KAD…': '搜索 BT 种子、eD2K 或 KAD 资源…',
   'Filter results by protocol': '按协议筛选结果',

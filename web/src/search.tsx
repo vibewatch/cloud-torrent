@@ -344,6 +344,9 @@ export class SearchView {
       const target = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-result-protocol]');
       const filter = target?.dataset.resultProtocol as ResultProtocolFilter | undefined;
       if (!filter || filter === this.resultProtocolFilter) return;
+      if (this.canFilterProtocolLocally(filter)) {
+        this.applyProtocolSelectionUI(filter);
+      }
       this.resultProtocolFilter = filter;
       this.visibleResults = RESULT_BATCH_SIZE;
       this.renderResults();
@@ -483,16 +486,14 @@ export class SearchView {
     else this.setActiveProtocol('bt');
   }
 
-  applyProtocolPreset(protocol: SearchProtocolPreset): void {
-    if (!this.options || !protocol) return;
-    const providers = this.options.providers;
-    if (protocol === 'all') {
-      this.setActiveProtocol('all');
-      this.setActiveDomain('all');
-      this.selectProviders(true);
-      return;
-    }
-    const chosen = new Set(providers.filter(p => protocol === 'p2p' ? isP2PProvider(p) : !isP2PProvider(p)).map(p => p.id));
+  private protocolProviderIds(protocol: SearchProtocolPreset): string[] {
+    const providers = this.options?.providers || [];
+    if (protocol === 'all') return providers.map(p => p.id);
+    return providers.filter(p => protocol === 'p2p' ? isP2PProvider(p) : !isP2PProvider(p)).map(p => p.id);
+  }
+
+  private applyProtocolSelectionUI(protocol: SearchProtocolPreset): void {
+    const chosen = new Set(this.protocolProviderIds(protocol));
     for (const choice of this.providerList.querySelectorAll<HTMLElement>('.search-provider-choice')) {
       const input = choice.querySelector('input');
       if (input) input.checked = chosen.has(input.value);
@@ -505,9 +506,42 @@ export class SearchView {
       }
     }
     this.setActiveProtocol(protocol);
-    this.syncDomainButtons();
+    if (protocol === 'all') this.setActiveDomain('all');
+    else this.syncDomainButtons();
     this.updateProviderSummary();
     this.updateCategoryAvailability();
+  }
+
+  private canFilterProtocolLocally(protocol: SearchProtocolPreset): boolean {
+    if (!this.options || !this.query || !this.filters || this.controller) return false;
+    const currentQuery = requiredElement<HTMLInputElement>('search-query').value.trim();
+    if (this.query !== currentQuery) return false;
+    const chosen = this.protocolProviderIds(protocol);
+    if (!chosen.length) return false;
+    const nextCategory = protocol === 'p2p' && this.category.value &&
+      this.categoryMaps.categories.get(Number(this.category.value))?.provider &&
+      !chosen.includes(this.categoryMaps.categories.get(Number(this.category.value))!.provider!)
+      ? '' : this.category.value;
+    if (this.filters.category !== nextCategory) return false;
+    const fetched = new Set(this.filters.providers);
+    return chosen.every(id => fetched.has(id));
+  }
+
+  applyProtocolPreset(protocol: SearchProtocolPreset): void {
+    if (!this.options || !protocol) return;
+    const filterLocally = this.canFilterProtocolLocally(protocol);
+    this.applyProtocolSelectionUI(protocol);
+    if (filterLocally) {
+      this.resultProtocolFilter = protocol;
+      this.visibleResults = RESULT_BATCH_SIZE;
+      this.renderResults();
+      return;
+    }
+    const currentQuery = requiredElement<HTMLInputElement>('search-query').value.trim();
+    if (this.filters && this.query && this.query === currentQuery && currentQuery.length >= 2 && this.selectedProviders().length > 0) {
+      void this.search();
+      return;
+    }
     this.filtersChanged();
   }
 
@@ -869,7 +903,7 @@ export class SearchView {
   }
 
   filtersChanged(): void {
-    this.controller?.abort(); this.controller = null; this.results = []; this.page = 0;
+    this.controller?.abort(); this.controller = null; this.filters = null; this.results = []; this.page = 0;
     this.more = false; this.loadingMore = false; this.pageError = ''; this.pageMessage = '';
     this.resultProtocolFilter = 'all';
     this.visibleResults = RESULT_BATCH_SIZE;
@@ -1065,7 +1099,7 @@ export class SearchView {
       else btCount++;
     }
     const showProtocolBar = this.results.length > 0 && btCount > 0 && p2pCount > 0;
-    if (!showProtocolBar && this.resultProtocolFilter !== 'all') this.resultProtocolFilter = 'all';
+    if (!this.results.length && this.resultProtocolFilter !== 'all') this.resultProtocolFilter = 'all';
     this.resultProtocolBar.hidden = !showProtocolBar;
     if (showProtocolBar) {
       renderInto(this.resultProtocolBar, <>
@@ -1115,7 +1149,9 @@ export class SearchView {
       return numeric(value(b.result)) - numeric(value(a.result)) || a.index - b.index;
     });
     const visibleRows = rows.slice(0, this.visibleResults);
-    renderInto(this.list, visibleRows.map(({ result, index }) => {
+    renderInto(this.list, !visibleRows.length && this.results.length > 0
+      ? <p className="muted search-empty-filter">{t('No results match the current filter.')}</p>
+      : visibleRows.map(({ result, index }) => {
       const source = result.magnet || result.ed2k || result.torrent;
       const isDirectHTTP = !result.magnet && !result.ed2k && isDirectHTTPSourceUrl(result.torrent);
       const protocols = resultProtocols(result, isDirectHTTP);

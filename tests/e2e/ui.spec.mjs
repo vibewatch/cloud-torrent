@@ -9636,44 +9636,52 @@ test('unified BT, eD2K and KAD search groups providers, switches protocol preset
     searchOptions,
     search: route => {
       searchCalls++;
-      return route.fulfill({
-        json: {
-          results: [
-            {
-              name: 'Interstellar.2014.2160p.BluRay',
-              magnet: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Interstellar',
-              provider: 'YTS',
-              protocol: 'bt',
-              protocols: ['bt'],
-              size: 4294967296,
-              seeders: 120,
-              leechers: 15,
-            },
-            {
-              name: 'Interstellar.2014.1080p.mkv',
-              ed2k: ed2kMerged,
-              provider: 'eD2K Network',
-              protocol: 'ed2k',
-              protocols: ['ed2k', 'kad'],
-              size: 2147483648,
-              seeders: 19,
-              sources: 48,
-              completeSources: 19,
-            },
-            {
-              name: 'Interstellar.OST.flac',
-              ed2k: kadOnly,
-              provider: 'KAD Network',
-              protocol: 'kad',
-              protocols: ['kad'],
-              size: 524288000,
-              seeders: 11,
-              sources: 11,
-              completeSources: 0,
-            },
-          ],
+      const url = new URL(route.request().url());
+      const q = url.searchParams.get('q') || '';
+      const providers = url.searchParams.getAll('provider');
+      const allResults = [
+        {
+          name: 'Interstellar.2014.2160p.BluRay',
+          magnet: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Interstellar',
+          provider: 'YTS',
+          protocol: 'bt',
+          protocols: ['bt'],
+          size: 4294967296,
+          seeders: 120,
+          leechers: 15,
         },
-      });
+        {
+          name: 'Interstellar.2014.1080p.mkv',
+          ed2k: ed2kMerged,
+          provider: 'eD2K Network',
+          protocol: 'ed2k',
+          protocols: ['ed2k', 'kad'],
+          size: 2147483648,
+          seeders: 19,
+          sources: 48,
+          completeSources: 19,
+        },
+        {
+          name: 'Interstellar.OST.flac',
+          ed2k: kadOnly,
+          provider: 'KAD Network',
+          protocol: 'kad',
+          protocols: ['kad'],
+          size: 524288000,
+          seeders: 11,
+          sources: 11,
+          completeSources: 0,
+        },
+      ];
+      let results = allResults;
+      if (q === 'BTOnly') {
+        results = allResults.filter(r => r.protocol === 'bt');
+      } else if (providers.length > 0) {
+        const allowBT = providers.includes('yts');
+        const allowP2P = providers.includes('ed2k') || providers.includes('kad');
+        results = allResults.filter(r => (r.protocol === 'bt' ? allowBT : allowP2P));
+      }
+      return route.fulfill({ json: { results } });
     },
   });
 
@@ -9718,6 +9726,39 @@ test('unified BT, eD2K and KAD search groups providers, switches protocol preset
   await page.locator('#search-result-protocol-bar [data-result-protocol="all"]').click();
   await expect(page.locator('#search-results .row')).toHaveCount(3);
   expect(searchCalls).toBe(callsBeforeFilter);
+
+  // 4. Top network protocol switch also filters loaded All-network results in place without wiping them.
+  await page.locator('#search-protocol-switch [data-search-protocol="bt"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await expect(page.locator('#search-result-protocol-bar [data-result-protocol="bt"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#search-protocol-switch [data-search-protocol="p2p"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-result-protocol-bar [data-result-protocol="p2p"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#search-protocol-switch [data-search-protocol="all"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(3);
+  expect(searchCalls).toBe(callsBeforeFilter);
+
+  // 5. When All-network search returns only BT results, switching to eD2K/KAD preserves BT results on return.
+  await page.locator('#search-query').fill('BTOnly');
+  await page.locator('#search-query').press('Enter');
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  const callsAfterBTOnly = searchCalls;
+  await page.locator('#search-protocol-switch [data-search-protocol="p2p"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(0);
+  await expect(page.locator('#search-results .search-empty-filter')).toContainText('No results match the current filter.');
+  await page.locator('#search-protocol-switch [data-search-protocol="all"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  expect(searchCalls).toBe(callsAfterBTOnly);
+
+  // 6. Searching BT-only and then switching to eD2K/KAD automatically fetches P2P results.
+  await page.locator('#search-query').fill('Interstellar');
+  await page.locator('#search-protocol-switch [data-search-protocol="bt"]').click();
+  await page.locator('#search-query').press('Enter');
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  const callsAfterScopedBT = searchCalls;
+  await page.locator('#search-protocol-switch [data-search-protocol="p2p"]').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  expect(searchCalls).toBe(callsAfterScopedBT + 1);
   expect(f.errors).toEqual([]);
 });
 
