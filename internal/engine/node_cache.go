@@ -518,7 +518,11 @@ func (e *Engine) recordED2KClientID(engineCancel chan struct{}, clientID uint32)
 	e.ed2kClientID = clientID
 	e.ed2kHighID = true
 	e.ed2kHighIDAt = time.Now().Unix()
+	kad := e.kadNode
 	e.mut.Unlock()
+	if kad != nil {
+		kad.SetExternalIP(net.IPv4(byte(clientID), byte(clientID>>8), byte(clientID>>16), byte(clientID>>24)))
+	}
 }
 
 func (e *Engine) recordED2KServerOutcome(engineCancel chan struct{}, addr string, ok bool, rtt time.Duration, highID bool) {

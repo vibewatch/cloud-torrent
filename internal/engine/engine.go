@@ -68,8 +68,8 @@ type Engine struct {
 	ed2kWG             sync.WaitGroup
 	ed2kCallbackMu     sync.Mutex
 	ed2kActiveHooks    map[[16]byte]*ed2kTransferHook
-	ed2kExpectedCB     map[[16]byte]ed2kExpectedCallback
-	ed2kExpectedIPCB   map[string]ed2kExpectedCallback
+	ed2kExpectedCB     map[[16]byte]map[[16]byte]time.Time
+	ed2kExpectedIPCB   map[string]map[[16]byte]time.Time
 	ed2kExpectedAnonCB map[[16]byte]time.Time
 }
 

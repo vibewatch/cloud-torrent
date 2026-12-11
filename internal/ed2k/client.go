@@ -75,7 +75,11 @@ func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, in
 	buf.Write(userHash[:])
 	_ = binary.Write(&buf, binary.LittleEndian, clientID)
 	_ = binary.Write(&buf, binary.LittleEndian, listenPort)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(5)) // 5 tags
+	tagCount := uint32(5)
+	if listenPort > 0 {
+		tagCount = 6
+	}
+	_ = binary.Write(&buf, binary.LittleEndian, tagCount)
 	WriteTagString(&buf, CTName, "CloudTorrent")
 	WriteTagUint32(&buf, CTVersion, 0x3C)
 	// MiscOptions1 (eMule BaseClient.cpp layout):
@@ -92,6 +96,11 @@ func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort uint16, in
 	WriteTagUint32(&buf, CTEMuleMiscOpts1, misc1)
 	WriteTagUint32(&buf, CTEMuleMiscOpts2, misc2)
 	WriteTagUint32(&buf, CTEMuleVersion, emuleVer)
+	if listenPort > 0 {
+		// High 16 bits = Kad UDP port, low 16 bits = eMule UDP port (same UDP socket).
+		udpPorts := (uint32(listenPort) << 16) | uint32(listenPort)
+		WriteTagUint32(&buf, CTEMuleUDPPorts, udpPorts)
+	}
 	// Trailing server IP (4B) + server Port (2B)
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
@@ -676,16 +685,27 @@ func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource
 	if count > 512 {
 		count = 512
 	}
+	// Official eMule SX2 record sizes (PartFile.cpp):
+	//   v1: 12B (ip+port+srvIP+srvPort)
+	//   v2/v3: 28B (+16B userHash)
+	//   v4+: 29B (+1B cryptOptions)
+	// Check exact multiples first so non-standard or SX1 payloads parse reliably.
 	entrySize := 12
 	rem := len(body)
 	switch {
-	case rem == count*29 || (v2 && sxVer >= 2 && rem >= count*29):
+	case rem == count*29:
 		entrySize = 29
-	case rem == count*28 || (v2 && sxVer == 1 && rem >= count*28):
+	case rem == count*28:
 		entrySize = 28
 	case rem == count*13:
 		entrySize = 13
 	case rem == count*12:
+		entrySize = 12
+	case v2 && sxVer >= 4 && rem >= count*29:
+		entrySize = 29
+	case v2 && (sxVer == 2 || sxVer == 3) && rem >= count*28:
+		entrySize = 28
+	case v2 && sxVer == 1 && rem >= count*12:
 		entrySize = 12
 	case !v2 && rem > count*12 && rem >= count*28:
 		entrySize = 28
@@ -766,6 +786,9 @@ type PeerCallbacks struct {
 	OnRichSources   func(srcs []PeerSource)
 	OnQueued        func(remoteUserHash [16]byte, hasUserHash bool, queueRank uint16)
 	OnNoFile        func()
+	HasNeededPart   func(peerBitmap []bool) bool
+	CompletedBitmap func() []bool
+	OnProgress      func()
 	ClaimPart       func(peerBitmap []bool) (partIndex int, blocks []BlockRange, ok bool)
 	ReleasePart     func(partIndex int, completed bool)
 	OnBlockData     func(offset int64, data []byte) error
@@ -820,7 +843,16 @@ func handleBiDirectionalPeerReq(conn net.Conn, proto, opcode byte, payload []byt
 			st.Write(h[:])
 			_ = binary.Write(&st, binary.LittleEndian, uint16(totalParts))
 			bmBytes := (totalParts + 7) / 8
-			st.Write(make([]byte, bmBytes))
+			bits := make([]byte, bmBytes)
+			if cb.CompletedBitmap != nil {
+				doneParts := cb.CompletedBitmap()
+				for i := 0; i < totalParts && i < len(doneParts); i++ {
+					if doneParts[i] {
+						bits[i/8] |= 1 << uint(i%8)
+					}
+				}
+			}
+			st.Write(bits)
 			_ = WritePacket(conn, ProtoEDonkey, OpFileStatus, st.Bytes())
 		} else {
 			_ = WritePacket(conn, ProtoEDonkey, OpFileReqAnsNoFil, h[:])
@@ -832,7 +864,7 @@ func handleBiDirectionalPeerReq(conn net.Conn, proto, opcode byte, payload []byt
 
 func sendRequestSources2(conn net.Conn, fileHash [16]byte) {
 	var req [19]byte
-	req[0] = 2 // Source Exchange v2
+	req[0] = 4 // SOURCEEXCHANGE2_VERSION = 4 (includes UserHash + CryptOptions)
 	binary.LittleEndian.PutUint16(req[1:3], 0)
 	copy(req[3:19], fileHash[:])
 	_ = WritePacket(conn, ProtoEMule, OpRequestSources2, req[:])
@@ -1068,6 +1100,11 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		}
 	}
 
+	// Avoid wasting an upload-queue slot on a partial peer that has zero parts we still need.
+	if !accepted && peerBitmap != nil && cb.HasNeededPart != nil && !cb.HasNeededPart(peerBitmap) {
+		return nil
+	}
+
 	// Request upload slot (unless peer already sent OP_ACCEPTUPLOADREQ on an inbound callback!).
 	if !accepted {
 		if err := WritePacket(conn, ProtoEDonkey, OpStartUploadReq, cb.FileHash[:]); err != nil {
@@ -1212,189 +1249,253 @@ func downloadPartBlocks(ctx context.Context, conn net.Conn, fileHash [16]byte, b
 func downloadPartBlocksWithCallbacks(ctx context.Context, conn net.Conn, cb PeerCallbacks, totalParts int, blocks []BlockRange) error {
 	fileHash := cb.FileHash
 	onBlockData := cb.OnBlockData
-	for idx := 0; idx < len(blocks); idx += 3 {
-		if ctx.Err() != nil {
-			return ctx.Err()
+
+	validBlocks := make([]BlockRange, 0, len(blocks))
+	var totalRemaining int64
+	for _, b := range blocks {
+		if b.End > b.Start {
+			validBlocks = append(validBlocks, b)
+			totalRemaining += b.End - b.Start
 		}
-		batch := blocks[idx:min(idx+3, len(blocks))]
+	}
+	if len(validBlocks) == 0 {
+		return nil
+	}
+
+	const maxInFlight = 3
+	nextIdx := 0
+	inFlight := make([]*blockRecvState, 0, maxInFlight)
+	byStart := make(map[int64]*blockRecvState, maxInFlight)
+	compStreams := make(map[int64]*compressedBlockState)
+
+	enqueueBlocks := func(maxToSend int) error {
+		availSlots := maxInFlight - len(inFlight)
+		if maxToSend > availSlots {
+			maxToSend = availSlots
+		}
+		remBlocks := len(validBlocks) - nextIdx
+		if maxToSend > remBlocks {
+			maxToSend = remBlocks
+		}
+		if maxToSend <= 0 {
+			return nil
+		}
+		batch := validBlocks[nextIdx : nextIdx+maxToSend]
 		if err := sendRequestParts(conn, fileHash, batch); err != nil {
 			return err
 		}
-		states := make([]*blockRecvState, 0, len(batch))
-		byStart := make(map[int64]*blockRecvState, len(batch))
-		var totalRemaining int64
 		for _, b := range batch {
-			span := b.End - b.Start
-			if span <= 0 {
+			bs := &blockRecvState{start: b.Start, cursor: b.Start, end: b.End}
+			inFlight = append(inFlight, bs)
+			byStart[b.Start] = bs
+		}
+		nextIdx += maxToSend
+		return nil
+	}
+
+	pruneAndRefill := func() error {
+		kept := inFlight[:0]
+		for _, bs := range inFlight {
+			if bs.cursor >= bs.end {
+				delete(byStart, bs.start)
 				continue
 			}
-			bs := &blockRecvState{start: b.Start, cursor: b.Start, end: b.End}
-			states = append(states, bs)
-			byStart[b.Start] = bs
-			totalRemaining += span
+			kept = append(kept, bs)
 		}
-		compStreams := make(map[int64]*compressedBlockState)
-		progressDeadline := time.Now().Add(25 * time.Second)
-		ignoredPackets := 0
+		inFlight = kept
+		// Sliding-window pipeline (matches eMule DownloadClient.cpp::SendBlockRequests):
+		// refill whenever in-flight blocks drop to <= 1 so the link stays saturated without RTT stalls.
+		if len(inFlight) <= 1 && nextIdx < len(validBlocks) {
+			return enqueueBlocks(maxInFlight - len(inFlight))
+		}
+		return nil
+	}
 
-		for totalRemaining > 0 {
-			_ = conn.SetDeadline(progressDeadline)
-			proto, opcode, payload, err := ReadPacket(conn)
-			if err != nil {
-				return err
-			}
-			switch {
-			case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpSendingPart && len(payload) >= 24:
-				var h [16]byte
-				copy(h[:], payload[:16])
-				if h != fileHash {
-					ignoredPackets++
-					if ignoredPackets > 64 {
-						return errors.New("excessive unrelated packets during ed2k block transfer")
-					}
-					continue
-				}
-				start := int64(binary.LittleEndian.Uint32(payload[16:20]))
-				end := int64(binary.LittleEndian.Uint32(payload[20:24]))
-				data := payload[24:]
-				if end <= start || int64(len(data)) != end-start {
-					return errors.New("malformed OP_SENDINGPART range")
-				}
-				if !acceptRawSubBlock(states, start, end) {
-					return errors.New("out-of-bounds or duplicate OP_SENDINGPART range")
-				}
-				if err := onBlockData(start, data); err != nil {
-					return err
-				}
-				totalRemaining -= int64(len(data))
-				progressDeadline = time.Now().Add(25 * time.Second)
-				ignoredPackets = 0
+	if err := enqueueBlocks(maxInFlight); err != nil {
+		return err
+	}
 
-			case proto == ProtoEMule && opcode == OpSendingPartI64 && len(payload) >= 32:
-				var h [16]byte
-				copy(h[:], payload[:16])
-				if h != fileHash {
-					ignoredPackets++
-					if ignoredPackets > 64 {
-						return errors.New("excessive unrelated packets during ed2k block transfer")
-					}
-					continue
-				}
-				start := int64(binary.LittleEndian.Uint64(payload[16:24]))
-				end := int64(binary.LittleEndian.Uint64(payload[24:32]))
-				data := payload[32:]
-				if end <= start || int64(len(data)) != end-start || start < 0 || end < 0 {
-					return errors.New("malformed OP_SENDINGPART_I64 range")
-				}
-				if !acceptRawSubBlock(states, start, end) {
-					return errors.New("out-of-bounds or duplicate OP_SENDINGPART_I64 range")
-				}
-				if err := onBlockData(start, data); err != nil {
-					return err
-				}
-				totalRemaining -= int64(len(data))
-				progressDeadline = time.Now().Add(25 * time.Second)
-				ignoredPackets = 0
+	progressDeadline := time.Now().Add(25 * time.Second)
+	ignoredPackets := 0
 
-			case proto == ProtoEMule && (opcode == OpCompressedPart || opcode == OpCompressedPart64):
-				var start int64
-				var compSize uint32
-				var chunk []byte
-				if opcode == OpCompressedPart {
-					if len(payload) < 24 {
-						return errors.New("truncated OP_COMPRESSEDPART")
-					}
-					var h [16]byte
-					copy(h[:], payload[:16])
-					if h != fileHash {
-						ignoredPackets++
-						if ignoredPackets > 64 {
-							return errors.New("excessive unrelated packets during ed2k block transfer")
-						}
-						continue
-					}
-					start = int64(binary.LittleEndian.Uint32(payload[16:20]))
-					compSize = binary.LittleEndian.Uint32(payload[20:24])
-					chunk = payload[24:]
-				} else {
-					if len(payload) < 28 {
-						return errors.New("truncated OP_COMPRESSEDPART_I64")
-					}
-					var h [16]byte
-					copy(h[:], payload[:16])
-					if h != fileHash {
-						ignoredPackets++
-						if ignoredPackets > 64 {
-							return errors.New("excessive unrelated packets during ed2k block transfer")
-						}
-						continue
-					}
-					rawStart := binary.LittleEndian.Uint64(payload[16:24])
-					if rawStart > uint64(maxED2KFileSize) {
-						return errors.New("out-of-range OP_COMPRESSEDPART_I64 start offset")
-					}
-					start = int64(rawStart)
-					compSize = binary.LittleEndian.Uint32(payload[24:28])
-					chunk = payload[28:]
-				}
-				bs := byStart[start]
-				if bs == nil || bs.cursor != bs.start {
-					return errors.New("unexpected or duplicate compressed block start offset")
-				}
-				st := compStreams[start]
-				if st == nil {
-					targetSpan := bs.end - bs.start
-					if targetSpan <= 0 || compSize == 0 || compSize > MaxPacketBytes {
-						return errors.New("invalid compressed block header")
-					}
-					bs.compressed = true
-					st = &compressedBlockState{
-						start:           start,
-						expectedTarget:  targetSpan,
-						compressedTotal: int(compSize),
-					}
-					compStreams[start] = st
-				} else if int(compSize) != st.compressedTotal {
-					return errors.New("inconsistent OP_COMPRESSEDPART total size")
-				}
-				if len(chunk) == 0 || st.buf.Len()+len(chunk) > st.compressedTotal {
-					return errors.New("overflowing OP_COMPRESSEDPART stream")
-				}
-				st.buf.Write(chunk)
-				progressDeadline = time.Now().Add(25 * time.Second)
-				ignoredPackets = 0
-				if st.buf.Len() == st.compressedTotal {
-					zr, zErr := zlib.NewReader(bytes.NewReader(st.buf.Bytes()))
-					if zErr != nil {
-						return fmt.Errorf("inflate OP_COMPRESSEDPART: %w", zErr)
-					}
-					raw, rErr := io.ReadAll(io.LimitReader(zr, st.expectedTarget+1))
-					_ = zr.Close()
-					if rErr != nil || int64(len(raw)) != st.expectedTarget {
-						return errors.New("inflated OP_COMPRESSEDPART size mismatch")
-					}
-					if err := onBlockData(start, raw); err != nil {
-						return err
-					}
-					bs.cursor = bs.end
-					totalRemaining -= int64(len(raw))
-					delete(compStreams, start)
-				}
-
-			case proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2):
-				deliverSXSources(cb, payload, opcode == OpAnswerSources2)
-
-			case (proto == ProtoEDonkey || proto == ProtoEMule) && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
-				return errors.New("peer ended block transfer")
-
-			default:
-				if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
-					continue
-				}
+	for totalRemaining > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		_ = conn.SetDeadline(progressDeadline)
+		proto, opcode, payload, err := ReadPacket(conn)
+		if err != nil {
+			return err
+		}
+		switch {
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpSendingPart && len(payload) >= 24:
+			var h [16]byte
+			copy(h[:], payload[:16])
+			if h != fileHash {
 				ignoredPackets++
 				if ignoredPackets > 64 {
-					return errors.New("excessive non-data packets during ed2k block transfer")
+					return errors.New("excessive unrelated packets during ed2k block transfer")
 				}
+				continue
+			}
+			start := int64(binary.LittleEndian.Uint32(payload[16:20]))
+			end := int64(binary.LittleEndian.Uint32(payload[20:24]))
+			data := payload[24:]
+			if end <= start || int64(len(data)) != end-start {
+				return errors.New("malformed OP_SENDINGPART range")
+			}
+			if !acceptRawSubBlock(inFlight, start, end) {
+				return errors.New("out-of-bounds or duplicate OP_SENDINGPART range")
+			}
+			if err := onBlockData(start, data); err != nil {
+				return err
+			}
+			if cb.OnProgress != nil {
+				cb.OnProgress()
+			}
+			totalRemaining -= int64(len(data))
+			progressDeadline = time.Now().Add(25 * time.Second)
+			ignoredPackets = 0
+			if err := pruneAndRefill(); err != nil {
+				return err
+			}
+
+		case proto == ProtoEMule && opcode == OpSendingPartI64 && len(payload) >= 32:
+			var h [16]byte
+			copy(h[:], payload[:16])
+			if h != fileHash {
+				ignoredPackets++
+				if ignoredPackets > 64 {
+					return errors.New("excessive unrelated packets during ed2k block transfer")
+				}
+				continue
+			}
+			start := int64(binary.LittleEndian.Uint64(payload[16:24]))
+			end := int64(binary.LittleEndian.Uint64(payload[24:32]))
+			data := payload[32:]
+			if end <= start || int64(len(data)) != end-start || start < 0 || end < 0 {
+				return errors.New("malformed OP_SENDINGPART_I64 range")
+			}
+			if !acceptRawSubBlock(inFlight, start, end) {
+				return errors.New("out-of-bounds or duplicate OP_SENDINGPART_I64 range")
+			}
+			if err := onBlockData(start, data); err != nil {
+				return err
+			}
+			if cb.OnProgress != nil {
+				cb.OnProgress()
+			}
+			totalRemaining -= int64(len(data))
+			progressDeadline = time.Now().Add(25 * time.Second)
+			ignoredPackets = 0
+			if err := pruneAndRefill(); err != nil {
+				return err
+			}
+
+		case proto == ProtoEMule && (opcode == OpCompressedPart || opcode == OpCompressedPart64):
+			var start int64
+			var compSize uint32
+			var chunk []byte
+			if opcode == OpCompressedPart {
+				if len(payload) < 24 {
+					return errors.New("truncated OP_COMPRESSEDPART")
+				}
+				var h [16]byte
+				copy(h[:], payload[:16])
+				if h != fileHash {
+					ignoredPackets++
+					if ignoredPackets > 64 {
+						return errors.New("excessive unrelated packets during ed2k block transfer")
+					}
+					continue
+				}
+				start = int64(binary.LittleEndian.Uint32(payload[16:20]))
+				compSize = binary.LittleEndian.Uint32(payload[20:24])
+				chunk = payload[24:]
+			} else {
+				if len(payload) < 28 {
+					return errors.New("truncated OP_COMPRESSEDPART_I64")
+				}
+				var h [16]byte
+				copy(h[:], payload[:16])
+				if h != fileHash {
+					ignoredPackets++
+					if ignoredPackets > 64 {
+						return errors.New("excessive unrelated packets during ed2k block transfer")
+					}
+					continue
+				}
+				rawStart := binary.LittleEndian.Uint64(payload[16:24])
+				if rawStart > uint64(maxED2KFileSize) {
+					return errors.New("out-of-range OP_COMPRESSEDPART_I64 start offset")
+				}
+				start = int64(rawStart)
+				compSize = binary.LittleEndian.Uint32(payload[24:28])
+				chunk = payload[28:]
+			}
+			bs := byStart[start]
+			if bs == nil || bs.cursor != bs.start {
+				return errors.New("unexpected or duplicate compressed block start offset")
+			}
+			st := compStreams[start]
+			if st == nil {
+				targetSpan := bs.end - bs.start
+				if targetSpan <= 0 || compSize == 0 || compSize > MaxPacketBytes {
+					return errors.New("invalid compressed block header")
+				}
+				bs.compressed = true
+				st = &compressedBlockState{
+					start:           start,
+					expectedTarget:  targetSpan,
+					compressedTotal: int(compSize),
+				}
+				compStreams[start] = st
+			} else if int(compSize) != st.compressedTotal {
+				return errors.New("inconsistent OP_COMPRESSEDPART total size")
+			}
+			if len(chunk) == 0 || st.buf.Len()+len(chunk) > st.compressedTotal {
+				return errors.New("overflowing OP_COMPRESSEDPART stream")
+			}
+			st.buf.Write(chunk)
+			if cb.OnProgress != nil {
+				cb.OnProgress()
+			}
+			progressDeadline = time.Now().Add(25 * time.Second)
+			ignoredPackets = 0
+			if st.buf.Len() == st.compressedTotal {
+				zr, zErr := zlib.NewReader(bytes.NewReader(st.buf.Bytes()))
+				if zErr != nil {
+					return fmt.Errorf("inflate OP_COMPRESSEDPART: %w", zErr)
+				}
+				raw, rErr := io.ReadAll(io.LimitReader(zr, st.expectedTarget+1))
+				_ = zr.Close()
+				if rErr != nil || int64(len(raw)) != st.expectedTarget {
+					return errors.New("inflated OP_COMPRESSEDPART size mismatch")
+				}
+				if err := onBlockData(start, raw); err != nil {
+					return err
+				}
+				bs.cursor = bs.end
+				totalRemaining -= int64(len(raw))
+				delete(compStreams, start)
+				if err := pruneAndRefill(); err != nil {
+					return err
+				}
+			}
+
+		case proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2):
+			deliverSXSources(cb, payload, opcode == OpAnswerSources2)
+
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
+			return errors.New("peer ended block transfer")
+
+		default:
+			if handleBiDirectionalPeerReq(conn, proto, opcode, payload, cb, totalParts) {
+				continue
+			}
+			ignoredPackets++
+			if ignoredPackets > 64 {
+				return errors.New("excessive non-data packets during ed2k block transfer")
 			}
 		}
 	}

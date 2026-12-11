@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -266,9 +267,10 @@ func parseNodesDat(data []byte, allowLoopback bool) ([]KadContact, error) {
 // KadNodeConfig configures a persistent Kademlia v2 UDP node.
 type KadNodeConfig struct {
 	ID            KadID
-	ListenAddr    string // e.g. ":50008" or ":0"
-	TCPPort       uint16 // our inbound eD2K TCP port advertised to KAD peers
-	AllowLoopback bool   // for local unit tests only
+	UserHash      [16]byte // optional eD2K user hash for client UDP obfuscation decryption
+	ListenAddr    string   // e.g. ":50008" or ":0"
+	TCPPort       uint16   // our inbound eD2K TCP port advertised to KAD peers
+	AllowLoopback bool     // for local unit tests only
 }
 
 // KadStats summarizes the live health of the Kademlia v2 node.
@@ -298,9 +300,11 @@ type kadEvent struct {
 // KadNode implements an active Kademlia v2 UDP node with persistent routing table,
 // incoming request responder, iterative source lookup, and buddy callback signaling.
 type KadNode struct {
-	id            KadID
-	tcpPort       uint16
-	allowLoopback bool
+	id              KadID
+	userHash        [16]byte
+	udpVerifySecret uint32
+	tcpPort         uint16
+	allowLoopback   bool
 
 	conn net.PacketConn
 	port int
@@ -350,8 +354,16 @@ func StartKadNode(cfg KadNodeConfig) (*KadNode, error) {
 	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
 		udpPort = ua.Port
 	}
+	var secBuf [4]byte
+	_, _ = rand.Read(secBuf[:])
+	verifySecret := binary.LittleEndian.Uint32(secBuf[:])
+	if verifySecret == 0 {
+		verifySecret = 0x5A3C9617
+	}
 	n := &KadNode{
 		id:              id,
+		userHash:        cfg.UserHash,
+		udpVerifySecret: verifySecret,
 		tcpPort:         cfg.TCPPort,
 		allowLoopback:   cfg.AllowLoopback,
 		conn:            conn,
@@ -611,6 +623,22 @@ func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpP
 	n.trimContactsLocked()
 }
 
+func (n *KadNode) udpVerifyKeyForIP(ip net.IP) uint32 {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return 0
+	}
+	var buf [8]byte
+	binary.LittleEndian.PutUint32(buf[0:4], n.udpVerifySecret)
+	copy(buf[4:8], ip4)
+	sum := md5.Sum(buf[:])
+	k := binary.LittleEndian.Uint32(sum[0:4])
+	if k == 0 {
+		k = 1
+	}
+	return k
+}
+
 func (n *KadNode) markContactsFailed(keys []string) {
 	if len(keys) == 0 {
 		return
@@ -620,7 +648,10 @@ func (n *KadNode) markContactsFailed(keys []string) {
 	for _, k := range keys {
 		if c, ok := n.contacts[k]; ok {
 			c.FailCount++
-			if c.FailCount >= 5 && c.SuccessCount == 0 {
+			if c.FailCount >= 3 {
+				c.Verified = false
+			}
+			if (c.FailCount >= 5 && c.SuccessCount == 0) || c.FailCount >= 8 {
 				delete(n.contacts, k)
 			}
 		}
@@ -647,9 +678,17 @@ func (n *KadNode) readLoop() {
 		if !ok || !isUsableKadIP(from.IP, n.allowLoopback) {
 			continue
 		}
-		proto := buf[0]
-		opcode := buf[1]
-		body := buf[2:cnt]
+		pkt := buf[:cnt]
+		if pkt[0] != ProtoKad && pkt[0] != ProtoKadPacked {
+			plain, isKad, _, _, decrypted := DecryptClientUDPPacket(pkt, n.id, n.userHash, from.IP, n.udpVerifyKeyForIP(from.IP))
+			if !decrypted || !isKad || len(plain) < 2 {
+				continue
+			}
+			pkt = plain
+		}
+		proto := pkt[0]
+		opcode := pkt[1]
+		body := pkt[2:]
 		if proto == ProtoKadPacked {
 			zr, zErr := zlib.NewReader(bytes.NewReader(body))
 			if zErr != nil {
@@ -786,6 +825,20 @@ func (n *KadNode) handlePacket(from *net.UDPAddr, opcode byte, body []byte) {
 	case OpKad2FirewalledAck:
 		n.MarkTCPReachable()
 	}
+}
+
+// SetExternalIP records a discovered public IPv4 address for this KAD node
+// (e.g. from an eD2K server HighID assignment) if usable and not yet set.
+func (n *KadNode) SetExternalIP(ip net.IP) {
+	ip4 := ip.To4()
+	if ip4 == nil || !isUsableKadIP(ip4, n.allowLoopback) {
+		return
+	}
+	n.mu.Lock()
+	if n.externalIP == "" {
+		n.externalIP = ip4.String()
+	}
+	n.mu.Unlock()
 }
 
 // MarkTCPReachable marks the local node as externally reachable on its eD2K TCP port
@@ -1023,15 +1076,14 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource) {
 					buddyIP = uint32(uval)
 				}
 			case kadTagBuddyHash:
+				// eMule Search.cpp publishes TAG_BUDDYHASH via md4str(uBuddyID.GetData())
+				// (already in CUInt128 wire order) and reads it straight back without swapping.
 				if len(bval) == 16 {
 					copy(src.BuddyID[:], bval)
 					hasBuddyID = true
 				} else if len(sval) == 32 {
 					if raw, dErr := hex.DecodeString(sval); dErr == nil && len(raw) == 16 {
-						var rawArr [16]byte
-						copy(rawArr[:], raw)
-						id := KadIDFromHash(rawArr)
-						copy(src.BuddyID[:], id[:])
+						copy(src.BuddyID[:], raw)
 						hasBuddyID = true
 					}
 				}
@@ -1368,8 +1420,34 @@ func (n *KadNode) FindSources(ctx context.Context, fileHash [16]byte, fileSize i
 	}
 
 searchPhase:
-	// Phase 2: Send KADEMLIA2_SEARCH_SOURCE_REQ to the 24 closest discovered nodes.
-	closest := sortShortlist(false, 24)
+	// Phase 2: Send KADEMLIA2_SEARCH_SOURCE_REQ to the 24 closest responsive or unqueried nodes,
+	// falling back to Phase 1 non-responders only if fewer than 24 live/unqueried candidates exist.
+	liveList := make([]KadContact, 0, len(candidates))
+	deadList := make([]KadContact, 0, len(candidates))
+	for k, c := range candidates {
+		if queriedRoute[k] && !respondedRoute[k] {
+			deadList = append(deadList, c)
+		} else {
+			liveList = append(liveList, c)
+		}
+	}
+	sort.Slice(liveList, func(i, j int) bool {
+		return KadXORLess(liveList[i].ID, liveList[j].ID, target)
+	})
+	closest := liveList
+	if len(closest) < 24 && len(deadList) > 0 {
+		sort.Slice(deadList, func(i, j int) bool {
+			return KadXORLess(deadList[i].ID, deadList[j].ID, target)
+		})
+		need := 24 - len(closest)
+		if need > len(deadList) {
+			need = len(deadList)
+		}
+		closest = append(closest, deadList[:need]...)
+	}
+	if len(closest) > 24 {
+		closest = closest[:24]
+	}
 	var sreq [26]byte
 	copy(sreq[0:16], target[:])
 	binary.LittleEndian.PutUint16(sreq[16:18], 0) // startPos = 0
@@ -1460,6 +1538,13 @@ func (n *KadNode) RequestBuddyCallback(buddyAddr string, buddyID [16]byte, fileH
 // RequestDirectCallback sends an eMule OP_DIRECTCALLBACKREQ (0xC5 0x95) UDP datagram
 // to a type=6 firewalled peer, asking it to connect back directly to our inbound TCP port.
 func (n *KadNode) RequestDirectCallback(udpAddr string, ourUserHash [16]byte, ourTCPPort uint16, ourCryptOptions byte) error {
+	return n.RequestDirectCallbackWithOptions(udpAddr, ourUserHash, ourTCPPort, ourCryptOptions, [16]byte{}, false, 0)
+}
+
+// RequestDirectCallbackWithOptions sends OP_DIRECTCALLBACKREQ, encrypting the UDP datagram
+// with eMule's RC4-MD5 UDP obfuscation when the remote peer requests or requires encryption
+// and both the remote user hash and our public IPv4 address are known.
+func (n *KadNode) RequestDirectCallbackWithOptions(udpAddr string, ourUserHash [16]byte, ourTCPPort uint16, ourCryptOptions byte, remoteUserHash [16]byte, hasRemoteHash bool, remoteCryptOptions byte) error {
 	if udpAddr == "" || ourTCPPort == 0 {
 		return errors.New("invalid direct callback parameters")
 	}
@@ -1476,6 +1561,17 @@ func (n *KadNode) RequestDirectCallback(udpAddr string, ourUserHash [16]byte, ou
 	binary.LittleEndian.PutUint16(pkt[2:4], ourTCPPort)
 	copy(pkt[4:20], ourUserHash[:])
 	pkt[20] = ourCryptOptions
-	_, err = n.conn.WriteTo(pkt[:], ua)
+	wire := pkt[:]
+	if hasRemoteHash && (remoteCryptOptions&(PeerCryptRequests|PeerCryptRequires)) != 0 {
+		n.mu.RLock()
+		extIPStr := n.externalIP
+		n.mu.RUnlock()
+		if extIP := net.ParseIP(extIPStr); extIP != nil {
+			if enc, encErr := EncryptED2KUDPPacket(pkt[:], remoteUserHash, extIP); encErr == nil {
+				wire = enc
+			}
+		}
+	}
+	_, err = n.conn.WriteTo(wire, ua)
 	return err
 }

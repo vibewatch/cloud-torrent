@@ -37,11 +37,6 @@ type ed2kTransferHook struct {
 	handleInboundPeer func(conn net.Conn, remoteHash [16]byte, alreadyAccepted bool) bool
 }
 
-type ed2kExpectedCallback struct {
-	fileHash  [16]byte
-	expiresAt time.Time
-}
-
 func ed2kPeerFailureBackoff(fails int) time.Duration {
 	if fails <= 1 {
 		return 3 * time.Minute
@@ -109,48 +104,68 @@ func (e *Engine) expectED2KCallback(remoteUserHash, fileHash [16]byte) {
 }
 
 func (e *Engine) expectED2KCallbackWithTTL(remoteUserHash, fileHash [16]byte, ttl time.Duration) {
-	if remoteUserHash == ([16]byte{}) {
+	if remoteUserHash == ([16]byte{}) || fileHash == ([16]byte{}) || ttl <= 0 {
 		return
 	}
 	now := time.Now()
+	exp := now.Add(ttl)
 	e.ed2kCallbackMu.Lock()
 	if e.ed2kExpectedCB == nil {
-		e.ed2kExpectedCB = make(map[[16]byte]ed2kExpectedCallback)
+		e.ed2kExpectedCB = make(map[[16]byte]map[[16]byte]time.Time)
 	}
 	if len(e.ed2kExpectedCB) > 512 {
-		for k, v := range e.ed2kExpectedCB {
-			if now.After(v.expiresAt) {
+		for k, files := range e.ed2kExpectedCB {
+			for fh, ts := range files {
+				if now.After(ts) {
+					delete(files, fh)
+				}
+			}
+			if len(files) == 0 {
 				delete(e.ed2kExpectedCB, k)
 			}
 		}
 	}
-	e.ed2kExpectedCB[remoteUserHash] = ed2kExpectedCallback{
-		fileHash:  fileHash,
-		expiresAt: now.Add(ttl),
+	files := e.ed2kExpectedCB[remoteUserHash]
+	if files == nil {
+		files = make(map[[16]byte]time.Time)
+		e.ed2kExpectedCB[remoteUserHash] = files
+	}
+	if prev, ok := files[fileHash]; !ok || exp.After(prev) {
+		files[fileHash] = exp
 	}
 	e.ed2kCallbackMu.Unlock()
 }
 
 func (e *Engine) expectED2KIPCallback(ip string, fileHash [16]byte, ttl time.Duration) {
 	ip = net.ParseIP(ip).String()
-	if ip == "" || ip == "<nil>" {
+	if ip == "" || ip == "<nil>" || fileHash == ([16]byte{}) || ttl <= 0 {
 		return
 	}
 	now := time.Now()
+	exp := now.Add(ttl)
 	e.ed2kCallbackMu.Lock()
 	if e.ed2kExpectedIPCB == nil {
-		e.ed2kExpectedIPCB = make(map[string]ed2kExpectedCallback)
+		e.ed2kExpectedIPCB = make(map[string]map[[16]byte]time.Time)
 	}
 	if len(e.ed2kExpectedIPCB) > 512 {
-		for k, v := range e.ed2kExpectedIPCB {
-			if now.After(v.expiresAt) {
+		for k, files := range e.ed2kExpectedIPCB {
+			for fh, ts := range files {
+				if now.After(ts) {
+					delete(files, fh)
+				}
+			}
+			if len(files) == 0 {
 				delete(e.ed2kExpectedIPCB, k)
 			}
 		}
 	}
-	e.ed2kExpectedIPCB[ip] = ed2kExpectedCallback{
-		fileHash:  fileHash,
-		expiresAt: now.Add(ttl),
+	files := e.ed2kExpectedIPCB[ip]
+	if files == nil {
+		files = make(map[[16]byte]time.Time)
+		e.ed2kExpectedIPCB[ip] = files
+	}
+	if prev, ok := files[fileHash]; !ok || exp.After(prev) {
+		files[fileHash] = exp
 	}
 	e.ed2kCallbackMu.Unlock()
 }
@@ -706,7 +721,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		}
 		for i := range totalParts {
 			if partState[i] == 1 && (peerBitmap == nil || (i < len(peerBitmap) && peerBitmap[i])) &&
-				!partLastActive[i].IsZero() && now.Sub(partLastActive[i]) > 8*time.Second {
+				!partLastActive[i].IsZero() && now.Sub(partLastActive[i]) > 20*time.Second {
 				if prevCancel := partCancel[i]; prevCancel != nil {
 					prevCancel()
 				}
@@ -719,6 +734,47 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			}
 		}
 		return 0, 0, nil, false
+	}
+
+	hasNeededPart := func(peerBitmap []bool) bool {
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		now := time.Now()
+		for i := range totalParts {
+			if peerBitmap != nil && (i >= len(peerBitmap) || !peerBitmap[i]) {
+				continue
+			}
+			if partState[i] == 0 {
+				return true
+			}
+			if partState[i] == 1 && !partLastActive[i].IsZero() && now.Sub(partLastActive[i]) > 20*time.Second {
+				return true
+			}
+		}
+		return false
+	}
+
+	completedPartBitmap := func() []bool {
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		bm := make([]bool, totalParts)
+		for i := range totalParts {
+			if partState[i] == 2 && partVerified[i] {
+				bm[i] = true
+			}
+		}
+		return bm
+	}
+
+	touchPartActivity := func(partIdx int, claimID uint64) {
+		if partIdx < 0 || partIdx >= totalParts {
+			return
+		}
+		coordMu.Lock()
+		if partClaimID[partIdx] == claimID && partState[partIdx] == 1 {
+			partLastActive[partIdx] = time.Now()
+		}
+		coordMu.Unlock()
 	}
 
 	writeBlock := func(partIdx int, claimID uint64, offset int64, data []byte) error {
@@ -909,6 +965,11 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					*peerNoFile = true
 				}
 			},
+			HasNeededPart:   hasNeededPart,
+			CompletedBitmap: completedPartBitmap,
+			OnProgress: func() {
+				touchPartActivity(*activePart, *activeClaim)
+			},
 			ClaimPart: func(peerBitmap []bool) (int, []ed2k.BlockRange, bool) {
 				idx, cid, blocks, ok := claimPart(peerBitmap, peerCancel)
 				if ok {
@@ -972,7 +1033,8 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 			if peerBytes > 0 {
 				log.Printf("[transfer-ed2k] id=%s inbound peer=%s transferred %d bytes", t.InfoHash[:12], remoteAddr, peerBytes)
 			}
-			return err == nil || peerBytes > 0 || peerQueued || gotHashSet
+			_ = err
+			return peerBytes > 0 || peerQueued || gotHashSet
 		},
 	}
 	e.registerED2KTransferHook(hook)
@@ -1135,7 +1197,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 							e.expectED2KIPCallback(host, fileHash, ed2kQueuedCallbackTTL)
 						}
 						e.expectED2KAnonCallback(fileHash, 2*time.Minute)
-						_ = kad.RequestDirectCallback(s.UDPAddr, userHash, incomingPort, ourCrypt)
+						_ = kad.RequestDirectCallbackWithOptions(s.UDPAddr, userHash, incomingPort, ourCrypt, s.UserHash, s.HasUserHash, s.CryptOptions)
 						callbacksSent++
 					}
 				}
@@ -1446,6 +1508,7 @@ func (e *Engine) startED2KPeerListenerLocked() {
 	}
 	if kad, kErr := ed2k.StartKadNode(ed2k.KadNodeConfig{
 		ID:         e.kadID,
+		UserHash:   e.ed2kUserHash,
 		ListenAddr: kadListen,
 		TCPPort:    uint16(e.ed2kPort),
 	}); kErr == nil {
@@ -1591,54 +1654,70 @@ func (e *Engine) startED2KPeerListenerLocked() {
 					e.mut.Unlock()
 				}
 
-				matchInboundHook := func(wrapped net.Conn, remoteHash [16]byte) (remoteIP string, targetHook *ed2kTransferHook, anonHooks []*ed2kTransferHook, fallbackHooks []*ed2kTransferHook) {
+				matchInboundHooks := func(wrapped net.Conn, remoteHash [16]byte) (remoteIP string, targetHooks []*ed2kTransferHook, anonHooks []*ed2kTransferHook, fallbackHooks []*ed2kTransferHook) {
 					if wrapped != nil && wrapped.RemoteAddr() != nil {
 						if host, _, err := net.SplitHostPort(wrapped.RemoteAddr().String()); err == nil {
 							remoteIP = net.ParseIP(host).String()
 						}
 					}
 					now := time.Now()
-
-					e.ed2kCallbackMu.Lock()
-					if exp, ok := e.ed2kExpectedCB[remoteHash]; ok && now.Before(exp.expiresAt) {
-						targetHook = e.ed2kActiveHooks[exp.fileHash]
+					type timedHook struct {
+						hook *ed2kTransferHook
+						exp  time.Time
 					}
-					if targetHook == nil && remoteIP != "" && remoteIP != "<nil>" {
-						if exp, ok := e.ed2kExpectedIPCB[remoteIP]; ok && now.Before(exp.expiresAt) {
-							targetHook = e.ed2kActiveHooks[exp.fileHash]
-						}
-					}
-					if targetHook == nil && len(e.ed2kActiveHooks) > 0 {
-						type anonEntry struct {
-							hook *ed2kTransferHook
-							exp  time.Time
-						}
-						var pending []anonEntry
-						seenAnon := make(map[[16]byte]bool)
-						for fh, exp := range e.ed2kExpectedAnonCB {
+					seen := make(map[[16]byte]bool)
+					collectExpected := func(m map[[16]byte]time.Time) []timedHook {
+						var list []timedHook
+						for fh, exp := range m {
 							if !now.Before(exp) {
-								delete(e.ed2kExpectedAnonCB, fh)
+								delete(m, fh)
+								continue
+							}
+							if seen[fh] {
 								continue
 							}
 							if h := e.ed2kActiveHooks[fh]; h != nil {
-								pending = append(pending, anonEntry{hook: h, exp: exp})
-								seenAnon[fh] = true
+								list = append(list, timedHook{hook: h, exp: exp})
+								seen[fh] = true
 							}
 						}
-						sort.Slice(pending, func(i, j int) bool {
-							return pending[i].exp.After(pending[j].exp)
+						sort.Slice(list, func(i, j int) bool {
+							return list[i].exp.After(list[j].exp)
 						})
-						for _, p := range pending {
+						return list
+					}
+
+					e.ed2kCallbackMu.Lock()
+					if files, ok := e.ed2kExpectedCB[remoteHash]; ok {
+						for _, p := range collectExpected(files) {
+							targetHooks = append(targetHooks, p.hook)
+						}
+						if len(files) == 0 {
+							delete(e.ed2kExpectedCB, remoteHash)
+						}
+					}
+					if remoteIP != "" && remoteIP != "<nil>" {
+						if files, ok := e.ed2kExpectedIPCB[remoteIP]; ok {
+							for _, p := range collectExpected(files) {
+								targetHooks = append(targetHooks, p.hook)
+							}
+							if len(files) == 0 {
+								delete(e.ed2kExpectedIPCB, remoteIP)
+							}
+						}
+					}
+					if len(e.ed2kActiveHooks) > 0 {
+						for _, p := range collectExpected(e.ed2kExpectedAnonCB) {
 							anonHooks = append(anonHooks, p.hook)
 						}
 						for fh, h := range e.ed2kActiveHooks {
-							if !seenAnon[fh] {
+							if !seen[fh] {
 								fallbackHooks = append(fallbackHooks, h)
 							}
 						}
 					}
 					e.ed2kCallbackMu.Unlock()
-					return remoteIP, targetHook, anonHooks, fallbackHooks
+					return remoteIP, targetHooks, anonHooks, fallbackHooks
 				}
 
 				onCallbackPeer := func(wrapped net.Conn, remoteHash [16]byte) bool {
@@ -1649,16 +1728,19 @@ func (e *Engine) startED2KPeerListenerLocked() {
 							}
 						}
 					}
-					remoteIP, targetHook, anonHooks, fallbackHooks := matchInboundHook(wrapped, remoteHash)
+					remoteIP, targetHooks, anonHooks, fallbackHooks := matchInboundHooks(wrapped, remoteHash)
 					if e.isKnownED2KServerIP(engineCancel, remoteIP) {
 						// Known eD2K servers connect back after OP_LOGINREQUEST solely to verify
 						// our HighID TCP port; ServePeerConnWithOptions already replied OP_HELLOANSWER.
 						return false
 					}
-					if targetHook != nil {
-						log.Printf("[transfer-ed2k] inbound callback matched peer=%v", wrapped.RemoteAddr())
-						targetHook.handleInboundPeer(wrapped, remoteHash, false)
-						return true
+					if len(targetHooks) > 0 {
+						log.Printf("[transfer-ed2k] inbound callback matched peer=%v (%d candidate file(s))", wrapped.RemoteAddr(), len(targetHooks))
+						for _, h := range targetHooks {
+							if h.handleInboundPeer(wrapped, remoteHash, false) {
+								return true
+							}
+						}
 					}
 					if len(anonHooks) > 0 {
 						log.Printf("[transfer-ed2k] inbound anonymous callback peer=%v routed to %d pending file(s)", wrapped.RemoteAddr(), len(anonHooks))
@@ -1683,17 +1765,18 @@ func (e *Engine) startED2KPeerListenerLocked() {
 							return true
 						}
 					}
-					return len(anonHooks) > 0
+					return len(targetHooks) > 0 || len(anonHooks) > 0
 				}
 
 				onUploadAccepted := func(wrapped net.Conn, remoteHash [16]byte) bool {
-					remoteIP, targetHook, anonHooks, fallbackHooks := matchInboundHook(wrapped, remoteHash)
+					remoteIP, targetHooks, anonHooks, fallbackHooks := matchInboundHooks(wrapped, remoteHash)
 					if e.isKnownED2KServerIP(engineCancel, remoteIP) {
 						return false
 					}
-					if targetHook != nil {
-						targetHook.handleInboundPeer(wrapped, remoteHash, true)
-						return true
+					for _, h := range targetHooks {
+						if h.handleInboundPeer(wrapped, remoteHash, true) {
+							return true
+						}
 					}
 					for _, h := range anonHooks {
 						if h.handleInboundPeer(wrapped, remoteHash, true) {

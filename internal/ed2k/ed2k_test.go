@@ -1026,6 +1026,249 @@ func TestLinkTraversalServerMetPrivateIPRejectAndNilReaderGuard(t *testing.T) {
 	}
 }
 
+func TestSourceExchangeV2VersionsAndHelloUDPPorts(t *testing.T) {
+	fileHash := MD4Sum([]byte("sx2-version-check"))
+	peerHash := NewUserHash()
+
+	// SX2 v1 (12-byte records) with trailing byte to exercise version-based fallback
+	var v1 bytes.Buffer
+	v1.WriteByte(1)
+	v1.Write(fileHash[:])
+	_ = binary.Write(&v1, binary.LittleEndian, uint16(1))
+	v1.Write([]byte{8, 8, 8, 8})
+	_ = binary.Write(&v1, binary.LittleEndian, uint16(4662))
+	v1.Write(make([]byte, 6))
+	v1.WriteByte(0) // trailing byte forces sxVer branch
+	_, srcsV1 := parseSourceExchangeSources(v1.Bytes(), true)
+	if len(srcsV1) != 1 || srcsV1[0].Addr != "8.8.8.8:4662" || srcsV1[0].HasUserHash {
+		t.Fatalf("SX2 v1 parse mismatch: %+v", srcsV1)
+	}
+
+	// SX2 v2 (28-byte records: ip+port+srv+userHash, NO crypt byte) with trailing byte
+	var v2 bytes.Buffer
+	v2.WriteByte(2)
+	v2.Write(fileHash[:])
+	_ = binary.Write(&v2, binary.LittleEndian, uint16(1))
+	v2.Write([]byte{1, 1, 1, 1})
+	_ = binary.Write(&v2, binary.LittleEndian, uint16(4662))
+	v2.Write(make([]byte, 6))
+	v2.Write(peerHash[:])
+	v2.WriteByte(0)
+	_, srcsV2 := parseSourceExchangeSources(v2.Bytes(), true)
+	if len(srcsV2) != 1 || srcsV2[0].Addr != "1.1.1.1:4662" || !srcsV2[0].HasUserHash || srcsV2[0].UserHash != peerHash {
+		t.Fatalf("SX2 v2 parse mismatch: %+v", srcsV2)
+	}
+
+	// SX2 v4 (29-byte records: ip+port+srv+userHash+cryptOptions)
+	var v4 bytes.Buffer
+	v4.WriteByte(4)
+	v4.Write(fileHash[:])
+	_ = binary.Write(&v4, binary.LittleEndian, uint16(1))
+	v4.Write([]byte{9, 9, 9, 9})
+	_ = binary.Write(&v4, binary.LittleEndian, uint16(5662))
+	v4.Write(make([]byte, 6))
+	v4.Write(peerHash[:])
+	v4.WriteByte(PeerCryptSupports | PeerCryptRequests)
+	_, srcsV4 := parseSourceExchangeSources(v4.Bytes(), true)
+	if len(srcsV4) != 1 || !srcsV4[0].HasUserHash || srcsV4[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
+		t.Fatalf("SX2 v4 parse mismatch: %+v", srcsV4)
+	}
+
+	// sendRequestSources2 must request SX2 version 4
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go sendRequestSources2(c, fileHash)
+	proto, op, payload, err := ReadPacket(s)
+	if err != nil || proto != ProtoEMule || op != OpRequestSources2 || len(payload) != 19 || payload[0] != 4 {
+		t.Fatalf("sendRequestSources2 mismatch: proto=0x%x op=0x%x len=%d ver=%v err=%v", proto, op, len(payload), payload[:1], err)
+	}
+
+	// buildHelloPayload with listenPort > 0 must include CT_EMULE_UDPPORTS (0xF9) with both ports set.
+	hello := buildHelloPayload(peerHash, 0, 50008, true)
+	wantTag := []byte{TagTypeUint32, 0x01, 0x00, CTEMuleUDPPorts}
+	idx := bytes.Index(hello, wantTag)
+	if idx < 0 || idx+8 > len(hello) {
+		t.Fatalf("CT_EMULE_UDPPORTS tag missing in OP_HELLO payload")
+	}
+	gotPorts := binary.LittleEndian.Uint32(hello[idx+4 : idx+8])
+	wantPorts := (uint32(50008) << 16) | uint32(50008)
+	if gotPorts != wantPorts {
+		t.Fatalf("CT_EMULE_UDPPORTS = 0x%x, want 0x%x", gotPorts, wantPorts)
+	}
+}
+
+func TestSlidingWindowBlockPipeliningAndPeerCallbacks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 7 blocks of 2 KiB each (> maxInFlight=3) to test sliding-window pipelining over real TCP.
+	const blockLen = 2048
+	const numBlocks = 7
+	fullData := make([]byte, blockLen*numBlocks)
+	_, _ = rand.Read(fullData)
+	fileHash := MD4Sum(fullData)
+
+	blocks := make([]BlockRange, numBlocks)
+	for i := range numBlocks {
+		blocks[i] = BlockRange{Start: int64(i * blockLen), End: int64((i + 1) * blockLen)}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	var reqCounts []int
+	var reqMu sync.Mutex
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			serverErr <- aErr
+			return
+		}
+		defer conn.Close()
+
+		type reqSpan struct{ s, e uint32 }
+		var queue []reqSpan
+		readReq := func() error {
+			proto, op, payload, rErr := ReadPacket(conn)
+			if rErr != nil {
+				return rErr
+			}
+			if proto != ProtoEDonkey || op != OpRequestParts || len(payload) < 40 {
+				return fmt.Errorf("unexpected packet proto=0x%x op=0x%x", proto, op)
+			}
+			var got int
+			for i := range 3 {
+				s := binary.LittleEndian.Uint32(payload[16+i*4 : 20+i*4])
+				e := binary.LittleEndian.Uint32(payload[28+i*4 : 32+i*4])
+				if e > s {
+					queue = append(queue, reqSpan{s, e})
+					got++
+				}
+			}
+			reqMu.Lock()
+			reqCounts = append(reqCounts, got)
+			reqMu.Unlock()
+			return nil
+		}
+
+		// Initial batch of 3 blocks
+		if rErr := readReq(); rErr != nil {
+			serverErr <- rErr
+			return
+		}
+		sent := 0
+		for sent < numBlocks {
+			span := queue[0]
+			queue = queue[1:]
+			// Alternate raw OP_SENDINGPART and 2-chunk zlib OP_COMPRESSEDPART to test both paths + OnProgress heartbeat.
+			if sent%2 == 1 {
+				var zbuf bytes.Buffer
+				zw := zlib.NewWriter(&zbuf)
+				_, _ = zw.Write(fullData[span.s:span.e])
+				_ = zw.Close()
+				comp := zbuf.Bytes()
+				mid := len(comp) / 2
+				for _, part := range [][]byte{comp[:mid], comp[mid:]} {
+					var pkt bytes.Buffer
+					pkt.Write(fileHash[:])
+					_ = binary.Write(&pkt, binary.LittleEndian, span.s)
+					_ = binary.Write(&pkt, binary.LittleEndian, uint32(len(comp)))
+					pkt.Write(part)
+					if wErr := WritePacket(conn, ProtoEMule, OpCompressedPart, pkt.Bytes()); wErr != nil {
+						serverErr <- wErr
+						return
+					}
+				}
+			} else {
+				var pkt bytes.Buffer
+				pkt.Write(fileHash[:])
+				_ = binary.Write(&pkt, binary.LittleEndian, span.s)
+				_ = binary.Write(&pkt, binary.LittleEndian, span.e)
+				pkt.Write(fullData[span.s:span.e])
+				if wErr := WritePacket(conn, ProtoEDonkey, OpSendingPart, pkt.Bytes()); wErr != nil {
+					serverErr <- wErr
+					return
+				}
+			}
+			sent++
+			// When 1 block remains in the server's queue and more blocks exist, client must pipeline
+			// the next OP_REQUESTPARTS BEFORE the remaining in-flight block is even sent!
+			if len(queue) <= 1 && sent+len(queue) < numBlocks {
+				if rErr := readReq(); rErr != nil {
+					serverErr <- rErr
+					return
+				}
+			}
+		}
+		serverErr <- nil
+	}()
+
+	clientConn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer clientConn.Close()
+
+	got := make([]byte, len(fullData))
+	progressTicks := 0
+	cb := PeerCallbacks{
+		FileHash: fileHash,
+		FileSize: int64(len(fullData)),
+		OnProgress: func() {
+			progressTicks++
+		},
+		OnBlockData: func(offset int64, data []byte) error {
+			copy(got[offset:], data)
+			return nil
+		},
+	}
+	if err := downloadPartBlocksWithCallbacks(ctx, clientConn, cb, 1, blocks); err != nil {
+		t.Fatalf("downloadPartBlocksWithCallbacks: %v", err)
+	}
+	if sErr := <-serverErr; sErr != nil {
+		t.Fatalf("mock peer server error: %v", sErr)
+	}
+	if !bytes.Equal(got, fullData) {
+		t.Fatal("pipelined block download content mismatch")
+	}
+	// 3 compressed blocks x 2 chunks + 4 raw blocks = 10 progress ticks
+	if progressTicks < 10 {
+		t.Fatalf("expected OnProgress on every raw and compressed chunk (>=10), got %d", progressTicks)
+	}
+	reqMu.Lock()
+	defer reqMu.Unlock()
+	if len(reqCounts) != 3 || reqCounts[0] != 3 || reqCounts[1] != 2 || reqCounts[2] != 2 {
+		t.Fatalf("expected sliding-window OP_REQUESTPARTS counts [3 2 2], got %v", reqCounts)
+	}
+
+	// Also verify CompletedBitmap is reflected in bidirectional OP_SETREQFILEID response.
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+	go func() {
+		handleBiDirectionalPeerReq(p1, ProtoEDonkey, OpSetReqFileID, fileHash[:], PeerCallbacks{
+			FileHash: fileHash,
+			CompletedBitmap: func() []bool {
+				return []bool{true, false, true, false}
+			},
+		}, 4)
+	}()
+	proto, op, stPayload, err := ReadPacket(p2)
+	if err != nil || proto != ProtoEDonkey || op != OpFileStatus {
+		t.Fatalf("expected OpFileStatus, got proto=0x%x op=0x%x err=%v", proto, op, err)
+	}
+	bm, ok := parsePeerFileStatus(stPayload, fileHash, 4)
+	if !ok || len(bm) != 4 || !bm[0] || bm[1] || !bm[2] || bm[3] {
+		t.Fatalf("unexpected CompletedBitmap reply: ok=%v bm=%v", ok, bm)
+	}
+}
+
+
 
 
 

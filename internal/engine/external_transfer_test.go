@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1109,6 +1110,87 @@ func TestExternalRetryOnReAddSymlinkStreamGuardAndVerifiedSegmentCount(t *testin
 		t.Fatalf("expected 1/2 verified eD2K chunks when tail part is verified, got %d/%d", gotCompleted, gotChunks)
 	}
 }
+
+func TestED2KMultiFileCallbackRoutingPreservesAllFiles(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = false
+	cfg.EnableUpload = true
+	e := testEngine(t, cfg)
+
+	port := e.ED2KListenPort()
+	if port <= 0 {
+		t.Fatal("expected active eD2K listener port")
+	}
+
+	peerHash := ed2k.NewUserHash()
+	fileA := ed2k.MD4Sum([]byte("multi-file-A"))
+	fileB := ed2k.MD4Sum([]byte("multi-file-B"))
+
+	var triedMu sync.Mutex
+	var tried []string
+	done := make(chan struct{})
+
+	hookA := &ed2kTransferHook{
+		fileHash: fileA,
+		handleInboundPeer: func(conn net.Conn, remoteHash [16]byte, alreadyAccepted bool) bool {
+			triedMu.Lock()
+			tried = append(tried, "A")
+			triedMu.Unlock()
+			close(done)
+			return true
+		},
+	}
+	hookB := &ed2kTransferHook{
+		fileHash: fileB,
+		handleInboundPeer: func(conn net.Conn, remoteHash [16]byte, alreadyAccepted bool) bool {
+			triedMu.Lock()
+			tried = append(tried, "B")
+			triedMu.Unlock()
+			// Simulate OP_FILEREQANSNOFIL for file B so the same connection tries file A next.
+			return false
+		},
+	}
+	e.registerED2KTransferHook(hookA)
+	e.registerED2KTransferHook(hookB)
+	defer e.unregisterED2KTransferHook(fileA, hookA)
+	defer e.unregisterED2KTransferHook(fileB, hookB)
+
+	// Register expectations for BOTH files for the SAME peer userHash and IP;
+	// registering fileB must NOT overwrite fileA!
+	e.expectED2KCallbackWithTTL(peerHash, fileA, 5*time.Minute)
+	e.expectED2KIPCallback("127.0.0.1", fileA, 5*time.Minute)
+	e.expectED2KCallbackWithTTL(peerHash, fileB, 10*time.Minute)
+	e.expectED2KIPCallback("127.0.0.1", fileB, 10*time.Minute)
+
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 2*time.Second)
+	requireOK(t, err)
+	defer conn.Close()
+
+	// Send minimal OP_HELLO carrying peerHash
+	var hello bytes.Buffer
+	hello.WriteByte(16)
+	hello.Write(peerHash[:])
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0x01020304))
+	_ = binary.Write(&hello, binary.LittleEndian, uint16(4662))
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0)) // 0 tags
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&hello, binary.LittleEndian, uint16(0))
+	requireOK(t, ed2k.WritePacket(conn, ed2k.ProtoEDonkey, ed2k.OpHello, hello.Bytes()))
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for multi-file inbound callback routing")
+	}
+
+	triedMu.Lock()
+	defer triedMu.Unlock()
+	// fileB has newer expiry so it is tried first, declines, and fileA succeeds on the same connection!
+	if len(tried) != 2 || tried[0] != "B" || tried[1] != "A" {
+		t.Fatalf("expected multi-file callback order [B A], got %v", tried)
+	}
+}
+
 
 
 

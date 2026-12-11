@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"net"
 	"testing"
@@ -851,6 +852,10 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	if n != 36 || buf[0] != ProtoKad || buf[1] != OpKadCallbackReq {
 		t.Fatalf("unexpected buddy callback header: n=%d proto=0x%x op=0x%x", n, buf[0], buf[1])
 	}
+	wantBuddyRaw, _ := hex.DecodeString(buddyHex)
+	if !bytes.Equal(buf[2:18], wantBuddyRaw) {
+		t.Fatalf("buddy callback buddyID must match TAG_BUDDYHASH raw wire bytes without swapping: got %x want %x", buf[2:18], wantBuddyRaw)
+	}
 	if !bytes.Equal(buf[18:34], targetKad[:]) {
 		t.Fatalf("buddy callback fileHash not in CUInt128 wire order: got %x want %x", buf[18:34], targetKad[:])
 	}
@@ -1026,4 +1031,130 @@ func TestDownloadFromPeerConnQueuedAndImmediateAcceptCallback(t *testing.T) {
 		t.Fatal("inbound immediate accept downloaded bytes mismatch")
 	}
 }
+
+func TestUDPObfuscationRoundTripKadInboundAndStaleEviction(t *testing.T) {
+	ourKadID := NewRandomKadID()
+	ourUserHash := NewUserHash()
+	remoteHash := NewUserHash()
+	pubIP := net.IPv4(139, 217, 229, 154)
+
+	// 1. eD2K UDP RC4-MD5 encrypt/decrypt round-trip (OP_DIRECTCALLBACKREQ)
+	plainDirect := make([]byte, 21)
+	plainDirect[0] = ProtoEMule
+	plainDirect[1] = OpDirectCallbackReq
+	binary.LittleEndian.PutUint16(plainDirect[2:4], 50008)
+	copy(plainDirect[4:20], ourUserHash[:])
+	plainDirect[20] = PeerCryptSupports | PeerCryptRequests
+
+	encED2K, err := EncryptED2KUDPPacket(plainDirect, remoteHash, pubIP)
+	if err != nil {
+		t.Fatalf("EncryptED2KUDPPacket: %v", err)
+	}
+	if isReservedUDPProtocolMarker(encED2K[0]) {
+		t.Fatalf("obfuscated marker collided with plaintext protocol byte: 0x%x", encED2K[0])
+	}
+	dec, isKad, _, _, ok := DecryptClientUDPPacket(encED2K, KadID{}, remoteHash, pubIP, 0)
+	if !ok || isKad || !bytes.Equal(dec, plainDirect) {
+		t.Fatalf("DecryptClientUDPPacket eD2K mismatch: ok=%v isKad=%v got=%x want=%x", ok, isKad, dec, plainDirect)
+	}
+
+	// 2. KAD UDP RC4-MD5 encrypt/decrypt (both targetKadID and receiverVerifyKey modes)
+	kadPing := []byte{ProtoKad, OpKad2Ping}
+	encKadID, err := EncryptKadUDPPacket(kadPing, ourKadID, 0x11223344, 0x55667788)
+	if err != nil {
+		t.Fatalf("EncryptKadUDPPacket(id): %v", err)
+	}
+	dec, isKad, rk, sk, ok := DecryptClientUDPPacket(encKadID, ourKadID, ourUserHash, pubIP, 0)
+	if !ok || !isKad || rk != 0x11223344 || sk != 0x55667788 || !bytes.Equal(dec, kadPing) {
+		t.Fatalf("DecryptClientUDPPacket KAD(id) mismatch: ok=%v isKad=%v rk=0x%x sk=0x%x", ok, isKad, rk, sk)
+	}
+	encKadKey, err := EncryptKadUDPPacket(kadPing, KadID{}, 0xAABBCCDD, 0x12345678)
+	if err != nil {
+		t.Fatalf("EncryptKadUDPPacket(key): %v", err)
+	}
+	dec, isKad, rk, sk, ok = DecryptClientUDPPacket(encKadKey, ourKadID, ourUserHash, pubIP, 0xAABBCCDD)
+	if !ok || !isKad || rk != 0xAABBCCDD || sk != 0x12345678 || !bytes.Equal(dec, kadPing) {
+		t.Fatalf("DecryptClientUDPPacket KAD(key) mismatch: ok=%v isKad=%v rk=0x%x sk=0x%x", ok, isKad, rk, sk)
+	}
+
+	// 3. Live KadNode decrypts obfuscated KADEMLIA2_PING and replies KADEMLIA2_PONG,
+	//    and RequestDirectCallbackWithOptions sends encrypted OP_DIRECTCALLBACKREQ when requested.
+	node, err := StartKadNode(KadNodeConfig{
+		ID:            ourKadID,
+		UserHash:      ourUserHash,
+		ListenAddr:    "127.0.0.1:0",
+		TCPPort:       50008,
+		AllowLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("StartKadNode: %v", err)
+	}
+	defer node.Close()
+	node.SetExternalIP(net.IPv4(127, 0, 0, 1))
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer pc.Close()
+
+	nodeAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: node.Stats().UDPPort}
+	if _, err := pc.WriteTo(encKadID, nodeAddr); err != nil {
+		t.Fatalf("send obfuscated kad ping: %v", err)
+	}
+	buf := make([]byte, 256)
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read kad pong for obfuscated ping: %v", err)
+	}
+	if n != 4 || buf[0] != ProtoKad || buf[1] != OpKad2Pong {
+		t.Fatalf("expected KADEMLIA2_PONG reply, got n=%d proto=0x%x op=0x%x", n, buf[0], buf[1])
+	}
+
+	if err := node.RequestDirectCallbackWithOptions(pc.LocalAddr().String(), ourUserHash, 50008, PeerCryptSupports|PeerCryptRequests, remoteHash, true, PeerCryptSupports|PeerCryptRequests); err != nil {
+		t.Fatalf("RequestDirectCallbackWithOptions: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read encrypted direct callback: %v", err)
+	}
+	decCB, isKadCB, _, _, okCB := DecryptClientUDPPacket(buf[:n], KadID{}, remoteHash, net.IPv4(127, 0, 0, 1), 0)
+	if !okCB || isKadCB || len(decCB) != 21 || decCB[0] != ProtoEMule || decCB[1] != OpDirectCallbackReq {
+		t.Fatalf("expected RC4-MD5 encrypted OP_DIRECTCALLBACKREQ, ok=%v isKad=%v len=%d", okCB, isKadCB, len(decCB))
+	}
+
+	// 4. markContactsFailed demotes Verified at 3 failures and evicts stale verified contacts at 8 failures.
+	deadKey := "198.51.100.10:4672"
+	node.mu.Lock()
+	node.contacts[deadKey] = &KadContact{
+		ID:           NewRandomKadID(),
+		IP:           "198.51.100.10",
+		UDPPort:      4672,
+		Verified:     true,
+		SuccessCount: 5,
+	}
+	node.mu.Unlock()
+	for range 3 {
+		node.markContactsFailed([]string{deadKey})
+	}
+	node.mu.RLock()
+	c := node.contacts[deadKey]
+	if c == nil || c.Verified {
+		node.mu.RUnlock()
+		t.Fatalf("expected Verified cleared after 3 failures, got %+v", c)
+	}
+	node.mu.RUnlock()
+	for range 5 {
+		node.markContactsFailed([]string{deadKey})
+	}
+	node.mu.RLock()
+	_, stillPresent := node.contacts[deadKey]
+	node.mu.RUnlock()
+	if stillPresent {
+		t.Fatal("expected persistently dead verified contact to be evicted after 8 failures")
+	}
+}
+
 

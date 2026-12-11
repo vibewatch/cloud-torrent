@@ -128,6 +128,7 @@ const (
 	CTPort             byte = 0x0F
 	CTVersion          byte = 0x11
 	CTServerFlags      byte = 0x20
+	CTEMuleUDPPorts    byte = 0xF9
 	CTEMuleMiscOpts1   byte = 0xFA
 	CTEMuleVersion     byte = 0xFB
 	CTEMuleMiscOpts2   byte = 0xFE
