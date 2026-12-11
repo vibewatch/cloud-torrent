@@ -744,14 +744,15 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	}
 	targetKad := KadIDFromHash(targetFile)
 
-	// Build KADEMLIA2_SEARCH_RES with 3 real-world eMule entries:
-	//  1. type=3 firewalled w/ KAD Buddy (0xFB=BuddyIP, 0xFA=BuddyPort, 0xF8=32-hex TAG_BUDDYHASH, + unknown BSOB tag)
-	//  2. type=6 firewalled w/ Direct UDP Callback (0xFE=IP, 0xFC=UDPPort, 0xF3=0x0B)
-	//  3. type=4 non-firewalled modern HighID TCP (0xFE=IP, 0xFD=TCPPort)
+	// Build KADEMLIA2_SEARCH_RES with 4 real-world eMule entries:
+	//  1. type=3 firewalled w/ KAD Buddy (0xFB=BuddyIP in network byte order per eMule Search.cpp, 0xFA=BuddyPort, 0xF8=32-hex TAG_BUDDYHASH, + unknown BSOB tag)
+	//  2. type=6 firewalled w/ Direct UDP Callback (0xFE=IP in Kademlia host order, 0xFC=UDPPort, 0xF3=0x0B)
+	//  3. type=4 non-firewalled modern HighID TCP (0xFE=IP, 0xFD=TCPPort, 0xFC=UDPPort for OP_REASKFILEPING)
+	//  4. type=2 deprecated source type (must be ignored per eMule DownloadQueue.cpp)
 	var body bytes.Buffer
 	body.Write(make([]byte, 16)) // senderID
 	body.Write(targetKad[:])
-	_ = binary.Write(&body, binary.LittleEndian, uint16(3))
+	_ = binary.Write(&body, binary.LittleEndian, uint16(4))
 
 	writeTagHdr := func(tType, id byte) {
 		body.WriteByte(tType)
@@ -759,7 +760,7 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 		body.WriteByte(id)
 	}
 
-	// Entry 1: type=3 Buddy
+	// Entry 1: type=3 Buddy (TAG_SERVERIP is Winsock sin_addr.s_addr network byte order: [80, 29, 84, 188])
 	var ans1 [16]byte
 	ans1[0] = 0x11
 	body.Write(ans1[:])
@@ -767,7 +768,7 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	writeTagHdr(TagTypeUint8, kadTagSourceType)
 	body.WriteByte(3)
 	writeTagHdr(TagTypeUint32, kadTagServerIP)
-	_ = binary.Write(&body, binary.LittleEndian, uint32(0x501D54BC)) // 80.29.84.188
+	body.Write([]byte{80, 29, 84, 188}) // 80.29.84.188 in network byte order (sin_addr.s_addr)
 	writeTagHdr(TagTypeUint16, kadTagServerPort)
 	_ = binary.Write(&body, binary.LittleEndian, uint16(41619))
 	writeTagHdr(TagTypeString, kadTagBuddyHash)
@@ -794,24 +795,38 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	writeTagHdr(TagTypeUint8, kadTagEncryption)
 	body.WriteByte(PeerCryptSupports | PeerCryptRequests | PeerCryptDirectUDP)
 
-	// Entry 3: type=4 Direct TCP HighID
+	// Entry 3: type=4 Direct TCP HighID + UDP port for OP_REASKFILEPING
 	var ans3 [16]byte
 	ans3[0] = 0x33
 	body.Write(ans3[:])
-	body.WriteByte(3)
+	body.WriteByte(4)
 	writeTagHdr(TagTypeUint8, kadTagSourceType)
 	body.WriteByte(4)
 	writeTagHdr(TagTypeUint32, kadTagSourceIP)
 	_ = binary.Write(&body, binary.LittleEndian, uint32(0x1BDF3EBE)) // 27.223.62.190
 	writeTagHdr(TagTypeUint16, kadTagSourcePort)
 	_ = binary.Write(&body, binary.LittleEndian, uint16(22929))
+	writeTagHdr(TagTypeUint16, kadTagSourceUPort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(22939))
+
+	// Entry 4: deprecated type=2 must be skipped
+	var ans4 [16]byte
+	ans4[0] = 0x44
+	body.Write(ans4[:])
+	body.WriteByte(3)
+	writeTagHdr(TagTypeUint8, kadTagSourceType)
+	body.WriteByte(2)
+	writeTagHdr(TagTypeUint32, kadTagSourceIP)
+	_ = binary.Write(&body, binary.LittleEndian, uint32(0xCB007163)) // 203.0.113.99
+	writeTagHdr(TagTypeUint16, kadTagSourcePort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(4662))
 
 	gotTarget, srcs, _ := parseKadSearchRes(body.Bytes(), false)
 	if gotTarget != targetKad {
 		t.Fatalf("target mismatch")
 	}
 	if len(srcs) != 3 {
-		t.Fatalf("expected 3 parsed KAD sources, got %d: %+v", len(srcs), srcs)
+		t.Fatalf("expected 3 parsed KAD sources (type=2 ignored), got %d: %+v", len(srcs), srcs)
 	}
 	if !srcs[0].HasBuddy || srcs[0].BuddyAddr != "80.29.84.188:41619" || srcs[0].Addr != "" {
 		t.Fatalf("unexpected type=3 buddy source: %+v", srcs[0])
@@ -819,8 +834,8 @@ func TestParseKadSearchResBuddyType3DirectUDPType6AndDirectCallbackWire(t *testi
 	if !srcs[1].HasDirectUDP || srcs[1].UDPAddr != "125.85.87.40:38419" || srcs[1].Addr != "" {
 		t.Fatalf("unexpected type=6 direct UDP source: %+v", srcs[1])
 	}
-	if !srcs[2].IsHighID() || srcs[2].Addr != "27.223.62.190:22929" {
-		t.Fatalf("unexpected type=4 HighID source: %+v", srcs[2])
+	if !srcs[2].IsHighID() || srcs[2].Addr != "27.223.62.190:22929" || srcs[2].UDPAddr != "27.223.62.190:22939" {
+		t.Fatalf("unexpected type=4 HighID source (expected UDPAddr populated): %+v", srcs[2])
 	}
 
 	// Verify RequestBuddyCallback sends fileHash in CUInt128 order AND RequestDirectCallback sends 0xC5 0x95.
@@ -1316,7 +1331,8 @@ func TestKadSearchKeywordsAndReaskPing(t *testing.T) {
 		buf := make([]byte, 256)
 		_ = pcPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, from, err := pcPeer.ReadFrom(buf)
-		if err != nil || n < 18 || buf[0] != ProtoEMule || buf[1] != OpReaskFilePing {
+		// UDPv4 OP_REASKFILEPING is 22 bytes: [0xC5][0x90][16B hash][2B partCount=0][2B completeSources=0]
+		if err != nil || n != 22 || buf[0] != ProtoEMule || buf[1] != OpReaskFilePing {
 			return
 		}
 		var ack [4]byte

@@ -372,7 +372,18 @@ func QueryServerSourcesUDP(ctx context.Context, dial DialFunc, serverTCPAddr str
 			continue
 		}
 		r := bytes.NewReader(body)
-		for r.Len() >= 17 {
+		for entryIdx := 0; r.Len() >= 17; entryIdx++ {
+			// Official eMule UDPSocket.cpp: when a server packs multiple file
+			// responses into one OP_GLOBFOUNDSOURCES datagram, each subsequent
+			// entry is preceded by [0xE3 (ProtoEDonkey), 0x9B (OpGlobFoundSources)].
+			if entryIdx > 0 && r.Len() >= 19 {
+				pos := len(body) - r.Len()
+				var peekHash [16]byte
+				copy(peekHash[:], body[pos:pos+16])
+				if !pending[peekHash] && body[pos] == ProtoEDonkey && body[pos+1] == OpGlobFoundSources {
+					_, _ = r.Seek(2, io.SeekCurrent)
+				}
+			}
 			var hash [16]byte
 			if _, err := io.ReadFull(r, hash[:]); err != nil {
 				break
@@ -714,19 +725,44 @@ func parseSourceExchangeSources(payload []byte, v2 bool) ([16]byte, []PeerSource
 	case !v2 && rem > count*12 && rem >= count*28:
 		entrySize = 28
 	}
+	// Official eMule/aMule PartFile.cpp: SX v3/v4 serialize dwID in hybrid (host)
+	// byte order (so HighID *.*.*.0 is >= 16777216 and not mistaken for LowID),
+	// whereas SX v1/v2 serialize dwID in ED2K network byte order.
+	hybridID := (v2 && sxVer >= 3) || (!v2 && entrySize == 29)
 	var peers []PeerSource
 	for i := 0; i < count && (i+1)*entrySize <= len(body); i++ {
 		rec := body[i*entrySize : (i+1)*entrySize]
-		var ipRaw [4]byte
-		copy(ipRaw[:], rec[0:4])
 		port := binary.LittleEndian.Uint16(rec[4:6])
-		addr, ok := HighIDToPeerAddr(ipRaw, port)
-		if !ok {
-			continue
+		var addr string
+		var clientID uint32
+		if hybridID {
+			dwID := binary.LittleEndian.Uint32(rec[0:4])
+			if dwID < 0x01000000 || port == 0 {
+				continue
+			}
+			ipRaw := [4]byte{rec[3], rec[2], rec[1], rec[0]}
+			if ipRaw[0] == 0 || ipRaw[0] >= 224 {
+				continue
+			}
+			ip := net.IPv4(ipRaw[0], ipRaw[1], ipRaw[2], ipRaw[3])
+			if ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
+				continue
+			}
+			addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
+			clientID = binary.LittleEndian.Uint32(ipRaw[:])
+		} else {
+			var ipRaw [4]byte
+			copy(ipRaw[:], rec[0:4])
+			var ok bool
+			addr, ok = HighIDToPeerAddr(ipRaw, port)
+			if !ok {
+				continue
+			}
+			clientID = binary.LittleEndian.Uint32(ipRaw[:])
 		}
 		ps := PeerSource{
 			Addr:     addr,
-			ClientID: binary.LittleEndian.Uint32(ipRaw[:]),
+			ClientID: clientID,
 			Port:     port,
 		}
 		switch entrySize {

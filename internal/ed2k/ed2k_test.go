@@ -574,10 +574,10 @@ func TestSourceExchangeV1V2AndHighIDFiltering(t *testing.T) {
 		t.Fatalf("WritePacket OpRequestSources2: %v", err)
 	}
 	proto, opcode, ansPayload, err := ReadPacket(c)
-	if err != nil || proto != ProtoEMule || opcode != OpAnswerSources {
-		t.Fatalf("expected OpAnswerSources reply to OpRequestSources2, got proto=0x%x op=0x%x err=%v", proto, opcode, err)
+	if err != nil || proto != ProtoEMule || opcode != OpAnswerSources2 {
+		t.Fatalf("expected OpAnswerSources2 reply to OpRequestSources2, got proto=0x%x op=0x%x err=%v", proto, opcode, err)
 	}
-	ansHash, ansPeers := parseSourceExchangePayload(ansPayload, false)
+	ansHash, ansPeers := parseSourceExchangePayload(ansPayload, true)
 	if ansHash != fileHash || len(ansPeers) != 1 || ansPeers[0] != "45.82.80.155:4662" {
 		t.Fatalf("unexpected OpRequestSources2 answer: hash=%x peers=%+v", ansHash, ansPeers)
 	}
@@ -771,12 +771,22 @@ func TestQueryServerSourcesUDPPackedAndChunked(t *testing.T) {
 			if n < 22 || buf[0] != ProtoEDonkey || buf[1] != OpGlobGetSources2 {
 				continue
 			}
-			// Reply with a ProtoPacked (0xD4) zlib-compressed OpGlobFoundSources packet for the first hash in this batch!
+			// Reply with a ProtoPacked (0xD4) zlib-compressed OpGlobFoundSources packet containing
+			// TWO file entries separated by [0xE3, 0x9B] per official eMule UDPSocket.cpp!
 			var rawBody bytes.Buffer
-			rawBody.Write(buf[2:18])
-			rawBody.WriteByte(1) // 1 High-ID peer
+			rawBody.Write(buf[2:18]) // 1st queried hash in this batch
+			rawBody.WriteByte(1)     // 1 High-ID peer
 			rawBody.Write([]byte{8, 8, 8, byte(len(datagramSizes))})
 			_ = binary.Write(&rawBody, binary.LittleEndian, uint16(4662))
+			if n >= 2+20+16 {
+				// Official eMule server prepends [ProtoEDonkey, OpGlobFoundSources] before each extra file!
+				rawBody.WriteByte(ProtoEDonkey)
+				rawBody.WriteByte(OpGlobFoundSources)
+				rawBody.Write(buf[2+20 : 2+20+16]) // 2nd queried hash in this batch (16B hash + 4B size)
+				rawBody.WriteByte(1)
+				rawBody.Write([]byte{1, 1, 1, byte(len(datagramSizes))})
+				_ = binary.Write(&rawBody, binary.LittleEndian, uint16(4663))
+			}
 
 			var zbuf bytes.Buffer
 			zw := zlib.NewWriter(&zbuf)
@@ -809,10 +819,16 @@ func TestQueryServerSourcesUDPPackedAndChunked(t *testing.T) {
 		t.Fatalf("expected 2 MTU-safe UDP datagrams (<1200B), got %v", sizes)
 	}
 	if got1 := found[queries[0].Hash]; len(got1) != 1 || got1[0] != "8.8.8.1:4662" {
-		t.Fatalf("expected ProtoPacked peer for batch 1 hash, got %v", got1)
+		t.Fatalf("expected ProtoPacked peer for batch 1 hash 0, got %v", got1)
+	}
+	if got1b := found[queries[1].Hash]; len(got1b) != 1 || got1b[0] != "1.1.1.1:4663" {
+		t.Fatalf("expected multi-file 0xE3 0x9B separated peer for batch 1 hash 1, got %v", got1b)
 	}
 	if got2 := found[queries[32].Hash]; len(got2) != 1 || got2[0] != "8.8.8.2:4662" {
-		t.Fatalf("expected ProtoPacked peer for batch 2 hash, got %v", got2)
+		t.Fatalf("expected ProtoPacked peer for batch 2 hash 0, got %v", got2)
+	}
+	if got2b := found[queries[33].Hash]; len(got2b) != 1 || got2b[0] != "1.1.1.2:4663" {
+		t.Fatalf("expected multi-file 0xE3 0x9B separated peer for batch 2 hash 1, got %v", got2b)
 	}
 }
 
@@ -1078,48 +1094,89 @@ func TestSourceExchangeV2VersionsAndHelloUDPPorts(t *testing.T) {
 	fileHash := MD4Sum([]byte("sx2-version-check"))
 	peerHash := NewUserHash()
 
-	// SX2 v1 (12-byte records) with trailing byte to exercise version-based fallback
+	// SX2 v1 (12-byte records, ED2K network byte order) with non-palindromic IP + trailing byte
 	var v1 bytes.Buffer
 	v1.WriteByte(1)
 	v1.Write(fileHash[:])
 	_ = binary.Write(&v1, binary.LittleEndian, uint16(1))
-	v1.Write([]byte{8, 8, 8, 8})
+	v1.Write([]byte{203, 0, 113, 10}) // network order: 203.0.113.10
 	_ = binary.Write(&v1, binary.LittleEndian, uint16(4662))
 	v1.Write(make([]byte, 6))
 	v1.WriteByte(0) // trailing byte forces sxVer branch
 	_, srcsV1 := parseSourceExchangeSources(v1.Bytes(), true)
-	if len(srcsV1) != 1 || srcsV1[0].Addr != "8.8.8.8:4662" || srcsV1[0].HasUserHash {
+	if len(srcsV1) != 1 || srcsV1[0].Addr != "203.0.113.10:4662" || srcsV1[0].HasUserHash {
 		t.Fatalf("SX2 v1 parse mismatch: %+v", srcsV1)
 	}
 
-	// SX2 v2 (28-byte records: ip+port+srv+userHash, NO crypt byte) with trailing byte
+	// SX2 v2 (28-byte records, ED2K network byte order) with non-palindromic IP + trailing byte
 	var v2 bytes.Buffer
 	v2.WriteByte(2)
 	v2.Write(fileHash[:])
 	_ = binary.Write(&v2, binary.LittleEndian, uint16(1))
-	v2.Write([]byte{1, 1, 1, 1})
+	v2.Write([]byte{203, 0, 113, 20}) // network order: 203.0.113.20
 	_ = binary.Write(&v2, binary.LittleEndian, uint16(4662))
 	v2.Write(make([]byte, 6))
 	v2.Write(peerHash[:])
 	v2.WriteByte(0)
 	_, srcsV2 := parseSourceExchangeSources(v2.Bytes(), true)
-	if len(srcsV2) != 1 || srcsV2[0].Addr != "1.1.1.1:4662" || !srcsV2[0].HasUserHash || srcsV2[0].UserHash != peerHash {
+	if len(srcsV2) != 1 || srcsV2[0].Addr != "203.0.113.20:4662" || !srcsV2[0].HasUserHash || srcsV2[0].UserHash != peerHash {
 		t.Fatalf("SX2 v2 parse mismatch: %+v", srcsV2)
 	}
 
-	// SX2 v4 (29-byte records: ip+port+srv+userHash+cryptOptions)
+	// SX2 v3 (28-byte records, HYBRID host byte order per official eMule/aMule PartFile.cpp)
+	var v3 bytes.Buffer
+	v3.WriteByte(3)
+	v3.Write(fileHash[:])
+	_ = binary.Write(&v3, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&v3, binary.LittleEndian, uint32(0xCB00711E)) // hybrid order: 203.0.113.30
+	_ = binary.Write(&v3, binary.LittleEndian, uint16(4662))
+	v3.Write(make([]byte, 6))
+	v3.Write(peerHash[:])
+	_, srcsV3 := parseSourceExchangeSources(v3.Bytes(), true)
+	if len(srcsV3) != 1 || srcsV3[0].Addr != "203.0.113.30:4662" || !srcsV3[0].HasUserHash {
+		t.Fatalf("SX2 v3 hybrid-order parse mismatch: %+v", srcsV3)
+	}
+
+	// SX2 v4 (29-byte records, HYBRID host byte order):
+	//   1. Non-palindromic HighID 203.0.113.42 (0xCB00712A -> wire [42, 113, 0, 203])
+	//   2. HighID ending in .0: 198.51.100.0 (0xC6336400 -> wire [0, 100, 51, 198]) — must NOT be misclassified as LowID!
+	//   3. LowID 42 (0x0000002A) — must be filtered out!
 	var v4 bytes.Buffer
 	v4.WriteByte(4)
 	v4.Write(fileHash[:])
-	_ = binary.Write(&v4, binary.LittleEndian, uint16(1))
-	v4.Write([]byte{9, 9, 9, 9})
-	_ = binary.Write(&v4, binary.LittleEndian, uint16(5662))
-	v4.Write(make([]byte, 6))
-	v4.Write(peerHash[:])
-	v4.WriteByte(PeerCryptSupports | PeerCryptRequests)
+	_ = binary.Write(&v4, binary.LittleEndian, uint16(3))
+	for _, dwID := range []uint32{0xCB00712A, 0xC6336400, 42} {
+		_ = binary.Write(&v4, binary.LittleEndian, dwID)
+		_ = binary.Write(&v4, binary.LittleEndian, uint16(5662))
+		v4.Write(make([]byte, 6))
+		v4.Write(peerHash[:])
+		v4.WriteByte(PeerCryptSupports | PeerCryptRequests)
+	}
 	_, srcsV4 := parseSourceExchangeSources(v4.Bytes(), true)
-	if len(srcsV4) != 1 || !srcsV4[0].HasUserHash || srcsV4[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
-		t.Fatalf("SX2 v4 parse mismatch: %+v", srcsV4)
+	if len(srcsV4) != 2 || srcsV4[0].Addr != "203.0.113.42:5662" || srcsV4[1].Addr != "198.51.100.0:5662" ||
+		!srcsV4[0].HasUserHash || srcsV4[0].CryptOptions != (PeerCryptSupports|PeerCryptRequests) {
+		t.Fatalf("SX2 v4 hybrid-order parse mismatch: %+v", srcsV4)
+	}
+
+	// ReadTags must handle TagTypeBoolArray (0x06, (bits/8)+1 bytes) and TagTypeBSOB (0x0A, 1B len + data) without error.
+	var tagBuf bytes.Buffer
+	// Tag 1: TagTypeBoolArray with bits=8 -> (8/8)+1 = 2 payload bytes
+	tagBuf.WriteByte(TagTypeBoolArray)
+	_ = binary.Write(&tagBuf, binary.LittleEndian, uint16(1))
+	tagBuf.WriteByte(0xEE)
+	_ = binary.Write(&tagBuf, binary.LittleEndian, uint16(8))
+	tagBuf.Write([]byte{0xFF, 0x00})
+	// Tag 2: TagTypeBSOB with len=3
+	tagBuf.WriteByte(TagTypeBSOB)
+	_ = binary.Write(&tagBuf, binary.LittleEndian, uint16(1))
+	tagBuf.WriteByte(0xEF)
+	tagBuf.WriteByte(3)
+	tagBuf.Write([]byte{0xAA, 0xBB, 0xCC})
+	// Tag 3: standard FTFileName string after BoolArray & BSOB
+	WriteTagString(&tagBuf, FTFileName, "AfterSpecialTags.mkv")
+	parsedTags, tagErr := ReadTags(bytes.NewReader(tagBuf.Bytes()), 3)
+	if tagErr != nil || len(parsedTags) != 3 || parsedTags[2].ID != FTFileName || parsedTags[2].Str != "AfterSpecialTags.mkv" {
+		t.Fatalf("ReadTags BoolArray/BSOB failed: err=%v tags=%+v", tagErr, parsedTags)
 	}
 
 	// sendRequestSources2 must request SX2 version 4

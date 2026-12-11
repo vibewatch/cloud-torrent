@@ -408,6 +408,17 @@ func ReadTags(r *bytes.Reader, count uint32) ([]Tag, error) {
 			if _, err := r.ReadByte(); err != nil {
 				return tags, err
 			}
+		case tag.Type == TagTypeBoolArray:
+			var bits uint16
+			if err := binary.Read(r, binary.LittleEndian, &bits); err != nil {
+				return tags, errors.New("invalid ed2k boolarray tag")
+			}
+			// Official eMule (>= 0.42e.29) and aMule Tag.cpp use (bits/8)+1 bytes.
+			nBytes := (int(bits) / 8) + 1
+			if nBytes > r.Len() {
+				return tags, errors.New("truncated ed2k boolarray tag")
+			}
+			_, _ = r.Seek(int64(nBytes), io.SeekCurrent)
 		case tag.Type == TagTypeHash:
 			if r.Len() < 16 {
 				return tags, errors.New("truncated ed2k hash tag")
@@ -417,6 +428,12 @@ func ReadTags(r *bytes.Reader, count uint32) ([]Tag, error) {
 			var bLen uint32
 			if err := binary.Read(r, binary.LittleEndian, &bLen); err != nil || uint64(bLen) > uint64(r.Len()) {
 				return tags, errors.New("invalid ed2k blob tag")
+			}
+			_, _ = r.Seek(int64(bLen), io.SeekCurrent)
+		case tag.Type == TagTypeBSOB:
+			bLen, err := r.ReadByte()
+			if err != nil || int(bLen) > r.Len() {
+				return tags, errors.New("invalid ed2k bsob tag")
 			}
 			_, _ = r.Seek(int64(bLen), io.SeekCurrent)
 		default:

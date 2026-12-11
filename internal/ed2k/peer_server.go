@@ -184,8 +184,6 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 			if sf == nil || len(sf.Sources) == 0 {
 				continue
 			}
-			var sx bytes.Buffer
-			sx.Write(h[:])
 			var encoded [][]byte
 			for _, src := range sf.Sources {
 				if len(encoded) >= 64 {
@@ -201,11 +199,20 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 				encoded = append(encoded, item[:])
 			}
 			if len(encoded) > 0 {
-				_ = binary.Write(&sx, binary.LittleEndian, uint16(len(encoded)))
-				for _, item := range encoded {
-					sx.Write(item)
+				var out bytes.Buffer
+				if opcode == OpRequestSources2 {
+					out.WriteByte(1) // SX2 version 1 (12-byte ED2K network-order entries)
 				}
-				_ = WritePacket(conn, ProtoEMule, OpAnswerSources, sx.Bytes())
+				out.Write(h[:])
+				_ = binary.Write(&out, binary.LittleEndian, uint16(len(encoded)))
+				for _, item := range encoded {
+					out.Write(item)
+				}
+				if opcode == OpRequestSources2 {
+					_ = WritePacket(conn, ProtoEMule, OpAnswerSources2, out.Bytes())
+				} else {
+					_ = WritePacket(conn, ProtoEMule, OpAnswerSources, out.Bytes())
+				}
 			}
 
 		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpStartUploadReq:

@@ -1111,7 +1111,8 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 				if err := binary.Read(r, binary.LittleEndian, &bits); err != nil {
 					okTags = false
 				} else {
-					nBytes := (int(bits) + 7) / 8
+					// Official eMule (>= 0.42e.29) and aMule Tag.cpp use (bits/8)+1 bytes.
+					nBytes := (int(bits) / 8) + 1
 					if nBytes > r.Len() {
 						okTags = false
 					} else {
@@ -1236,10 +1237,15 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 			continue
 		}
 		switch src.SourceType {
+		case 2:
+			// Official eMule DownloadQueue.cpp: sourceType 2 is deprecated and ignored.
+			continue
 		case 3, 5:
 			// Firewalled source reachable via KAD Buddy callback (eMule TAG_SOURCETYPE=3 or 5).
+			// Official eMule Search.cpp / DownloadQueue.cpp store TAG_SERVERIP directly from
+			// GetBuddy()->GetIP() (network byte order / sin_addr.s_addr), NOT Kademlia host order!
 			if buddyIP != 0 && buddyPort != 0 && hasBuddyID {
-				bip := kadUint32ToIP(buddyIP)
+				bip := net.IPv4(byte(buddyIP), byte(buddyIP>>8), byte(buddyIP>>16), byte(buddyIP>>24))
 				if isUsableKadIP(bip, allowLoopback) {
 					src.BuddyAddr = net.JoinHostPort(bip.String(), strconv.Itoa(int(buddyPort)))
 					src.HasBuddy = true
@@ -1257,11 +1263,14 @@ func parseKadSearchRes(body []byte, allowLoopback bool) (KadID, []PeerSource, []
 				}
 			}
 		default:
-			// Direct connectable HighID sources: type 1 (legacy non-firewalled), 4 (modern non-firewalled), or 0/2.
+			// Direct connectable HighID sources: type 1 (legacy non-firewalled), 4 (modern non-firewalled), or 0.
 			if srcIP != 0 && src.Port != 0 {
 				ip := kadUint32ToIP(srcIP)
 				if isUsableKadIP(ip, allowLoopback) {
 					src.Addr = net.JoinHostPort(ip.String(), strconv.Itoa(int(src.Port)))
+					if srcUDPPort != 0 {
+						src.UDPAddr = net.JoinHostPort(ip.String(), strconv.Itoa(int(srcUDPPort)))
+					}
 					out = append(out, src)
 				}
 			}
@@ -1900,10 +1909,13 @@ func (n *KadNode) SendReaskFilePing(ctx context.Context, udpAddr string, fileHas
 		n.waitMu.Unlock()
 	}()
 
-	var pkt [18]byte
+	// Official eMule DownloadClient.cpp: UDPv4 OP_REASKFILEPING appends
+	// [uint16 partCount=0][uint16 completeSourcesCount=0] after the 16B file hash.
+	var pkt [22]byte
 	pkt[0] = ProtoEMule
 	pkt[1] = OpReaskFilePing
 	copy(pkt[2:18], fileHash[:])
+	// pkt[18:22] are already zero (partCount=0, completeSourcesCount=0).
 	wire := pkt[:]
 	if hasRemoteHash && (remoteCryptOptions&(PeerCryptRequests|PeerCryptRequires)) != 0 {
 		n.mu.RLock()
