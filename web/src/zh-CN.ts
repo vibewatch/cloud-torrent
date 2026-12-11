@@ -1483,6 +1483,8 @@ export default {
   'Mark unwatched': '标记为未看',
   'Marked as watched.': '已标记为已观看。',
   'Marked as unwatched.': '已标记为未观看。',
+  'Remove from Continue watching': '移出继续观看',
+  'Removed from Continue watching.': '已移出继续观看。',
   'Searches Chinese SRT/ASS subtitles by title alongside built-in zero-key Shooter file-hash lookup.': '按片名搜索伪射手 (ASSRT) 中文字幕，配合内置免密钥射手网文件哈希精准匹配。',
   'Also auto-import verified videos added outside Movies & TV': '同时自动整理入库非“影视发现”来源的高置信度已验证视频',
   'Sun': '周日',

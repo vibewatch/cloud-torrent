@@ -8032,12 +8032,19 @@ test('watchlist tab renders tracked titles and media library displays cross-devi
   await page.locator('.watchlist-card-remove').click();
   await expect(page.locator('#movies-empty-title')).toHaveText('Your watchlist is empty');
 
-  // Switch to Media Library -> Continue watching shelf is visible and dismissible
+  // Switch to Media Library -> Continue watching lives compactly in the filter bar (0 extra vertical height)
   await page.getByRole('button', { name: 'Media library', exact: true }).click();
-  await expect(page.locator('#media-continue-watching')).toBeVisible();
-  await expect(page.locator('#media-continue-watching')).toContainText('Dune: Part Two');
-  await page.locator('.media-continue-dismiss').click();
-  await expect(page.locator('#media-continue-watching')).toBeHidden();
+  await expect(page.locator('#media-continue-watching')).toHaveCount(0);
+  await expect(page.locator('#media-filter-continue')).toBeVisible();
+  await expect(page.locator('#media-filter-continue-count')).toHaveText('1');
+  await page.locator('#media-filter-continue').click();
+  await expect(page.locator('#media-list .media-list-card')).toHaveCount(1);
+  await expect(page.locator('#media-list .media-list-card')).toContainText('Dune: Part Two');
+  await expect(page.locator('#media-list .media-card-progress')).toBeVisible();
+  await page.locator('#media-list .media-list-card').first().click();
+  await page.locator('#media-actions-toggle').click();
+  await page.locator('[data-media-action="dismiss-continue"]').click();
+  await expect(page.locator('#media-filter-continue')).toBeHidden();
   expect(f.errors).toEqual([]);
 });
 

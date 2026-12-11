@@ -588,6 +588,7 @@ export function AppShell() {
         <div className="media-search">
           <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" maxLength={200} placeholder={t("Title, actor, director or file")} aria-describedby="media-filter-help" /></label>
           <button id="media-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
+          <button id="media-filter-continue" type="button" className="small secondary media-filter-continue" aria-label={t("Continue watching")} title={t("Continue watching")} aria-pressed="false" hidden>{actionIcon('play')}<span className="media-filter-continue-label">{t("Continue watching")}</span><span id="media-filter-continue-count" className="media-filter-continue-count"></span></button>
           <button id="media-filter-favorites" type="button" className="icon-button small secondary" aria-label={t("Favorites")} title={t("Favorites")} aria-pressed="false">{actionIcon('star')}</button>
           <button id="media-filter-unwatched" type="button" className="icon-button small secondary" aria-label={t("Unwatched")} title={t("Unwatched")} aria-pressed="false">{actionIcon('eye')}</button>
         </div>
@@ -609,7 +610,6 @@ export function AppShell() {
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
-      <div id="media-continue-watching" className="media-continue-watching" hidden></div>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
         <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")} hidden>

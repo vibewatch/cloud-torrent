@@ -1859,15 +1859,9 @@ footer { display: flex; justify-content: space-between; gap: var(--space-6); pad
 .media-review-filters:has(> button:nth-child(4).active) { --segment-index: 3; }
 .watchlist-card { position: relative; display: grid; gap: var(--space-2); }
 .watchlist-card-remove { width: 100%; }
-.media-continue-watching { display: grid; gap: var(--space-3); margin-bottom: var(--space-6); padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); }
-.media-continue-header h3 { margin: 0; font-size: var(--text-body); font-weight: var(--weight-title); }
-.media-continue-rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--space-3); }
-.media-continue-card { position: relative; display: flex; align-items: stretch; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--surface-raised); }
-.media-continue-resume { display: grid; gap: var(--space-1); flex: 1 1 auto; min-width: 0; padding: var(--space-3) var(--space-4); border: 0; background: transparent; text-align: left; }
-.media-continue-resume strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-control); }
-.media-continue-resume span { font-size: var(--text-caption); }
-.media-continue-resume progress { width: 100%; height: 4px; margin-top: var(--space-1); }
-.media-continue-dismiss { flex: none; align-self: flex-start; margin: var(--space-1); }
+.media-filter-continue { flex: none; gap: var(--space-1); white-space: nowrap; }
+.media-filter-continue-count { font-size: var(--text-caption); color: var(--muted); }
+.media-filter-continue.active .media-filter-continue-count { color: var(--ink-inverse); }
 .segmented-control::before, .movie-kind-switch::before, .media-review-filters::before {
   content: ""; position: absolute; z-index: -1; inset: var(--space-1) auto var(--space-1) var(--space-1);
   width: calc((100% - 2 * var(--space-1) - (var(--segment-count) - 1) * var(--space-1)) / var(--segment-count));
@@ -2283,7 +2277,11 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 .media-credit-link { padding: 0; border: 0; background: transparent; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; min-height: auto; }
 .media-credit-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
 .media-detail-actions button.icon-button.active,
-.media-search button.icon-button.active { border-color: var(--accent); color: var(--ink-inverse); background: var(--accent-soft); }
+.media-search button.active { border-color: var(--accent); color: var(--ink-inverse); background: var(--accent-soft); }
+
+@media (max-width: 720px) {
+  .media-filter-continue-label { display: none; }
+}
 
 @media (max-width: 460px) {
   .player-studio-tabs .action-icon { display: none; }

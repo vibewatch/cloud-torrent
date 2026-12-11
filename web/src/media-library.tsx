@@ -1,7 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { language, t } from './i18n.js';
 import { actionIcon } from './icons.js';
-import { bytes, errorMessage, fileKind, request, timeLabel } from './utils.js';
+import { bytes, errorMessage, fileKind, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryItem } from './types.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
@@ -395,6 +395,7 @@ export class MediaLibraryView {
   yearFilter = '';
   yearSignature = '';
   yearSelect = requiredElement<HTMLSelectElement>('media-year');
+  continueOnly = false;
   favoritesOnly = false;
   unwatchedOnly = false;
   query = '';
@@ -411,9 +412,7 @@ export class MediaLibraryView {
   retryFilter?: string;
   working = false;
   list = requiredElement('media-list');
-  continueWatchingHost = requiredElement('media-continue-watching');
   watchHistory: WatchHistoryItem[] = [];
-  continueSignature = '';
   detail = requiredElement('media-detail');
   content = requiredElement('media-detail-content');
   previewContent = requiredElement('media-preview-content');
@@ -458,6 +457,11 @@ export class MediaLibraryView {
     this.yearSelect.addEventListener('change', () => {
       if (this.working) return;
       this.yearFilter = this.yearSelect.value;
+      this.localFiltersChanged();
+    });
+    requiredElement('media-filter-continue').addEventListener('click', () => {
+      if (this.working) return;
+      this.continueOnly = !this.continueOnly;
       this.localFiltersChanged();
     });
     requiredElement('media-filter-favorites').addEventListener('click', () => {
@@ -511,38 +515,6 @@ export class MediaLibraryView {
       void this.loadPreviews();
     });
     this.detail.addEventListener('click', event => { void this.action(event); });
-    this.continueWatchingHost.addEventListener('click', event => {
-      const dismiss = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-dismiss]') : null;
-      if (dismiss?.dataset.continueDismiss) {
-        const key = dismiss.dataset.continueDismiss;
-        const existing = this.watchHistory.find(entry => entry.key === key);
-        if (existing) {
-          existing.dismissedContinue = true;
-          this.render();
-          void request('/api/watch-history', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: existing.key, itemId: existing.itemId, title: existing.title, dismissedContinue: true }),
-          }).catch(() => {});
-        } else {
-          this.watchHistory = this.watchHistory.filter(entry => entry.key !== key);
-          this.render();
-          void request(`/api/watch-history?key=${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
-        }
-        return;
-      }
-      const resume = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-continue-id]') : null;
-      if (!resume?.dataset.continueId || this.working) return;
-      const targetItem = this.items.find(candidate => candidate.id === resume.dataset.continueId);
-      if (!targetItem) return;
-      const pos = Number(resume.dataset.continuePosition) || undefined;
-      this.galleryScroll = { top: this.list.scrollTop, left: this.list.scrollLeft, windowY: window.scrollY };
-      this.selected = targetItem.id;
-      this.detailOpen = true;
-      this.render();
-      void this.playMember(targetItem, true, resume, pos);
-      void this.loadPreviews();
-    });
     document.addEventListener('before-language-change', event => {
       if (!this.pendingImports.size) return;
       event.preventDefault();
@@ -665,6 +637,15 @@ export class MediaLibraryView {
       items = items.filter(item =>
         (item.libraryCategory || (mediaIsAudio(item) ? 'music' : item.catalog?.kind === 'series' ? 'series' : 'movie')) === this.filter);
     }
+    if (this.continueOnly) {
+      const activeIds = new Set(this.watchHistory
+        .filter(e => !e.completed && !e.dismissedContinue && e.position >= 5 && e.itemId)
+        .map(e => e.itemId!));
+      const activeGroups = new Set(items
+        .filter(item => item.contentState === 'ready' && item.deleteState === 'active' && activeIds.has(item.id))
+        .map(item => item.groupId || item.id));
+      items = items.filter(item => activeGroups.has(item.groupId || item.id));
+    }
     if (this.favoritesOnly) {
       const favIds = new Set(this.watchHistory.filter(e => e.favorite && e.itemId).map(e => e.itemId!));
       const favGroups = new Set(items.filter(item => favIds.has(item.id)).map(item => item.groupId || item.id));
@@ -726,6 +707,7 @@ export class MediaLibraryView {
     this.closePlayer();
     this.closePreview();
     this.filter = 'all';
+    this.continueOnly = false;
     this.locationFilter = '';
     this.searchInput.value = this.query = '';
     this.selected = id;
@@ -769,8 +751,9 @@ export class MediaLibraryView {
     this.previewController?.abort();
     this.loadController?.abort();
     const root = requiredElement('media-view');
-    root.insertBefore(requiredElement('media-feedback'), this.continueWatchingHost);
-    root.querySelector('.media-review-layout')!.append(this.detail);
+    const layout = root.querySelector('.media-review-layout')!;
+    root.insertBefore(requiredElement('media-feedback'), layout);
+    layout.append(this.detail);
     requiredElement('file-media-inspector').hidden = true;
     requiredElement('library-view').hidden = false;
     this.inspection = false;
@@ -801,56 +784,29 @@ export class MediaLibraryView {
       this.watchHistory = parsed.items.filter(entry =>
         entry && typeof entry.key === 'string' && typeof entry.position === 'number' && (entry.completed || entry.favorite || entry.position >= 5));
       if (!this.working) this.render();
-      else this.renderContinueWatching();
     } catch {
       // Optional cross-device watch history never blocks library browsing.
     }
   }
 
-  private renderContinueWatching(): void {
-    const show = !this.inspection && !this.detailOpen && !this.query && this.filter === 'all' && this.filter === this.loadedFilter;
-    const storedPool = show ? this.visibleItems() : [];
-    const entries = show ? this.watchHistory.flatMap(entry => {
-      if (entry.completed || entry.dismissedContinue || entry.position < 5) return [];
-      const item = entry.itemId ? storedPool.find(candidate => candidate.id === entry.itemId && candidate.contentState === 'ready' && candidate.deleteState === 'active') : undefined;
-      if (!item) return [];
-      const localizedName = localizedRelease(item.catalog)?.name;
-      const displayTitle = (localizedName && localizedName !== item.catalog?.name)
-        ? playbackTitle(item, !!item.groupFolder)
-        : (entry.title || playbackTitle(item, !!item.groupFolder));
-      return [{ entry, item, displayTitle }];
-    }).slice(0, 6) : [];
-    this.continueWatchingHost.hidden = entries.length === 0;
-    const sig = JSON.stringify([language(), entries.map(({ entry, item, displayTitle }) => [entry.key, entry.position, entry.duration, item.id, displayTitle])]);
-    if (sig === this.continueSignature) return;
-    this.continueSignature = sig;
-    if (!entries.length) {
-      renderInto(this.continueWatchingHost, null);
-      return;
+  private continueGroupRecency(pool: LibraryItem[]): Map<string, number> {
+    const entryById = new Map<string, WatchHistoryItem>();
+    for (const entry of this.watchHistory) {
+      if (!entry.completed && !entry.dismissedContinue && entry.position >= 5 && entry.itemId && !entryById.has(entry.itemId)) {
+        entryById.set(entry.itemId, entry);
+      }
     }
-    renderInto(this.continueWatchingHost, <>
-      <div className="media-continue-header">
-        <h3>{t('Continue watching')}</h3>
-      </div>
-      <div className="media-continue-rail">
-        {entries.map(({ entry, item, displayTitle }) => {
-          const pct = entry.duration && entry.duration > 0 ? Math.min(98, Math.max(2, Math.round((entry.position / entry.duration) * 100))) : 0;
-          return <div className="media-continue-card" key={entry.key} data-continue-key={entry.key}>
-            <button type="button" className="media-continue-resume" data-continue-id={item.id} data-continue-position={String(entry.position)}>
-              <strong>{displayTitle}</strong>
-              <span className="muted">
-                {entry.duration && entry.duration > 0
-                  ? `${timeLabel(entry.position)} / ${timeLabel(entry.duration)}`
-                  : t`Resuming at ${timeLabel(entry.position)}.`}
-              </span>
-              {pct > 0 && <progress max={100} value={pct} aria-label={`${displayTitle} ${pct}%`} />}
-            </button>
-            <button type="button" className="icon-button media-continue-dismiss" data-continue-dismiss={entry.key}
-              aria-label={`${t('Dismiss')}: ${displayTitle}`} title={t('Dismiss')}>{actionIcon('close')}</button>
-          </div>;
-        })}
-      </div>
-    </>);
+    const recency = new Map<string, number>();
+    for (const item of pool) {
+      if (item.contentState !== 'ready' || item.deleteState !== 'active') continue;
+      const entry = entryById.get(item.id);
+      if (!entry) continue;
+      const groupKey = item.groupId || item.id;
+      const ts = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
+      const prev = recency.get(groupKey);
+      if (prev === undefined || ts > prev) recency.set(groupKey, ts);
+    }
+    return recency;
   }
 
   private async playMember(item: LibraryItem, autoplay: boolean, anchor?: HTMLElement | null, resumePosition?: number): Promise<void> {
@@ -971,6 +927,15 @@ export class MediaLibraryView {
     this.location.disabled = this.working || switching;
     this.location.dispatchEvent(new Event('custom-select-sync'));
     const storedForFacets = this.items.filter(item => item.storageState !== 'staged' && item.locationId !== 'downloads');
+    const continueRecency = this.continueGroupRecency(storedForFacets);
+    const continueCount = continueRecency.size;
+    if (this.continueOnly && continueCount === 0 && !this.loading) this.continueOnly = false;
+    const continueButton = requiredElement<HTMLButtonElement>('media-filter-continue');
+    continueButton.hidden = this.inspection || (continueCount === 0 && !this.continueOnly);
+    continueButton.disabled = this.working || switching;
+    continueButton.classList.toggle('active', this.continueOnly);
+    continueButton.setAttribute('aria-pressed', String(this.continueOnly));
+    requiredElement('media-filter-continue-count').textContent = continueCount > 0 ? String(continueCount) : '';
     const allGenres = [...new Set(storedForFacets.flatMap(item => item.catalog?.genres || []))].sort((a, b) => a.localeCompare(b));
     const allYears = [...new Set(storedForFacets.map(item => item.organization?.year || item.catalog?.year).filter((y): y is number => typeof y === 'number' && y > 1800))].sort((a, b) => b - a);
     if (this.genreFilter && !allGenres.includes(this.genreFilter)) this.genreFilter = '';
@@ -1013,6 +978,9 @@ export class MediaLibraryView {
     this.detail.hidden = switching;
     const visible = this.visibleItems();
     const groups = mediaGroups(visible);
+    if (this.continueOnly) {
+      groups.sort((a, b) => (continueRecency.get(b.id) ?? 0) - (continueRecency.get(a.id) ?? 0));
+    }
     this.list.hidden = switching || this.inspection || this.detailOpen && !!this.selected;
     this.detail.hidden = switching || !this.inspection && !this.detailOpen && groups.length > 0;
     requiredElement('media-view').classList.toggle('showing-detail', this.detailOpen && !!this.selected);
@@ -1064,7 +1032,6 @@ export class MediaLibraryView {
       this.listSignature = signature;
     }
     if (!this.inspection) loadChineseMetadata(groups.map(group => group.members[0]?.catalog), this.metadataUpdated);
-    this.renderContinueWatching();
     this.renderDetail();
     this.revealSelection();
   }
@@ -1219,6 +1186,11 @@ export class MediaLibraryView {
                 <button id="media-actions-toggle" type="button" className="file-actions-toggle"
                   aria-label={t('Media actions')} aria-haspopup="menu" aria-expanded="false" popoverTarget="media-actions-menu" disabled={this.working}>⋯</button>
                 <div id="media-actions-menu" className="file-action-list" popover="auto" role="menu" aria-label={t('Media actions')}>
+                  {!this.inspection && item.storageState !== 'staged' && this.watchHistory.some(e =>
+                    !e.completed && !e.dismissedContinue && e.position >= 5 &&
+                    (e.itemId === item.id || (group?.members.some(m => m.id === e.itemId) ?? false))) && (
+                    <button type="button" role="menuitem" data-media-action="dismiss-continue">{t('Remove from Continue watching')}</button>
+                  )}
                   <button type="button" className="danger" role="menuitem" data-media-action="request-delete"
                     disabled={fileDeleteBlocked}>{folder ? t('Delete selected file') : t('Delete files')}</button>
                   {folder && <button type="button" className="danger" role="menuitem" data-media-action="request-delete-group"
@@ -1474,12 +1446,30 @@ export class MediaLibraryView {
       this.closePlayer();
       this.closePreview();
       this.filter = 'all';
+      this.continueOnly = false;
       this.genreFilter = '';
       this.yearFilter = '';
       this.searchInput.value = person;
       this.query = person.toLowerCase();
       this.detailOpen = false;
       this.localFiltersChanged();
+      return;
+    }
+    if (action === 'dismiss-continue') {
+      this.actionMenus.close();
+      const memberIds = new Set((group?.members || [item]).map(m => m.id));
+      const targets = this.watchHistory.filter(e => !e.completed && !e.dismissedContinue && e.position >= 5 && e.itemId && memberIds.has(e.itemId));
+      for (const entry of targets) {
+        entry.dismissedContinue = true;
+        void request('/api/watch-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: entry.key, itemId: entry.itemId, title: entry.title, dismissedContinue: true }),
+          signal: AbortSignal.timeout(8000),
+        }).catch(() => {});
+      }
+      this.render();
+      this.notice(t('Removed from Continue watching.'));
       return;
     }
     if (action === 'toggle-favorite' || action === 'toggle-watched') {
