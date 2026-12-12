@@ -28,12 +28,13 @@ type LookupSharedFile func(hash [16]byte) *SharedFile
 // PeerServerOptions configures inbound eD2K peer handling, including optional
 // LowID/KAD/queued-upload callback handoff to active downloads.
 type PeerServerOptions struct {
-	ClientID         uint32
-	UDPPort          uint16
-	Lookup           LookupSharedFile
-	OnUpload         func(hash [16]byte, n int64)
-	OnCallbackPeer   func(conn net.Conn, remoteUserHash [16]byte) bool
-	OnUploadAccepted func(conn net.Conn, remoteUserHash [16]byte) bool
+	ClientID           uint32
+	UDPPort            uint16
+	Lookup             LookupSharedFile
+	OnUpload           func(hash [16]byte, n int64)
+	OnCallbackPeer     func(conn net.Conn, remoteUserHash [16]byte) bool
+	OnUploadAccepted   func(conn net.Conn, remoteUserHash [16]byte) bool
+	OnKadFWTCPCheckAck func()
 }
 
 // ServePeerConn handles an inbound eD2K/eMule TCP peer connection, serving
@@ -229,6 +230,11 @@ func ServePeerConnWithOptions(rawConn net.Conn, userHash [16]byte, listenPort ui
 				} else {
 					_ = WritePacket(conn, ProtoEMule, OpAnswerSources, out.Bytes())
 				}
+			}
+
+		case proto == ProtoEMule && opcode == OpKadFWTCPCheckAck:
+			if opts.OnKadFWTCPCheckAck != nil {
+				opts.OnKadFWTCPCheckAck()
 			}
 
 		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpStartUploadReq:

@@ -111,12 +111,14 @@ func buildHelloPayload(userHash [16]byte, clientID uint32, listenPort, udpPort u
 }
 
 // ServerQueryResult captures the full outcome of an eD2K server TCP source query,
-// including assigned ClientID/HighID status, measured RTT, and rich PeerSource metadata.
+// including assigned ClientID/HighID status, server-reported external IP, measured RTT,
+// and rich PeerSource metadata.
 type ServerQueryResult struct {
-	ClientID uint32
-	HighID   bool
-	RTT      time.Duration
-	Sources  map[[16]byte][]PeerSource
+	ClientID   uint32
+	HighID     bool
+	ReportedIP net.IP
+	RTT        time.Duration
+	Sources    map[[16]byte][]PeerSource
 }
 
 func bindConnContext(ctx context.Context, conn net.Conn) func() {
@@ -184,6 +186,7 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 	largeFiles := true
 	supportCrypt := false
 	var clientID uint32
+	var reportedIP net.IP
 	for range 8 {
 		proto, opcode, payload, err := ReadPacket(conn)
 		if err != nil {
@@ -204,6 +207,15 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 				largeFiles = flags&SrvCapLargeFiles != 0
 				supportCrypt = flags&SrvCapSupportCrypt != 0
 			}
+			if len(payload) >= 20 {
+				// Official eMule ServerSocket.cpp: dwServerReportedIP at offset 12..16 (sin_addr order).
+				if binary.LittleEndian.Uint32(payload[12:16]) >= 16777216 {
+					ip := net.IPv4(payload[12], payload[13], payload[14], payload[15])
+					if isUsableKadIP(ip, false) {
+						reportedIP = ip
+					}
+				}
+			}
 			loggedIn = true
 			break
 		}
@@ -212,10 +224,11 @@ func QueryServerSourcesRichTCP(ctx context.Context, dial DialFunc, serverAddr st
 		return nil, errors.New("ed2k server did not complete login handshake")
 	}
 	result := &ServerQueryResult{
-		ClientID: clientID,
-		HighID:   clientID >= 16777216,
-		RTT:      time.Since(start),
-		Sources:  make(map[[16]byte][]PeerSource),
+		ClientID:   clientID,
+		HighID:     clientID >= 16777216,
+		ReportedIP: reportedIP,
+		RTT:        time.Since(start),
+		Sources:    make(map[[16]byte][]PeerSource),
 	}
 
 	pending := make(map[[16]byte]bool, len(queries))
@@ -1037,7 +1050,7 @@ func DownloadFromPeerConn(ctx context.Context, conn net.Conn, userHash [16]byte,
 		// Read status replies until we get OP_FILESTATUS, OP_REQFILENAMEANSWER, or immediate OP_ACCEPTUPLOADREQ.
 		// Note: ReadPacket inflates ProtoPacked (0xD4) into ProtoEMule (0xC5), so non-colliding
 		// standard opcodes (0x50, 0x52, 0x55, 0x59) may arrive under either ProtoEDonkey or ProtoEMule.
-		gotFileAck := accepted
+		gotFileAck := false
 		handshakeDeadline := time.Now().Add(15 * time.Second)
 		if deadline, ok := ctx.Deadline(); ok && deadline.Before(handshakeDeadline) {
 			handshakeDeadline = deadline
@@ -1562,6 +1575,14 @@ func downloadPartBlocksWithCallbacks(ctx context.Context, conn net.Conn, cb Peer
 
 		case proto == ProtoEMule && (opcode == OpAnswerSources || opcode == OpAnswerSources2):
 			deliverSXSources(cb, payload, opcode == OpAnswerSources2)
+
+		case (proto == ProtoEDonkey || proto == ProtoEMule) && opcode == OpFileReqAnsNoFil:
+			if len(payload) < 16 || bytes.Equal(payload[:16], fileHash[:]) {
+				if cb.OnNoFile != nil {
+					cb.OnNoFile()
+				}
+				return errors.New("peer does not share requested ed2k file")
+			}
 
 		case (proto == ProtoEDonkey || proto == ProtoEMule) && (opcode == OpOutOfPartReqs || opcode == OpCancelTransfer):
 			return errors.New("peer ended block transfer")

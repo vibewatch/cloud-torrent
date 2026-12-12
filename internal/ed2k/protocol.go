@@ -59,12 +59,14 @@ const (
 	OpKad2HelloReq        byte = 0x11
 	OpKad2HelloRes        byte = 0x19
 	OpKad2Req             byte = 0x21
+	OpKad2HelloResAck     byte = 0x22
 	OpKad2Res             byte = 0x29
 	OpKad2SearchKeyReq    byte = 0x33
 	OpKad2SearchSourceReq byte = 0x34
 	OpKad2SearchRes       byte = 0x3B
 	OpKad2FirewalledReq   byte = 0x50
 	OpKadCallbackReq      byte = 0x52
+	OpKad2Firewalled2Req  byte = 0x53
 	OpKad2FirewalledRes   byte = 0x58
 	OpKad2FirewalledAck   byte = 0x59
 	OpKad2Ping            byte = 0x60
@@ -108,6 +110,7 @@ const (
 	OpCompressedPart64  byte = 0xA1 // Official eMule OP_COMPRESSEDPART_I64
 	OpSendingPartI64    byte = 0xA2 // Official eMule OP_SENDINGPART_I64
 	OpRequestPartsI64   byte = 0xA3 // Official eMule OP_REQUESTPARTS_I64
+	OpKadFWTCPCheckAck  byte = 0xA8 // Official eMule OP_KAD_FWTCPCHECK_ACK
 )
 
 // Tag types and common tag IDs.

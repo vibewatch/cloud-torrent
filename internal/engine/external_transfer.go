@@ -679,11 +679,13 @@ func (e *Engine) restoreTransferLocked(rec savedTransfer) (*Torrent, error) {
 			ext.verified = false
 			ext.downloaded = 0
 			clear(ext.completedSegs)
-		} else if (ext.verified || len(ext.completedSegs) > 0) && ext.size > 0 && info.Size() != ext.size {
+			clear(ext.partialBlocks)
+		} else if (ext.verified || len(ext.completedSegs) > 0 || len(ext.partialBlocks) > 0) && ext.size > 0 && info.Size() != ext.size {
 			ext.verified = false
 			ext.downloaded = 0
 			clear(ext.completedSegs)
-		} else if !ext.verified && len(ext.completedSegs) == 0 && ext.downloaded > info.Size() {
+			clear(ext.partialBlocks)
+		} else if !ext.verified && len(ext.completedSegs) == 0 && len(ext.partialBlocks) == 0 && ext.downloaded > info.Size() {
 			ext.downloaded = info.Size()
 		}
 	}

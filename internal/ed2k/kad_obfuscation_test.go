@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -1127,8 +1128,13 @@ func TestUDPObfuscationRoundTripKadInboundAndStaleEviction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read kad pong for obfuscated ping: %v", err)
 	}
-	if n != 4 || buf[0] != ProtoKad || buf[1] != OpKad2Pong {
-		t.Fatalf("expected KADEMLIA2_PONG reply, got n=%d proto=0x%x op=0x%x", n, buf[0], buf[1])
+	decPong, isKadPong, pongRK, pongSK, okPong := DecryptClientUDPPacket(buf[:n], KadID{}, [16]byte{}, net.IPv4(127, 0, 0, 1), 0x55667788)
+	if !okPong || !isKadPong || pongRK != 0x55667788 || pongSK == 0 || len(decPong) != 4 || decPong[0] != ProtoKad || decPong[1] != OpKad2Pong {
+		t.Fatalf("expected encrypted KADEMLIA2_PONG reply keyed by peerSendKey, ok=%v isKad=%v rk=0x%x sk=0x%x len=%d raw=%x", okPong, isKadPong, pongRK, pongSK, len(decPong), buf[:n])
+	}
+	wantPort := uint16(pc.LocalAddr().(*net.UDPAddr).Port)
+	if gotPort := binary.LittleEndian.Uint16(decPong[2:4]); gotPort != wantPort {
+		t.Fatalf("expected echoed UDP port %d, got %d", wantPort, gotPort)
 	}
 
 	if err := node.RequestDirectCallbackWithOptions(pc.LocalAddr().String(), ourUserHash, 50008, PeerCryptSupports|PeerCryptRequests, remoteHash, true, PeerCryptSupports|PeerCryptRequests); err != nil {
@@ -1433,6 +1439,358 @@ func TestKadSearchKeywordsAndReaskPing(t *testing.T) {
 		t.Fatalf("unexpected SendReaskFilePing result: %+v err=%v", reaskRes, err)
 	}
 }
+
+func TestKadEncryptedRepliesHelloResAckFirewalled2AndUDPKeyIP(t *testing.T) {
+	// 1. Official OP_UDPRESERVEDPROT2 is 0xB2 (not 0xA2).
+	if obfUDPKadReserved2 != 0xB2 {
+		t.Fatalf("expected obfUDPKadReserved2=0xB2, got 0x%x", obfUDPKadReserved2)
+	}
+	reservedPkt := make([]byte, 24)
+	reservedPkt[0] = 0xB2
+	if _, _, _, _, ok := DecryptClientUDPPacket(reservedPkt, NewRandomKadID(), NewUserHash(), net.IPv4(127, 0, 0, 1), 1234); ok {
+		t.Fatal("expected 0xB2 OP_UDPRESERVEDPROT2 marker not to be decrypted")
+	}
+
+	ourKadID := NewRandomKadID()
+	ourUserHash := NewUserHash()
+	peerKadID := NewRandomKadID()
+
+	node, err := StartKadNode(KadNodeConfig{
+		ID:                ourKadID,
+		UserHash:          ourUserHash,
+		ListenAddr:        "127.0.0.1:0",
+		TCPPort:           50123,
+		AllowLoopback:     true,
+		ObfuscateOutbound: true,
+	})
+	if err != nil {
+		t.Fatalf("StartKadNode: %v", err)
+	}
+	defer node.Close()
+	node.SetExternalIP(net.IPv4(127, 0, 0, 1))
+	nodeAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: node.Stats().UDPPort}
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer pc.Close()
+	peerPort := uint16(pc.LocalAddr().(*net.UDPAddr).Port)
+	const peerSendKey uint32 = 0x44556677
+
+	// 2. Encrypted KADEMLIA2_HELLO_REQ must receive encrypted KADEMLIA2_HELLO_RES keyed by peerKadID
+	//    and store peerSendKey even for a brand-new contact.
+	var helloReq [22]byte
+	helloReq[0] = ProtoKad
+	helloReq[1] = OpKad2HelloReq
+	copy(helloReq[2:18], peerKadID[:])
+	binary.LittleEndian.PutUint16(helloReq[18:20], 4662)
+	helloReq[20] = 8
+	helloReq[21] = 0
+	encHelloReq, err := EncryptKadUDPPacket(helloReq[:], ourKadID, 0, peerSendKey)
+	if err != nil {
+		t.Fatalf("EncryptKadUDPPacket hello req: %v", err)
+	}
+	if _, err := pc.WriteTo(encHelloReq, nodeAddr); err != nil {
+		t.Fatalf("send hello req: %v", err)
+	}
+	buf := make([]byte, 512)
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read hello res: %v", err)
+	}
+	decHello, isKad, rk, _, ok := DecryptClientUDPPacket(buf[:n], peerKadID, [16]byte{}, net.IPv4(127, 0, 0, 1), peerSendKey)
+	if !ok || !isKad || rk != peerSendKey || len(decHello) < 22 || decHello[0] != ProtoKad || decHello[1] != OpKad2HelloRes {
+		t.Fatalf("expected encrypted KADEMLIA2_HELLO_RES, ok=%v isKad=%v rk=0x%x len=%d", ok, isKad, rk, len(decHello))
+	}
+
+	// 3. Encrypted v8 KADEMLIA2_HELLO_RES with TAG_KADMISCOPTIONS bit 0x04 must trigger
+	//    encrypted KADEMLIA2_HELLO_RES_ACK (0x22) keyed by peerSendKey.
+	var helloRes bytes.Buffer
+	helloRes.WriteByte(ProtoKad)
+	helloRes.WriteByte(OpKad2HelloRes)
+	helloRes.Write(peerKadID[:])
+	_ = binary.Write(&helloRes, binary.LittleEndian, uint16(4662))
+	helloRes.WriteByte(8) // Kad v8
+	helloRes.WriteByte(1) // 1 tag
+	helloRes.WriteByte(TagTypeUint8)
+	_ = binary.Write(&helloRes, binary.LittleEndian, uint16(1))
+	helloRes.WriteByte(kadTagMiscOptions)
+	helloRes.WriteByte(0x04) // request ACK bit
+	encHelloRes, err := EncryptKadUDPPacket(helloRes.Bytes(), ourKadID, 0, peerSendKey)
+	if err != nil {
+		t.Fatalf("EncryptKadUDPPacket hello res: %v", err)
+	}
+	if _, err := pc.WriteTo(encHelloRes, nodeAddr); err != nil {
+		t.Fatalf("send hello res: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read hello res ack: %v", err)
+	}
+	decAck, isKadAck, ackRK, _, okAck := DecryptClientUDPPacket(buf[:n], KadID{}, [16]byte{}, net.IPv4(127, 0, 0, 1), peerSendKey)
+	if !okAck || !isKadAck || ackRK != peerSendKey || len(decAck) != 19 || decAck[0] != ProtoKad || decAck[1] != OpKad2HelloResAck {
+		t.Fatalf("expected encrypted KADEMLIA2_HELLO_RES_ACK, ok=%v isKad=%v rk=0x%x len=%d", okAck, isKadAck, ackRK, len(decAck))
+	}
+	if !bytes.Equal(decAck[2:18], ourKadID[:]) {
+		t.Fatal("KADEMLIA2_HELLO_RES_ACK carried wrong KadID")
+	}
+
+	// 4. OpKad2BootstrapReq contact count matches actually encoded contacts even if an invalid IP entry exists.
+	node.mu.Lock()
+	node.contacts["bad-entry:1"] = &KadContact{ID: NewRandomKadID(), IP: "not-an-ip", UDPPort: 4672, Version: 8, Verified: true}
+	node.mu.Unlock()
+
+	encBootReq, err := EncryptKadUDPPacket([]byte{ProtoKad, OpKad2BootstrapReq}, ourKadID, 0, peerSendKey)
+	if err != nil {
+		t.Fatalf("EncryptKadUDPPacket bootstrap req: %v", err)
+	}
+	if _, err := pc.WriteTo(encBootReq, nodeAddr); err != nil {
+		t.Fatalf("send bootstrap req: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("read bootstrap res: %v", err)
+	}
+	decBoot, isKadBoot, _, _, okBoot := DecryptClientUDPPacket(buf[:n], KadID{}, [16]byte{}, net.IPv4(127, 0, 0, 1), peerSendKey)
+	if !okBoot || !isKadBoot || len(decBoot) < 23 || decBoot[1] != OpKad2BootstrapRes {
+		t.Fatalf("expected encrypted KADEMLIA2_BOOTSTRAP_RES, ok=%v len=%d", okBoot, len(decBoot))
+	}
+	declaredCount := int(binary.LittleEndian.Uint16(decBoot[21:23]))
+	if len(decBoot)-23 != declaredCount*25 {
+		t.Fatalf("bootstrap res declared %d contacts (%d bytes) but payload has %d bytes", declaredCount, declaredCount*25, len(decBoot)-23)
+	}
+
+	// Replace peer's UDPKeyIP with a foreign IP (as if loaded from a third-party nodes.dat) to verify recvKey is zeroed.
+	peerKey := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(peerPort)))
+	node.mu.Lock()
+	if c := node.contacts[peerKey]; c != nil {
+		c.UDPKey = 0xDEADBEEF
+		c.UDPKeyIP = 0x01020304 // foreign generator IP != 127.0.0.1
+	}
+	node.mu.Unlock()
+
+	// ProbeFirewall on v8 contact with ourUserHash must send encrypted KADEMLIA_FIREWALLED2_REQ (19-byte body)
+	// with receiverVerifyKey == 0 (because UDPKeyIP did not match our external IP).
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() {
+		_ = node.ProbeFirewall(ctx)
+	}()
+	sawFW2 := false
+	for range 2 {
+		_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, _, err = pc.ReadFrom(buf)
+		if err != nil {
+			t.Fatalf("read probe packet: %v", err)
+		}
+		dec, isK, rk, _, ok := DecryptClientUDPPacket(buf[:n], peerKadID, [16]byte{}, net.IPv4(127, 0, 0, 1), 0)
+		if !ok || !isK {
+			t.Fatalf("expected encrypted probe packet keyed by peerKadID, ok=%v isKad=%v", ok, isK)
+		}
+		if rk != 0 {
+			t.Fatalf("expected foreign nodes.dat UDPKey to be ignored (rk=0), got rk=0x%x", rk)
+		}
+		if len(dec) >= 2 && dec[1] == OpKad2Firewalled2Req {
+			sawFW2 = true
+			if len(dec) != 21 {
+				t.Fatalf("expected 21-byte KADEMLIA_FIREWALLED2_REQ (2B header + 19B body), got %d", len(dec))
+			}
+			if gotPort := binary.LittleEndian.Uint16(dec[2:4]); gotPort != 50123 {
+				t.Fatalf("fw2 port mismatch: got %d", gotPort)
+			}
+			wantUserID := KadIDFromHash(ourUserHash)
+			if !bytes.Equal(dec[4:20], wantUserID[:]) {
+				t.Fatal("fw2 userHash wire order mismatch")
+			}
+			if dec[20] != (PeerCryptSupports | PeerCryptRequests) {
+				t.Fatalf("fw2 connect options mismatch: got 0x%x", dec[20])
+			}
+		}
+	}
+	if !sawFW2 {
+		t.Fatal("expected ProbeFirewall to send KADEMLIA_FIREWALLED2_REQ to v8 contact")
+	}
+}
+
+func TestKadSearchResIgnoresClientLowIDAndEnforcesMaxSize(t *testing.T) {
+	senderID := NewRandomKadID()
+	targetID := NewRandomKadID()
+	ansSrc := NewRandomKadID()
+	ansHuge := NewRandomKadID()
+	buddyID := NewRandomKadID()
+
+	var body bytes.Buffer
+	body.Write(senderID[:])
+	body.Write(targetID[:])
+	_ = binary.Write(&body, binary.LittleEndian, uint16(2))
+
+	// Entry 1: firewalled source with TAG_CLIENTLOWID (0xF9) and NO TAG_SERVERIP (0xFB) — must NOT synthesize BuddyAddr!
+	body.Write(ansSrc[:])
+	body.WriteByte(4) // 4 tags
+	// TAG_SOURCETYPE = 3
+	body.WriteByte(TagTypeUint8)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(kadTagSourceType)
+	body.WriteByte(3)
+	// TAG_CLIENTLOWID (0xF9) = 0x00123456 (a LowID, NOT an IP)
+	body.WriteByte(TagTypeUint32)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(kadTagClientLowID)
+	_ = binary.Write(&body, binary.LittleEndian, uint32(0x00123456))
+	// TAG_SERVERPORT = 4672
+	body.WriteByte(TagTypeUint16)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(kadTagServerPort)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(4672))
+	// TAG_BUDDYHASH
+	body.WriteByte(TagTypeHash)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(kadTagBuddyHash)
+	body.Write(buddyID[:])
+
+	// Entry 2: keyword search hit with size > maxED2KFileSize (256 GiB) — must be rejected!
+	body.Write(ansHuge[:])
+	body.WriteByte(2)
+	body.WriteByte(TagTypeString)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(FTFileName)
+	name := "oversized.mkv"
+	_ = binary.Write(&body, binary.LittleEndian, uint16(len(name)))
+	body.WriteString(name)
+	body.WriteByte(TagTypeUint64)
+	_ = binary.Write(&body, binary.LittleEndian, uint16(1))
+	body.WriteByte(FTFileSize)
+	_ = binary.Write(&body, binary.LittleEndian, uint64(maxED2KFileSize+1))
+
+	_, srcs, hits := parseKadSearchRes(body.Bytes(), false)
+	if len(srcs) != 0 {
+		t.Fatalf("expected TAG_CLIENTLOWID not to forge a BuddyAddr source, got %+v", srcs)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected keyword hit exceeding maxED2KFileSize to be rejected, got %+v", hits)
+	}
+}
+
+func TestServerReportedIPAndNoFileFastFailAndKadFWTCPCheckAck(t *testing.T) {
+	// 1. QueryServerSourcesRichTCP extracts ReportedIP from 20-byte OP_IDCHANGE even on LowID login.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	fileHash := MD4Sum([]byte("reported-ip-test"))
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, op, _, rErr := ReadPacket(conn)
+		if rErr != nil || op != OpLoginRequest {
+			return
+		}
+		var idc [20]byte
+		binary.LittleEndian.PutUint32(idc[0:4], 12345) // LowID < 16777216
+		binary.LittleEndian.PutUint32(idc[4:8], SrvCapLargeFiles|SrvCapSupportCrypt)
+		binary.LittleEndian.PutUint32(idc[8:12], 0)
+		// dwServerReportedIP = 198.51.100.77 in sin_addr (network) order
+		idc[12], idc[13], idc[14], idc[15] = 198, 51, 100, 77
+		_ = WritePacket(conn, ProtoEDonkey, OpIDChange, idc[:])
+		// Wait for client's OP_GETSOURCES / OP_GETSOURCES_OBFU before replying and closing.
+		_, _, _, _ = ReadPacket(conn)
+		var fs [17]byte
+		copy(fs[:16], fileHash[:])
+		fs[16] = 0
+		_ = WritePacket(conn, ProtoEDonkey, OpFoundSources, fs[:])
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	res, err := QueryServerSourcesRichTCP(ctx, dial, ln.Addr().String(), NewUserHash(), 4662, []SourceQuery{{Hash: fileHash, Size: 1024}}, nil)
+	if err != nil {
+		t.Fatalf("QueryServerSourcesRichTCP: %v", err)
+	}
+	if res.HighID {
+		t.Fatalf("expected LowID, got HighID (%d)", res.ClientID)
+	}
+	if res.ReportedIP == nil || res.ReportedIP.String() != "198.51.100.77" {
+		t.Fatalf("expected ReportedIP 198.51.100.77, got %v", res.ReportedIP)
+	}
+
+	// 2. DownloadFromPeerConn with AlreadyAccepted=true fast-fails on OP_FILEREQANSNOFIL during block transfer.
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	go func() {
+		_, op, payload, rErr := ReadPacket(c2)
+		if rErr != nil || op != OpRequestParts || len(payload) < 16 {
+			return
+		}
+		_ = WritePacket(c2, ProtoEDonkey, OpFileReqAnsNoFil, payload[:16])
+	}()
+	var gotNoFile bool
+	start := time.Now()
+	dErr := DownloadFromPeerConn(ctx, c1, NewUserHash(), 4662, true, PeerCallbacks{
+		FileHash:        fileHash,
+		FileSize:        4096,
+		AlreadyAccepted: true,
+		OnNoFile:        func() { gotNoFile = true },
+		ClaimPart: func([]bool) (int, []BlockRange, bool) {
+			return 0, []BlockRange{{Start: 0, End: 4096}}, true
+		},
+		ReleasePart: func(int, bool) {},
+		OnBlockData: func(int64, []byte) error { return nil },
+	})
+	if dErr == nil || !gotNoFile || time.Since(start) > 2*time.Second {
+		t.Fatalf("expected immediate OnNoFile failure during block transfer, err=%v gotNoFile=%v elapsed=%v", dErr, gotNoFile, time.Since(start))
+	}
+
+	// 3. ServePeerConnWithOptions invokes OnKadFWTCPCheckAck upon receiving OP_KAD_FWTCPCHECK_ACK (0xA8).
+	s1, s2 := net.Pipe()
+	defer s1.Close()
+	defer s2.Close()
+	ackCh := make(chan struct{}, 1)
+	go ServePeerConnWithOptions(s1, NewUserHash(), 4662, PeerServerOptions{
+		OnKadFWTCPCheckAck: func() {
+			select {
+			case ackCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	peerHash := NewUserHash()
+	var hello bytes.Buffer
+	hello.WriteByte(16)
+	hello.Write(peerHash[:])
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0x01020304))
+	_ = binary.Write(&hello, binary.LittleEndian, uint16(4662))
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&hello, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&hello, binary.LittleEndian, uint16(0))
+	if err := WritePacket(s2, ProtoEDonkey, OpHello, hello.Bytes()); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	if _, _, _, err := ReadPacket(s2); err != nil {
+		t.Fatalf("read hello answer: %v", err)
+	}
+	if err := WritePacket(s2, ProtoEMule, OpKadFWTCPCheckAck, nil); err != nil {
+		t.Fatalf("write OP_KAD_FWTCPCHECK_ACK: %v", err)
+	}
+	select {
+	case <-ackCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected OnKadFWTCPCheckAck callback to fire")
+	}
+}
+
 
 
 

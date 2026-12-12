@@ -847,9 +847,9 @@ func (e *Engine) RefreshP2P() bool {
 				}
 			}
 			// Wake eD2K server scheduler if active so it refreshes server health / HighID.
-			e.mut.Lock()
+			e.ed2kCallbackMu.Lock()
 			wake := e.ed2kSrvWake
-			e.mut.Unlock()
+			e.ed2kCallbackMu.Unlock()
 			if wake != nil {
 				select {
 				case wake <- struct{}{}:

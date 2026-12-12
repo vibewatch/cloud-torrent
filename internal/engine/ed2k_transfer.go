@@ -854,9 +854,16 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 					partAvail[i]--
 				}
 			}
-		}
-		if len(peerBitmaps) >= 128 {
-			delete(peerBitmaps, peerKey)
+		} else if len(peerBitmaps) >= 128 {
+			for evictKey, evictBM := range peerBitmaps {
+				for i := 0; i < totalParts && i < len(evictBM); i++ {
+					if evictBM[i] && partAvail[i] > 0 {
+						partAvail[i]--
+					}
+				}
+				delete(peerBitmaps, evictKey)
+				break
+			}
 		}
 		cp := make([]bool, totalParts)
 		for i := 0; i < totalParts && i < len(bm); i++ {
@@ -1310,14 +1317,22 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	// Register inbound callback hook so queued HighID peers (granting our upload slot),
 	// LowID peers (via OP_CALLBACKREQUEST), and firewalled KAD peers (via Buddy or Direct UDP)
 	// feed directly into this transfer!
+	var inboundMu sync.Mutex
+	inboundClosed := false
+	var inboundWG sync.WaitGroup
 	hook := &ed2kTransferHook{
 		fileHash:        fileHash,
 		fileSize:        fileSize,
 		onServerSources: enqueuePeerSources,
 		handleInboundPeer: func(conn net.Conn, remoteHash [16]byte, alreadyAccepted bool) bool {
-			if swarmCtx.Err() != nil {
+			inboundMu.Lock()
+			if inboundClosed || swarmCtx.Err() != nil {
+				inboundMu.Unlock()
 				return false
 			}
+			inboundWG.Add(1)
+			inboundMu.Unlock()
+			defer inboundWG.Done()
 			remoteAddr := ""
 			if conn != nil && conn.RemoteAddr() != nil {
 				remoteAddr = conn.RemoteAddr().String()
@@ -1357,7 +1372,15 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 		},
 	}
 	e.registerED2KTransferHook(hook)
-	defer e.unregisterED2KTransferHook(fileHash, hook)
+	closeInbound := func() {
+		e.unregisterED2KTransferHook(fileHash, hook)
+		inboundMu.Lock()
+		inboundClosed = true
+		inboundMu.Unlock()
+		cancelSwarm()
+		inboundWG.Wait()
+	}
+	defer closeInbound()
 
 	t.ext.mu.Lock()
 	initialSources := append([]string(nil), t.ext.sources...)
@@ -1607,6 +1630,7 @@ func (e *Engine) runED2KTransfer(ctx context.Context, t *Torrent, downloadDir st
 	}
 
 	wg.Wait()
+	closeInbound()
 	if fatalWriteErr != nil {
 		return fatalWriteErr
 	}
@@ -2060,6 +2084,11 @@ func (e *Engine) startED2KPeerListenerLocked() {
 					OnUpload:         onUpload,
 					OnCallbackPeer:   onCallbackPeer,
 					OnUploadAccepted: onUploadAccepted,
+					OnKadFWTCPCheckAck: func() {
+						if kad := e.KADNode(); kad != nil {
+							kad.MarkTCPReachable()
+						}
+					},
 				})
 			}(conn)
 		}
@@ -2195,6 +2224,10 @@ func (e *Engine) runED2KServerQueryCoordinator(engineCancel chan struct{}, userH
 					e.recordED2KServerOutcome(engineCancel, addr, true, res.RTT, res.HighID)
 					if res.HighID {
 						e.recordED2KClientID(engineCancel, res.ClientID)
+					} else if res.ReportedIP != nil {
+						if kad := e.KADNode(); kad != nil {
+							kad.SetExternalIP(res.ReportedIP)
+						}
 					}
 					for fh, peers := range res.Sources {
 						if len(peers) == 0 {

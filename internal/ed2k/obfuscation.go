@@ -24,7 +24,7 @@ const (
 	obfUDPMagicSyncClient uint32 = 0x395F2EC1
 	obfUDPHeaderMin              = 8
 	obfUDPKadReserved1    byte   = 0xA3
-	obfUDPKadReserved2    byte   = 0xA2
+	obfUDPKadReserved2    byte   = 0xB2
 )
 
 // ObfuscatedConn wraps a net.Conn with eMule client-to-client RC4-drop1024 stream obfuscation.

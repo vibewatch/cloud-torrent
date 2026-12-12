@@ -1439,6 +1439,63 @@ func TestED2KMultiFileCallbackRoutingPreservesAllFiles(t *testing.T) {
 	}
 }
 
+func TestRestoreTransferClearsPartialBlocksOnOfflineSizeMismatchAndRefreshP2PRace(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AutoStart = false
+	e1 := New()
+	allowLocalTestDialer(e1)
+	requireOK(t, e1.Configure(cfg))
+
+	fileSize := int64(2 * ed2k.BlockSize)
+	fileHash := ed2k.MD4Sum(make([]byte, fileSize))
+	uri := fmt.Sprintf("ed2k://|file|truncated.bin|%d|%s|/", fileSize, hex.EncodeToString(fileHash[:]))
+	id, err := e1.NewED2K(uri)
+	requireOK(t, err)
+
+	// Simulate partial block progress persisted before shutdown, then truncate the file offline.
+	fullPath := filepath.Join(cfg.DownloadDirectory, "truncated.bin")
+	requireOK(t, os.WriteFile(fullPath, make([]byte, fileSize), 0600))
+	e1.mut.Lock()
+	tr := e1.ts[id]
+	tr.ext.mu.Lock()
+	tr.ext.downloaded = ed2k.BlockSize
+	tr.ext.partialBlocks = map[int]uint64{0: 0x1}
+	tr.ext.mu.Unlock()
+	requireOK(t, e1.saveLocked())
+	e1.mut.Unlock()
+	requireOK(t, e1.Close())
+
+	// Truncate the backing file while offline to a mismatched size.
+	requireOK(t, os.WriteFile(fullPath, []byte("short"), 0600))
+
+	e2 := New()
+	allowLocalTestDialer(e2)
+	requireOK(t, e2.Configure(cfg))
+	defer func() { requireOK(t, e2.Close()) }()
+
+	e2.mut.Lock()
+	restored := e2.ts[id]
+	if restored == nil || restored.ext == nil {
+		e2.mut.Unlock()
+		t.Fatal("expected restored eD2K transfer")
+	}
+	restored.ext.mu.Lock()
+	gotDown := restored.ext.downloaded
+	gotPartial := len(restored.ext.partialBlocks)
+	restored.ext.mu.Unlock()
+	e2.mut.Unlock()
+	if gotDown != 0 || gotPartial != 0 {
+		t.Fatalf("expected truncated offline file to reset downloaded and partialBlocks, got downloaded=%d partialBlocks=%d", gotDown, gotPartial)
+	}
+
+	// Verify RefreshP2P uses e.ed2kCallbackMu safely alongside eD2K listener teardown/restart under -race.
+	e2.mut.Lock()
+	e2.p2pLastRefresh = time.Time{}
+	e2.mut.Unlock()
+	_ = e2.RefreshP2P()
+}
+
+
 
 
 
