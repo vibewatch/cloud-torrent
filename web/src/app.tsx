@@ -171,14 +171,17 @@ const operationKey = ({ action, hash, path, source }: Action) => hash ? `torrent
   action?.startsWith('bulk-') ? 'bulk' : action?.startsWith('search-') ? `search:${source || ''}` : `${action}:${path || source || ''}`;
 const busy = (data: Action) => pending.has(operationKey(data)) || (!!(data.hash || data.action?.startsWith('bulk-')) && pending.has('bulk'));
 let playbackReturnScroll = 0;
+let playerHostView: 'media' | 'library' | null = null;
+const viewScrolls = new Map<View, number>();
 const player = new Player(() => state, open => {
   const review = activeView === 'media' || mediaLibraryView.inspection;
   const panel = $('player-dialog');
   const host = review && open ? $('media-player-slot') : $('library-workspace');
   if (panel.parentElement !== host) host.prepend(panel);
+  playerHostView = open ? (activeView === 'media' ? 'media' : 'library') : null;
   if (open && !review && !$('library-workspace').classList.contains('playing')) playbackReturnScroll = scrollY;
   $('library-workspace').classList.toggle('playing', open && !review);
-  $('library-workspace').hidden = activeView !== 'library' && (review || !open);
+  $('library-workspace').hidden = activeView !== 'library' && (review || !open || playerHostView !== 'library');
   mediaLibraryView.renderDetail();
   if (!open && !review && matchMedia('(max-width: 700px)').matches && activeView === 'library') {
     requestAnimationFrame(() => window.scrollTo({ top: playbackReturnScroll, behavior: 'instant' }));
@@ -751,18 +754,22 @@ function restoreFolderControls(path: string) {
 }
 function navigate(view: string, path = folder.join('/'), push = true) {
   closeInstanceStatus();
-  mediaLibraryView.leaveInspection();
-  if (view !== activeView && (activeView === 'media' || view === 'media')) player.close(false);
+  const nextView: View = ['library', 'media', 'movies', 'discover', 'settings'].includes(view) ? view as View : 'movies';
+  const switching = nextView !== activeView;
+  if (switching) {
+    viewScrolls.set(activeView, window.scrollY);
+    if (playerHostView === activeView) player.suspendForTabSwitch();
+  }
+  if (nextView === 'media' && mediaLibraryView.inspection) mediaLibraryView.leaveInspection();
   mediaLibraryView.closePreview();
   mediaLibraryView.actionMenus.close();
   closeFileMenus();
   closeConfirmation(false);
   movieView.closeDetails(false);
   if (activeView === 'library') rememberFolder();
-  if (view !== activeView) clearPanelError($('add-dialog'));
-  if (view === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
-  activeView = ['library', 'media', 'movies', 'discover', 'settings'].includes(view) ? view as View : 'movies';
-  if (activeView !== 'library' && activeView !== 'media') player.close(false);
+  if (switching) clearPanelError($('add-dialog'));
+  if (nextView === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
+  activeView = nextView;
   const changed = folder.join('/') !== path;
   if (activeView === 'library') restoreFolderControls(path);
   folder = path ? path.split('/').filter(Boolean) : [];
@@ -781,14 +788,15 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     if (!configDraft && stateLoaded) initializeSettings();
   } else $('settings-button').removeAttribute('aria-current');
   $('library-workspace').hidden = activeView !== 'library';
-  $('library-view').hidden = activeView !== 'library';
+  $('library-view').hidden = activeView !== 'library' || mediaLibraryView.inspection;
+  $('file-media-inspector').hidden = activeView !== 'library' || !mediaLibraryView.inspection;
   text('page-title', { library: t('Downloads'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Resource search'), settings: t('Settings') }[activeView]);
   document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
   if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'library' || folder.length > 0;
   if (activeView === 'discover') searchView.loadOptions();
   if (activeView === 'movies') movieView.load();
-  if (activeView === 'media') mediaLibraryView.load();
+  if (activeView === 'media') mediaLibraryView.load(mediaLibraryView.items.length > 0);
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set('view', activeView);
@@ -804,7 +812,10 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     libraryRestoring = false;
     library.cancel();
   }
-  if (push) window.scrollTo({ top: 0, behavior: 'instant' });
+  if (push) {
+    const restoredScroll = switching ? (viewScrolls.get(activeView) ?? 0) : 0;
+    window.scrollTo({ top: restoredScroll, behavior: 'instant' });
+  }
 }
 function restoreNavigation() {
   const params = new URLSearchParams(location.search);
@@ -1611,7 +1622,7 @@ document.addEventListener('paste', async event => {
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
     (active instanceof HTMLElement && active.isContentEditable)) return;
-  if (($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open || !$('settings-dialog').hidden || !$('player-dialog').hidden) return;
+  if (($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open || !$('settings-dialog').hidden || (!$('player-dialog').hidden && playerHostView === activeView)) return;
   const pasted = event.clipboardData?.getData('text/plain')?.trim() || '';
   if (!isAutoPasteTransferPayload(pasted)) return;
   event.preventDefault();

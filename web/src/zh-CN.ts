@@ -786,6 +786,7 @@ export default {
   'Original audio': '原始音轨',
   'Off': '关闭',
   'Resuming at {0}.': '继续播放：{0}。',
+  'Seeking to {0}…': '正在跳转至 {0}…',
   'Original playback is available. Track information unavailable: {0}': '可以播放原始文件，但无法获取音轨信息：{0}',
   'Preparing compatible playback… Seeking becomes available as conversion proceeds.': '正在准备兼容播放… 转换完成的部分可以跳转。',
   'The previous conversion could not be released. Check your connection and retry': '无法释放上一次转换任务，请检查连接后重试',

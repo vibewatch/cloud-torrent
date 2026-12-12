@@ -3562,9 +3562,9 @@ test('review selection, filters, removal and navigation never leave mismatched p
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('#player-dialog')).toBeHidden();
   await expect(page.locator('#library-view')).toBeVisible();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(true);
   await page.locator('.main-nav [data-view="media"]').click();
-  await expect(page.locator('#media-preview-content')).toBeVisible();
-  await play();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
   await page.locator('[data-media-action="play"]').click();
   await closed();
   expect(f.errors).toEqual([]);
@@ -10015,6 +10015,116 @@ test('settings tab errors stay isolated, diagnostics errors clear on collapse, s
   expect(previewPolls).toBe(1);
   expect(f.errors).toEqual([]);
 });
+
+test('switching top tabs pauses and preserves active movie playback without restarting from 0:00', async ({ page }) => {
+  const f = await previewFixture(page);
+  const wav = wavFixture(60);
+  await page.route('**/api/media-library/preview-film/content*', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.locator('[data-media-action="play"]').click();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => {
+    const v = document.querySelector('#video video');
+    v.currentTime = 24;
+  });
+  await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(23.5);
+
+  // Switch away to Movies & TV, then Resource search, then back to Media library.
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+  await expect.poll(() => mediaTech(page).evaluate(video => video.paused)).toBe(true);
+
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await expect(page.locator('#player-dialog')).toBeHidden();
+
+  await page.locator('.main-nav [data-view="media"]').click();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+  const resumedAt = await mediaTech(page).evaluate(video => video.currentTime);
+  expect(resumedAt).toBeGreaterThanOrEqual(23.5);
+  expect(f.errors).toEqual([]);
+});
+
+test('compatible HLS playback resumes via server startOffset and scrubs across full movie duration', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('cloud-torrent:resume:item:preview-film', '1800');
+  });
+  const f = await previewFixture(page);
+  f.state.Media = { Available: true };
+  f.preview.items[0].fileName = 'Running.Man.2025.1080p.mkv';
+  const pollsBefore = f.polls();
+  await expect.poll(f.polls).toBeGreaterThan(pollsBefore);
+  await page.route('**/api/media/info*', route => route.fulfill({
+    json: {
+      duration: 7200,
+      format: 'matroska,webm',
+      streams: [
+        { index: 0, type: 'video', codec: 'h264', width: 1920, height: 800 },
+        { index: 1, type: 'audio', codec: 'ac3', language: 'ita', channels: 6 },
+        { index: 2, type: 'audio', codec: 'ac3', language: 'eng', channels: 6, default: true },
+      ],
+    },
+  }));
+  await page.route('**/api/media-library/preview-film/content*', route => route.fulfill({ status: 415, body: 'unsupported' }));
+
+  const prepareRequests = [];
+  let jobCounter = 0;
+  await page.route('**/api/media/prepare', async route => {
+    const body = route.request().postDataJSON();
+    prepareRequests.push(body);
+    const id = `hls-job-${++jobCounter}`;
+    await route.fulfill({
+      json: {
+        id,
+        status: 'ready',
+        url: `/media/${id}/index.m3u8`,
+        startOffset: body.start || 0,
+        directVideo: true,
+        videoCodec: 'H264',
+        audioCodec: 'AAC Cinema Stereo',
+      },
+    });
+  });
+  await page.route('**/api/media/jobs/*', async route => {
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
+    const id = route.request().url().split('/').pop();
+    const req = prepareRequests[prepareRequests.length - 1] || {};
+    return route.fulfill({
+      json: {
+        id,
+        status: 'ready',
+        url: `/media/${id}/index.m3u8`,
+        startOffset: req.start || 0,
+        directVideo: true,
+      },
+    });
+  });
+  await page.route('**/media/*/index.m3u8', route => route.fulfill({
+    contentType: 'application/vnd.apple.mpegurl',
+    body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg0.ts\n',
+  }));
+
+  await page.locator('[data-media-action="play"]').click();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+  await expect.poll(() => prepareRequests.length).toBeGreaterThanOrEqual(1);
+  expect(prepareRequests[0].start).toBe(1800);
+
+  // Virtual timeline displays full 2:00:00 duration and 30:00 start offset.
+  await expect(page.locator('#video .vjs-virtual-time-group')).toBeVisible();
+  await expect(page.locator('#video .vjs-virtual-current')).toHaveText('30:00');
+  await expect(page.locator('#video .vjs-virtual-duration')).toHaveText('2:00:00');
+
+  // Click at 65% along the progress bar (~4680s = 1:18:00) to trigger server-side keyframe seek.
+  const timeline = page.locator('#video .vjs-progress-holder');
+  const box = await timeline.boundingBox();
+  await page.mouse.click(box.x + box.width * 0.65, box.y + box.height / 2);
+
+  await expect.poll(() => prepareRequests.length).toBeGreaterThanOrEqual(2);
+  expect(prepareRequests[1].start).toBeGreaterThan(4400);
+  expect(prepareRequests[1].start).toBeLessThan(4950);
+  await expect(page.locator('#video .vjs-virtual-current')).toContainText('1:1');
+  expect(f.errors).toEqual([]);
+});
+
 
 
 

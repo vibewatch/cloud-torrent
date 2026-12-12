@@ -1457,6 +1457,10 @@ input.readonly-input:hover { border-color: var(--control-border); }
 }
 #video .vjs-progress-holder[data-pointing] .vjs-mouse-display,
 #video .vjs-progress-holder[data-dragging] .vjs-mouse-display { opacity: .94; }
+#video .vjs10-time-group[data-virtual="1"] media-time,
+#video .vjs10-time-group[data-virtual="1"] media-time-separator { display: none; }
+#video .vjs-virtual-time-group { display: inline-flex; align-items: center; gap: 4px; font: var(--type-caption); font-weight: var(--weight-body); font-variant-numeric: tabular-nums; color: var(--ink-inverse); }
+#video .vjs-virtual-time-group[hidden] { display: none; }
 #video .vjs-mouse-display .vjs-time-tooltip {
   position: absolute;
   top: -36px;

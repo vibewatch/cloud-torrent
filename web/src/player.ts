@@ -183,6 +183,7 @@ interface Preparation {
   mode: 'auto' | 'transcode';
   audio?: number;
   multiAudio?: boolean;
+  start?: number;
   allowHevc?: boolean;
   allowHevc10?: boolean;
   allowDolbyVision?: boolean;
@@ -327,6 +328,7 @@ export class Player {
   upNextDismissed = false;
   preparing = false;
   compatible = false;
+  hlsStartOffset = 0;
   autoplayRequested = false;
   pendingResume = 0;
   lastSaved = 0;
@@ -537,14 +539,14 @@ export class Player {
     const skipBackward = new AdaptiveSkipButton(-1, () => {
       const step = this.seekSeconds() * 2;
       void this.safely(() => {
-        this.seek((this.media.currentTime() ?? 0) - step);
+        this.seek(this.playbackTime() - step);
         this.triggerActionFeedback('seek-back', `-${step}s`);
       });
     });
     const skipForward = new AdaptiveSkipButton(1, () => {
       const step = this.seekSeconds() * 2;
       void this.safely(() => {
-        this.seek((this.media.currentTime() ?? 0) + step);
+        this.seek(this.playbackTime() + step);
         this.triggerActionFeedback('seek-forward', `+${step}s`);
       });
     });
@@ -713,8 +715,12 @@ export class Player {
         return;
       }
       if (this.endMode === 'loop') {
-        this.media.currentTime(0);
-        void Promise.resolve(this.media.play()).catch(() => {});
+        if (this.compatible && this.hlsStartOffset > 0) {
+          this.seek(0);
+        } else {
+          this.media.currentTime(0);
+          void Promise.resolve(this.media.play()).catch(() => {});
+        }
         return;
       }
       this.storage(() => localStorage.removeItem(`cloud-torrent:resume:${this.path}`));
@@ -888,9 +894,46 @@ export class Player {
   }
 
   private canSeek(): boolean {
+    if (this.preparing) return false;
+    if (this.compatible && !this.streamMode && (this.sourceDuration ?? 0) > 0) return true;
     const ranges = this.media.seekable();
-    return !this.preparing && Array.from({ length: ranges.length }, (_, index) =>
+    return Array.from({ length: ranges.length }, (_, index) =>
       Number.isFinite(ranges.end(index)) && ranges.end(index) > ranges.start(index)).some(Boolean);
+  }
+
+  private playbackTime(): number {
+    const raw = this.media.currentTime() ?? 0;
+    const offset = this.compatible ? this.hlsStartOffset : 0;
+    return offset + (Number.isFinite(raw) && raw > 0 ? raw : 0);
+  }
+
+  private syncVirtualTimeline(): void {
+    const fullDuration = this.sourceDuration ?? 0;
+    const useVirtual = this.compatible && !this.streamMode && fullDuration > 0 &&
+      (this.hlsStartOffset > 0 || this.job?.status !== 'complete');
+    if (useVirtual) {
+      this.media.setVirtualTimeline({
+        duration: fullDuration,
+        offset: this.hlsStartOffset,
+        onSeek: target => {
+          void this.safely(() => this.seek(target, true));
+        },
+      });
+    } else {
+      this.media.setVirtualTimeline(null);
+    }
+  }
+
+  suspendForTabSwitch(): void {
+    if (!this.path || this.panel.hidden) return;
+    if (document.fullscreenElement === this.media.el()) void document.exitFullscreen().catch(() => {});
+    else if (this.media.isFullscreen()) void Promise.resolve(this.media.exitFullscreen()).catch(() => {});
+    this.endPointerHold();
+    this.autoplayRequested = false;
+    if (!this.media.paused()) this.media.pause();
+    this.lastSaved = 0;
+    this.savePosition();
+    this.syncServerWatchHistory(true);
   }
 
   handleKeyDown(event: KeyboardEvent): void {
@@ -966,7 +1009,7 @@ export class Player {
         if (!this.media.paused()) this.media.pause();
         const fps = this.videoStream?.frameRate && this.videoStream.frameRate > 1 ? this.videoStream.frameRate : 24;
         const delta = (key === '.' ? 1 : -1) / fps;
-        this.seek((this.media.currentTime() ?? 0) + delta);
+        this.seek(this.playbackTime() + delta);
         this.flashHUD(key === '.' ? t('Next frame') : t('Previous frame'));
         return;
       }
@@ -1011,14 +1054,14 @@ export class Player {
       }
       if (key in arrows) {
         const delta = arrows[key];
-        this.seek((this.media.currentTime() ?? 0) + delta);
+        this.seek(this.playbackTime() + delta);
         this.triggerActionFeedback(delta < 0 ? 'seek-back' : 'seek-forward', `${delta > 0 ? '+' : ''}${delta}s`);
         return;
       }
-      if (key === 'home' || key === 'end') return this.seek(key === 'home' ? -Infinity : Infinity);
-      const duration = this.media.duration();
+      if (key === 'home' || key === 'end') return this.seek(key === 'home' ? -Infinity : Infinity, true);
+      const duration = this.compatible ? this.contentDuration() : this.media.duration();
       if (duration == null || !Number.isFinite(duration) || duration <= 0) throw new Error(t('the duration is not available yet'));
-      this.seek(duration * Number(key) / 10);
+      this.seek(duration * Number(key) / 10, true);
     });
   }
 
@@ -1251,7 +1294,7 @@ export class Player {
             nextAudioParam = '';
           }
         }
-        const position = this.media.currentTime() || this.pendingResume || 0;
+        const position = this.playbackTime() || this.pendingResume || 0;
         const wasPlaying = !this.media.paused() || this.autoplayRequested;
         const rate = this.media.playbackRate() || 1;
         const volume = this.media.volume();
@@ -1263,6 +1306,8 @@ export class Player {
         this.job = null;
         this.preparing = false;
         this.compatible = false;
+        this.hlsStartOffset = 0;
+        this.media.setVirtualTimeline(null);
         $('compatible').setAttribute('aria-pressed', 'false');
         this.clearMedia(true);
         this.activeNativeAudioParam = nextAudioParam;
@@ -2124,7 +2169,7 @@ export class Player {
       return true;
     }
 
-    const rawPos = this.media.currentTime() || this.pendingResume || 0;
+    const rawPos = this.playbackTime() || this.pendingResume || 0;
     const dur = this.contentDuration();
     const resumePos = rawPos >= 0.05 ? (dur > 1.2 ? Math.min(rawPos, dur - 1.05) : rawPos) : 0;
     const wasPlaying = !this.media.paused() || this.autoplayRequested;
@@ -2272,7 +2317,7 @@ export class Player {
             this.lastTouchTapSide = 0;
             const jump = side * this.seekSeconds() * 2;
             void this.safely(() => {
-              this.seek((this.media.currentTime() ?? 0) + jump);
+              this.seek(this.playbackTime() + jump);
               this.triggerActionFeedback(jump < 0 ? 'seek-back' : 'seek-forward', `${jump > 0 ? '+' : ''}${jump}s`);
             });
             return;
@@ -2344,7 +2389,7 @@ export class Player {
 
   skipIntro(): void {
     if (this.panel.classList.contains('audio-only')) return;
-    const now = this.media.currentTime() ?? 0;
+    const now = this.playbackTime();
     const skippable = this.chapters.find(ch =>
       (ch.kind === 'intro' || ch.kind === 'recap') && now >= ch.start && now < ch.end - 1.5);
     if (skippable) {
@@ -2407,7 +2452,7 @@ export class Player {
       this.status(t('Video frame is not ready to capture yet.'), 'warning');
       return;
     }
-    const stamp = timeLabel(this.media.currentTime() ?? 0).replace(/:/g, '-');
+    const stamp = timeLabel(this.playbackTime()).replace(/:/g, '-');
     const base = ($('title').textContent || 'frame').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_').replace(/^_+|_+$/g, '') || 'frame';
     const saveBlob = (blob: Blob | null): void => {
       if (!blob) return;
@@ -2430,7 +2475,7 @@ export class Player {
   }
 
   cycleABLoop(): void {
-    const now = this.media.currentTime() ?? 0;
+    const now = this.playbackTime();
     const btn = $('ab-loop');
     if (this.loopA === null) {
       this.loopA = now;
@@ -2580,6 +2625,7 @@ export class Player {
   }
 
   private applyCueOffsets(): void {
+    const shift = this.subtitleOffset - (this.compatible ? this.hlsStartOffset : 0);
     const tracks = this.media.textTracks();
     for (let i = 0; i < tracks.length; i++) {
       const track = tracks[i];
@@ -2593,8 +2639,9 @@ export class Player {
           base = { start: cue.startTime, end: cue.endTime };
           this.cueBaseTimes.set(cue, base);
         }
-        const nextStart = Math.max(0, base.start + this.subtitleOffset);
-        const nextEnd = Math.max(nextStart + 0.1, base.end + this.subtitleOffset);
+        const shiftedEnd = base.end + shift;
+        const nextStart = shiftedEnd <= 0 ? 0 : Math.max(0, base.start + shift);
+        const nextEnd = shiftedEnd <= 0 ? 0 : Math.max(nextStart + 0.1, shiftedEnd);
         if (Math.abs(cue.startTime - nextStart) > 0.005) cue.startTime = nextStart;
         if (Math.abs(cue.endTime - nextEnd) > 0.005) cue.endTime = nextEnd;
       }
@@ -2749,7 +2796,7 @@ export class Player {
 
   addBookmark(notify = false): void {
     if (!this.path || this.panel.classList.contains('audio-only')) return;
-    const now = Math.max(0, Math.round((this.media.currentTime() ?? 0) * 10) / 10);
+    const now = Math.max(0, Math.round(this.playbackTime() * 10) / 10);
     const items = this.currentBookmarks().filter(b => Math.abs(b.time - now) > 1.2);
     const activeCue = this.primaryCues.find(c => now >= c.start + this.subtitleOffset && now <= c.end + this.subtitleOffset);
     const chapter = this.chapters.find(ch => now >= ch.start && now < ch.end);
@@ -2790,7 +2837,7 @@ export class Player {
       );
       jumpBtn.addEventListener('click', () => {
         void this.safely(() => {
-          this.seek(bm.time);
+          this.seek(bm.time, true);
           this.showStudio(false);
           this.flashHUD(bm.label);
         });
@@ -2834,7 +2881,7 @@ export class Player {
       );
       row.addEventListener('click', () => {
         void this.safely(() => {
-          this.seek(ch.start);
+          this.seek(ch.start, true);
           this.showStudio(false);
           this.flashHUD(titleText);
         });
@@ -2890,10 +2937,10 @@ export class Player {
 
   private updatePlaybackOverlays(): void {
     if (!this.path || this.panel.classList.contains('audio-only')) return;
-    const now = this.media.currentTime() ?? 0;
+    const now = this.playbackTime();
     // 1. A-B repeat loop
     if (this.loopA !== null && this.loopB !== null && now >= this.loopB) {
-      this.media.currentTime(this.loopA);
+      this.seek(this.loopA);
       return;
     }
     // 2. Skip Intro / Recap pill + active chapter/cue highlight
@@ -3112,9 +3159,40 @@ export class Player {
     }
   }
 
-  seek(position: number): void {
-    const ranges = this.media.seekable();
+  seek(position: number, allowServerSeek = false): void {
     if (!this.canSeek() || Number.isNaN(position)) throw new Error(t('seeking is not available yet'));
+    if (this.compatible) {
+      const fullDuration = this.contentDuration();
+      const clampedContent = fullDuration > 0
+        ? Math.max(0, Math.min(fullDuration - 0.5, position))
+        : Math.max(0, position);
+      const localTarget = clampedContent - this.hlsStartOffset;
+      const ranges = this.media.seekable();
+      const insideConverted = localTarget >= -0.25 && Array.from({ length: ranges.length }, (_, i) =>
+        localTarget >= ranges.start(i) - 0.25 && localTarget <= ranges.end(i) + 0.25).some(Boolean);
+      if (insideConverted) {
+        const bounded = Math.max(ranges.start(0), Math.min(ranges.end(ranges.length - 1), Math.max(0, localTarget)));
+        this.cancelResume();
+        this.media.currentTime(bounded);
+        this.media.syncVirtualTimelineUI();
+        return;
+      }
+      if ((allowServerSeek || localTarget < -0.25 || !ranges.length) && !this.streamMode && (this.sourceDuration ?? 0) > 0) {
+        this.cancelResume();
+        const mode: 'auto' | 'transcode' = this.job && !this.job.directVideo ? 'transcode' : 'auto';
+        void this.prepare(mode, clampedContent);
+        return;
+      }
+      if (ranges.length) {
+        const bounded = Math.max(ranges.start(0), Math.min(ranges.end(ranges.length - 1), Math.max(0, localTarget)));
+        this.cancelResume();
+        this.media.currentTime(bounded);
+        this.media.syncVirtualTimelineUI();
+        return;
+      }
+    }
+    const ranges = this.media.seekable();
+    if (!ranges.length) throw new Error(t('seeking is not available yet'));
     const bounded = Math.max(ranges.start(0), Math.min(ranges.end(ranges.length - 1), position));
     let closest = bounded, distance = Infinity;
     // Converting streams can expose only part of a file, with gaps.
@@ -3174,17 +3252,18 @@ export class Player {
   }
 
   savePosition(): void {
-    if (!this.path || (this.media.currentTime() ?? 0) < 1 || this.media.ended() || this.pendingResume) return;
+    const position = this.playbackTime();
+    if (!this.path || this.preparing || position < 1 || this.media.ended() || this.pendingResume) return;
     const now = Date.now();
     if (now - this.lastSaved < 2000) return;
     this.lastSaved = now;
-    this.storage(() => localStorage.setItem(`cloud-torrent:resume:${this.path}`, String(this.media.currentTime())));
+    this.storage(() => localStorage.setItem(`cloud-torrent:resume:${this.path}`, String(position)));
     if (now - this.lastServerSaved >= 15000) this.syncServerWatchHistory(false);
   }
 
   private syncServerWatchHistory(force: boolean): void {
-    const position = this.media.currentTime() ?? 0;
-    if (!this.path || position < 5 || this.media.ended() || this.pendingResume) return;
+    const position = this.playbackTime();
+    if (!this.path || this.preparing || position < 5 || this.media.ended() || this.pendingResume) return;
     const now = Date.now();
     if (!force && now - this.lastServerSaved < 15000) return;
     this.lastServerSaved = now;
@@ -3220,12 +3299,17 @@ export class Player {
 
   applyResume(): void {
     if (!this.pendingResume) return;
+    const targetLocal = this.compatible ? Math.max(0, this.pendingResume - this.hlsStartOffset) : this.pendingResume;
+    if (this.compatible && this.hlsStartOffset > 0 && targetLocal < 1.5) {
+      this.cancelResume();
+      return;
+    }
     const duration = this.media.duration();
-    if (this.media.readyState() < 1 || duration == null || Number.isNaN(duration) || duration <= this.pendingResume + 1) return;
+    if (this.media.readyState() < 1 || duration == null || Number.isNaN(duration) || duration <= targetLocal + 1) return;
     const ranges = this.media.seekable();
-    if (![...Array(ranges.length).keys()].some(index => ranges.start(index) <= this.pendingResume && ranges.end(index) >= this.pendingResume)) return;
+    if (![...Array(ranges.length).keys()].some(index => ranges.start(index) <= targetLocal && ranges.end(index) >= targetLocal)) return;
     try {
-      this.media.currentTime(this.pendingResume); this.cancelResume();
+      this.media.currentTime(targetLocal); this.cancelResume();
     } catch (error) {
       if (!this.seekWarned) { console.warn(t('Resume seeking is not yet available; playback will retry when more media is ready.'), error); this.seekWarned = true; }
     }
@@ -3291,7 +3375,7 @@ export class Player {
     const topSafePx = layout
       ? (controlsHidden ? layout.topSafe : layout.topSafeControls)
       : (controlsHidden ? 12 : 76);
-    this.pgs.renderAt(this.media.currentTime() ?? 0, this.techVideo, this.subtitleOffset, {
+    this.pgs.renderAt(this.playbackTime(), this.techVideo, this.subtitleOffset, {
       bottomSafePx,
       topSafePx,
       liftPx: layout?.liftPx ?? 0,
@@ -3468,7 +3552,7 @@ export class Player {
   }
 
   private currentSubtitleAnchorTime(): number {
-    const pos = this.media.currentTime() || this.pendingResume || 0;
+    const pos = this.playbackTime() || this.pendingResume || 0;
     return Number.isFinite(pos) && pos > 0 ? pos : 0;
   }
 
@@ -3747,7 +3831,7 @@ export class Player {
       );
       row.addEventListener('click', () => {
         void this.safely(() => {
-          this.seek(targetTime);
+          this.seek(targetTime, true);
           this.flashHUD(timeLabel(targetTime));
         });
       });
@@ -3831,7 +3915,7 @@ export class Player {
       box.replaceChildren();
       return;
     }
-    const now = this.media.currentTime() ?? 0;
+    const now = this.playbackTime();
     const active = this.secondaryCues.filter(c => now >= c.start + this.subtitleOffset && now <= c.end + this.subtitleOffset);
     if (!active.length) {
       box.hidden = true;
@@ -3989,7 +4073,8 @@ export class Player {
     this.lastSaved = 0; this.savePosition(); this.syncServerWatchHistory(true); ++this.generation;
     this.probeController?.abort(); this.clearMedia();
     void this.release(this.job?.id); this.job = null; this.jobPollFailures = 0;
-    this.path = null; this.preparing = false; this.compatible = false; this.transcodeEscalated = false;
+    this.path = null; this.preparing = false; this.compatible = false; this.hlsStartOffset = 0; this.transcodeEscalated = false;
+    this.media.setVirtualTimeline(null);
     this.itemId = null; this.itemNavigator = null; this.autoplayRequested = false;
     this.rawSourceURL = ''; this.sourceType = undefined; this.probedFormat = ''; this.activeNativeAudioParam = '';
     this.streamMode = false; this.upNextDismissed = false;
@@ -4123,6 +4208,7 @@ export class Player {
         this.chapters = Array.isArray(info.chapters) ? info.chapters : [];
         if (conversionAvailable || this.audioStreams.length >= 2) {
           if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) this.sourceDuration = info.duration;
+          this.syncVirtualTimeline();
           this.updateSeeking();
           this.setOptions('audio', this.audioStreams, t('Original audio'));
           this.subtitleStreams = (info.streams || []).filter(stream => stream.type === 'subtitle');
@@ -4193,7 +4279,7 @@ export class Player {
     void this.open(path, this.playlist, autoplay);
   }
 
-  async prepare(mode: 'auto' | 'transcode'): Promise<void> {
+  async prepare(mode: 'auto' | 'transcode', explicitStart?: number): Promise<void> {
     if (!this.path) return;
     if (!this.getState().Media?.Available) { this.status(missingTools(), 'warning'); return; }
     const previousPreparation = this.preparation;
@@ -4201,14 +4287,26 @@ export class Player {
     this.preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
     const path = this.path, generation = ++this.generation;
     const wasCompatible = this.compatible;
-    const position = this.media.currentTime() || this.pendingResume || 0;
-    this.autoplayRequested ||= !this.media.paused();
-    this.preparing = true; this.compatible = true; this.jobPollFailures = 0; this.clearMedia(true); this.pendingResume = position;
+    const prevStartOffset = this.hlsStartOffset;
+    const rawTarget = explicitStart !== undefined
+      ? Math.max(0, explicitStart)
+      : (this.pendingResume > 0 ? this.pendingResume : this.playbackTime());
+    const clampedTarget = (this.sourceDuration ?? 0) > 2
+      ? Math.min(rawTarget, Math.max(0, this.sourceDuration! - 2))
+      : rawTarget;
+    const requestedStart = !this.streamMode && clampedTarget >= 2 ? Math.floor(clampedTarget) : 0;
+    this.autoplayRequested ||= !this.media.paused() || explicitStart !== undefined;
+    this.preparing = true; this.compatible = true; this.hlsStartOffset = requestedStart;
+    this.jobPollFailures = 0; this.clearMedia(true);
+    this.pendingResume = requestedStart > 0 ? 0 : clampedTarget;
     const previous = this.job; this.job = null; $('compatible').disabled = true;
     $('compatible').setAttribute('aria-pressed', 'true');
     this.renderBadges();
-    this.status(t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
+    this.status(requestedStart > 0
+      ? t`Seeking to ${timeLabel(requestedStart)}…`
+      : t('Preparing compatible playback… Seeking becomes available as conversion proceeds.'));
     const payload: Preparation = this.itemId ? { itemId: this.itemId, mode } : { path, mode };
+    if (requestedStart > 0) payload.start = requestedStart;
     if ($('audio').value !== '') payload.audio = Number($('audio').value);
     if (!this.panel.classList.contains('audio-only')
       && (this.audioStreams.length >= 2 || Boolean(this.probeController && !this.probedFormat))) {
@@ -4234,12 +4332,21 @@ export class Player {
       const job: MediaJob = await (await request('/api/media/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
       if (generation !== this.generation) { await this.release(job.id); return; }
       this.job = job;
+      this.hlsStartOffset = typeof job.startOffset === 'number' && Number.isFinite(job.startOffset) && job.startOffset > 0
+        ? job.startOffset
+        : 0;
+      if (requestedStart > 0 && this.hlsStartOffset === 0) {
+        // Fallback if server/mock ignored start: keep pendingResume so applyResume seeks once ready.
+        this.pendingResume = clampedTarget;
+      }
       $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
       this.syncAutoHdrToneMap(); this.renderBadges(); void this.checkJob(generation);
     } catch (error) {
       if (generation === this.generation) {
         this.preparing = false;
         this.compatible = wasCompatible && !!this.job;
+        this.hlsStartOffset = this.compatible ? prevStartOffset : 0;
+        this.syncVirtualTimeline();
         $('compatible').disabled = false;
         $('compatible').setAttribute('aria-pressed', String(!!this.job && !this.job.directVideo));
         this.renderBadges();
@@ -4265,6 +4372,8 @@ export class Player {
     }
     if (job.status === 'complete') {
       $('compatible').setAttribute('aria-pressed', String(!job.directVideo));
+      this.syncVirtualTimeline();
+      this.updateSeeking();
       if (this.transientConversionStatus) {
         this.status('');
       }
@@ -4304,7 +4413,10 @@ export class Player {
     // progress stays in server logs so viewers see a clean player unless intervention is needed.
     this.status('');
     this.media.src({ src: resolved.href, type: 'application/x-mpegURL' });
+    this.syncVirtualTimeline();
+    this.updateSeeking();
     this.attachCaptions(); this.media.load();
+    this.refreshSubtitleWindowsForPosition();
   }
 
   async addCaption(file?: File): Promise<void> {

@@ -393,6 +393,7 @@ export interface MediaJob {
   id: string;
   status: string;
   url?: string;
+  startOffset?: number;
   error?: string;
   videoCodec?: string;
   audioCodec?: string;

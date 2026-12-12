@@ -25,7 +25,7 @@ import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video';
 import type { VideoPlayerElement } from '@videojs/html/video';
 import { element } from './dom';
 import { t } from './i18n';
-import { isTopAlignedCue } from './utils';
+import { isTopAlignedCue, timeLabel } from './utils';
 
 const CINEMA_ICONS = {
   play: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.6 5.45c0-1.18 1.28-1.92 2.31-1.33l9.94 5.74c1.02.59 1.02 2.07 0 2.66l-9.94 5.74c-1.03.59-2.31-.15-2.31-1.33V5.45Z"/></svg>',
@@ -77,6 +77,12 @@ export interface ProgressControlBridge {
   enable(): void;
   disable(): void;
   setStepSeconds(seconds: number): void;
+}
+
+export interface VirtualTimelineConfig {
+  duration: number;
+  offset: number;
+  onSeek: (targetSeconds: number) => void;
 }
 
 export interface ControlMenuBridge {
@@ -185,6 +191,14 @@ export class VideoJS10Player {
   readonly speedMenu: ControlMenuBridge;
 
   private readonly timeSliderEl: TimeSliderControlElement;
+  private readonly sliderBufferEl: HTMLElement;
+  private readonly sliderFillEl: HTMLElement;
+  private readonly sliderThumbEl: HTMLElement;
+  private readonly sliderPreviewEl: HTMLElement;
+  private readonly sliderTooltipEl: HTMLElement;
+  private readonly virtualTimeGroupEl: HTMLElement;
+  private readonly virtualCurrentTimeEl: HTMLElement;
+  private readonly virtualDurationEl: HTMLElement;
   private readonly progressControlEl: HTMLElement;
   private readonly speedValueEl: HTMLElement;
   private readonly listeners = new Map<string, Set<PlayerEventHandler>>();
@@ -204,6 +218,9 @@ export class VideoJS10Player {
   private fullscreenState = false;
   private progressEnabled = true;
   private progressStepSeconds = 5;
+  private virtualTimeline: VirtualTimelineConfig | null = null;
+  private virtualDraggingPointerId: number | null = null;
+  private virtualDragTarget: number | null = null;
   private lastRenderedCueSignature = '';
   private wiredAudioTrackList: AudioTrackListLike | null = null;
   private readonly handleAudioTrackAdded = (): void => {
@@ -283,9 +300,12 @@ export class VideoJS10Player {
     const sliderFill = document.createElement('media-slider-fill');
     sliderFill.className = 'vjs-play-progress';
     sliderTrack.append(sliderBuffer, sliderFill);
+    this.sliderBufferEl = sliderBuffer;
+    this.sliderFillEl = sliderFill;
 
     const sliderThumb = document.createElement('media-slider-thumb');
     sliderThumb.className = 'vjs10-slider-thumb';
+    this.sliderThumbEl = sliderThumb;
 
     const sliderPreview = document.createElement('media-slider-preview');
     sliderPreview.className = 'vjs-mouse-display';
@@ -294,12 +314,20 @@ export class VideoJS10Player {
     sliderValue.setAttribute('type', 'pointer');
     sliderValue.className = 'vjs-time-tooltip';
     sliderPreview.append(sliderValue);
+    this.sliderPreviewEl = sliderPreview;
+    this.sliderTooltipEl = sliderValue;
 
     this.timeSliderEl.append(sliderTrack, sliderThumb, sliderPreview);
     this.progressControlEl = element('div', {
       class: 'vjs-progress-control vjs-control',
       'aria-disabled': 'false',
     }, this.timeSliderEl);
+
+    const fractionForClientX = (clientX: number): number | null => {
+      const rect = this.timeSliderEl.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    };
 
     const seekGrowingWindow = (clientX: number): boolean => {
       if (!this.progressEnabled) return true;
@@ -317,15 +345,27 @@ export class VideoJS10Player {
         }
       }
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return true;
-      const rect = this.timeSliderEl.getBoundingClientRect();
-      if (rect.width <= 0) return true;
-      const fraction = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const fraction = fractionForClientX(clientX);
+      if (fraction === null) return true;
       this.currentTime(start + fraction * (end - start));
       return true;
     };
     let growingPointerId: number | null = null;
     this.timeSliderEl.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
+      if (this.virtualTimeline) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!this.progressEnabled) return;
+        const fraction = fractionForClientX(event.clientX);
+        if (fraction === null) return;
+        this.virtualDraggingPointerId = event.pointerId;
+        this.virtualDragTarget = fraction * this.virtualTimeline.duration;
+        this.timeSliderEl.setAttribute('data-dragging', '');
+        this.timeSliderEl.setPointerCapture?.(event.pointerId);
+        this.paintVirtualDrag(fraction, this.virtualDragTarget);
+        return;
+      }
       if (seekGrowingWindow(event.clientX)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -334,13 +374,52 @@ export class VideoJS10Player {
       }
     }, true);
     this.timeSliderEl.addEventListener('pointermove', event => {
+      if (this.virtualTimeline) {
+        const fraction = fractionForClientX(event.clientX);
+        if (fraction !== null) {
+          const previewSec = fraction * this.virtualTimeline.duration;
+          this.sliderPreviewEl.style.left = `${(fraction * 100).toFixed(3)}%`;
+          this.sliderTooltipEl.textContent = timeLabel(previewSec);
+          this.timeSliderEl.setAttribute('data-pointing', '');
+          if (this.virtualDraggingPointerId === event.pointerId) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            this.virtualDragTarget = previewSec;
+            this.paintVirtualDrag(fraction, previewSec);
+          }
+        }
+        return;
+      }
       if (growingPointerId !== event.pointerId) return;
       if (seekGrowingWindow(event.clientX)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
     }, true);
+    this.timeSliderEl.addEventListener('pointerleave', () => {
+      if (this.virtualTimeline && this.virtualDraggingPointerId === null) {
+        this.timeSliderEl.removeAttribute('data-pointing');
+      }
+    }, true);
+    const endVirtualDrag = (event: PointerEvent, commit: boolean) => {
+      if (this.virtualDraggingPointerId !== event.pointerId) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const target = this.virtualDragTarget;
+      this.virtualDraggingPointerId = null;
+      this.virtualDragTarget = null;
+      this.timeSliderEl.removeAttribute('data-dragging');
+      if (commit && target !== null && this.virtualTimeline) {
+        this.virtualTimeline.onSeek(target);
+      } else {
+        this.syncVirtualTimelineUI();
+      }
+    };
     const endGrowingDrag = (event: PointerEvent) => {
+      if (this.virtualDraggingPointerId === event.pointerId) {
+        endVirtualDrag(event, event.type === 'pointerup');
+        return;
+      }
       if (growingPointerId === event.pointerId) {
         growingPointerId = null;
       }
@@ -348,7 +427,7 @@ export class VideoJS10Player {
     this.timeSliderEl.addEventListener('pointerup', endGrowingDrag, true);
     this.timeSliderEl.addEventListener('pointercancel', endGrowingDrag, true);
     this.timeSliderEl.addEventListener('click', event => {
-      if (!this.progressEnabled || !Number.isFinite(this.duration())) {
+      if (this.virtualTimeline || !this.progressEnabled || !Number.isFinite(this.duration())) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -368,6 +447,13 @@ export class VideoJS10Player {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!this.progressEnabled) return;
+      if (this.virtualTimeline) {
+        const current = this.currentTime();
+        const base = this.virtualTimeline.offset + (Number.isFinite(current) ? current : 0);
+        const next = targetEdge === 'start' ? 0 : targetEdge === 'end' ? this.virtualTimeline.duration : base + (delta ?? 0);
+        this.virtualTimeline.onSeek(Math.max(0, Math.min(this.virtualTimeline.duration, next)));
+        return;
+      }
       const ranges = this.seekable();
       let start = Infinity;
       let end = -Infinity;
@@ -482,7 +568,16 @@ export class VideoJS10Player {
     durationEl.setAttribute('type', 'duration');
     durationEl.setAttribute('toggle', '');
     durationEl.className = 'vjs-duration vjs-time-control vjs-control';
-    timeGroup.append(currentTimeEl, timeSep, durationEl);
+    this.virtualCurrentTimeEl = element('span', { class: 'vjs-virtual-current vjs-time-control vjs-control' }, '0:00');
+    this.virtualDurationEl = element('span', { class: 'vjs-virtual-duration vjs-time-control vjs-control' }, '0:00');
+    this.virtualTimeGroupEl = element(
+      'span',
+      { class: 'vjs-virtual-time-group', hidden: true },
+      this.virtualCurrentTimeEl,
+      element('span', { class: 'vjs-time-divider' }, '/'),
+      this.virtualDurationEl,
+    );
+    timeGroup.append(currentTimeEl, timeSep, durationEl, this.virtualTimeGroupEl);
 
     this.speedValueEl = element('span', { class: 'vjs-playback-rate-value', 'aria-hidden': 'true' }, '1x');
     const speedBtn = element('button', {
@@ -599,8 +694,17 @@ export class VideoJS10Player {
       this.containerEl.classList.add('vjs-paused', 'vjs-ended');
     });
     this.videoEl.addEventListener('ratechange', () => this.renderSpeedMenu());
-    this.videoEl.addEventListener('timeupdate', () => this.refreshTextTrackDisplay());
-    this.videoEl.addEventListener('seeked', () => this.refreshTextTrackDisplay());
+    this.videoEl.addEventListener('timeupdate', () => {
+      this.refreshTextTrackDisplay();
+      this.syncVirtualTimelineUI();
+    });
+    this.videoEl.addEventListener('progress', () => this.syncVirtualTimelineUI());
+    this.videoEl.addEventListener('durationchange', () => this.syncVirtualTimelineUI());
+    this.videoEl.addEventListener('loadedmetadata', () => this.syncVirtualTimelineUI());
+    this.videoEl.addEventListener('seeked', () => {
+      this.refreshTextTrackDisplay();
+      this.syncVirtualTimelineUI();
+    });
     this.videoEl.addEventListener('emptied', () => {
       this.containerEl.classList.remove('vjs-has-started', 'vjs-playing', 'vjs-ended');
       this.containerEl.classList.add('vjs-paused');
@@ -825,6 +929,7 @@ export class VideoJS10Player {
 
   reset(): void {
     this.pause();
+    this.setVirtualTimeline(null);
     this.currentSourceState = { src: '', type: '' };
     this.customError = null;
     this.containerEl.classList.remove('vjs-error', 'vjs-has-started', 'vjs-playing', 'vjs-ended');
@@ -875,6 +980,63 @@ export class VideoJS10Player {
 
   duration(): number {
     return this.videoEl.duration;
+  }
+
+  setVirtualTimeline(config: VirtualTimelineConfig | null): void {
+    this.virtualTimeline = config && Number.isFinite(config.duration) && config.duration > 0 ? config : null;
+    this.virtualDraggingPointerId = null;
+    this.virtualDragTarget = null;
+    this.timeSliderEl.removeAttribute('data-dragging');
+    if (!this.virtualTimeline) {
+      this.timeGroupEl.removeAttribute('data-virtual');
+      this.virtualTimeGroupEl.hidden = true;
+      this.sliderFillEl.style.width = '';
+      this.sliderBufferEl.style.width = '';
+      this.sliderThumbEl.style.left = '';
+      this.sliderPreviewEl.style.left = '';
+      return;
+    }
+    this.timeGroupEl.setAttribute('data-virtual', '1');
+    this.virtualTimeGroupEl.hidden = false;
+    this.syncVirtualTimelineUI();
+  }
+
+  private paintVirtualDrag(fraction: number, targetSec: number): void {
+    const pct = `${(Math.max(0, Math.min(1, fraction)) * 100).toFixed(3)}%`;
+    this.sliderFillEl.style.width = pct;
+    this.sliderThumbEl.style.left = pct;
+    this.sliderPreviewEl.style.left = pct;
+    this.sliderTooltipEl.textContent = timeLabel(targetSec);
+    this.virtualCurrentTimeEl.textContent = timeLabel(targetSec);
+  }
+
+  syncVirtualTimelineUI(): void {
+    const vt = this.virtualTimeline;
+    if (!vt || vt.duration <= 0) return;
+    if (this.virtualDraggingPointerId !== null) return;
+    const raw = this.videoEl.currentTime;
+    const realTime = Math.max(0, Math.min(vt.duration, vt.offset + (Number.isFinite(raw) ? raw : 0)));
+    let maxBuf = 0;
+    const ranges = this.videoEl.seekable;
+    for (let i = 0; i < ranges.length; i++) {
+      const end = ranges.end(i);
+      if (Number.isFinite(end) && end > maxBuf) maxBuf = end;
+    }
+    if (maxBuf === 0) {
+      const buf = this.videoEl.buffered;
+      for (let i = 0; i < buf.length; i++) {
+        const end = buf.end(i);
+        if (Number.isFinite(end) && end > maxBuf) maxBuf = end;
+      }
+    }
+    const realBuffer = Math.max(realTime, Math.min(vt.duration, vt.offset + maxBuf));
+    const fillPct = `${((realTime / vt.duration) * 100).toFixed(3)}%`;
+    const bufPct = `${((realBuffer / vt.duration) * 100).toFixed(3)}%`;
+    this.sliderFillEl.style.width = fillPct;
+    this.sliderThumbEl.style.left = fillPct;
+    this.sliderBufferEl.style.width = bufPct;
+    this.virtualCurrentTimeEl.textContent = timeLabel(realTime);
+    this.virtualDurationEl.textContent = timeLabel(vt.duration);
   }
 
   seekable(): TimeRanges {

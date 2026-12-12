@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.87] — Playback State Preservation & Full-Movie HLS Seeking
+
+### Fixed & Improved
+- **Preserve Playback & View State Across Top Tab Switches (`web/src/app.tsx`, `web/src/player.ts`):** Switching top navigation tabs no longer closes or resets an active movie player—playback pauses cleanly, flushes watch progress, remembers per-view scroll offsets, and resumes at the exact frame and track state upon returning to **Media library** or **Downloads**.
+- **Full-Duration HLS Scrubbing & Instant Resume (`web/src/player.ts`, `web/src/videojs.ts`, `web/src/types.ts`):** Wired `start` / `startOffset` into `/api/media/prepare` so compatible HLS remux/transcode streams (such as multi-audio AC3/DTS/TrueHD MKVs) immediately resume from saved positions via FFmpeg input-side keyframe seeking, display full-movie virtual timelines, scrub to any timestamp across the entire movie, and keep text/PGS subtitles, chapters, bookmarks, and Watch History synchronized with `hlsStartOffset`.
+
+---
+
 ## [0.1.86] — Security Hardening Release
 
 ### Security
