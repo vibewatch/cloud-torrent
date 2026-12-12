@@ -313,9 +313,10 @@ export class VideoJS10Player {
     const sliderValue = document.createElement('media-slider-value');
     sliderValue.setAttribute('type', 'pointer');
     sliderValue.className = 'vjs-time-tooltip';
-    sliderPreview.append(sliderValue);
+    const virtualTooltip = element('span', { class: 'vjs-time-tooltip vjs-virtual-tooltip', hidden: true }, '0:00');
+    sliderPreview.append(sliderValue, virtualTooltip);
     this.sliderPreviewEl = sliderPreview;
-    this.sliderTooltipEl = sliderValue;
+    this.sliderTooltipEl = virtualTooltip;
 
     this.timeSliderEl.append(sliderTrack, sliderThumb, sliderPreview);
     this.progressControlEl = element('div', {
@@ -988,6 +989,8 @@ export class VideoJS10Player {
     this.virtualDragTarget = null;
     this.timeSliderEl.removeAttribute('data-dragging');
     if (!this.virtualTimeline) {
+      this.timeSliderEl.removeAttribute('data-virtual');
+      this.sliderTooltipEl.hidden = true;
       this.timeGroupEl.removeAttribute('data-virtual');
       this.virtualTimeGroupEl.hidden = true;
       this.sliderFillEl.style.width = '';
@@ -996,6 +999,8 @@ export class VideoJS10Player {
       this.sliderPreviewEl.style.left = '';
       return;
     }
+    this.timeSliderEl.setAttribute('data-virtual', '1');
+    this.sliderTooltipEl.hidden = false;
     this.timeGroupEl.setAttribute('data-virtual', '1');
     this.virtualTimeGroupEl.hidden = false;
     this.syncVirtualTimelineUI();

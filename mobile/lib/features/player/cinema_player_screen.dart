@@ -522,7 +522,10 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final durSec = _duration.inMilliseconds / 1000.0;
+    final probedDur = _mediaInfo?.duration ?? 0;
+    final durSec = _duration.inMilliseconds > 0
+        ? _duration.inMilliseconds / 1000.0
+        : (probedDur > 0 ? probedDur : 0.0);
     final posSec = _dragSeekSeconds ?? (_position.inMilliseconds / 1000.0);
     final intro = _activeIntroChapter;
     final nextEp = _nextEpisode;

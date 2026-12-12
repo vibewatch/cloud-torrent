@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.88] — Accurate Full-Movie Duration Display & Scrub Tooltip
+
+### Fixed & Improved
+- **Virtual Timeline Hover/Drag Tooltip & Duration Fallback (`web/src/videojs.ts`, `web/src/player.ts`, `web/src/app.css`):** Added a dedicated `.vjs-virtual-tooltip` so `@videojs/html`'s `<media-slider-value>` no longer overwrites hover/drag timestamps with growing HLS segment lengths; fixed `effectiveDuration()` in compatible HLS mode for chapter ticks, A–B loop bars, and hover labels; and enabled `sourceDuration` virtual-timeline fallback for native files whose `video.duration` is `Infinity`/`NaN` after metadata loads.
+- **Mobile Player Duration Fallback (`mobile/lib/features/player/cinema_player_screen.dart`):** Displayed probed `mediaInfo.duration` immediately while `libmpv` buffers the first frame.
+
+---
+
 ## [0.1.87] — Playback State Preservation & Full-Movie HLS Seeking
 
 ### Fixed & Improved

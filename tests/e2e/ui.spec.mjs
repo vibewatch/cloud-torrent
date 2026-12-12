@@ -10113,9 +10113,14 @@ test('compatible HLS playback resumes via server startOffset and scrubs across f
   await expect(page.locator('#video .vjs-virtual-current')).toHaveText('30:00');
   await expect(page.locator('#video .vjs-virtual-duration')).toHaveText('2:00:00');
 
-  // Click at 65% along the progress bar (~4680s = 1:18:00) to trigger server-side keyframe seek.
+  // Hover at 65% and verify virtual tooltip displays the real movie timestamp (never overwritten by media-slider-value).
   const timeline = page.locator('#video .vjs-progress-holder');
   const box = await timeline.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.65, box.y + box.height / 2);
+  await expect(page.locator('#video .vjs-virtual-tooltip')).toBeVisible();
+  await expect(page.locator('#video .vjs-virtual-tooltip')).toContainText('1:1');
+
+  // Click at 65% along the progress bar (~4680s = 1:18:00) to trigger server-side keyframe seek.
   await page.mouse.click(box.x + box.width * 0.65, box.y + box.height / 2);
 
   await expect.poll(() => prepareRequests.length).toBeGreaterThanOrEqual(2);

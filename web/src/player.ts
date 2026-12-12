@@ -653,6 +653,7 @@ export class Player {
         this.trySwitchClientAudioTrack(false);
         if (this.rotation === 90 || this.rotation === 270) this.applyVideoVisuals();
         this.applyAudioDSP();
+        this.syncVirtualTimeline();
         this.applyResume();
         this.renderBadges();
         this.updateSubtitleLayout();
@@ -677,6 +678,7 @@ export class Player {
       }
     });
     this.media.on('durationchange', () => {
+      this.syncVirtualTimeline();
       this.applyResume();
       this.renderChapterTicks();
       this.updateLoopBar();
@@ -909,12 +911,15 @@ export class Player {
 
   private syncVirtualTimeline(): void {
     const fullDuration = this.sourceDuration ?? 0;
-    const useVirtual = this.compatible && !this.streamMode && fullDuration > 0 &&
+    const rawDur = this.media.duration();
+    const nativeDurationMissing = !this.compatible && this.media.readyState() >= 1 && fullDuration > 0 &&
+      (rawDur == null || !Number.isFinite(rawDur) || rawDur <= 0);
+    const compatibleVirtual = this.compatible && !this.streamMode && fullDuration > 0 &&
       (this.hlsStartOffset > 0 || this.job?.status !== 'complete');
-    if (useVirtual) {
+    if (compatibleVirtual || nativeDurationMissing) {
       this.media.setVirtualTimeline({
         duration: fullDuration,
-        offset: this.hlsStartOffset,
+        offset: this.compatible ? this.hlsStartOffset : 0,
         onSeek: target => {
           void this.safely(() => this.seek(target, true));
         },
@@ -2762,7 +2767,11 @@ export class Player {
 
   private effectiveDuration(): number {
     const d = this.media.duration();
-    return d != null && Number.isFinite(d) && d > 0 ? d : (this.sourceDuration || 0);
+    const nativeDur = d != null && Number.isFinite(d) && d > 0 ? d : 0;
+    if (this.compatible && (this.sourceDuration ?? 0) > 0) {
+      return Math.max(nativeDur, this.sourceDuration!);
+    }
+    return nativeDur > 0 ? nativeDur : (this.sourceDuration || 0);
   }
 
   private contentDuration(): number {
@@ -2919,7 +2928,9 @@ export class Player {
     const bookmarks = this.currentBookmarks();
     if (!this.chapters.length && !bookmarks.length) return;
     const holder = this.progress.holderEl();
-    const tooltip = this.progress.el().querySelector<HTMLElement>('.vjs-mouse-display .vjs-time-tooltip');
+    const tooltip = holder.hasAttribute('data-virtual')
+      ? this.progress.el().querySelector<HTMLElement>('.vjs-mouse-display .vjs-virtual-tooltip')
+      : this.progress.el().querySelector<HTMLElement>('.vjs-mouse-display .vjs-time-tooltip');
     if (!holder || !tooltip) return;
     const rect = holder.getBoundingClientRect();
     if (rect.width <= 0) return;
