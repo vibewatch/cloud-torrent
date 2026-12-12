@@ -79,6 +79,13 @@ function MediaMembers({ group, selected, disabled, watchHistory }: {
   const seasons = [...new Set(group.members.map(m => m.organization?.season ?? m.catalog?.season ?? 0).filter(s => s > 0))].sort((a, b) => a - b);
   const selectedSeason = group.members.find(m => m.id === selected)?.organization?.season ?? group.members.find(m => m.id === selected)?.catalog?.season ?? 0;
   const [seasonFilter, setSeasonFilter] = useState<number>(0);
+  const [lastSelected, setLastSelected] = useState<string>(selected);
+  if (selected !== lastSelected) {
+    setLastSelected(selected);
+    if (seasonFilter > 0 && selectedSeason > 0 && seasonFilter !== selectedSeason) {
+      setSeasonFilter(selectedSeason);
+    }
+  }
   const effectiveSeason = seasonFilter > 0 && seasons.includes(seasonFilter) ? seasonFilter : 0;
   const visibleMembers = effectiveSeason > 0
     ? group.members.filter(m => (m.organization?.season ?? m.catalog?.season ?? 0) === effectiveSeason)

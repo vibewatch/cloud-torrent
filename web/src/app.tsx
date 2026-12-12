@@ -881,7 +881,8 @@ function render() {
   const dlCap = Number(state.RateLimit?.downloadRateLimit) || Number(state.Config?.DownloadRateLimit) || 0;
   const speedCapBtn = $('stat-speed-cap');
   speedCapBtn.hidden = dlCap <= 0;
-  if (dlCap > 0) speedCapBtn.textContent = t`Limit ${bytes(dlCap * (state.RateLimit?.downloadRateLimit ? 1024 : 1))}/s`;
+  if (dlCap > 0) speedCapBtn.textContent = t`Limit ${bytes(dlCap)}/s`;
+  syncMobilePairingField();
   text('instance-download-speed', speed);
   text('stat-active', active);
   text('instance-active-downloads', active);

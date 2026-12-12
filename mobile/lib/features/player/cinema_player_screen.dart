@@ -262,11 +262,15 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _position = Duration.zero;
       _duration = Duration.zero;
       _hlsStartOffset = 0;
+      _subDelaySec = 0;
+      _audioDelaySec = 0;
       _buffering = true;
       _preparingHls = false;
       _upNextDismissed = false;
       _activeSubtitleLabel = '';
     });
+    unawaited(_setMpvProperty('sub-delay', '0'));
+    unawaited(_setMpvProperty('audio-delay', '0'));
     unawaited(_loadBookmarks(item.id));
 
     final hist = widget.controller.historyForMediaItem(item.id);

@@ -65,8 +65,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _editBandwidthLimits() async {
     final s = AppStrings.of(context);
     final cfg = widget.controller.appState?.config;
-    final dlCtrl = TextEditingController(text: '${cfg?.downloadRateLimit ?? 0}');
-    final ulCtrl = TextEditingController(text: '${cfg?.uploadRateLimit ?? 0}');
+    final dlInit = ((cfg?.downloadRateLimit ?? 0) / 1024).round();
+    final ulInit = ((cfg?.uploadRateLimit ?? 0) / 1024).round();
+    final dlCtrl = TextEditingController(text: '$dlInit');
+    final ulCtrl = TextEditingController(text: '$ulInit');
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -91,11 +93,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.cancel)),
           FilledButton(
             onPressed: () async {
-              final dl = int.tryParse(dlCtrl.text.trim()) ?? 0;
-              final ul = int.tryParse(ulCtrl.text.trim()) ?? 0;
-              await widget.controller.client!.updateServerRateLimits(downloadKiB: dl, uploadKiB: ul);
-              unawaited(widget.controller.refreshState());
-              if (ctx.mounted) Navigator.pop(ctx);
+              final dl = (int.tryParse(dlCtrl.text.trim()) ?? 0).clamp(0, 1048576);
+              final ul = (int.tryParse(ulCtrl.text.trim()) ?? 0).clamp(0, 1048576);
+              try {
+                await widget.controller.client!.updateServerRateLimits(downloadKiB: dl, uploadKiB: ul);
+                unawaited(widget.controller.refreshState());
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                }
+              }
             },
             child: Text(s.save),
           ),
@@ -236,7 +244,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         Text(
                           (rl != null && (rl.downloadRateLimit > 0 || rl.uploadRateLimit > 0))
-                              ? '↓ ${rl.downloadRateLimit} / ↑ ${rl.uploadRateLimit} KiB/s'
+                              ? '↓ ${rl.downloadRateLimit > 0 ? formatSpeed(rl.downloadRateLimit) : '∞'} · ↑ ${rl.uploadRateLimit > 0 ? formatSpeed(rl.uploadRateLimit) : '∞'}'
                               : s.unlimited,
                         ),
                         const SizedBox(width: 4),

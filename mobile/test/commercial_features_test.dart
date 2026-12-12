@@ -162,6 +162,8 @@ void main() {
       expect(jsonDecode(calls[1].$4)['start'], 600);
       expect(calls[2].$2, '/api/selection');
       expect(calls[6].$2, '/api/configure');
+      expect(jsonDecode(calls[6].$4)['DownloadRateLimit'], 4096 * 1024);
+      expect(jsonDecode(calls[6].$4)['UploadRateLimit'], 512 * 1024);
     });
   });
 

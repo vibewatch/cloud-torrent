@@ -4,6 +4,17 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.90] — Cross-Client (Web + Android/iOS) Deep Review Fixes
+
+### Fixed
+- **Web Speed Limit Unit & Pairing Title (`web/src/app.tsx`):** Removed erroneous `* 1024` scaling on `state.RateLimit.downloadRateLimit` (already in bytes/s) in `#stat-speed-cap`, and refreshed `#mobile-pairing-uri` on state updates so custom server titles always appear.
+- **Web Movies Filter Reset & Multi-Season Sync (`web/src/movies.tsx`, `web/src/media-library.tsx`):** Included `hideOwned` in active filter counts, filter badge, and Reset Filters; auto-synced `MediaMembers` season filter when episode playback advances across seasons.
+- **Mobile Bandwidth Units & Error Handling (`mobile/lib/core/network/api_client.dart`, `mobile/lib/features/settings/settings_screen.dart`):** Converted `KiB/s` input to bytes/s (`* 1024`) on `POST /api/configure`, converted bytes/s back to `KiB/s` when pre-filling the edit dialog, displayed active limits with `formatSpeed()`, and guarded rate-limit saves with `try/catch`.
+- **Mobile Integration/Notification Test Output (`mobile/lib/core/network/api_client.dart`):** Parsed `detail` from `/api/integrations/test` and summarized per-channel `results` from `/api/integrations/notifications/test`.
+- **Mobile Player Episode Delay Reset, Pending File-Selection CTA & Live Metadata Refresh (`mobile/lib/features/player/cinema_player_screen.dart`, `mobile/lib/features/downloads/downloads_screen.dart`, `mobile/lib/features/media_library/media_detail_screen.dart`):** Reset `sub-delay`/`audio-delay` in `libmpv` when advancing episodes, strongly typed `_TorrentFileSelectionSheet` with a direct **Choose files** CTA on `review` torrents, and refreshed `MediaDetailScreen` immediately from `GET /api/media-library/{id}` after binding metadata.
+
+---
+
 ## [0.1.89] — Web Client 20-Iteration Commercial Upgrade
 
 ### Added & Improved

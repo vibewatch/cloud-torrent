@@ -303,21 +303,35 @@ class CloudTorrentApiClient {
 
   Future<String> testIntegration(String provider) async {
     final json = await _postJson('/api/integrations/test', {'provider': provider});
-    return (json['message'] as String?) ?? (json['status'] as String?) ?? 'OK';
+    return (json['detail'] as String?) ??
+        (json['message'] as String?) ??
+        (json['status'] as String?) ??
+        'OK';
   }
 
   Future<String> testNotifications() async {
     final json = await _postJson('/api/integrations/notifications/test', const {});
-    return (json['message'] as String?) ?? 'OK';
+    final results = json['results'];
+    if (results is List && results.isNotEmpty) {
+      final summary = results.whereType<Map<String, dynamic>>().map((r) {
+        final ch = (r['channel'] as String?) ?? 'channel';
+        final ok = r['ok'] == true;
+        return '$ch: ${ok ? 'OK' : (r['error'] ?? 'failed')}';
+      }).join(', ');
+      if (summary.isNotEmpty) return summary;
+    }
+    return (json['detail'] as String?) ?? (json['message'] as String?) ?? 'OK';
   }
 
   Future<void> updateServerRateLimits({
     required int downloadKiB,
     required int uploadKiB,
   }) async {
+    final dlBytes = downloadKiB > 0 ? downloadKiB * 1024 : 0;
+    final ulBytes = uploadKiB > 0 ? uploadKiB * 1024 : 0;
     await _postJson('/api/configure', {
-      'DownloadRateLimit': downloadKiB,
-      'UploadRateLimit': uploadKiB,
+      'DownloadRateLimit': dlBytes,
+      'UploadRateLimit': ulBytes,
     });
   }
 
@@ -457,6 +471,11 @@ class CloudTorrentApiClient {
     }
     final json = await _getJson('/api/media-library', params);
     return MediaLibraryResponse.fromJson(json);
+  }
+
+  Future<MediaItem> getMediaItem(String id) async {
+    final json = await _getJson('/api/media-library/${Uri.encodeComponent(id)}');
+    return MediaItem.fromJson(json);
   }
 
   Future<MediaInfo> getMediaInfo(String itemId) async {

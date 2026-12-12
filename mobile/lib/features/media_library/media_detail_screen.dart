@@ -29,11 +29,13 @@ class MediaDetailScreen extends StatefulWidget {
 
 class _MediaDetailScreenState extends State<MediaDetailScreen> {
   MediaInfo? _info;
+  late MediaItem _primary;
   late MediaItem _selected;
 
   @override
   void initState() {
     super.initState();
+    _primary = widget.primaryItem;
     _selected = _pickBestResumeEpisode();
     unawaited(_loadMediaInfo(_selected.id));
   }
@@ -100,6 +102,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   }
 
   Future<void> _openMetadataMatcher() async {
+    final savedText = AppStrings.of(context).save;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -107,11 +110,19 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
       builder: (_) => MetadataMatcherSheet(
         api: widget.controller.client!,
         item: _selected,
-        onBound: () {
+        onBound: () async {
+          try {
+            final refreshed = await widget.controller.client!.getMediaItem(_selected.id);
+            if (!mounted) return;
+            setState(() {
+              _selected = refreshed;
+              if (_primary.id == refreshed.id || _primary.catalog?.id != refreshed.catalog?.id) {
+                _primary = refreshed;
+              }
+            });
+          } catch (_) {}
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(AppStrings.of(context).save)),
-            );
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(savedText)));
           }
         },
       ),
@@ -123,14 +134,14 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
     final s = AppStrings.of(context);
     final api = widget.controller.client!;
     final theme = Theme.of(context);
-    final catalog = widget.primaryItem.catalog;
+    final catalog = _primary.catalog;
     final hist = widget.controller.historyForMediaItem(_selected.id);
     final isFav = hist?.favorite == true;
     final hasResume = hist != null && hist.isInProgress;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.primaryItem.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(_primary.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
             tooltip: isFav ? s.removeFromFavorites : s.addToFavorites,
@@ -186,8 +197,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                 height: 184,
                 child: AuthenticatedPoster(
                   client: api,
-                  path: widget.primaryItem.posterPath,
-                  fallbackTitle: widget.primaryItem.displayTitle,
+                  path: _primary.posterPath,
+                  fallbackTitle: _primary.displayTitle,
                 ),
               ),
               const SizedBox(width: 16),
@@ -196,12 +207,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.primaryItem.displayTitle,
+                      _primary.displayTitle,
                       style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
                     ),
                     if (catalog?.originalName != null &&
                         catalog!.originalName!.isNotEmpty &&
-                        catalog.originalName != widget.primaryItem.displayTitle) ...[
+                        catalog.originalName != _primary.displayTitle) ...[
                       const SizedBox(height: 2),
                       Text(
                         catalog.originalName!,
@@ -215,7 +226,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        if (widget.primaryItem.year > 0) _MetaPill('${widget.primaryItem.year}'),
+                        if (_primary.year > 0) _MetaPill('${_primary.year}'),
                         if (catalog?.rating != null && catalog!.rating! > 0)
                           _MetaPill('★ ${catalog.rating!.toStringAsFixed(1)}', accent: true),
                         if (catalog?.runtime != null && catalog!.runtime! > 0)

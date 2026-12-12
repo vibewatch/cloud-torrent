@@ -7,6 +7,7 @@ import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/app_state.dart';
 import '../../core/models/media.dart';
+import '../../core/network/api_client.dart';
 import '../../core/utils/formatters.dart';
 import '../media_library/media_import_sheet.dart';
 
@@ -381,6 +382,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                   ),
                                 ],
                               ),
+                              if (t.review) ...[
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: busy ? null : () => unawaited(_showFilesSheet(t)),
+                                    icon: const Icon(Icons.checklist_rounded, size: 18),
+                                    label: Text(s.chooseFiles),
+                                  ),
+                                ),
+                              ],
                               if (t.error != null && t.error!.isNotEmpty) ...[
                                 const SizedBox(height: 4),
                                 Text(
@@ -451,7 +463,7 @@ class _TorrentFileSelectionSheet extends StatefulWidget {
     required this.onConfirmed,
   });
 
-  final dynamic api;
+  final CloudTorrentApiClient api;
   final TorrentItem item;
   final AppStrings strings;
   final VoidCallback onConfirmed;
@@ -474,7 +486,7 @@ class _TorrentFileSelectionSheetState extends State<_TorrentFileSelectionSheet> 
 
   Future<void> _load() async {
     try {
-      final list = await widget.api.getTorrentFiles(widget.item.infoHash) as List<TorrentFile>;
+      final list = await widget.api.getTorrentFiles(widget.item.infoHash);
       if (!mounted) return;
       setState(() {
         _files = list;

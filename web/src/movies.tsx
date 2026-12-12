@@ -295,6 +295,8 @@ export class MovieView {
     }
     const resetFilters = (): void => {
       this.filters[this.kind] = filterDefaults();
+      this.hideOwned = false;
+      requiredElement<HTMLInputElement>('movies-hide-owned').checked = false;
       this.visible[this.kind] = RELEASE_BATCH_SIZE;
       this.syncFilters();
       this.render();
@@ -1005,9 +1007,9 @@ export class MovieView {
     requiredElement('movies-posters-feedback').hidden = !this.failedPosters.size || this.dialog.open;
     requiredElement('movies-cover-credit').hidden = this.kind !== 'series' || !filtered.length;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]) ||
-      (this.filters[this.kind].region || '') !== '';
+      (this.filters[this.kind].region || '') !== '' || this.hideOwned;
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length +
-      ((this.filters[this.kind].region || '') !== '' ? 1 : 0);
+      ((this.filters[this.kind].region || '') !== '' ? 1 : 0) + (this.hideOwned ? 1 : 0);
     const filterLabel = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
     requiredElement('movies-filter-label').textContent = filterLabel;
     const moreFilters = requiredElement('movies-more-filters');
