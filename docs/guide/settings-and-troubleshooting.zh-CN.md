@@ -1,8 +1,8 @@
 # 设置、低内存调优与常见问题
 
-**[English](settings-and-troubleshooting.md)** · **[<- 影院播放器指南](cinema-player.zh-CN.md)** · **[文档中心](../README.zh-CN.md)**
+**[English](settings-and-troubleshooting.md)** · **[<- 影院播放器指南](cinema-player.zh-CN.md)** · **[生产运维与加固 ->](production-operations.zh-CN.md)** · **[文档中心](../README.zh-CN.md)**
 
-点击右上角齿轮图标（`?view=settings`）即可统一配置存储目录、限速、可选 API 密钥、自定义索引源与播放自动化。
+点击右上角齿轮图标（`?view=settings`）即可统一配置存储目录、分时段限速、P2P 网络状态、出站代理、消息推送、RSS/关键词订阅、可选 API 密钥、自定义索引源与播放自动化。
 
 ![设置页面](../images/settings.png)
 
@@ -10,18 +10,26 @@
 
 ## 1. 设置分区说明
 
-### 存储与下载
+### 存储、限速与分时段调度
 - **服务器下载目录与配置目录**：设置下载暂存根目录（配置目录由启动参数 `--config-path` 决定，界面中只读展示）。
 - **媒体库文件夹**：添加一个或多个命名绝对路径目录（如 `Cinema NAS`、`4K Archive`），并指定默认入库目标。
-- **限速与任务队列**：配置下载/上传限速（`KiB/s`）、最大同时下载数、已完成任务记录保留时长以及 BitTorrent/eD2K 做种开关。
+- **限速、队列与定时限速**：配置全局下载/上传限速（`KiB/s`）、可选**定时限速规则**（支持如 `23:00–07:00` 跨午夜时段与星期筛选）、最大同时下载数、已完成任务记录保留时长以及 BitTorrent/eD2K 做种开关。
 - **诊断导出**：一键导出脱敏 JSON 健康报告（`/api/diagnostics`），不含片名、路径、磁链或凭据。
 
+### P2P 网络状态与出站代理
+- **实时 P2P 健康面板（`/api/network/status`）**：实时查看 BitTorrent DHT/Tracker、eD2K 服务器 HighID/LowID 状态、持久化 KAD v2 节点数、监听端口（`50007/tcp+udp`、`50008/tcp+udp`），并支持一键重连刷新（`POST /api/network/refresh`）。
+- **出站 HTTP / SOCKS5 代理（`OUTBOUND_PROXY`）**：为元数据、索引源、在线字幕及 HTTP 直链配置热更新 `http://`、`https://` 或 `socks5://`/`socks5h://` 代理并一键**测试**。允许连接本地/内网代理服务，但所有经代理转发的目标 URL 仍强制执行公网主机 SSRF 校验。
+
+### 消息推送与自动订阅
+- **多通道推送通知**：下载完成、自动入库或任务失败时推送至 **Webhook**（支持 `X-CloudTorrent-Signature: sha256=<hex>` HMAC-SHA256 签名）、**Telegram**、**Bark**、**飞书** 或 **企业微信**，并支持**发送测试**。
+- **RSS 与关键词搜索订阅**：创建、编辑、启停、删除或立即运行最多 100 条周期 RSS/Atom 订阅或保存的关键词搜索规则（`GET/POST/DELETE /api/subscriptions`、`POST /api/subscriptions/run`）。
+
 ### API 密钥与元数据（全部可选）
-Cloud Torrent 开箱即用内置公共元数据服务。您也可以填写自己的免费 **TMDB**、**OMDb** 或 **OpenSubtitles** 密钥（或通过环境变量 `TMDB_API_KEY`、`OMDB_API_KEY`、`OPENSUBTITLES_API_KEY` 注入）以获得更高配额与在线字幕下载，并点击 **测试** 即时验证连通性。
+Cloud Torrent 开箱即用内置公共元数据服务与免密钥**射手字幕**精确匹配。您也可以填写自己的免费 **TMDB**、**OMDb**、**OpenSubtitles** 或 **伪射手 ASSRT** 密钥（或通过环境变量 `TMDB_API_KEY`、`OMDB_API_KEY`、`OPENSUBTITLES_API_KEY`、`ASSRT_API_TOKEN` 注入）以获得更高配额与更全的在线字幕源，并点击 **测试** 即时验证连通性。
 
 ### 种子索引源（无需 Jackett）
 - 查看所有内置站点的实时健康状态，在网络受限时可为站点配置自定义镜像域名。
-- 直接添加自定义 **HTML 磁力抓取规则**（支持 `{query}` 与 `{page}` 占位符）、私有站 **Passkey RSS** 或 **Torznab** 源，支持即时 **测试**。
+- 直接添加自定义 **HTML 磁力抓取规则**（支持 `{query}` 与 `{page}` 占位符）、私有站 **Passkey RSS** 或 **Torznab** 源，支持即时 **测试**；跨源重定向时自动剥离认证 Header/Cookie。
 - 支持导入自定义 eD2K `server.met` / `.met.gz` 服务器列表。
 
 ### 播放与自动化
@@ -39,7 +47,7 @@ GOMEMLIMIT=256MiB ./cloud-torrent ...
 
 - **`<= 512 MiB`**：自动降低 BitTorrent 连接数、待建连接队列、请求缓冲与分片校验并发。
 - **`<= 256 MiB`**：自动切换至更紧凑的低内存配置档。
-- **注意**：`GOMEMLIMIT` 仅约束 Go 堆内存，不含内核 mmap 与外部 `ffmpeg` 进程。小内存环境下优先使用原画直连播放，并为兼容转码预留容器内存余量。
+- **注意**：`GOMEMLIMIT` 仅约束 Go 堆内存，不含内核 mmap 与外部 `ffmpeg` 进程。小内存环境下优先使用原画直连播放，并为兼容转码预留容器内存余量。完整的生产配置、反向代理与升级回滚方案见 **[生产运维与安全加固手册](production-operations.zh-CN.md)**。
 
 ---
 
@@ -60,11 +68,14 @@ GOMEMLIMIT=256MiB ./cloud-torrent ...
 **问：切换多音轨会重新转码整部电影吗？**
 不会。对于标准 `.mkv` / `.mp4` 文件，系统优先使用零拷贝虚拟文件头切音轨（`?audio=N`）或无损 `-c:v copy` fMP4 HLS 封装，视频画质 100% 保持原画。
 
+**问：为什么 eD2K 显示 LowID 或 KAD 节点很少？**
+请确认 Docker 已映射且防火墙/NAT 已放行 **`50008/tcp` 与 `50008/udp`**（`IncomingPort + 1`），确保 eD2K 服务器能回连 TCP 端口授予 **HighID**，且 KAD v2 节点可收发加密 UDP 报文。放行后在 **设置 -> 网络状态** 点击 **刷新**（`POST /api/network/refresh`）。
+
 **问：为什么下载完成的文件没有自动出现在媒体库中？**
-默认情况下，完成的文件会先停留在 **文件与下载** 等待您确认入库，防止花絮、压缩包和杂乱目录污染媒体库。如需自动归档，可在 **设置 -> 播放与自动化** 开启自动入库。
+默认情况下，完成的文件会先停留在 **下载** 等待您确认入库，防止花絮、压缩包和杂乱目录污染媒体库。如需自动归档，可在 **设置 -> 播放与自动化** 开启自动入库。
 
 **问：影片封面不对或缺少中文简介怎么办？**
 在 **媒体库** 打开该影片详情，展开 **匹配影视信息**，输入片名、年份、IMDb 编号或豆瓣编号手动绑定准确条目，系统会永久保存您的修正。
 
 **问：如何添加局域网内网地址托管的 `.torrent` 链接？**
-为防御 SSRF，服务端远程拉取 URL 会拦截私网和回环 IP。请先在本地下载该 `.torrent` 文件，再上传或直接拖入 **文件与下载** 页面。
+为防御 SSRF，服务端远程拉取 URL 会拦截私网和回环 IP（即便配置了出站代理也同样强制拦截）。请先在本地下载该 `.torrent` 文件，再上传或直接拖入 **下载** 页面。

@@ -14,6 +14,8 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 | `GET` / `HEAD /readyz` | None | Verifies engine running + config, downloads, state, catalog, library & preview directories writable (`503` on failure; cached 15s). |
 | `GET /api/health` | Required | Detailed storage/readiness checks and disk headroom warnings. |
 | `GET` / `HEAD /api/diagnostics` | Required | Sanitized JSON diagnostic report (version, uptime, counters, catalog freshness, library/preview/job counts; zero paths/titles/credentials). |
+| `GET /api/network/status` | Required | Live P2P snapshot (`p2p`: BT DHT, eD2K TCP port/HighID/servers, KAD v2 UDP port/contacts/firewall state), active `rateLimit` schedule, and healthy tracker/provider counts. |
+| `POST /api/network/refresh` | Required | Triggers non-blocking P2P DHT / KAD / eD2K server refresh and returns `{ started, network }`. |
 | `POST /api/media/diagnostic` | Required | Client playback telemetry event (`204 No Content`, logged server-side as `[playback-client]`). |
 
 ---
@@ -22,7 +24,7 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 
 | Method & Path | Payload / Query | Purpose |
 | --- | --- | --- |
-| `GET /api/state` | — | Live polling snapshot: `{ Config, Storage: { ConfigDirectory }, Torrents, Stats, Media, Health }`. `Torrents` contains lightweight summaries with `RootPath` and `FileCount` (no per-file arrays). |
+| `GET /api/state` | — | Live polling snapshot: `{ Config, Storage: { ConfigDirectory }, Torrents, Stats, Media, Health, P2P, RateLimit }`. `Torrents` contains lightweight summaries with `RootPath` and `FileCount` (no per-file arrays). |
 | `GET /api/torrent/files` | `?hash=<id>` | On-demand file list (`TorrentFile[]`) for an expanded or file-reviewing transfer. |
 | `POST /api/configure` | `engine.Config` JSON | Validates and persists settings & storage roots (rejects unknown fields or overlapping roots). |
 | `POST /api/url` | Raw URL string (`?review=0\|1`) | Auto-detects `.torrent` URL vs direct HTTP(S) download (`X-Transfer-Protocol: bittorrent\|http`). |
@@ -63,9 +65,12 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 | `GET /api/search` | `?q=&channel=&category=&providers=&page=&sort=` | Deduplicated multi-protocol federated search (`BitTorrent`, `eD2K`, `HTTP`). |
 | `POST /api/search/probe` | — | Triggers on-demand provider health probe. |
 | `GET` / `POST` / `DELETE /api/watchlist` | JSON item / `?id=` | Lists, adds/updates, or removes Watchlist movie/TV auto-upgrade rules. |
+| `GET` / `POST` / `DELETE /api/subscriptions` | JSON rule / `?id=` | Lists, creates/updates, or deletes periodic RSS/Atom (`kind: "rss"`) and saved-search (`kind: "search"`) auto-download rules (max 100 rules). |
+| `POST /api/subscriptions/run` | JSON `{ id? }` (optional) | Immediately evaluates one subscription rule (or all enabled rules) and returns per-rule `{ ruleId, name, matched, added, lastHit, error }`. |
 | `GET` / `POST` / `DELETE /api/watch-history` | JSON position / `?id=` | Syncs cross-device resume timestamps, durations, and chosen audio track indices. |
-| `GET` / `POST /api/integrations` | JSON config | Reads (redacted keys) or saves TMDB/OMDb/OpenSubtitles keys, mirror overrides, custom HTML/RSS/Torznab indexers, eD2K server lists, and playback automation flags. |
-| `POST /api/integrations/test` | JSON target | Live connectivity test for an API key, custom indexer, or eD2K server list. |
+| `GET` / `POST /api/integrations` | JSON config | Reads (masked previews only) or saves TMDB/OMDb/OpenSubtitles/ASSRT credentials, hot-reload outbound proxy (`http`/`https`/`socks5`/`socks5h`), scheduled rate limits, notification channels, mirror overrides, custom HTML/RSS/Torznab indexers (origin-bound secrets), and playback/auto-import flags. |
+| `POST /api/integrations/test` | JSON `{ provider, ... }` | Live connectivity test for `tmdb`, `omdb`, `opensubtitles`, `assrt`, `proxy`, or a custom indexer (sanitizes transport errors; refuses cross-origin secret reuse). |
+| `POST /api/integrations/notifications/test` | — | Sends a test alert to all configured notification channels (HMAC Webhook, Telegram, Bark, Feishu, WeCom) and returns per-channel `{ channel, ok, error }` with sanitized errors. |
 
 ---
 
@@ -98,5 +103,6 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 | `GET /media/{jobId}/{file}` | — | Serves generated HLS playlists (`master.m3u8`, `index.m3u8`) and fMP4 segments (`init*.mp4`, `seg*.m4s`). |
 | `GET /api/media/subtitles` | `?itemId\|path=&stream=<idx>&start=<sec>&cached=0\|1` | Extracts embedded text (`text/vtt`) or Blu-ray PGS (`application/x-pgs-sup`) via sub-second windowing (`X-Subtitle-Complete: 0`) with background full-file cache warming. |
 | `GET /api/media/sidecar` | `?itemId\|path=&file=<rel>` | Serves a rooted sidecar subtitle (converting `.srt`/`.ass`/`.ssa` charsets to WebVTT or streaming raw `.sup`). |
-| `GET /api/subtitles/search` | `?itemId\|path=&q=&lang=` | Searches OpenSubtitles by local 64-bit `moviehash` and IMDb/title. |
-| `POST /api/subtitles/download` | JSON `{ fileId, itemId\|path, save }` | Downloads an online subtitle as WebVTT (and optionally saves a sidecar `.srt`). |
+| `GET /api/subtitles/search` | `?itemId\|path=&query=&imdbId=&season=&episode=` | Searches Shooter SVPlayer (file-hash, zero key), ASSRT (optional token), and OpenSubtitles (64-bit `moviehash` + IMDb/title) and returns ranked short-lived download tokens. |
+| `GET /api/subtitles/download` | `?id=<token>` | Downloads, unpacks (with smart Simplified/bilingual archive picking), decodes, and returns an online subtitle as `text/vtt; charset=utf-8`. |
+| `POST /api/subtitles/save` | JSON `{ id, itemId\|path, langCode? }` | Permanently saves a decoded UTF-8 sidecar subtitle file atomically beside the target video file (`{ savedPath, fileName, format, langCode }`). |

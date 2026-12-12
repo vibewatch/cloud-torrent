@@ -1,6 +1,6 @@
 # 参与贡献（Contributing）
 
-**[English](CONTRIBUTING.md)** · **[文档中心](docs/README.zh-CN.md)** · **[开发与工程约束](docs/development/setup.zh-CN.md)** · **[测试与质量保障](docs/development/testing.zh-CN.md)**
+**[English](CONTRIBUTING.md)** · **[文档中心](docs/README.zh-CN.md)** · **[安全策略](SECURITY.md)** · **[开发与工程约束](docs/development/setup.zh-CN.md)** · **[测试与质量保障](docs/development/testing.zh-CN.md)**
 
 欢迎参与 Cloud Torrent 的开发与改进。本项目是一个处于活跃迭代期的**单二进制 Go + React 19** 应用，优先保持架构简洁清晰，不保留已废弃的历史兼容层。
 
@@ -22,8 +22,9 @@ go run ./cmd/cloud-torrent --host 127.0.0.1
 
 1. **[开发与工程约束](docs/development/setup.zh-CN.md)** — 仓库布局、模块职责边界、持久化与锁不变量、依赖管理、以及补丁版本号发版规范（`0.1.N`）。
 2. **[产品 UX 与设计系统](docs/design/design-system.zh-CN.md)** — `web/src/tokens.css` 语义令牌规则（控件字号不低于 `14px`）、静默降级原则、播放器 OSD 极简约束与中英文术语表。
-3. **[系统架构总览](docs/architecture/overview.zh-CN.md)** — 多协议引擎、并发隔离、媒体入库管线、客户端优先 GPU/DSP/PGS 播放管线与 SSRF 安全边界。
+3. **[系统架构总览](docs/architecture/overview.zh-CN.md)** — 多协议引擎（BT/eD2K/KAD/HTTP）、并发隔离、媒体入库管线、客户端优先 GPU/DSP/PGS 播放管线与 SSRF/凭据安全边界。
 4. **[测试与质量保障](docs/development/testing.zh-CN.md)** — 单元、竞态、模糊、基准、Playwright E2E 与真实 FFmpeg 集成测试命令。
+5. **[安全策略](SECURITY.md)** 与 **[生产运维手册](docs/guide/production-operations.zh-CN.md)** — 纵深安全不变量（`netpolicy`、出站代理 SSRF、凭据同源隔离）与生产部署标准。
 
 ## 提交前验证清单
 

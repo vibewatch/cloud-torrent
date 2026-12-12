@@ -1,6 +1,6 @@
 # Contributing
 
-**[简体中文](CONTRIBUTING.zh-CN.md)** · **[Documentation Hub](docs/README.md)** · **[Developer Setup](docs/development/setup.md)** · **[Testing Guide](docs/development/testing.md)**
+**[简体中文](CONTRIBUTING.zh-CN.md)** · **[Documentation Hub](docs/README.md)** · **[Security Policy](SECURITY.md)** · **[Developer Setup](docs/development/setup.md)** · **[Testing Guide](docs/development/testing.md)**
 
 Contributions are welcome. Cloud Torrent is an actively developed **single-binary Go + React 19** application—prefer clean, direct designs over backward-compatibility shims or dead code.
 
@@ -22,8 +22,9 @@ Detailed engineering specs live under `docs/` to keep each reference concise:
 
 1. **[Developer Setup & Invariants](docs/development/setup.md)** — Repository layout, domain authority table, durability/locking contracts, dependency pins, and patch versioning (`0.1.N`).
 2. **[Product UX & Design System](docs/design/design-system.md)** — `web/src/tokens.css` rules (14px control floor), Calm UI error gate, minimal player OSD, and English/Chinese terminology pairs.
-3. **[System Architecture Overview](docs/architecture/overview.md)** — Multi-protocol engines, provider capacity reservation, canonical import pipeline, client-first GPU/DSP/PGS playback, and SSRF trust boundaries.
+3. **[System Architecture Overview](docs/architecture/overview.md)** — Multi-protocol engines (BT/eD2K/KAD/HTTP), provider capacity reservation, canonical import pipeline, client-first GPU/DSP/PGS playback, and SSRF/credential trust boundaries.
 4. **[Testing & QA Guide](docs/development/testing.md)** — Go unit/race/fuzz/benchmark commands, Node unit tests, Playwright E2E matrix, and unmocked FFmpeg integration tests.
+5. **[Security Policy](SECURITY.md)** & **[Production Operations Guide](docs/guide/production-operations.md)** — Defense-in-depth security invariants (`netpolicy`, proxy SSRF, credential isolation) and production deployment standards.
 
 ## Pre-Commit Verification Checklist
 

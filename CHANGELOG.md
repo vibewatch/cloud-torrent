@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to **Cloud Torrent** are documented in this file. Cloud Torrent uses sequential patch versioning (`0.1.N`) where every tagged release `v0.1.N` matches `./cloud-torrent --version` and passes full Go race, frontend unit, Playwright E2E, and real-FFmpeg integration CI checks.
+
+---
+
+## [0.1.86] — Security Hardening Release
+
+### Security
+- **Outbound Proxy SSRF Defense (`internal/netpolicy`, `internal/server/outbound_proxy.go`):** Enforced `netpolicy.ValidatePublicHost` via `publicHostRoundTripper` on initial requests and every redirect hop across `http://`, `https://`, and `socks5h://` proxies, and wrapped `socks5://` dialing with `netpolicy.WrapDialContext` (DNS resolution + IP pinning). Expanded `netpolicy` to reject IPv6 zone IDs, RFC 2765 SIIT (`::ffff:0:0:0/96`), local/internal suffixes, single-label hostnames, and non-canonical numeric/octal/hex IPv4 literals.
+- **ASSRT Subtitle Origin Allowlist (`internal/server/media_subtitles_cn.go`):** Restricted ASSRT subtitle downloads to HTTPS `assrt.net`/`*.assrt.net`/`assrt.org`/`*.assrt.org` without explicit ports or userinfo, and stripped `?token=` URLs from ASSRT search/detail errors.
+- **Custom Indexer Same-Origin Secret Binding (`internal/server/integrations.go`, `internal/server/search_custom_indexers.go`):** Bound stored `APIKey`/`Cookie` reuse to matching `(scheme, host, effectivePort)` origins (`sameCustomIndexerOrigin`), cleared stored secrets when an indexer's origin changes on save, and sanitized transport errors in custom indexer and proxy tests.
+- **Notification Credential Sanitization (`internal/server/notifications.go`):** Sanitized `*url.Error` transport failures before logging (`log.Printf`) or returning HTTP `502` from `POST /api/integrations/notifications/test` so Telegram bot tokens, Bark keys, and webhook URLs never leak in logs or API responses.
+
+---
+
+## [0.1.83] – [0.1.85] — Pure-Go eD2K & KAD v2 Wire Interop & Reliability
+
+### Fixed & Improved
+- **eD2K/KAD v2 Protocol Interop (`v0.1.85`):** Fixed encrypted KAD v6+ UDP replies, v8 `KADEMLIA2_HELLO_RES_ACK`, `KADEMLIA_FIREWALLED2_REQ` + `OP_KAD_FWTCPCHECK_ACK` firewall checks, `nodes.dat` v2 `UDPKeyIP` validation, `OP_IDCHANGE` external IP extraction, partial-block recovery, and data races under `go test -race`.
+- **Source Discovery & Handshake Reliability (`v0.1.84`):** Aligned SX2 v3/v4 source exchange, KAD buddy IP encoding, multi-file UDP re-ask pacing, handshake port announcements, queued peer retries, and production search provider filter validation.
+- **Large File (`>4 GiB`) eD2K Transfers (`v0.1.83`):** Fixed rotated 64-bit eD2K opcodes (`0xA1`/`0xA2`/`0xA3`) that previously stalled transfers at the `4 GiB` boundary.
+
+---
+
+## [0.1.78] – [0.1.82] — Calm UI Best Practices & Zero-Flicker UX
+
+### Added & Fixed
+- **Zero-Flicker Background Polling (`v0.1.82`, `v0.1.79`):** Eliminated periodic DOM flicker in **Downloads** and background library refreshes, stopped idle readiness polling, isolated settings/upload inline errors, synchronized subscription state, and fixed `role="alert"` semantics.
+- **UI Interaction Best Practices (`v0.1.81`):** Codified the 7 UI interaction invariants in `docs/design/design-system.md` (bounded inline error lifecycle with dismiss controls and auto-clear on edit/navigation/modal close, non-destructive filters, clean modal hygiene, single-contract form validation).
+- **Non-Destructive Search Protocol Tabs (`v0.1.80`):** Switching between **All**, **BitTorrent**, and **eD2K / KAD** filters loaded results in place instead of clearing results.
+- **Compact Media Library Continue Watching (`v0.1.78`):** Integrated **Continue watching** directly into the **Media library** filter bar to keep the poster wall compact and focused.
+
+---
+
+## [0.1.74] – [0.1.77] — Unified BT/eD2K/KAD Search, Subscriptions, Proxy, Notifications & Smart CN Subtitles
+
+### Added
+- **Smart Chinese Subtitles & Permanent Sidecar Saving (`v0.1.77`):** Added Shooter SVPlayer (zero API key) and ASSRT (`ASSRT_API_TOKEN`) online subtitle search alongside OpenSubtitles, bilingual/Simplified Chinese archive ranking, and one-click permanent UTF-8 sidecar saving (`POST /api/subtitles/save`).
+- **Hot-Reload Outbound Proxy (`v0.1.77`):** Added live-reloadable `http`/`https`/`socks5`/`socks5h` outbound proxy support (`OUTBOUND_PROXY` or Settings) with built-in latency probe (`POST /api/integrations/test`).
+- **P2P Status, Rate Schedules, Notifications & Subscriptions (`v0.1.76`, `v0.1.77`):**
+  - Live P2P diagnostics (`GET /api/network/status`, `POST /api/network/refresh`) for BT DHT, eD2K HighID, and KAD v2.
+  - Local-time & overnight scheduled bandwidth limits.
+  - Multi-channel push notifications (HMAC-SHA256 Webhook, Telegram, Bark, Feishu, WeCom) with `POST /api/integrations/notifications/test`.
+  - Automated RSS/Atom and 1-click saved-search subscriptions (`GET/POST/DELETE /api/subscriptions`, `POST /api/subscriptions/run`).
+- **UI Navigation Clarity (`v0.1.75`):** Renamed top-level workspaces to **Resource search** (`资源搜索`) and **Downloads** (`下载`).
+- **Unified BT / eD2K / KAD Search (`v0.1.74`):** Added live eD2K server and KAD DHT search alongside 33+ public BitTorrent providers and custom indexers.
+
+---
+
+## [0.1.62] – [0.1.73] — KAD v2 Obfuscation, Subtitle Normalization & Cinema Player Redesign
+
+### Added & Improved
+- **eD2K / KAD v2 Full Engine (`v0.1.67`, `v0.1.72`, `v0.1.73`):** Added persistent Kademlia v2 UDP node (`IncomingPort + 1`), RC4 TCP & UDP protocol obfuscation, HighID callbacks, persistent P2P good-node caches (`bt-dht-nodes.json`, `kad-nodes.json`, `ed2k-servers.json`), and anti-ban peer pacing.
+- **Subtitle Visual Consistency (`v0.1.70`, `v0.1.71`):** Normalized font scaling, top-cue stacking, ASS style alignment, and Blu-ray PGS track-level anchoring across movies and resolutions.
+- **Asian / Chinese Discovery & Metadata (`v0.1.65`, `v0.1.68`, `v0.1.69`):** Added region filters, cross-provider catalog deduplication, Douban/IMDb library badge bridging, and instant hardlink media archiving (`v0.1.64`).
+- **Cinema Player Redesign (`v0.1.62`, `v0.1.63`):** Redesigned frosted-glass cinema controls, minimal Plex-inspired OSD, and fixed 10-bit HEVC MP4 escalation + multi-audio fMP4 HLS master playlists (`v0.1.61`).

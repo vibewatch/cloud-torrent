@@ -2,7 +2,7 @@
 
 **[简体中文](discovery-and-downloads.zh-CN.md)** · **[<- Getting Started](getting-started.md)** · **[Next: Media Library & Import ->](media-library-and-import.md)**
 
-This guide walks through finding newly released films and shows, tracking upcoming releases with Watchlist, running multi-protocol searches, and managing transfers in **Files & downloads**.
+This guide walks through finding newly released films and shows, tracking upcoming releases with **Watchlist** and **RSS / Search Subscriptions**, running multi-protocol **Resource search**, and managing transfers in **Downloads**.
 
 ---
 
@@ -30,24 +30,30 @@ Inside any title's detail modal, click **Add to watchlist**:
 
 ---
 
-## 2. Multi-Protocol Federated Search
+## 2. Multi-Protocol Resource Search & Subscriptions
 
-Open **Search torrents** (`种子搜索`) to find specific films, TV episodes, anime, books, games, or OS ISOs across 33+ public sources, live **eD2K Network** servers, and your own custom indexers.
+Open **Resource search** (`资源搜索`) to find specific films, TV episodes, anime, books, games, or OS ISOs across 33+ public BitTorrent sources, live **eD2K Server** & **KAD DHT** networks, and your own custom indexers.
 
-![Search Torrents](../images/search-torrents.png)
+![Resource Search](../images/search-torrents.png)
 
-1. **Choose a Channel Preset:** Filter providers quickly using **All channels**, **Film & TV**, **Books & Archives**, **Games**, **Anime**, or **Software & OS**.
-2. **Enter Keywords:** Search by title, IMDb ID (`tt15239678`), or episode code (`S02E05`).
-3. **Deduplicated & Health-Ranked Results:** Duplicate torrents across mirrors are merged by canonical hash (combining seeders and sources) while protocol badges identify **BitTorrent**, **eD2K**, and **HTTP** links.
-4. **Add or Choose Files:** Click the red **Download** icon to start immediately, or the list icon (**Choose files**) to pick individual files from multi-file torrents before downloading.
+1. **Choose a Channel Preset & Protocol Tab:** Filter providers quickly using **All channels**, **Film & TV**, **Books & Archives**, **Games**, **Anime**, or **Software & OS**, and switch between **All networks**, **BitTorrent**, and **eD2K / KAD** without losing loaded results.
+2. **Enter Keywords & Size Filters:** Search by title, IMDb ID (`tt15239678`), or episode code (`S02E05`), and narrow results by minimum/maximum file size.
+3. **Deduplicated & Health-Ranked Results:** Duplicate torrents across mirrors are merged by canonical hash (combining seeders and sources) while protocol badges identify **BitTorrent**, **eD2K**, **KAD**, and **HTTP** links.
+4. **Download, Copy Link, Choose Files, or Subscribe:** Click the red **Download** icon to start immediately, copy the raw link in one click, click **Choose files** to pick individual files from multi-file torrents, or click **Subscribe to this search** to turn your query into an automated periodic subscription rule.
+
+### Automated RSS & Search Subscriptions
+
+Manage periodic rules (up to 100) from **Settings** or directly from **Resource search**:
+- **RSS / Atom Feeds (`kind: "rss"`):** Poll private or public tracker RSS feeds on an interval (`intervalMinutes`) with include/exclude keywords, minimum quality (`720p`/`1080p`/`2160p`), size bounds, and **Chinese subs preferred**.
+- **Saved Search Rules (`kind: "search"`):** Periodically re-run a keyword query across All / BitTorrent / eD2K+KAD providers and automatically enqueue new unseen matches (capped at 5 new grabs per cycle to prevent queue floods).
 
 ---
 
-## 3. Unified Files & Downloads Workspace
+## 3. Unified Downloads Workspace
 
-**Files & downloads** (`文件与下载`) merges active transfers, seeding tasks, and your server's download directory into one file tree—so you never need to cross-reference two separate tabs.
+**Downloads** (`下载`) merges active transfers, seeding tasks, and your server's download directory into one zero-flicker file tree—so you never need to cross-reference two separate tabs.
 
-![Files & Downloads](../images/files-downloads.png)
+![Downloads Workspace](../images/files-downloads.png)
 
 ### Supported Transfer Inputs
 
@@ -56,7 +62,7 @@ Use the **Quick Add** bar at the top (or press **`Ctrl+V` / `Cmd+V`** anywhere o
 | Protocol | Examples | Capabilities |
 | --- | --- | --- |
 | **BitTorrent (v1 / v2 / Hybrid)** | `magnet:?xt=urn:btih:...`, `magnet:?xt=urn:btmh:...`, `.torrent` file/URL | Multi-line paste, file selection before download, sequential streaming, active queue cap, seeding controls |
-| **eD2K / eMule (Pure Go)** | `ed2k://\|file\|Name\|Size\|MD4\|/`, `ed2k://\|server\|...`, `ed2k://\|serverlist\|...` | `>4 GiB` 64-bit chunks, MD4 9.728 MiB hashset verification, WebSeed (`s=`) acceleration, peer upload |
+| **eD2K / eMule & KAD v2 (Pure Go)** | `ed2k://\|file\|Name\|Size\|MD4\|/`, `ed2k://\|server\|...`, `ed2k://\|serverlist\|...` | RC4 TCP & encrypted KAD v6+/v8 UDP obfuscation, HighID & LowID/buddy callbacks, `>4 GiB` 64-bit chunks, `9.728 MiB` MD4 + `180 KiB` block-level crash resume, WebSeed (`s=`) acceleration, peer upload |
 | **Direct HTTP / HTTPS** | `https://example.com/movie.mkv`, `.iso`, `.zip`, `.flac` | Multi-range resumable downloads, chunked unknown-length streaming, automatic `.torrent` detection |
 
 ### Scope Pills & Transfer Lifecycle

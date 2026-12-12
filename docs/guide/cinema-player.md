@@ -22,7 +22,7 @@ flowchart TD
     Remux -->|"No (or explicit 1080p/720p/480p\nor Compatible playback)"| T3["Compatible Playback (H.264 + AAC HLS)\nGPU NVENC / QSV / VAAPI -> CPU fallback"]
 ```
 
-- **Continue Watching & Episode Flow:** Resume positions and chosen audio tracks sync across devices in the **Continue watching** shelf. Multi-episode folders expose **Previous / Next**, chapter ticks, **Skip intro**, and **Up Next**.
+- **Continue Watching, AirPlay & Episode Flow:** Resume positions and chosen audio tracks sync across devices via the **Continue watching** filter in **Media library**. Multi-episode folders expose **Previous / Next**, chapter ticks, **Skip intro**, and **Up Next**, and Safari/macOS/iOS devices support native **AirPlay**.
 - **Press & Hold for 2× Speed:** Hold on the video surface for temporary 2× playback speed.
 
 ---
@@ -55,8 +55,8 @@ Click the **Playback settings** gear icon in the bottom-right control bar to ope
 - **Sub-Second Extraction on 60 GB Remuxes:** Embedded tracks load a windowed slice around your playback position immediately while warming a persistent full-file subtitle cache in the background.
 - **Automatic Chinese Charset Decoding:** `UTF-8`, `UTF-16`, `GB18030`/`GBK`, and `Big5` files decode cleanly with zero garbled characters.
 - **Bilingual Dual Subtitles:** Pick a primary track in the bottom **CC** menu and a **Secondary subtitle** inside **Playback settings -> Subtitles** to read two languages simultaneously.
-- **Smart Positioning & Transparent Styling:** Customize font size, vertical offset, timing sync (`[` / `]`), and clean borderless/transparent backgrounds; in fullscreen, captions clear both the control bar and letterbox bars intelligently.
-- **Local & Online Subtitles:** Upload `.srt`/`.vtt`/`.ass`/`.ssa`/`.sup` from your device or search **Online subtitles** (OpenSubtitles) in two clicks.
+- **Smart Positioning & Normalized Styling:** Text subtitles, ASS styles, and track-level Blu-ray PGS bitmaps share normalized sizing, top-cue stacking, and anchoring across resolutions. Customize font size, vertical offset, timing sync (`[` / `]`), and clean borderless/transparent backgrounds; in fullscreen, captions clear both the control bar and letterbox bars intelligently.
+- **Local & Online Subtitles (Shooter · ASSRT · OpenSubtitles):** Upload `.srt`/`.vtt`/`.ass`/`.ssa`/`.sup` from your device, or search **Online subtitles** across **Shooter SVPlayer** (file-hash matched, zero API key), **ASSRT** (optional `ASSRT_API_TOKEN`), and **OpenSubtitles** (optional `OPENSUBTITLES_API_KEY`). Multi-subtitle archives automatically prefer Simplified Chinese / bilingual tracks, and you can **Save permanently** (`POST /api/subtitles/save`) as a clean UTF-8 sidecar beside the video in one click.
 
 ### Seamless Audio Switching
 

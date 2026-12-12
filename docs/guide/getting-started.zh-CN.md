@@ -16,12 +16,16 @@ docker run -d --name cloud-torrent \
   -p 3000:3000 \
   -p 50007:50007/tcp \
   -p 50007:50007/udp \
+  -p 50008:50008/tcp \
+  -p 50008:50008/udp \
   -e AUTH="admin:请替换为强密码" \
   -v cloud-torrent-config:/config \
   -v cloud-torrent-downloads:/downloads \
   -v cloud-torrent-media:/media \
   ghcr.io/vibewatch/cloud-torrent:latest
 ```
+
+> **P2P 端口说明**：`50007/tcp+udp` 用于 BitTorrent（`IncomingPort`）；`50008/tcp+udp`（`IncomingPort + 1`）统一用于 eD2K TCP 监听（HighID 与回调）与 Kademlia v2 UDP DHT 节点。生产环境加固部署（只读根文件系统、`EnvironmentFile`、Caddy/Traefik、原子升级与备份）详见 [生产运维手册](production-operations.zh-CN.md)。
 
 ### Docker Compose 示例
 
@@ -35,6 +39,8 @@ services:
       - "3000:3000"
       - "50007:50007/tcp"
       - "50007:50007/udp"
+      - "50008:50008/tcp"
+      - "50008:50008/udp"
     environment:
       TITLE: "Cloud Torrent"
       AUTH: "admin:请替换为强密码"
@@ -42,6 +48,8 @@ services:
       MEDIA_DIRECTORY: "/media"
       # 可选：小内存 VPS 上设置 Go 堆内存软上限
       # GOMEMLIMIT: "256MiB"
+      # 可选：索引源、元数据与字幕出站代理
+      # OUTBOUND_PROXY: "socks5h://127.0.0.1:1080"
     volumes:
       - ./config:/config
       - ./downloads:/downloads
@@ -127,7 +135,8 @@ flowchart LR
 | --- | --- |
 | `XDG_CACHE_HOME` | 临时 HLS 分片与 `512 MiB` 上限字幕缓存的根目录（默认 `<配置目录>/.cache`）。 |
 | `GOMEMLIMIT` | Go 堆内存软上限（如 `256MiB`），低内存环境下自动降低 BT 连接数与分片校验并发。 |
-| `TMDB_API_KEY`、`OMDB_API_KEY`、`OPENSUBTITLES_API_KEY`、`OPENSUBTITLES_USER_AGENT` | 可选的外部服务密钥（也可直接在**设置 -> API 密钥与元数据**页面填写并测试）。 |
+| `OUTBOUND_PROXY` | 可选的出站代理（`http://`、`https://`、`socks5://`、`socks5h://`），用于索引源、元数据与字幕抓取（亦可在**设置**中热重载）。 |
+| `TMDB_API_KEY`、`OMDB_API_KEY`、`OPENSUBTITLES_API_KEY`、`OPENSUBTITLES_USER_AGENT`、`ASSRT_API_TOKEN` | 可选的外部服务密钥（也可直接在**设置 -> API 密钥与元数据**页面填写并测试）。 |
 
 ---
 
@@ -167,6 +176,8 @@ server {
 
 ### Linux `systemd` 服务示例
 
+建议将 `AUTH=admin:change-me` 写入权限 `0640` 的 `EnvironmentFile=/etc/cloud-torrent/env`，避免明文密码出现在进程命令行中（完整安全沙箱模板见 [生产运维手册](production-operations.zh-CN.md)）：
+
 ```ini
 [Unit]
 Description=Cloud Torrent
@@ -177,15 +188,16 @@ Wants=network-online.target
 Type=simple
 User=cloud-torrent
 Group=cloud-torrent
+EnvironmentFile=/etc/cloud-torrent/env
 ExecStart=/usr/local/bin/cloud-torrent \
   --host 127.0.0.1 \
   --port 3000 \
-  --auth "admin:change-me" \
   --config-path /srv/cloud-torrent/config/cloud-torrent.json \
   --download-directory /srv/cloud-torrent/downloads \
   --media-directory /srv/cloud-torrent/media
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
@@ -200,8 +212,8 @@ WantedBy=multi-user.target
 | 桌面端标签 | 移动端标签 | 英文界面 | 用途 |
 | --- | --- | --- | --- |
 | **影视发现** | **发现** | **Movies & TV** | 新片与近期剧集海报墙、**追剧关注**自动洗版 |
-| **种子搜索** | **搜索** | **Search torrents** | 33+ 站点与 eD2K 网络的多协议聚合检索 |
-| **文件与下载** | **文件** | **Files & downloads** | 统一的下载任务管理、服务器目录树与入库暂存 |
-| **媒体库** | **媒体库** | **Media library** | 已整理入库的电影、剧集、音乐与“继续观看”栏 |
+| **资源搜索** | **搜索** | **Resource search** | 33+ BT 站点、`eD2K 服务器` 与 `KAD 网络` 多协议聚合检索 |
+| **下载** | **下载** | **Downloads** | 统一的下载任务管理、服务器目录树与入库暂存 |
+| **媒体库** | **媒体库** | **Media library** | 已整理入库的电影、剧集、音乐与集成式“继续观看”筛选 |
 
 ![移动端界面](../images/mobile-view.png)

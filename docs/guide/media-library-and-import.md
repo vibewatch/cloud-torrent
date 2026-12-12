@@ -2,7 +2,7 @@
 
 **[简体中文](media-library-and-import.zh-CN.md)** · **[<- Discovery & Downloads](discovery-and-downloads.md)** · **[Next: Cinema Player ->](cinema-player.md)**
 
-Cloud Torrent keeps your raw download workspace (**Files & downloads**) strictly separated from your permanent cinema gallery (**Media library**). Completed files are never moved or renamed behind your back unless you explicitly confirm an import or opt into hands-free auto-import.
+Cloud Torrent keeps your raw download workspace (**Downloads**) strictly separated from your permanent cinema gallery (**Media library**). Completed files are never moved or renamed behind your back unless you explicitly confirm an import or opt into hands-free auto-import.
 
 ![Media Library](../images/media-library.png)
 
@@ -10,20 +10,20 @@ Cloud Torrent keeps your raw download workspace (**Files & downloads**) strictly
 
 ## 1. Staging Workspace vs Media Library
 
-| Aspect | Files & downloads (`/?view=library`) | Media library (`/?view=media`) |
+| Aspect | Downloads (`/?view=library`) | Media library (`/?view=media`) |
 | --- | --- | --- |
 | **Backed by** | `DownloadDirectory` (staging root) | One or more named `MediaDirectories` (`storage=stored`) |
 | **Contents** | Active transfers, archives, extras, season packs, incomplete leftovers | Curated **Movies**, **TV Series**, and **Music** only |
-| **Actions** | Pause/resume, file selection, inspect media, **Organize & import**, delete | Browse posters, **Continue watching**, play, **Match metadata**, remove |
+| **Actions** | Pause/resume, file selection, inspect media, **Organize & import**, delete | Browse posters, compact **Continue watching** filter, favorites, next-unwatched episode resume, Genre/Year/Cast/Director filters, **Match metadata**, remove |
 
 ---
 
 ## 2. Inspecting Media & Matching Metadata
 
 1. Make sure at least one **Library folder** exists in **Settings -> Storage & downloads**.
-2. In **Files & downloads**, click any completed video/audio file (or choose `⋯` -> **Inspect media**).
+2. In **Downloads**, click any completed video/audio file (or choose `⋯` -> **Inspect media**).
 3. Cloud Torrent automatically samples **12 visual preview frames** so you can verify video quality, aspect ratio, and burned-in captions at a glance.
-4. If a title lacks a poster or synopsis (or matched the wrong film), expand **Match metadata** (`匹配影视信息`), search by title, year, IMDb ID (`tt...`), or Douban ID, and bind the exact record—either for one file or an entire TV series folder.
+4. If a title lacks a poster or synopsis (or matched the wrong film), expand **Match metadata** (`匹配影视信息`), search by title, year, IMDb ID (`tt...`), or Douban ID, and bind the exact record—either for one file or an entire TV series folder. Douban/IMDb bridging keeps library status badges synchronized back on **Movies & TV**.
 
 ---
 
@@ -90,4 +90,4 @@ If you want recognized completed movies and TV episodes to move into your defaul
 
 1. Configure a default **Library folder** in **Settings -> Storage & downloads**.
 2. Turn on **Auto-import completed downloads** in **Settings -> Playback & automation**.
-3. Only clearly identified movies (with release year) and TV episodes (with `SxxExx`) are auto-imported—personal clips, archives, and ambiguous folders remain safely in **Files & downloads**.
+3. Only clearly identified movies (with release year) and TV episodes (with `SxxExx`) are auto-imported—personal clips, archives, and ambiguous folders remain safely in **Downloads**.

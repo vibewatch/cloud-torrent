@@ -1,6 +1,6 @@
 # Cloud Torrent Documentation
 
-**[简体中文](README.zh-CN.md)** · **[Project Home](../README.md)** · **[Contributing](../CONTRIBUTING.md)**
+**[简体中文](README.zh-CN.md)** · **[Project Home](../README.md)** · **[Security Policy](../SECURITY.md)** · **[Changelog](../CHANGELOG.md)** · **[Contributing](../CONTRIBUTING.md)**
 
 Welcome to the Cloud Torrent documentation hub. Every guide, design spec, architecture reference, and developer manual is available in both **English** and **Simplified Chinese (`zh-CN`)**.
 
@@ -10,14 +10,15 @@ Welcome to the Cloud Torrent documentation hub. Every guide, design spec, archit
 
 ```mermaid
 flowchart TB
-    Start["Start Here"] --> User["End Users & Self-Hosters"]
+    Start["Start Here"] --> User["End Users & Operators"]
     Start --> Dev["Developers & Contributors"]
 
     User --> U1["1. Getting Started & Deployment"]
     U1 --> U2["2. Discovery, Search & Downloads"]
     U2 --> U3["3. Media Library & Organized Import"]
     U3 --> U4["4. Cinema Player, Audio & Subtitles"]
-    U4 --> U5["5. Settings, Low-Memory & FAQ"]
+    U4 --> U5["5. Settings, P2P, Proxy & FAQ"]
+    U5 --> U6["6. Production Operations & Hardening"]
 
     Dev --> D1["1. Developer Setup & Invariants"]
     D1 --> D2["2. System Architecture Overview"]
@@ -28,15 +29,16 @@ flowchart TB
 
 ---
 
-## End-User Guides (`docs/guide/`)
+## End-User & Operator Guides (`docs/guide/`)
 
 | Topic | English | 简体中文 | Summary |
 | --- | --- | --- | --- |
 | **Getting Started** | [getting-started.md](guide/getting-started.md) | [getting-started.zh-CN.md](guide/getting-started.zh-CN.md) | Docker, binary install, CLI flags, environment variables, isolated storage roots, HTTPS/reverse proxy, and systemd. |
-| **Discovery & Downloads** | [discovery-and-downloads.md](guide/discovery-and-downloads.md) | [discovery-and-downloads.zh-CN.md](guide/discovery-and-downloads.zh-CN.md) | Movies & TV release wall, Watchlist auto-upgrade, 33+ federated search, Magnet/eD2K/HTTP links, and unified Files & downloads. |
-| **Media Library & Import** | [media-library-and-import.md](guide/media-library-and-import.md) | [media-library-and-import.zh-CN.md](guide/media-library-and-import.zh-CN.md) | 12-frame visual inspection, metadata matching, read-only preview & token-confirmed import, naming rules, and hardlink storage. |
-| **Cinema Player** | [cinema-player.md](guide/cinema-player.md) | [cinema-player.zh-CN.md](guide/cinema-player.zh-CN.md) | Direct Play vs virtual audio vs fMP4 HLS, WebGPU/WebGL2 picture studio, Web Audio DSP, text/PGS/bilingual subtitles, and shortcuts. |
-| **Settings & Troubleshooting** | [settings-and-troubleshooting.md](guide/settings-and-troubleshooting.md) | [settings-and-troubleshooting.zh-CN.md](guide/settings-and-troubleshooting.zh-CN.md) | Storage, rate limits, optional API keys, custom indexers, hardware acceleration, low-memory tuning, diagnostics, and FAQ. |
+| **Discovery & Downloads** | [discovery-and-downloads.md](guide/discovery-and-downloads.md) | [discovery-and-downloads.zh-CN.md](guide/discovery-and-downloads.zh-CN.md) | Movies & TV release wall, Watchlist auto-upgrade, RSS/search subscriptions, 33+ federated Resource search, Magnet/eD2K/KAD/HTTP links, and unified Downloads. |
+| **Media Library & Import** | [media-library-and-import.md](guide/media-library-and-import.md) | [media-library-and-import.zh-CN.md](guide/media-library-and-import.zh-CN.md) | 12-frame visual inspection, metadata matching, read-only preview & token-confirmed import, naming rules, integrated Continue watching, and hardlink storage. |
+| **Cinema Player** | [cinema-player.md](guide/cinema-player.md) | [cinema-player.zh-CN.md](guide/cinema-player.zh-CN.md) | Direct Play vs virtual audio vs fMP4 HLS, WebGPU/WebGL2 picture studio, Web Audio DSP, text/PGS/bilingual subtitles (Shooter/ASSRT/OpenSubtitles), and shortcuts. |
+| **Settings & Troubleshooting** | [settings-and-troubleshooting.md](guide/settings-and-troubleshooting.md) | [settings-and-troubleshooting.zh-CN.md](guide/settings-and-troubleshooting.zh-CN.md) | Storage, P2P network status, rate schedules, outbound proxy, notifications, optional API keys, custom indexers, low-memory tuning, diagnostics, and FAQ. |
+| **Production Operations** | [production-operations.md](guide/production-operations.md) | [production-operations.zh-CN.md](guide/production-operations.zh-CN.md) | Production checklist, firewall port matrix (`50007`/`50008`), hardened Docker Compose & systemd, Nginx/Caddy/Traefik, atomic upgrades/rollback, backup/DR, monitoring & GPU transcoding. |
 
 ---
 
@@ -72,8 +74,8 @@ flowchart TB
 | --- | --- |
 | `movies-discovery.png` | Movies & TV release wall (desktop) |
 | `movie-detail.png` | Title detail modal with Watchlist auto-upgrade & torrent editions |
-| `search-torrents.png` | Multi-protocol federated torrent search with channel presets |
-| `files-downloads.png` | Unified Files & downloads transfer/folder workspace |
+| `search-torrents.png` | Multi-protocol federated Resource search with channel presets |
+| `files-downloads.png` | Unified Downloads transfer/folder workspace |
 | `media-library.png` | Curated Media library gallery & Continue watching shelf |
 | `cinema-player.png` | Cinema player with transparent bilingual subtitles |
 | `settings.png` | Storage, API keys, indexers, and playback settings |

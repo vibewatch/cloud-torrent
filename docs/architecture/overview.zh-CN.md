@@ -13,7 +13,7 @@ Cloud Torrent 编译为**单个静态 Go 可执行文件**（`CGO_ENABLED=0`）�
 ```mermaid
 flowchart TB
     subgraph Browser["浏览器运行时 (React 19 + TypeScript + Video.js)"]
-        UI["AppShell 与五大视图\n(影视发现 · 种子搜索 · 文件与下载 · 媒体库 · 设置)"]
+        UI["AppShell 与五大视图\n(影视发现 · 资源搜索 · 下载 · 媒体库 · 设置)"]
         Player["播放器控制器\n(直连 Range / 虚拟音轨 / MSE HLS / 观看记录)"]
         GPU["三级视频 GPU 管线\n(系统硬解直通 -> WebGPU WGSL -> WebGL2 GLSL)"]
         DSP["Web Audio API 音效图\n(5.1 下混 -> 300% 增益 / 5段EQ / 空间声场 / 延迟)"]
@@ -68,10 +68,10 @@ flowchart TB
 | 目录 | 核心职责 |
 | --- | --- |
 | `cmd/cloud-torrent/` | 命令行参数/环境变量解析（`opts`）、`ldflags` 版本号注入与 `server.Server.Run` 启动入口。 |
-| `internal/ed2k/` | 纯 Go eDonkey2000 / eMule 协议栈（`0xE3`/`0xC5`/`0xD4` zlib 压缩包）、TCP 服务器登录/搜索/查源、UDP 全局查源（`OpGlobGetSources2`）、双向节点协议（`>4 GiB` 64 位分块）、`9.728 MiB` MD4 分块校验及 `server.met(.gz)` 解析。 |
-| `internal/engine/` | 统一 BitTorrent 与外部传输（`ed2k`、`http`）生命周期、并发队列调度、BT v1/v2/混合身份合并、根目录隔离的分片缓存、顺序流式读取（`OpenStreamReader`）与状态持久化（`config/state/state.json`）。 |
-| `internal/netpolicy/` | SSRF 防护层：对重定向、索引源、HTTP 下载、WebSeed 与海报抓取统一执行 DNS 校验与公网单播 IP 固定拨号。 |
-| `internal/server/` | HTTP API 与静态/Range 文件服务、聚合搜索与 EWMA 健康探测、影视目录与中文元数据补全、追剧自动洗版、媒体库扫描与令牌入库、虚拟 EBML/MP4 音轨切换、fMP4 HLS/GPU 转码、窗口字幕提取与 OpenSubtitles 服务。 |
+| `internal/ed2k/` | 纯 Go eDonkey2000 / eMule 与 Kademlia v2 协议栈（`0xE3`/`0xC5`/`0xD4` zlib 压缩包）、RC4 TCP 与加密 KAD v6+/v8 UDP 协议混淆、TCP/UDP 服务器登录/搜索/查源、`KADEMLIA_FIREWALLED2_REQ`/`OP_KAD_FWTCPCHECK_ACK`、SX2 v3/v4 节点交换、大文件 64 位指令（`0xA1`/`0xA2`/`0xA3`）、`9.728 MiB` MD4 校验及 `server.met(.gz)` / `nodes.dat` v2 解析。 |
+| `internal/engine/` | 统一 BitTorrent 与外部传输（`ed2k`、`http`）生命周期、并发队列调度、BT v1/v2/混合身份合并、根目录隔离的分片缓存、持久化 P2P 身份与节点缓存（`p2p-identity.json`、`bt-dht-nodes.json`、`kad-nodes.json`、`ed2k-servers.json`）、顺序流式读取（`OpenStreamReader`）与状态持久化（`config/state/state.json`）。 |
+| `internal/netpolicy/` | SSRF 防护层：对直连、出站代理、重定向、索引源、HTTP 下载、WebSeed、推送通知与海报/字幕抓取统一执行 DNS 校验与公网单播 IP 固定拨号（`DialContext`、`WrapDialContext`、`ValidatePublicHost`）。 |
+| `internal/server/` | HTTP API 与静态/Range 文件服务、BT/eD2K/KAD 聚合搜索与 EWMA 健康探测、热重载出站代理、RSS/关键词订阅、分时段限速、多渠道消息通知、影视目录与中文元数据补全、追剧自动洗版、媒体库扫描与令牌入库、虚拟 EBML/MP4 音轨切换、fMP4 HLS/GPU 转码、窗口字幕提取与射手/ASSRT/OpenSubtitles 服务。 |
 | `third_party/torrent/` | 锁定版本的支持 v2 的 `anacrolix/torrent` 源码，含 `ReleaseCompletedFiles` 句柄释放、BEP-52 混合处理与 mmap/IO 安全修复。 |
 | `web/src/` | React 19 视图与严格 TypeScript 命令式控制器（`player.ts`、`gpu-renderer.ts`、`pgs-renderer.ts`、`codec-capabilities.ts`、`ui-controls.ts`）。 |
 | `web/assets/` | 随仓库提交的 Vite 生产构建产物，通过 `//go:embed` 嵌入并预计算 gzip 缓冲与不可变缓存头。 |
@@ -86,8 +86,9 @@ flowchart TB
 - **队列调度器（`scheduler.go`）**：执行 `MaxActiveDownloads`（`0` 表示不限）。等待元数据的磁链（`Info() == nil`）与待选文件任务（`Reviewing == true`）不占用下载并发槽位；所选文件校验完成后（`SelectedReady`）即便继续做种也会立即释放下载槽位。
 - **分片校验隔离与句柄释放（`ReleaseCompletedFiles`）**：分片状态存放在 `config/state/pieces/<download-root-id>/`。某文件触及的全部校验片（含边界共享片）通过后即释放空闲文件句柄与 mmap，同时保留活跃 `OpenStreamReader` 并在做种上传时按需重新打开。
 - **未解析磁链隔离**：尚未拿到元数据的磁链（`Info() == nil`）仅保护下载根目录与引擎状态目录，绝不阻塞删除或入库下载目录中的其他无关文件。
-- **纯 Go eD2K 与断点续传 HTTP**：
-  - eD2K 校验每个 `9,728,000` 字节 MD4 块，支持 `>4 GiB` 64 位指令、最多 `4` 个并行 `s=` HTTP WebSeed（强制校验 `206 Content-Range`）与最多 `512` 个节点源，并在开启 `EnableUpload` 时监听共享端口响应上传。
+- **纯 Go eD2K / KAD v2 与断点续传 HTTP**：
+  - 引擎将 eD2K 入站 TCP Peer 监听与持久化 Kademlia v2 UDP 节点统一绑定在 `IncomingPort + 1`（默认 `50008/tcp+udp`），并持久化节点身份（`p2p-identity.json`）与优质引导节点缓存（`bt-dht-nodes.json`、`kad-nodes.json`、`ed2k-servers.json`）。
+  - eD2K 支持 RC4 TCP 与加密 KAD v6+/v8 UDP 协议混淆、HighID 连通探测、LowID/Buddy 回调、SX2 v3/v4 节点交换、`9,728,000` 字节 MD4 校验与 `180 KiB` 块级位图断点续传、`>4 GiB` 64 位大文件指令（`0xA1`/`0xA2`/`0xA3`）、最多 `4` 个并行 `s=` HTTP WebSeed（强制校验 `206 Content-Range`）与最多 `512` 个节点源，并在开启 `EnableUpload` 时响应上传。
   - HTTP(S) 对支持 `Accept-Ranges: bytes` 的资源执行持久化分段续传；对无 `Content-Length` 的分块流诚实展示已收字节与不确定进度（`SizeKnown == false`、`Percent = 0`），绝不误报 `100%`。
 
 ---
@@ -145,13 +146,18 @@ flowchart LR
 ├── media-library.json                # 权威媒体库记录与入库预留
 ├── media-previews/                   # 每部影片 12 帧预览 JPEG
 └── state/
-    ├── state.json                    # 传输会话状态与 incompleteFiles
+    ├── state.json                    # 传输会话状态、incompleteFiles 与 180 KiB eD2K 位图
     ├── pieces/<download-root-id>/    # 根目录隔离的 BT 分片校验库
-    ├── integrations.json             # API 密钥、镜像覆盖、自定义索引源
+    ├── integrations.json             # API 密钥、出站代理、自定义索引源、限速计划与推送通知
     ├── provider-health.json          # EWMA 站点健康度与冷却状态
     ├── tracker-health.json           # 活跃 Tracker 探测记录
     ├── watchlist.json                # 追剧关注列表
-    └── watch-history.json            # 跨设备观看进度与音轨偏好
+    ├── subscriptions.json            # 定时 RSS/Atom 与搜索关键词自动订阅规则
+    ├── watch-history.json            # 跨设备观看进度与音轨偏好
+    ├── p2p-identity.json             # 持久化 eD2K UserHash 与 KAD v2 节点 ID
+    ├── bt-dht-nodes.json             # BitTorrent Mainline DHT 优质节点缓存
+    ├── kad-nodes.json                # 已验证 KAD v2 联系人缓存
+    └── ed2k-servers.json             # 学习/导入的 eD2K 服务器表与退避状态
 
 <downloads-dir>/                      # 暂存下载目录 + .cloud-torrent/deleting/
 <media-dir>/                          # 规范化 Movies/ TV/ Music/ 媒体库目录
@@ -160,6 +166,9 @@ flowchart LR
 
 ### 安全与稳定性防线
 
-- **SSRF 防护（`internal/netpolicy`）**：对重定向、HTTP 下载、WebSeed、自定义索引源与海报抓取统一 DNS 校验并固定公网 IP，拒绝回环、RFC1918 私网、链路本地、多播与云元数据地址。
+完整威胁模型与漏洞上报流程见 [SECURITY.md](../../SECURITY.md)，核心运行时防线如下：
+
+- **SSRF 与出站代理防护（`internal/netpolicy`、`outbound_proxy.go`）**：对重定向、HTTP 下载、WebSeed、自定义索引源、推送通知、字幕与海报抓取统一执行公网单播校验；拒绝回环、RFC 1918 私网、链路本地、云元数据、IPv6 Zone ID、RFC 2765 SIIT（`::ffff:0:0:0/96`）、内网后缀（`.local`、`.internal`、`.lan` 等）、单段主机名与非规范数字/八进制/十六进制 IPv4 字面量。代理模式下的 `http`/`https`/`socks5h` 通过 `publicHostRoundTripper` 在首跳与每一跳重定向校验公网目标，`socks5` 则通过 `netpolicy.WrapDialContext` 本地解析并固定公网 IP。ASSRT 字幕下载额外限制为 HTTPS `assrt.net`/`assrt.org` 域名白名单。
+- **凭据同源隔离与脱敏（`integrations.go`、`notifications.go`）**：自定义索引源保存的 `APIKey`/`Cookie` 严格绑定至 `(scheme, host, effectivePort)` 同源（`sameCustomIndexerOrigin`），修改目标源时自动清空旧凭据；推送通知、自定义索引源、ASSRT 与代理测试中的 `*url.Error` 传输错误均经脱敏处理后再写入日志或返回 HTTP 响应，防止令牌与 Webhook 密钥泄露。
 - **文件系统与符号链接隔离**：拒绝 `..` 越权、隐藏路径、符号链接逃逸（外部流读取时校验 `os.SameFile`）以及三目录重叠；磁链路径在存储初始化边界即完成校验。
-- **HTTP 加固与有序停机**：恒定时间基础认证（`subtle.ConstantTimeCompare`）、同源写校验、严格 CSP（`object-src 'none'; frame-ancestors 'none'`）、`32 KiB` 请求头上限、`10s` 读头超时、`30s` 请求体截止（`8 MiB` 上限）、Panic 恢复、结构化 JSON `slog` 追踪（`X-Request-ID`、`traceparent`），以及收到 `SIGINT`/`SIGTERM` 时有序排空所有后台协程与引擎状态。
+- **HTTP 加固与有序停机**：恒定时间 SHA-256 基础认证（`subtle.ConstantTimeCompare`）、同源写校验、严格 CSP（`object-src 'none'; frame-ancestors 'none'`）、`32 KiB` 请求头上限、`10s` 读头超时、`30s` 请求体截止（`8 MiB` 上限）、Panic 恢复、结构化 JSON `slog` 追踪（`X-Request-ID`、`traceparent`），以及收到 `SIGINT`/`SIGTERM` 时有序排空后台协程、刷新 P2P 缓存并保存引擎状态。

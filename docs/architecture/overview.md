@@ -13,7 +13,7 @@ Cloud Torrent ships as a **single statically compiled Go binary** (`CGO_ENABLED=
 ```mermaid
 flowchart TB
     subgraph Browser["Browser Runtime (React 19 + TypeScript + Video.js)"]
-        UI["AppShell & Views\n(Movies, Search, Files & Downloads, Media Library, Settings)"]
+        UI["AppShell & Views\n(Movies & TV, Resource Search, Downloads, Media Library, Settings)"]
         Player["Player Controller\n(Direct Range / Virtual Audio / MSE HLS / Watch History)"]
         GPU["3-Tier Video GPU Pipeline\n(OS HW Overlay -> WebGPU WGSL -> WebGL2 GLSL)"]
         DSP["Web Audio API DSP\n(5.1 Downmix -> 300% Boost / 5-Band EQ / Spatial / Delay)"]
@@ -68,10 +68,10 @@ flowchart TB
 | Path | Responsibility |
 | --- | --- |
 | `cmd/cloud-torrent/` | CLI flag/env parsing (`opts`), ldflags version injection, and `server.Server.Run` bootstrap. |
-| `internal/ed2k/` | Pure-Go eDonkey2000 / eMule protocol (`0xE3`, `0xC5`, `0xD4` zlib `ProtoPacked`), TCP server login/search/sources, UDP global queries (`OpGlobGetSources2`), inbound/outbound peer wire protocol (`64-bit` `OpCompressedPart64`), `9.728 MiB` MD4 hashset verification, and `ed2k://` / `server.met(.gz)` parsers. |
-| `internal/engine/` | Unified BitTorrent + external (`ed2k`, `http`) transfer lifecycle, active-download scheduler, BT v1/v2/hybrid consolidation, root-scoped piece cache, sequential piece streaming (`OpenStreamReader`), and state persistence (`config/state/state.json`). |
-| `internal/netpolicy/` | SSRF defense enforcing DNS-validated, address-pinned public unicast IP dialing across redirects, indexers, HTTP downloads, WebSeeds, and metadata/poster fetches. |
-| `internal/server/` | HTTP API & range static server, federated search & EWMA health probers, movie/TV catalog & Chinese metadata enrichment, Watchlist auto-upgrade, Media Library scanner & token-bound import engine, virtual EBML/MP4 audio selector, fMP4 HLS/GPU transcoder, and subtitle extraction/OpenSubtitles service. |
+| `internal/ed2k/` | Pure-Go eDonkey2000 / eMule & Kademlia v2 stack (`0xE3`, `0xC5`, `0xD4` zlib `ProtoPacked`), RC4 TCP & encrypted KAD v6+/v8 UDP obfuscation, TCP/UDP server login/search/sources, `KADEMLIA_FIREWALLED2_REQ`/`OP_KAD_FWTCPCHECK_ACK`, SX2 v3/v4 source exchange, rotated 64-bit large-file opcodes (`0xA1`/`0xA2`/`0xA3`), `9.728 MiB` MD4 hashset verification, and `ed2k://` / `server.met(.gz)` / `nodes.dat` v2 parsers. |
+| `internal/engine/` | Unified BitTorrent + external (`ed2k`, `http`) transfer lifecycle, active-download scheduler, BT v1/v2/hybrid consolidation, root-scoped piece cache, persistent P2P identity & good-node caches (`p2p-identity.json`, `bt-dht-nodes.json`, `kad-nodes.json`, `ed2k-servers.json`), sequential piece streaming (`OpenStreamReader`), and state persistence (`config/state/state.json`). |
+| `internal/netpolicy/` | SSRF defense enforcing DNS-validated, address-pinned public unicast IP dialing (`DialContext`, `WrapDialContext`, `ValidatePublicHost`) across direct fetches, outbound proxies, redirects, indexers, HTTP downloads, WebSeeds, notifications, and metadata/poster/subtitle fetches. |
+| `internal/server/` | HTTP API & range static server, federated BT/eD2K/KAD search & EWMA health probers, hot-reloadable outbound proxy, RSS/search subscriptions, scheduled rate limits, multi-channel notifications, movie/TV catalog & Chinese metadata enrichment, Watchlist auto-upgrade, Media Library scanner & token-bound import engine, virtual EBML/MP4 audio selector, fMP4 HLS/GPU transcoder, and subtitle extraction/Shooter/ASSRT/OpenSubtitles service. |
 | `third_party/torrent/` | Pinned v2-capable `anacrolix/torrent` fork with local fixes for `ReleaseCompletedFiles` handle eviction, BEP-52 hybrid handling, and mmap/file I/O safety. |
 | `web/src/` | React 19 views and strict TypeScript imperative controllers (`player.ts`, `gpu-renderer.ts`, `pgs-renderer.ts`, `codec-capabilities.ts`, `ui-controls.ts`). |
 | `web/assets/` | Checked-in Vite production build embedded via `//go:embed` with pre-computed gzip buffers and immutable cache headers. |
@@ -86,8 +86,9 @@ flowchart TB
 - **Queue Scheduler (`scheduler.go`):** Enforces `MaxActiveDownloads` (`0` = unlimited). Unresolved magnets (`Info() == nil`) and file-review tasks (`Reviewing == true`) do not consume active download slots, and verified-complete tasks (`SelectedReady`) release their slot immediately even while seeding.
 - **Root-Scoped Piece Cache & `ReleaseCompletedFiles`:** Piece verification DBs live in `config/state/pieces/<download-root-id>/`. Once every piece touching a file verifies complete (including shared boundary pieces), cached OS file descriptors/mmaps are evicted while active `OpenStreamReader` handles stay open and peer uploads reopen files on demand.
 - **Pending Magnet Isolation:** Pending magnets (`Info() == nil`) protect only the download root and engine state directory—never blocking deletion or import of unrelated files in `Downloads`.
-- **Pure-Go eD2K & Resumable HTTP:**
-  - eD2K verifies `9,728,000`-byte MD4 chunks, supports `>4 GiB` 64-bit opcodes, blends up to `4` concurrent HTTP `s=` WebSeed workers (`206 Content-Range` enforced) with up to `512` peer sources, and uploads verified chunks over the shared incoming port when `EnableUpload` is enabled.
+- **Pure-Go eD2K / KAD v2 & Resumable HTTP:**
+  - The engine binds both the inbound eD2K TCP peer listener and the persistent Kademlia v2 UDP DHT node to a unified `IncomingPort + 1` (`50008/tcp+udp` by default), persisting stable node identity (`p2p-identity.json`) and verified bootstrap caches (`bt-dht-nodes.json`, `kad-nodes.json`, `ed2k-servers.json`).
+  - eD2K supports RC4 TCP & encrypted KAD v6+/v8 UDP obfuscation, HighID reachability probes, LowID/buddy callbacks, SX2 v3/v4 peer source exchange, `9,728,000`-byte MD4 chunk verification with `180 KiB` sub-part block bitmap crash recovery, `>4 GiB` rotated 64-bit opcodes (`0xA1`/`0xA2`/`0xA3`), up to `4` concurrent HTTP `s=` WebSeed workers (`206 Content-Range` enforced) blended with up to `512` peer sources, and peer chunk upload when `EnableUpload` is enabled.
   - HTTP(S) transfers split `Accept-Ranges: bytes` files across persisted resumable ranges, and track chunked unknown-length streams honestly (`SizeKnown == false`, `Percent = 0`, progressive `200 OK` streaming) until EOF confirms exact size.
 
 ---
@@ -145,13 +146,18 @@ flowchart LR
 ├── media-library.json                # Authoritative media records & import reservations
 ├── media-previews/                   # Sampled 12-frame JPEG previews
 └── state/
-    ├── state.json                    # Transfer session state + incompleteFiles
+    ├── state.json                    # Transfer session state + incompleteFiles + 180 KiB eD2K bitmaps
     ├── pieces/<download-root-id>/    # Root-isolated BitTorrent piece DBs
-    ├── integrations.json             # API keys, mirror overrides, custom indexers
+    ├── integrations.json             # API keys, outbound proxy, custom indexers, schedules & notifications
     ├── provider-health.json          # EWMA search/catalog health & cooldowns
     ├── tracker-health.json           # Verified tracker pool metrics
     ├── watchlist.json                # Tracked movies & TV series
-    └── watch-history.json            # Cross-device resume & audio track state
+    ├── subscriptions.json            # Periodic RSS/Atom & saved-search auto-download rules
+    ├── watch-history.json            # Cross-device resume & audio track state
+    ├── p2p-identity.json             # Persistent eD2K user hash & KAD v2 node ID
+    ├── bt-dht-nodes.json             # Cached good BitTorrent Mainline DHT nodes
+    ├── kad-nodes.json                # Cached verified KAD v2 contacts
+    └── ed2k-servers.json             # Learned & imported eD2K servers + backoff health
 
 <downloads-dir>/                      # Staging workspace + .cloud-torrent/deleting/
 <media-dir>/                          # Curated Movies/ TV/ Music/ locations
@@ -160,6 +166,9 @@ flowchart LR
 
 ### Security & Resilience Controls
 
-- **SSRF Defense (`internal/netpolicy`):** DNS-resolves and pins public unicast IPs across redirects, HTTP downloads, WebSeeds, custom indexers, and poster fetches; rejects loopback, RFC1918, link-local, multicast, and cloud-metadata addresses.
+See [SECURITY.md](../../SECURITY.md) for the complete threat model and reporting policy. Key runtime boundaries include:
+
+- **SSRF & Outbound Proxy Defense (`internal/netpolicy`, `outbound_proxy.go`):** Resolves and pins public unicast IPs across redirects, HTTP downloads, WebSeeds, custom indexers, notifications, subtitles, and poster fetches; rejects loopback, RFC 1918, link-local, cloud-metadata, IPv6 zone IDs, RFC 2765 SIIT (`::ffff:0:0:0/96`), local suffixes (`.local`, `.internal`, `.lan`, etc.), single-label hostnames, and non-canonical numeric/octal/hex IPv4 literals. Proxied `http`/`https`/`socks5h` transports wrap requests in `publicHostRoundTripper` (validating initial and redirect destinations), while `socks5` uses `netpolicy.WrapDialContext`. ASSRT subtitle downloads are additionally allowlisted to HTTPS `assrt.net`/`assrt.org` domains.
+- **Credential Isolation & Sanitization (`integrations.go`, `notifications.go`):** Stored custom indexer `APIKey`/`Cookie` values are origin-bound (`sameCustomIndexerOrigin`) and cleared when an indexer's `(scheme, host, effectivePort)` changes. Transport `*url.Error` failures in notifications, custom indexers, ASSRT, and proxy tests are sanitized before logging or HTTP responses so tokens/passkeys never leak.
 - **Filesystem & Symlink Confinement:** Rejects `..` traversal, hidden paths, symlink escapes (verifying `os.SameFile` on external stream opens), and overlapping `config` / `downloads` / `media` roots. Validates torrent paths at storage initialization *before* zero-length files can be created.
-- **HTTP Hardening & Graceful Shutdown:** Constant-time Basic Auth (`subtle.ConstantTimeCompare`), same-origin write checks, strict CSP (`object-src 'none'; frame-ancestors 'none'`), `32 KiB` header cap, `10s` header timeout, `30s` body deadline (`8 MiB` cap), panic recovery, correlated JSON `slog` traces (`X-Request-ID`, `traceparent`), and ordered worker drain on `SIGINT`/`SIGTERM`.
+- **HTTP Hardening & Graceful Shutdown:** Constant-time SHA-256 Basic Auth (`subtle.ConstantTimeCompare`), same-origin write checks, strict CSP (`object-src 'none'; frame-ancestors 'none'`), `32 KiB` header cap, `10s` header timeout, `30s` body deadline (`8 MiB` cap), panic recovery, correlated JSON `slog` traces (`X-Request-ID`, `traceparent`), and ordered worker drain + P2P cache flush on `SIGINT`/`SIGTERM`.

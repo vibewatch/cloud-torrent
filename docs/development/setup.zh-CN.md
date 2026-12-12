@@ -62,13 +62,13 @@ Cloud Torrent 是**按领域组织的单体应用**，而非微服务。保持 `
 
 | 模块 | 权威职责 | 禁止越权决定 |
 | --- | --- | --- |
-| `internal/ed2k` | eD2K 线协议（`0xE3`/`0xC5`/`0xD4`）、`9.728 MiB` MD4 校验、服务器/节点交互与 `server.met` 解析 | 文件系统策略、HTTP 路由、UI 状态 |
+| `internal/ed2k` | eD2K 线协议（`0xE3`/`0xC5`/`0xD4`）、RC4 TCP 与加密 KAD v2 UDP 混淆、`9.728 MiB` MD4 + `180 KiB` 分块校验、服务器/节点/KAD 协议与 `server.met` 解析 | 文件系统策略、HTTP 路由、UI 状态 |
 | `internal/engine` | BT/eD2K/HTTP 任务身份、根目录/符号链接隔离打开、校验字节、并发调度、`state.json` | 媒体库归属、UI 导航 |
 | `release_catalog.go`、`movies.go`、`series.go`、搜索源 | 可重建的发现快照、校对元数据、排序片源列表 | 本地文件是否存在或可安全删除 |
 | `media_library.go`、`media_discovery.go`、`media_import.go`、`media_archive*.go` | 采集关联、文件身份、只读入库预览与令牌预留、原子搬移、12 帧预览与删除生命周期 | 仅凭种子百分比推断文件就绪 |
 | `files.go`、`library.go` | 根目录隔离浏览、游标分页、所有权感知的隔离区删除 | 绕过引擎校验或已保护媒体库根目录 |
 | `media.go`、`media_audio_select.go`、`media_subtitles*.go` | 有界 `ffprobe`、虚拟文件头切轨、HLS 转封装/转码、窗口/缓存字幕提取 | 持久化媒体所有权 |
-| `internal/netpolicy` | 对外 HTTP / Tracker / WebSeed / 索引源强制公网单播 IP | BT 局域网节点互联或站点排序 |
+| `internal/netpolicy` | 对直连及经代理转发的外部 HTTP / Tracker / WebSeed / 索引源强制公网单播 IP | BT 局域网节点互联或站点排序 |
 | `web/src` | React 视图展示、表单草稿、焦点/选区与客户端 GPU/DSP/PGS 渲染 | 文件权威就绪态或超时后的变更成功判定 |
 
 ---
@@ -110,4 +110,4 @@ goreleaser build --snapshot --config .goreleaser.yml
 ```
 
 - **锁定引擎源码**：`third_party/torrent` 保存支持 v2 的 `anacrolix/torrent` 本地源码及修复说明（见 `third_party/README.md`）。保留 BitTorrent v1 与混合协议支持（仍为活跃标准）；在 DHT 上游移除 `Settish.Iter` 前保持 `github.com/anacrolix/stm v0.5.0`。
-- **版本号策略（`0.1.N`）**：应用版本仅递增修订号（`0.1.60`、`0.1.61`...），同步更新 `cmd/cloud-torrent/main.go` 中的默认 `version`，并在 CI 全部通过后打对应 `v0.1.N` 标签发布。
+- **版本号策略（`0.1.N`）**：应用版本仅递增修订号（`0.1.85`、`0.1.86`...），同步更新 `cmd/cloud-torrent/main.go` 中的默认 `version` 与 [`CHANGELOG.md`](../../CHANGELOG.md)，核对 [`SECURITY.md`](../../SECURITY.md) 安全不变量，并在 CI 全部通过后打对应 `v0.1.N` 标签发布。

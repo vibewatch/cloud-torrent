@@ -8,7 +8,7 @@ Cloud Torrent validates changes across five complementary layers—from sub-seco
 flowchart TB
     L1["1. Static Analysis\ntsc --noEmit · go vet ./..."]
     L2["2. Fast Unit & Race Suites\nnpm test (tsx) · go test -race -count=1 ./..."]
-    L3["3. Protocol Fuzzing & Microbenchmarks\nFuzzParseLink · FuzzMediaBinaryAndSubtitleParsers · -benchmem"]
+    L3["3. Protocol Fuzzing & Microbenchmarks\nFuzzED2KProtocolParsers · FuzzMediaBinaryAndSubtitleParsers · -benchmem"]
     L4["4. Unmocked Real-Media Integration\nnpm run test:integration (Go binary + real FFmpeg + Chrome)"]
     L5["5. Full Playwright Browser Matrix\nnpm run test:e2e (500+ specs · desktop & mobile · en & zh-CN)"]
     L1 --> L2 --> L3 --> L4 --> L5

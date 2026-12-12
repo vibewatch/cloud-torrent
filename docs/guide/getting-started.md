@@ -16,12 +16,16 @@ docker run -d --name cloud-torrent \
   -p 3000:3000 \
   -p 50007:50007/tcp \
   -p 50007:50007/udp \
+  -p 50008:50008/tcp \
+  -p 50008:50008/udp \
   -e AUTH="admin:use-a-strong-password" \
   -v cloud-torrent-config:/config \
   -v cloud-torrent-downloads:/downloads \
   -v cloud-torrent-media:/media \
   ghcr.io/vibewatch/cloud-torrent:latest
 ```
+
+> **P2P ports:** `50007/tcp+udp` serves BitTorrent (`IncomingPort`); `50008/tcp+udp` (`IncomingPort + 1`) serves both the eD2K TCP listener (HighID & callbacks) and the Kademlia v2 UDP DHT node. For hardened production deployments (read-only rootfs, `EnvironmentFile`, Caddy/Traefik, upgrades, backups), see the [Production Operations Guide](production-operations.md).
 
 ### Docker Compose
 
@@ -35,6 +39,8 @@ services:
       - "3000:3000"
       - "50007:50007/tcp"
       - "50007:50007/udp"
+      - "50008:50008/tcp"
+      - "50008:50008/udp"
     environment:
       TITLE: "Cloud Torrent"
       AUTH: "admin:use-a-strong-password"
@@ -42,6 +48,8 @@ services:
       MEDIA_DIRECTORY: "/media"
       # Optional: tune Go heap soft limit on small VPS instances
       # GOMEMLIMIT: "256MiB"
+      # Optional: outbound proxy for indexers, metadata & subtitles
+      # OUTBOUND_PROXY: "socks5h://127.0.0.1:1080"
     volumes:
       - ./config:/config
       - ./downloads:/downloads
@@ -127,7 +135,8 @@ flowchart LR
 | --- | --- |
 | `XDG_CACHE_HOME` | Root directory for ephemeral HLS segments and the bounded `512 MiB` subtitle cache (defaults to `<config-dir>/.cache`). |
 | `GOMEMLIMIT` | Soft Go heap cap (e.g. `256MiB`) that automatically scales down BitTorrent peer and piece-hash concurrency on low-RAM hosts. |
-| `TMDB_API_KEY`, `OMDB_API_KEY`, `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER_AGENT` | Optional fallback API credentials (can also be configured and tested inside **Settings -> API keys & metadata**). |
+| `OUTBOUND_PROXY` | Optional fallback outbound proxy (`http://`, `https://`, `socks5://`, `socks5h://`) for indexers, metadata, and subtitles (also hot-reloadable in **Settings**). |
+| `TMDB_API_KEY`, `OMDB_API_KEY`, `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USER_AGENT`, `ASSRT_API_TOKEN` | Optional fallback API credentials (can also be configured and tested inside **Settings -> API keys & metadata**). |
 
 ---
 
@@ -167,6 +176,8 @@ server {
 
 ### Linux `systemd` Unit Example
 
+Store `AUTH=admin:change-me` in a `0640` `EnvironmentFile=/etc/cloud-torrent/env` rather than passing passwords directly on the command line (see the [Production Operations Guide](production-operations.md) for a fully sandboxed unit):
+
 ```ini
 [Unit]
 Description=Cloud Torrent
@@ -177,15 +188,16 @@ Wants=network-online.target
 Type=simple
 User=cloud-torrent
 Group=cloud-torrent
+EnvironmentFile=/etc/cloud-torrent/env
 ExecStart=/usr/local/bin/cloud-torrent \
   --host 127.0.0.1 \
   --port 3000 \
-  --auth "admin:change-me" \
   --config-path /srv/cloud-torrent/config/cloud-torrent.json \
   --download-directory /srv/cloud-torrent/downloads \
   --media-directory /srv/cloud-torrent/media
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
@@ -200,8 +212,8 @@ Cloud Torrent organizes everything into four top-level tabs (moving to a persist
 | Desktop Tab | Mobile Tab | 中文界面 | Role |
 | --- | --- | --- | --- |
 | **Movies & TV** | **Discover** | **影视发现** | New movie & TV releases wall and **Watchlist** |
-| **Search torrents** | **Search** | **种子搜索** | Multi-protocol federated search across 33+ sources |
-| **Files & downloads** | **Files** | **文件与下载** | Unified live transfers, download folder tree & import staging |
-| **Media library** | **Library** | **媒体库** | Curated Movies, TV Series & Music gallery + Continue watching |
+| **Resource search** | **Search** | **资源搜索** | Multi-protocol federated search across 33+ BT sources, eD2K servers & KAD DHT |
+| **Downloads** | **Downloads** | **下载** | Unified live transfers, download folder tree & import staging |
+| **Media library** | **Library** | **媒体库** | Curated Movies, TV Series & Music gallery with integrated **Continue watching** filter |
 
 ![Mobile View](../images/mobile-view.png)

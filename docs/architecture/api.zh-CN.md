@@ -14,6 +14,8 @@
 | `GET` / `HEAD /readyz` | 免认证 | 校验传输引擎运行中且配置、下载、状态、发现目录、媒体库与预览目录均可读写（失败返回 `503`，缓存 15 秒）。 |
 | `GET /api/health` | 需认证 | 详细存储检查与低磁盘空间告警。 |
 | `GET` / `HEAD /api/diagnostics` | 需认证 | 导出脱敏 JSON 健康诊断报告（版本、运行时间、请求计数、目录新鲜度、媒体/预览/转码任务数；不含路径、片名与密钥）。 |
+| `GET /api/network/status` | 需认证 | 实时 P2P 快照（`p2p`：BT DHT、eD2K TCP 端口/HighID/服务器数、KAD v2 UDP 端口/节点数/防火墙状态）、当前生效的 `rateLimit` 限速计划与健康 Tracker/站点计数。 |
+| `POST /api/network/refresh` | 需认证 | 非阻塞触发 P2P DHT / KAD / eD2K 节点与服务器刷新，返回 `{ started, network }`。 |
 | `POST /api/media/diagnostic` | 需认证 | 上报浏览器端播放管线遥测事件（`204 No Content`，服务端记录 `[playback-client]` 日志）。 |
 
 ---
@@ -22,7 +24,7 @@
 
 | 方法与路径 | 参数 / 请求体 | 说明 |
 | --- | --- | --- |
-| `GET /api/state` | — | 轮询快照：`{ Config, Storage: { ConfigDirectory }, Torrents, Stats, Media, Health }`。`Torrents` 仅包含轻量摘要（含 `RootPath` 与 `FileCount`，不含全量文件列表）。 |
+| `GET /api/state` | — | 轮询快照：`{ Config, Storage: { ConfigDirectory }, Torrents, Stats, Media, Health, P2P, RateLimit }`。`Torrents` 仅包含轻量摘要（含 `RootPath` 与 `FileCount`，不含全量文件列表）。 |
 | `GET /api/torrent/files` | `?hash=<id>` | 按需拉取展开任务或待选文件任务的详细文件列表（`TorrentFile[]`）。 |
 | `POST /api/configure` | `engine.Config` JSON | 校验并持久化系统配置与存储目录（拒绝未知字段及重叠根目录）。 |
 | `POST /api/url` | 纯文本 URL（`?review=0\|1`） | 自动识别 `.torrent` 链接或 HTTP(S) 直链（返回头 `X-Transfer-Protocol: bittorrent\|http`）。 |
@@ -63,9 +65,12 @@
 | `GET /api/search` | `?q=&channel=&category=&providers=&page=&sort=` | 去重排序后的多协议聚合搜索结果（`BitTorrent`、`eD2K`、`HTTP`）。 |
 | `POST /api/search/probe` | — | 手动触发搜索站点健康探测。 |
 | `GET` / `POST` / `DELETE /api/watchlist` | JSON / `?id=` | 查询、添加/更新或移除追剧关注与自动洗版规则。 |
+| `GET` / `POST` / `DELETE /api/subscriptions` | JSON 规则 / `?id=` | 查询、创建/更新或删除定时 RSS/Atom（`kind: "rss"`）与搜索关键词（`kind: "search"`）自动下载订阅规则（上限 100 条）。 |
+| `POST /api/subscriptions/run` | JSON `{ id? }`（可选） | 立即执行单条或全部已启用订阅规则，返回逐条 `{ ruleId, name, matched, added, lastHit, error }`。 |
 | `GET` / `POST` / `DELETE /api/watch-history` | JSON / `?id=` | 跨设备同步播放断点、总时长与所选音轨索引。 |
-| `GET` / `POST /api/integrations` | JSON 配置 | 读取（密钥脱敏）或保存 TMDB/OMDb/OpenSubtitles 密钥、镜像域名、自定义 HTML/RSS/Torznab 源、eD2K 服务器表与自动化开关。 |
-| `POST /api/integrations/test` | JSON 目标 | 即时测试 API 密钥、自定义索引源或 eD2K 列表连通性。 |
+| `GET` / `POST /api/integrations` | JSON 配置 | 读取（仅返回脱敏预览）或保存 TMDB/OMDb/OpenSubtitles/ASSRT 密钥、热重载出站代理（`http`/`https`/`socks5`/`socks5h`）、分时段限速计划、多渠道通知配置、镜像域名、自定义 HTML/RSS/Torznab 源（同源凭据绑定）与播放/自动入库开关。 |
+| `POST /api/integrations/test` | JSON `{ provider, ... }` | 即时测试 `tmdb`、`omdb`、`opensubtitles`、`assrt`、`proxy` 或自定义索引源连通性（自动脱敏传输错误，并禁止跨源复用已存密钥）。 |
+| `POST /api/integrations/notifications/test` | — | 向所有已配置推送渠道（HMAC Webhook、Telegram、Bark、飞书、企业微信）发送测试消息，返回脱敏后的逐渠道 `{ channel, ok, error }`。 |
 
 ---
 
@@ -98,5 +103,6 @@
 | `GET /media/{jobId}/{file}` | — | 提供生成的 HLS 清单（`master.m3u8`、`index.m3u8`）与 fMP4 分片（`init*.mp4`、`seg*.m4s`）。 |
 | `GET /api/media/subtitles` | `?itemId\|path=&stream=<idx>&start=<秒>&cached=0\|1` | 按时间窗口秒级提取内嵌文本（`text/vtt`）或蓝光 PGS（`application/x-pgs-sup`），返回 `X-Subtitle-Complete: 0` 并在后台预热全片缓存。 |
 | `GET /api/media/sidecar` | `?itemId\|path=&file=<相对路径>` | 读取同目录外挂字幕（自动将 `.srt`/`.ass`/`.ssa` 中文编码转为 WebVTT，或直出原始 `.sup`）。 |
-| `GET /api/subtitles/search` | `?itemId\|path=&q=&lang=` | 基于本地 64 位 `moviehash` 与 IMDb/片名检索 OpenSubtitles 在线字幕。 |
-| `POST /api/subtitles/download` | JSON `{ fileId, itemId\|path, save }` | 下载在线字幕为 WebVTT（可选保存为同目录 `.srt`）。 |
+| `GET /api/subtitles/search` | `?itemId\|path=&query=&imdbId=&season=&episode=` | 联合检索射手 SVPlayer（文件哈希免密钥）、ASSRT（可选 Token）与 OpenSubtitles（64 位 `moviehash` + IMDb/片名），返回带短期令牌的排序候选列表。 |
+| `GET /api/subtitles/download` | `?id=<token>` | 下载并解压在线字幕（支持智能简体/双语压缩包选轨与中文编码识别），输出 `text/vtt; charset=utf-8`。 |
+| `POST /api/subtitles/save` | JSON `{ id, itemId\|path, langCode? }` | 将解码后的 UTF-8 外挂字幕原子保存至影片同目录（返回 `{ savedPath, fileName, format, langCode }`）。 |

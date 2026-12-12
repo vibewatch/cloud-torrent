@@ -62,13 +62,13 @@ Cloud Torrent is a **domain-organized monolith**, not microservices. Keep `inter
 
 | Owner | Authoritative For | Must Not Decide |
 | --- | --- | --- |
-| `internal/ed2k` | eD2K wire framing (`0xE3`/`0xC5`/`0xD4`), MD4 `9.728 MiB` verification, server/peer protocols, `server.met` parsing | Filesystem policy, HTTP routing, UI state |
+| `internal/ed2k` | eD2K wire framing (`0xE3`/`0xC5`/`0xD4`), RC4 TCP & encrypted KAD v2 UDP obfuscation, MD4 `9.728 MiB` + `180 KiB` verification, server/peer/KAD protocols, `server.met` parsing | Filesystem policy, HTTP routing, UI state |
 | `internal/engine` | BT/eD2K/HTTP transfer identities, root/symlink-confined opens, verified bytes, queue scheduling, `state.json` | Media library membership, UI navigation |
 | `release_catalog.go`, `movies.go`, `series.go`, search providers | Replaceable discovery snapshots, verified metadata, ranked download editions | Whether local files exist or are safe to delete |
 | `media_library.go`, `media_discovery.go`, `media_import.go`, `media_archive*.go` | Acquisition links, filesystem identity, read-only import preview + token reservations, verified moves, 12-frame previews, deletion lifecycle | Readiness inferred from torrent percent alone |
 | `files.go`, `library.go` | Root-confined filesystem browsing, cursor pagination, quarantine deletion | Bypassing engine verification or protected library roots |
 | `media.go`, `media_audio_select.go`, `media_subtitles*.go` | Bounded `ffprobe`, virtual header audio selection, HLS jobs, windowed/cached subtitle extraction | Durable media ownership |
-| `internal/netpolicy` | Public unicast IP enforcement on outbound HTTP/tracker/WebSeed/indexer dials | Torrent peer connectivity or provider ranking |
+| `internal/netpolicy` | Public unicast IP enforcement on direct and proxied outbound HTTP/tracker/WebSeed/indexer dials | Torrent peer connectivity or provider ranking |
 | `web/src` | React presentation, user drafts, focus/selection, client GPU/DSP/PGS rendering | Authoritative file readiness or mutation success after timeout |
 
 ---
@@ -110,4 +110,4 @@ goreleaser build --snapshot --config .goreleaser.yml
 ```
 
 - **Pinned engine:** `third_party/torrent` holds the pinned v2-capable `anacrolix/torrent` source with fixes documented in `third_party/README.md`. Retain BitTorrent v1 and hybrid protocol support (active formats). Keep `github.com/anacrolix/stm v0.5.0` until upstream DHT drops `Settish.Iter`.
-- **Versioning (`0.1.N`):** Application versions increment the patch component (`0.1.60`, `0.1.61`, ...) in `cmd/cloud-torrent/main.go`. Tag matching releases `v0.1.N` only after CI passes.
+- **Versioning (`0.1.N`):** Application versions increment the patch component (`0.1.85`, `0.1.86`, ...) in `cmd/cloud-torrent/main.go`. Update [`CHANGELOG.md`](../../CHANGELOG.md), verify all security invariants in [`SECURITY.md`](../../SECURITY.md), and tag matching releases `v0.1.N` only after CI passes.
