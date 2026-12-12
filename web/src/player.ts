@@ -77,9 +77,15 @@ interface PlayerElements {
   'secondary-captions': HTMLElement;
   'action-feedback': HTMLElement;
   hud: HTMLElement;
+  'nerd-stats': HTMLElement;
+  'nerd-stats-body': HTMLElement;
+  'nerd-stats-close': HTMLButtonElement;
+  'stats-toggle': HTMLButtonElement;
   'skip-chapter': HTMLButtonElement;
   'up-next': HTMLElement;
+  'up-next-kicker': HTMLElement;
   'up-next-title': HTMLElement;
+  'up-next-fill': HTMLElement;
   'up-next-play': HTMLButtonElement;
   'up-next-dismiss': HTMLButtonElement;
   studio: HTMLElement;
@@ -158,6 +164,7 @@ interface PlayerElements {
 const $ = <K extends keyof PlayerElements>(id: K): PlayerElements[K] => requiredElement<PlayerElements[K]>(`player-${id}`);
 const missingTools = (): string => t('Install ffmpeg and ffprobe on the server for compatible playback, or download the original to open in VLC.');
 const SUBTITLE_STYLE_KEY = 'cloud-torrent:subtitle-style';
+const PLAYER_PREFS_KEY = 'cloud-torrent:player-prefs:v1';
 const BOOKMARKS_STORAGE_KEY = 'cloud-torrent:bookmarks:v1';
 const TRACK_PREF_PREFIX = 'cloud-torrent:track-pref:';
 const ASPECT_MODES: AspectMode[] = ['contain', 'cover', '16:9', '21:9', '4:3'];
@@ -302,6 +309,8 @@ export class Player {
   hudTimer: ReturnType<typeof setTimeout> | undefined;
   feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   telemetryTimer: ReturnType<typeof setInterval> | undefined;
+  nerdStatsTimer: ReturnType<typeof setInterval> | undefined;
+  nerdStatsOpen = false;
   onlineSubtitlesController: AbortController | undefined;
   onlineSubtitleDownloadController: AbortController | undefined;
   onlineSubtitleResults: OnlineSubtitleResult[] = [];
@@ -380,9 +389,22 @@ export class Player {
     });
     void probeBrowserMediaCapabilities();
     root.prepend($('ambilight'));
-    root.append($('bitmap-captions'), $('secondary-captions'), $('action-feedback'), $('hud'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
+    root.append($('bitmap-captions'), $('secondary-captions'), $('action-feedback'), $('hud'), $('nerd-stats'), $('skip-chapter'), $('up-next'), $('studio'), $('online-subtitles'), $('shortcuts'));
     this.loadSubtitleStyle();
     this.applySubtitleStyle();
+    this.loadPlayerPrefs();
+    $('stats-toggle').addEventListener('click', () => this.toggleNerdStats());
+    $('nerd-stats-close').addEventListener('click', () => this.toggleNerdStats(false));
+    this.media.controlBarEl.querySelector('.vjs-volume-panel')?.addEventListener('wheel', event => {
+      const we = event as WheelEvent;
+      we.preventDefault();
+      const step = we.deltaY < 0 ? 0.05 : -0.05;
+      const next = Math.max(0, Math.min(1, (this.media.volume() ?? 1) + step));
+      if (next > 0 && this.media.muted()) this.media.muted(false);
+      this.media.volume(next);
+      this.flashHUD(t`Volume ${Math.round(next * 100)}%`);
+    }, { passive: false });
+    this.media.on('volumechange', () => this.savePlayerPrefs());
     $('quick-screenshot').addEventListener('click', () => this.captureScreenshot());
     $('quick-skip-intro').addEventListener('click', () => this.skipIntro());
     $('quick-airplay').addEventListener('click', () => this.showAirPlayPicker());
@@ -596,6 +618,7 @@ export class Player {
       if (this.audioGraph && this.audioGraph.ctx.state === 'suspended') {
         void this.audioGraph.ctx.resume().catch(() => {});
       }
+      this.syncMediaSessionState('playing');
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
     });
@@ -618,6 +641,7 @@ export class Player {
       this.endPointerHold();
       this.panel.classList.remove('controls-idle');
       this.updateBitmapCaptions();
+      this.syncMediaSessionState('paused');
       this.syncServerWatchHistory(true);
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
@@ -655,6 +679,7 @@ export class Player {
         this.applyAudioDSP();
         this.syncVirtualTimeline();
         this.applyResume();
+        this.syncMediaSessionMetadata();
         this.renderBadges();
         this.updateSubtitleLayout();
         this.renderChapterTicks();
@@ -941,6 +966,130 @@ export class Player {
     this.syncServerWatchHistory(true);
   }
 
+  activePlaybackSummary(): { title: string; time: string } | null {
+    if (!this.path || this.panel.hidden) return null;
+    const title = ($('title').textContent || this.path).trim();
+    const pos = this.playbackTime();
+    const dur = this.contentDuration();
+    const time = dur > 0 ? `${timeLabel(pos)} / ${timeLabel(dur)}` : timeLabel(pos);
+    return { title, time };
+  }
+
+  private loadPlayerPrefs(): void {
+    const raw = this.storage(() => localStorage.getItem(PLAYER_PREFS_KEY));
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as { volume?: number; muted?: boolean; endMode?: EndMode };
+      if (typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)) {
+        this.media.volume(Math.max(0, Math.min(1, parsed.volume)));
+      }
+      if (typeof parsed.muted === 'boolean') this.media.muted(parsed.muted);
+      if (parsed.endMode && ['next', 'loop', 'pause'].includes(parsed.endMode)) {
+        this.endMode = parsed.endMode;
+      }
+    } catch { /* ignore invalid json */ }
+  }
+
+  private savePlayerPrefs(): void {
+    this.storage(() => localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify({
+      volume: this.media.volume(),
+      muted: this.media.muted(),
+      endMode: this.endMode,
+    })));
+  }
+
+  private syncMediaSessionMetadata(): void {
+    const ms = navigator.mediaSession;
+    if (!ms || !this.path || typeof MediaMetadata !== 'function') return;
+    try {
+      const title = ($('title').textContent || this.path).trim();
+      const artwork: MediaImage[] = this.itemId
+        ? [{ src: `/api/media-library/${encodeURIComponent(this.itemId)}/previews/1`, sizes: '512x288', type: 'image/webp' }]
+        : [{ src: '/cloud-favicon.png', sizes: '192x192', type: 'image/png' }];
+      ms.metadata = new MediaMetadata({ title, artist: t('Cloud Torrent'), artwork });
+      ms.setActionHandler('play', () => { void Promise.resolve(this.media.play()).catch(() => {}); });
+      ms.setActionHandler('pause', () => this.media.pause());
+      ms.setActionHandler('seekbackward', details => {
+        const offset = details.seekOffset || this.seekSeconds();
+        void this.safely(() => this.seek(this.playbackTime() - offset));
+      });
+      ms.setActionHandler('seekforward', details => {
+        const offset = details.seekOffset || this.seekSeconds();
+        void this.safely(() => this.seek(this.playbackTime() + offset));
+      });
+      ms.setActionHandler('seekto', details => {
+        if (typeof details.seekTime === 'number') {
+          void this.safely(() => this.seek(details.seekTime!, true));
+        }
+      });
+      ms.setActionHandler('previoustrack', this.playlist.indexOf(this.path) > 0 ? () => this.navigate(-1, true) : null);
+      ms.setActionHandler('nexttrack', this.playlist.indexOf(this.path) < this.playlist.length - 1 ? () => this.navigate(1, true) : null);
+    } catch { /* ignore unsupported MediaSession actions */ }
+  }
+
+  private syncMediaSessionState(state: 'none' | 'paused' | 'playing'): void {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    try {
+      ms.playbackState = state;
+      if (state === 'none') {
+        ms.metadata = null;
+        return;
+      }
+      const duration = this.contentDuration();
+      const position = Math.max(0, Math.min(duration || 0, this.playbackTime()));
+      if (duration > 0 && Number.isFinite(duration) && typeof ms.setPositionState === 'function') {
+        ms.setPositionState({ duration, playbackRate: this.media.playbackRate() || 1, position });
+      }
+    } catch { /* ignore */ }
+  }
+
+  toggleNerdStats(force?: boolean): void {
+    const next = force ?? !this.nerdStatsOpen;
+    this.nerdStatsOpen = next && !this.panel.classList.contains('audio-only');
+    $('nerd-stats').hidden = !this.nerdStatsOpen;
+    $('stats-toggle').classList.toggle('active', this.nerdStatsOpen);
+    $('stats-toggle').setAttribute('aria-pressed', String(this.nerdStatsOpen));
+    clearInterval(this.nerdStatsTimer);
+    this.nerdStatsTimer = undefined;
+    if (this.nerdStatsOpen) {
+      this.renderNerdStats();
+      this.nerdStatsTimer = setInterval(() => this.renderNerdStats(), 1000);
+    }
+  }
+
+  private renderNerdStats(): void {
+    if (!this.nerdStatsOpen || !this.path) return;
+    const el = this.techVideo;
+    const delivery = !this.compatible
+      ? t('Direct Play')
+      : (this.job?.directVideo ? t('Lossless fMP4 Remux') : t('Transcode'));
+    const videoRes = el.videoWidth && el.videoHeight ? `${el.videoWidth}×${el.videoHeight}` : (this.videoStream?.width ? `${this.videoStream.width}×${this.videoStream.height}` : '—');
+    const videoDesc = [this.videoStream?.codec?.toUpperCase(), videoRes, this.videoStream?.hdr].filter(Boolean).join(' · ') || '—';
+    const audioStream = this.audioStreams.find(a => String(a.index) === $('audio').value) || this.audioStreams[0];
+    const audioDesc = audioStream ? [audioStream.codec?.toUpperCase(), audioStream.channelLayout || (audioStream.channels ? `${audioStream.channels}ch` : '')].filter(Boolean).join(' · ') : '—';
+    let bufferedAhead = 0;
+    const rawPos = this.media.currentTime() ?? 0;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (el.buffered.start(i) <= rawPos + 0.5 && el.buffered.end(i) >= rawPos) {
+        bufferedAhead = Math.max(0, el.buffered.end(i) - rawPos);
+        break;
+      }
+    }
+    const quality = typeof el.getVideoPlaybackQuality === 'function' ? el.getVideoPlaybackQuality() : null;
+    const dropped = quality ? `${quality.droppedVideoFrames} / ${quality.totalVideoFrames}` : '—';
+    const rows: [string, string][] = [
+      [t('Delivery'), delivery],
+      [t('Video'), videoDesc],
+      [t('Audio'), audioDesc],
+      [t('Renderer'), this.gpu.backend === 'webgpu' ? 'WebGPU' : this.gpu.backend === 'webgl2' ? 'WebGL2' : t('OS HW Overlay')],
+      [t('Position'), `${timeLabel(this.playbackTime())} / ${timeLabel(this.contentDuration())}`],
+      [t('Buffer ahead'), `+${bufferedAhead.toFixed(1)}s`],
+      [t('Dropped frames'), dropped],
+    ];
+    $('nerd-stats-body').replaceChildren(...rows.map(([k, v]) => element('div', {}, element('dt', {}, k), element('dd', {}, v))));
+  }
+
   handleKeyDown(event: KeyboardEvent): void {
     if (!this.path || this.panel.hidden || event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target;
@@ -973,13 +1122,14 @@ export class Player {
       }
     }
     const audioOnly = this.panel.classList.contains('audio-only');
-    if (['f', ',', '.', '<', '>', '[', ']', 'c', 'a', 'p', 's', 'v', 'r', 'b'].includes(key) && audioOnly) return;
-    if (event.shiftKey && !['k', 'j', 'l', 'm', 'f', 'c', 'a', 'p', 's', 'v', 'r', 'b', '<', '>'].includes(key)) return;
+    if (['f', ',', '.', '<', '>', '[', ']', 'c', 'a', 'p', 's', 'v', 'r', 'b', 'i', 'd'].includes(key) && audioOnly) return;
+    if (event.shiftKey && !['k', 'j', 'l', 'm', 'f', 'c', 'a', 'p', 's', 'v', 'r', 'b', 'd', '<', '>'].includes(key)) return;
     const seconds = this.seekSeconds();
     const arrows: Record<string, number> = { arrowleft: -seconds, arrowright: seconds, j: -seconds * 2, l: seconds * 2 };
     const digit = /^[0-9]$/.test(key);
-    const proKeys = [',', '.', '<', '>', '[', ']', 'c', 'a', 'p', 's', 'v', 'r', 'b'];
+    const proKeys = [',', '.', '<', '>', '[', ']', 'c', 'a', 'p', 's', 'v', 'r', 'b', 'i', 'd'];
     if (!(key in arrows) && !digit && !proKeys.includes(key) && ![' ', 'k', 'm', 'f', 'arrowup', 'arrowdown', 'home', 'end', 'escape'].includes(key)) return;
+    if (key === 'd' && !event.shiftKey) return;
     // Focused controls retain their own activation and navigation keys.
     if ((key === ' ' || key.startsWith('arrow') || key === 'home' || key === 'end' || digit) &&
       target.closest('button, a, summary, [role="button"], [role="slider"], .vjs-control')) return;
@@ -1046,6 +1196,10 @@ export class Player {
       }
       if (key === 'i') {
         this.skipIntro();
+        return;
+      }
+      if (event.shiftKey && key === 'd') {
+        this.toggleNerdStats();
         return;
       }
       if (key === 'p') return this.togglePiP();
@@ -1638,6 +1792,7 @@ export class Player {
   setEndMode(mode: EndMode, notify = false): void {
     this.endMode = mode;
     this.syncPillGroup($('end-mode-group'), 'endMode', mode);
+    this.savePlayerPrefs();
     if (notify) {
       const labels: Record<EndMode, string> = {
         next: t('Auto-play next'),
@@ -2991,7 +3146,11 @@ export class Player {
     const nextKey = nextIdx > 0 && nextIdx < this.playlist.length ? this.playlist[nextIdx] : '';
     if (this.endMode === 'next' && !this.upNextDismissed && nextKey && endKnown && duration > 30 && duration - now <= 15 && duration - now > 0.4) {
       const nextLabel = this.playlistTitles[nextKey] || nextKey.replace(/^item:/, '').split('/').pop() || nextKey;
+      const remaining = Math.max(1, Math.ceil(duration - now));
+      const pct = Math.max(0, Math.min(100, ((15 - (duration - now)) / 15) * 100));
+      $('up-next-kicker').textContent = t`Up next in ${remaining}s`;
       $('up-next-title').textContent = nextLabel;
+      $('up-next-fill').style.width = `${pct.toFixed(1)}%`;
       $('up-next').hidden = false;
     } else {
       $('up-next').hidden = true;
@@ -4117,7 +4276,8 @@ export class Player {
     this.setZoom(1);
     this.resetFinePicture();
     this.setAspect('contain'); this.setPicturePreset('standard');
-    this.setEndMode('next');
+    this.toggleNerdStats(false);
+    this.syncMediaSessionState('none');
     this.spatialEnabled = false;
     $('spatial-audio').classList.remove('active');
     $('spatial-audio').setAttribute('aria-pressed', 'false');

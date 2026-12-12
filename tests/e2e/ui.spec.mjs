@@ -10130,6 +10130,85 @@ test('compatible HLS playback resumes via server startOffset and scrubs across f
   expect(f.errors).toEqual([]);
 });
 
+test('web commercial features: mini-resume pill, global shortcuts, nerd stats, search refine & mobile pairing', async ({ page }) => {
+  const f = await previewFixture(page);
+  f.preview.items.push({
+    ...f.preview.items[0],
+    id: 'second-film',
+    fileName: 'Alpha.2026.2160p.mkv',
+    size: 4000000000,
+    catalog: { ...f.preview.items[0].catalog, id: 'tt9999999', name: 'Alpha', year: 2026, rating: 9.2 },
+  });
+  const wav = wavFixture(60);
+  await page.route('**/api/media-library/*/content*', route => fulfillRange(route, wav, 'audio/wav'));
+  await page.route('**/api/search/options', route => route.fulfill({
+    json: {
+      categories: [{ id: 2000, name: 'Movies' }],
+      providers: [{ id: 'p1', name: 'SiteA', categories: [2000], protocol: 'bt', status: 'healthy' }],
+    },
+  }));
+  await page.route('**/api/search?*', route => route.fulfill({
+    json: {
+      results: [
+        { name: 'Arrival.2016.2160p.HEVC.mkv', provider: 'SiteA', magnet: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', size: 12_000_000_000, seeders: 40 },
+        { name: 'Arrival.2016.720p.x264.mp4', provider: 'SiteA', magnet: 'magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', size: 1_200_000_000, seeders: 15 },
+      ],
+      more: false,
+    },
+  }));
+
+  // 1. Media Library sorting & Surprise Me
+  await page.locator('[data-media-action="back"]').click();
+  await expect(page.locator('.media-list-card')).toHaveCount(2);
+  await page.locator('#media-sort').selectOption('rating');
+  await expect(page.locator('.media-list-card').first()).toContainText('Alpha');
+
+  // 2. Play video -> toggle Stats for Nerds (Shift+D) -> switch tab -> verify Mini-Resume Pill & return
+  await page.locator('.media-list-card').first().click();
+  await page.locator('[data-media-action="play"]').click();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+  await expect.poll(() => mediaTech(page).evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2);
+  await page.locator('#video').focus();
+  await page.keyboard.press('Shift+D');
+  await expect(page.locator('#player-nerd-stats')).toBeVisible();
+  await expect(page.locator('#player-nerd-stats-body')).toContainText('Direct Play');
+
+  // Alt+2 switches to Resource search and reveals Mini-Resume Pill
+  await page.locator('#player-nerd-stats-close').click();
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await expect(page.locator('#mini-resume-pill')).toBeVisible();
+  await expect(page.locator('#mini-resume-title')).toContainText('Alpha');
+
+  // 3. Resource search: history chips + 0ms local refine + smallest-first sort
+  await page.keyboard.press('/');
+  await expect(page.locator('#search-query')).toBeFocused();
+  await page.locator('#search-query').fill('Arrival');
+  await page.locator('#search-submit').click();
+  await expect(page.locator('#search-results .row')).toHaveCount(2);
+  await expect(page.locator('#search-history-bar')).toContainText('Arrival');
+
+  await page.locator('#search-sort').selectOption('size-asc');
+  await expect(page.locator('#search-results .row').first()).toContainText('720p');
+
+  await page.locator('#search-result-refine').fill('2160p hevc');
+  await expect(page.locator('#search-results .row')).toHaveCount(1);
+  await expect(page.locator('#search-results .row').first()).toContainText('2160p');
+
+  // 4. Settings: Mobile App Pairing link never exposes credentials
+  await page.locator('#settings-button').click();
+  await page.locator('#mobile-pairing-details summary').click();
+  const pairingVal = await page.locator('#mobile-pairing-uri').inputValue();
+  expect(pairingVal).toMatch(/^cloudtorrent:\/\/connect\?url=http/);
+  expect(pairingVal).not.toContain('pass=');
+
+  // 5. Clicking Mini-Resume Pill returns directly to the active player in Media Library
+  await page.locator('#mini-resume-return').click();
+  await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
+  await expect(page.locator('#mini-resume-pill')).toBeHidden();
+  expect(f.errors).toEqual([]);
+});
+
+
 
 
 

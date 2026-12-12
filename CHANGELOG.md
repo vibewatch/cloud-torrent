@@ -4,6 +4,15 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.89] — Web Client 20-Iteration Commercial Upgrade
+
+### Added & Improved
+- **Player Pro & OS Integration (`web/src/player.ts`, `web/src/AppShell.tsx`):** Added `navigator.mediaSession` OS media keys/lock-screen artwork & position sync, **Playback Info / Stats for Nerds** overlay (`Shift+D` & Studio button), live **Up-Next** countdown timer & progress bar, persisted volume/mute/endMode preferences, and mouse-wheel volume adjustment.
+- **Navigation, Shortcuts & Resilience (`web/src/app.tsx`, `web/public/manifest.webmanifest`):** Added floating **Mini-Resume Pill** when an active movie is paused in another tab (1-click return or dismiss), live browser tab title download speed indicator, global keyboard shortcuts (`/` to focus search, `Alt+1`–`4`/`Alt+,` for views), drag-and-drop link support, opt-in browser desktop notifications on background download completion, PWA app shortcuts, and instant `online` reconnect polling.
+- **Library, Discover, Search & Settings (`web/src/media-library.tsx`, `web/src/movies.tsx`, `web/src/search.tsx`, `web/src/LibraryTree.tsx`):** Added Media Library persisted sorting (`recent`/`title`/`rating`/`year`/`size`), **Surprise Me** random picker, multi-season filter pills & inline episode progress bars; Movies & TV **Highest rated** sort & **Hide titles in library** toggle; Resource Search persistent **Recent searches** chips, **Smallest first** sort, and 0ms local keyword **Refine results** filter; Downloads status-strip speed-cap quick badge & row-menu **Copy infohash**; and **Mobile app pairing** (`cloudtorrent://connect?...`) in Settings.
+
+---
+
 ## [0.1.88] — Accurate Full-Movie Duration Display & Scrub Tooltip
 
 ### Fixed & Improved

@@ -300,6 +300,8 @@ export class SearchView {
   activeProtocol: SearchProtocolPreset = 'all';
   resultProtocolFilter: ResultProtocolFilter = 'all';
   resultSizeFilter: ResultSizeFilter = 'all';
+  resultRefineQuery = '';
+  recentSearches: string[] = [];
   copiedSource = '';
   private copiedTimer = 0;
   subscribing = false;
@@ -307,8 +309,11 @@ export class SearchView {
   probing = false;
   readonly form = requiredElement<HTMLFormElement>('search-form');
   readonly status = requiredElement('search-status');
+  readonly historyBar = requiredElement('search-history-bar');
   readonly resultProtocolBar = requiredElement('search-result-protocol-bar');
   readonly resultSizeBar = requiredElement('search-result-size-bar');
+  readonly resultRefineField = requiredElement('search-result-refine-field');
+  readonly resultRefineInput = requiredElement<HTMLInputElement>('search-result-refine');
   readonly subscribeButton = requiredElement<HTMLButtonElement>('search-subscribe');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
@@ -332,6 +337,26 @@ export class SearchView {
       if (this.status.getAttribute('role') === 'alert' || (!this.results.length && !this.controller)) {
         this.setStatus('');
       }
+    });
+    this.loadRecentSearches();
+    this.historyBar.addEventListener('click', event => {
+      const clearBtn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-clear-history]');
+      if (clearBtn) {
+        this.recentSearches = [];
+        try { localStorage.removeItem('cloud-torrent:search-history:v1'); } catch { /* ignore */ }
+        this.renderHistory();
+        return;
+      }
+      const chip = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-history-query]');
+      if (chip?.dataset.historyQuery) {
+        requiredElement<HTMLInputElement>('search-query').value = chip.dataset.historyQuery;
+        void this.search();
+      }
+    });
+    this.resultRefineInput.addEventListener('input', () => {
+      this.resultRefineQuery = this.resultRefineInput.value.trim().toLowerCase();
+      this.visibleResults = RESULT_BATCH_SIZE;
+      this.renderResults();
     });
     this.showMoreButton.addEventListener('click', () => {
       const previous = new Set(this.list.children), focus = document.activeElement === this.showMoreButton;
@@ -988,6 +1013,9 @@ export class SearchView {
     if (!more) {
       const query = requiredElement<HTMLInputElement>('search-query').value.trim(), providers = this.selectedProviders();
       if (query.length < 2 || query.length > 200) { this.setStatus(t('Enter a search of 2-200 characters.')); return; }
+      this.recordRecentSearch(query);
+      this.resultRefineQuery = '';
+      this.resultRefineInput.value = '';
       if (!providers.length) { this.setStatus(t('Select at least one provider.')); this.focusProvider(); return; }
       const category = this.categoryMaps.categories.get(Number(this.category.value));
       if (category?.provider && !providers.includes(category.provider)) {
@@ -1133,6 +1161,42 @@ export class SearchView {
     }
   }
 
+  private loadRecentSearches(): void {
+    try {
+      const raw = localStorage.getItem('cloud-torrent:search-history:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.recentSearches = parsed.filter((item): item is string => typeof item === 'string' && item.trim().length >= 2).slice(0, 8);
+        }
+      }
+    } catch { /* ignore */ }
+    this.renderHistory();
+  }
+
+  private recordRecentSearch(query: string): void {
+    const clean = query.trim();
+    if (clean.length < 2) return;
+    this.recentSearches = [clean, ...this.recentSearches.filter(item => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+    try { localStorage.setItem('cloud-torrent:search-history:v1', JSON.stringify(this.recentSearches)); } catch { /* ignore */ }
+    this.renderHistory();
+  }
+
+  private renderHistory(): void {
+    this.historyBar.hidden = !this.recentSearches.length;
+    if (!this.recentSearches.length) {
+      renderInto(this.historyBar, null);
+      return;
+    }
+    renderInto(this.historyBar, <>
+      <span className="search-history-label">{t('Recent:')}</span>
+      {this.recentSearches.map(term => (
+        <button key={term} type="button" className="small secondary search-history-chip" data-history-query={term}>{term}</button>
+      ))}
+      <button type="button" className="icon-button small secondary" data-clear-history="1" aria-label={t('Clear recent searches')} title={t('Clear recent searches')}>{actionIcon('close')}</button>
+    </>);
+  }
+
   renderResults(): void {
     this.list.setAttribute('aria-busy', String(!!this.controller));
     this.updateSubscribeButton();
@@ -1169,17 +1233,29 @@ export class SearchView {
         ))}
       </>);
     }
+    this.resultRefineField.hidden = this.results.length === 0;
+    const refineTokens = this.resultRefineQuery ? this.resultRefineQuery.split(/\s+/).filter(Boolean) : [];
     const rows = this.results
       .map((result, index) => ({ result, index }))
       .filter(({ result }) => {
         if (this.resultProtocolFilter === 'bt' && isP2PResult(result)) return false;
         if (this.resultProtocolFilter === 'p2p' && !isP2PResult(result)) return false;
-        return matchesResultSize(result.size, this.resultSizeFilter);
+        if (!matchesResultSize(result.size, this.resultSizeFilter)) return false;
+        if (refineTokens.length) {
+          const hay = `${result.name || ''} ${result.provider || ''} ${result.indexer || ''}`.toLowerCase();
+          if (!refineTokens.every(tok => hay.includes(tok))) return false;
+        }
+        return true;
       });
     const numeric = (value: number | undefined): number => typeof value === 'number' && Number.isFinite(value) ? value : -Infinity;
     rows.sort((a, b) => {
       if (this.sort.value === 'name') return String(a.result.name).localeCompare(String(b.result.name)) || a.index - b.index;
       if (this.sort.value === 'provider') return a.index - b.index;
+      if (this.sort.value === 'size-asc') {
+        const av = typeof a.result.size === 'number' && a.result.size > 0 ? a.result.size : Infinity;
+        const bv = typeof b.result.size === 'number' && b.result.size > 0 ? b.result.size : Infinity;
+        return av - bv || a.index - b.index;
+      }
       const value = (result: SearchResult): number | undefined => {
         switch (this.sort.value) {
           case 'newest': return Date.parse(result.published || '');

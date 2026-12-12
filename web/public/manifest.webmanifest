@@ -24,5 +24,11 @@
       "sizes": "any",
       "type": "image/svg+xml"
     }
+  ],
+  "shortcuts": [
+    { "name": "Movies & TV", "short_name": "Discover", "url": "/?view=movies" },
+    { "name": "Resource search", "short_name": "Search", "url": "/?view=discover" },
+    { "name": "Downloads", "short_name": "Downloads", "url": "/?view=library" },
+    { "name": "Media library", "short_name": "Library", "url": "/?view=media" }
   ]
 }

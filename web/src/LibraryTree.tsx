@@ -246,6 +246,7 @@ export function LibraryTree(props: Props) {
             <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
             {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID} data-folder={String(file.Directory)}>{t('Inspect media')}</button>}
             {fusedTorrent && fusedHash && finished && <button type="button" className="small secondary" role="menuitem" data-action="torrent-delete" data-hash={fusedHash} disabled={busy({ hash: fusedHash })}>{fusedCanSeed ? t('Stop seeding') : t('Remove download task')}</button>}
+            {fusedHash && <button type="button" className="small secondary" role="menuitem" data-action="copy-hash" data-hash={fusedHash}>{t('Copy infohash')}</button>}
             {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
               <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
             <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>

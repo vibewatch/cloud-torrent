@@ -88,6 +88,7 @@ export function filterReleases<T extends Release>(movies: T[], filters: Filters,
   });
   return result.sort((a, b) => {
     if (filters.sort === 'title') return a.name.localeCompare(b.name, undefined, { numeric: true }) || releaseKey(a).localeCompare(releaseKey(b));
+    if (filters.sort === 'rating') return (b.rating || 0) - (a.rating || 0) || (Date.parse(b.published || '') || 0) - (Date.parse(a.published || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
     const date = filters.sort === 'released' ? 'released' : 'published';
     return (Date.parse(b[date] || '') || 0) - (Date.parse(a[date] || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
   });
@@ -221,6 +222,7 @@ export class MovieView {
   watchlistLoaded = false;
   watchlistLoading = false;
   watchlistError = '';
+  hideOwned = false;
   watchlistActive = false;
   watchlistPending = new Set<string>();
   watchlistDraftQuality = new Map<string, string>();
@@ -300,6 +302,11 @@ export class MovieView {
     };
     requiredElement('movies-filter-reset').addEventListener('click', resetFilters);
     requiredElement('movies-empty-reset').addEventListener('click', resetFilters);
+    requiredElement<HTMLInputElement>('movies-hide-owned').addEventListener('change', () => {
+      this.hideOwned = requiredElement<HTMLInputElement>('movies-hide-owned').checked;
+      this.visible[this.kind] = RELEASE_BATCH_SIZE;
+      this.render();
+    });
     this.more.addEventListener('click', () => this.showMore(true));
     if ('IntersectionObserver' in window) {
       this.observer = new IntersectionObserver(entries => {
@@ -948,8 +955,14 @@ export class MovieView {
     const matching = filterReleases(movies, this.filters[this.kind]);
     const seasons = this.kind === 'series' ? groupSeasons(movies) : [];
     const matchingSeasons = new Set(matching.map(seasonKey));
-    const filtered = this.kind === 'series' ? filterReleases(seasons.filter(item => matchingSeasons.has(item.id)),
+    const rawFiltered = this.kind === 'series' ? filterReleases(seasons.filter(item => matchingSeasons.has(item.id)),
       { ...filterDefaults(), sort: this.filters.series.sort }) : matching;
+    const filtered = this.hideOwned ? rawFiltered.filter(item => {
+      if (this.kind === 'series' && 'episodes' in item) {
+        return seasonTitleStatus(item as Season, this.titles)?.status.state !== 'library';
+      }
+      return this.titles.get(releaseKey(item))?.state !== 'library';
+    }) : rawFiltered;
     const visible = this.visible[this.kind];
     const refreshing = this.catalogRefresh.active;
     const loading = this.tasks.has(this.kind);

@@ -173,6 +173,25 @@ const busy = (data: Action) => pending.has(operationKey(data)) || (!!(data.hash 
 let playbackReturnScroll = 0;
 let playerHostView: 'media' | 'library' | null = null;
 const viewScrolls = new Map<View, number>();
+let previousUnfinished = new Map<string, string>();
+let lastTitleSpeed = '';
+function syncMiniResumePill() {
+  const pill = $('mini-resume-pill');
+  const summary = playerHostView && playerHostView !== activeView ? player.activePlaybackSummary() : null;
+  if (!summary) {
+    pill.hidden = true;
+    return;
+  }
+  text('mini-resume-title', summary.title);
+  text('mini-resume-time', summary.time);
+  pill.hidden = false;
+}
+function updateDocumentTitle(speedPrefix = lastTitleSpeed) {
+  lastTitleSpeed = speedPrefix;
+  const pageTitle = $('page-title').textContent || t('Cloud Torrent');
+  const appTitle = state.Stats.Title || t('Cloud Torrent');
+  document.title = speedPrefix ? `${speedPrefix} · ${pageTitle} · ${appTitle}` : `${pageTitle} · ${appTitle}`;
+}
 const player = new Player(() => state, open => {
   const review = activeView === 'media' || mediaLibraryView.inspection;
   const panel = $('player-dialog');
@@ -183,6 +202,7 @@ const player = new Player(() => state, open => {
   $('library-workspace').classList.toggle('playing', open && !review);
   $('library-workspace').hidden = activeView !== 'library' && (review || !open || playerHostView !== 'library');
   mediaLibraryView.renderDetail();
+  syncMiniResumePill();
   if (!open && !review && matchMedia('(max-width: 700px)').matches && activeView === 'library') {
     requestAnimationFrame(() => window.scrollTo({ top: playbackReturnScroll, behavior: 'instant' }));
   }
@@ -791,7 +811,8 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   $('library-view').hidden = activeView !== 'library' || mediaLibraryView.inspection;
   $('file-media-inspector').hidden = activeView !== 'library' || !mediaLibraryView.inspection;
   text('page-title', { library: t('Downloads'), media: t('Media library'), movies: t('Movies & TV'), discover: t('Resource search'), settings: t('Settings') }[activeView]);
-  document.title = `${$('page-title').textContent} · ${state.Stats.Title || t('Cloud Torrent')}`;
+  updateDocumentTitle();
+  syncMiniResumePill();
   if (activeView === 'settings') renderSettingsStatus();
   for (const id of ['add-dialog', 'status-strip']) $(id).hidden = activeView !== 'library' || folder.length > 0;
   if (activeView === 'discover') searchView.loadOptions();
@@ -828,12 +849,39 @@ function render() {
   renderAdd();
   if (activeView === 'settings' && !configDraft) initializeSettings();
   const torrents = Object.values(state.Torrents || {}), stats = state.Stats || {}, sys = stats.System || {};
-  const speed = `${bytes(torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0))}/s`;
+  const totalDownloadRate = torrents.reduce((sum, torrent) => sum + (Number(torrent.DownloadRate) || 0), 0);
+  const speed = `${bytes(totalDownloadRate)}/s`;
+  updateDocumentTitle(totalDownloadRate > 0 ? `↓ ${speed}` : '');
+  const currentUnfinished = new Map<string, string>();
+  for (const torrent of torrents) {
+    if (torrent.InfoHash && !downloadFinished(torrent)) {
+      currentUnfinished.set(torrent.InfoHash, torrent.Name || torrent.InfoHash);
+    }
+  }
+  if (previousUnfinished.size > 0 && typeof Notification === 'function' && Notification.permission === 'granted' &&
+    document.hidden && localStorage.getItem('cloud-torrent:desktop-notify') === '1') {
+    for (const [hash, name] of previousUnfinished) {
+      if (!currentUnfinished.has(hash)) {
+        const finished = state.Torrents?.[hash];
+        if (finished && downloadFinished(finished)) {
+          try {
+            const n = new Notification(t('Download completed'), { body: name, icon: '/cloud-favicon.png' });
+            n.onclick = () => { window.focus(); navigate('library', ''); n.close(); };
+          } catch { /* ignore notification errors */ }
+        }
+      }
+    }
+  }
+  previousUnfinished = currentUnfinished;
   const active = torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
     (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length;
   const unfinished = torrents.filter(torrent => !downloadFinished(torrent)).length;
   const completed = torrents.length - unfinished;
   text('stat-speed', speed);
+  const dlCap = Number(state.RateLimit?.downloadRateLimit) || Number(state.Config?.DownloadRateLimit) || 0;
+  const speedCapBtn = $('stat-speed-cap');
+  speedCapBtn.hidden = dlCap <= 0;
+  if (dlCap > 0) speedCapBtn.textContent = t`Limit ${bytes(dlCap * (state.RateLimit?.downloadRateLimit ? 1024 : 1))}/s`;
   text('instance-download-speed', speed);
   text('stat-active', active);
   text('instance-active-downloads', active);
@@ -1382,6 +1430,13 @@ document.addEventListener('click', async event => {
       let newerThan;
       await mutate('/api/file', `${file?.Started ? 'stop' : 'start'}:${hash}:${path}`, 'POST', () => { newerThan = transferRequestSequence; });
       await loadTorrentFiles(hash, { refresh: true, newerThan });
+    } else if (action === 'copy-hash' && hash) {
+      try {
+        await navigator.clipboard.writeText(hash);
+        notice(t('Infohash copied'));
+      } catch {
+        notice(t('Could not copy to clipboard'), true);
+      }
     } else if (action === 'torrent-delete') {
       const torrent = state.Torrents?.[hash];
       const name = torrent?.Name || hash;
@@ -1698,10 +1753,110 @@ document.addEventListener('dragleave', event => { if (draggingFiles(event) && --
 document.addEventListener('dragend', endFileDrag);
 window.addEventListener('blur', endFileDrag);
 document.addEventListener('drop', event => {
-  if (!draggingFiles(event) || !event.dataTransfer) return;
-  event.preventDefault(); endFileDrag();
-  if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
+  if (!event.dataTransfer) return;
+  if (draggingFiles(event)) {
+    event.preventDefault(); endFileDrag();
+    if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
+    return;
+  }
+  const droppedText = (event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain') || '').trim();
+  if (droppedText && isAutoPasteTransferPayload(droppedText)) {
+    event.preventDefault();
+    endFileDrag();
+    if (activeView !== 'library' || folder.length > 0) navigate('library', '');
+    void addSource(droppedText, $('add-review').checked).then(resp => {
+      const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(droppedText) ? 'ed2k' : null);
+      notice(transferAddedNotice(proto, $('add-review').checked, droppedText));
+    }).catch(error => report(error, $('add-dialog')));
+  }
 });
+$('mini-resume-return').addEventListener('click', () => {
+  if (playerHostView) navigate(playerHostView);
+});
+$('mini-resume-close').addEventListener('click', () => {
+  player.close(false);
+  syncMiniResumePill();
+});
+$('stat-speed-cap').addEventListener('click', () => navigate('settings'));
+function syncMobilePairingField() {
+  const input = document.getElementById('mobile-pairing-uri') as HTMLInputElement | null;
+  if (!input) return;
+  const params = new URLSearchParams({
+    url: location.origin,
+    name: state.Stats?.Title || 'Cloud Torrent',
+  });
+  input.value = `cloudtorrent://connect?${params.toString()}`;
+}
+syncMobilePairingField();
+$('mobile-pairing-copy').addEventListener('click', async () => {
+  syncMobilePairingField();
+  const value = ($('mobile-pairing-uri') as HTMLInputElement).value;
+  try {
+    await navigator.clipboard.writeText(value);
+    notice(t('Mobile pairing link copied'));
+  } catch {
+    notice(t('Could not copy to clipboard'), true);
+  }
+});
+const browserNotifyToggle = document.querySelector<HTMLInputElement>('#mobile-pairing-details input[name="BrowserDesktopNotify"]');
+if (browserNotifyToggle) {
+  try { browserNotifyToggle.checked = localStorage.getItem('cloud-torrent:desktop-notify') === '1'; } catch { /* ignore */ }
+  browserNotifyToggle.addEventListener('change', async () => {
+    if (!browserNotifyToggle.checked) {
+      try { localStorage.removeItem('cloud-torrent:desktop-notify'); } catch { /* ignore */ }
+      return;
+    }
+    if (typeof Notification !== 'function') {
+      browserNotifyToggle.checked = false;
+      notice(t('Desktop notifications are not supported in this browser.'), true);
+      return;
+    }
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (perm === 'granted') {
+      try { localStorage.setItem('cloud-torrent:desktop-notify', '1'); } catch { /* ignore */ }
+      notice(t('Desktop notifications enabled'));
+    } else {
+      browserNotifyToggle.checked = false;
+      notice(t('Notification permission was declined.'), true);
+    }
+  });
+}
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing) return;
+  const active = document.activeElement;
+  const inField = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
+    (active instanceof HTMLElement && active.isContentEditable);
+  const modalOpen = ($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open;
+  if (modalOpen) return;
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    const viewByKey: Record<string, View> = { '1': 'movies', '2': 'discover', '3': 'library', '4': 'media', ',': 'settings' };
+    const targetView = viewByKey[event.key];
+    if (targetView) {
+      event.preventDefault();
+      navigate(targetView);
+      return;
+    }
+  }
+  if (!inField && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === '/') {
+    if (!$('player-dialog').hidden && playerHostView === activeView) return;
+    const targetInputId: Partial<Record<View, string>> = {
+      movies: 'movies-filter-query',
+      discover: 'search-query',
+      library: 'library-filter',
+      media: 'media-filter',
+    };
+    const id = targetInputId[activeView];
+    if (id) {
+      const input = document.getElementById(id) as HTMLInputElement | null;
+      if (input && !input.disabled) {
+        event.preventDefault();
+        input.focus();
+        input.select();
+      }
+    }
+  }
+});
+window.addEventListener('online', () => { void poll(true); });
 function showSetting(field: HTMLInputElement, value: Configuration[keyof Configuration]) {
   if (field.type === 'checkbox') field.checked = !!value;
   else field.value = String(field.name.endsWith('RateLimit') ? Number(value) / 1024 : value ?? '');

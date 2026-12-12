@@ -127,6 +127,17 @@ export function AppShell() {
           </div>
         </form>
         <Diagnostics />
+        <details className="settings-advanced" id="mobile-pairing-details">
+          <summary>{t("Mobile app pairing (Android & iOS)")}</summary>
+          <p className="muted">{t("Connect the Cloud Torrent Flutter client without typing your server URL. Passwords are never embedded in the link.")}</p>
+          <div className="pairing-link-row">
+            <input id="mobile-pairing-uri" className="readonly-input" readOnly aria-label={t("Mobile pairing link")} />
+            <button id="mobile-pairing-copy" type="button" className="small secondary">{actionIcon('copy')}{t("Copy pairing link")}</button>
+          </div>
+          <div className="settings-checks">
+            <SwitchField name="BrowserDesktopNotify">{t("Browser desktop notification when background downloads complete")}</SwitchField>
+          </div>
+        </details>
         <details className="metadata-credits">
           <summary>{t("Metadata credits")}</summary>
           <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
@@ -148,7 +159,7 @@ export function AppShell() {
     </section>
 
     <section id="status-strip" className="status-strip" aria-label={t("Server statistics")} hidden>
-      <div><span>{t("Download")}</span><strong id="stat-speed">—</strong></div>
+      <div><span>{t("Download")}</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
       <div><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
       <div><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
     </section>
@@ -171,11 +182,19 @@ export function AppShell() {
         <div id="player-secondary-captions" className="player-secondary-captions player-video-only" aria-live="off" hidden></div>
         <div id="player-action-feedback" className="player-action-feedback player-video-only" aria-hidden="true" hidden></div>
         <div id="player-hud" className="player-hud player-video-only" aria-hidden="true" hidden></div>
+        <div id="player-nerd-stats" className="player-nerd-stats player-video-only" role="status" aria-label={t("Playback info")} hidden>
+          <div className="player-nerd-stats-head">
+            <strong>{t("Playback info")}</strong>
+            <button id="player-nerd-stats-close" type="button" className="icon-button small" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button>
+          </div>
+          <dl id="player-nerd-stats-body"></dl>
+        </div>
         <button id="player-skip-chapter" type="button" className="player-skip-chapter player-video-only" hidden></button>
         <div id="player-up-next" className="player-up-next player-video-only" role="region" aria-label={t("Up next")} hidden>
           <div className="player-up-next-copy">
-            <span className="player-up-next-kicker">{t("Up next")}</span>
+            <span id="player-up-next-kicker" className="player-up-next-kicker">{t("Up next")}</span>
             <strong id="player-up-next-title"></strong>
+            <div className="player-up-next-bar" aria-hidden="true"><span id="player-up-next-fill"></span></div>
           </div>
           <div className="player-up-next-actions">
             <button id="player-up-next-play" type="button" className="small primary">{actionIcon('play')}{t("Play next")}</button>
@@ -208,6 +227,7 @@ export function AppShell() {
                 <button id="player-quick-airplay" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("AirPlay")} title={t("AirPlay")} hidden>{actionIcon('airplay')}</button>
                 <button id="player-compatible" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Compatible playback")} title={t("Switch to compatible mode if picture or sound is missing")}>{actionIcon('compatible')}</button>
                 <button id="player-quick-screenshot" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("Capture frame")} title={t("Capture frame")}>{actionIcon('camera')}</button>
+                <button id="player-stats-toggle" type="button" className="icon-button player-studio-icon-btn player-video-only" aria-label={t("Playback info")} title={t("Playback info (Shift+D)")} aria-pressed="false">{actionIcon('activity')}</button>
                 <a id="player-download" className="button icon-button player-studio-icon-btn" download aria-label={t("Save original to device")} title={t("Save original to device")}>{actionIcon('download')}</a>
                 <button id="player-shortcuts-toggle" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Keyboard shortcuts")} title={t("Keyboard shortcuts (?)")} aria-expanded="false" aria-controls="player-shortcuts">{actionIcon('help')}</button>
                 <button id="player-studio-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button>
@@ -483,6 +503,7 @@ export function AppShell() {
             <div><dt>C</dt><dd>{t("Toggle subtitles")}</dd></div>
             <div><dt>{t("A / P / S")}</dt><dd>{t("Aspect ratio / Picture-in-Picture / Screenshot")}</dd></div>
             <div><dt>{t("V / R / B / I")}</dt><dd>{t("Sound mode / Rotate / Bookmark / Skip intro")}</dd></div>
+            <div><dt>Shift+D</dt><dd>{t("Playback info")}</dd></div>
           </dl>
         </div>
       </section>
@@ -548,7 +569,7 @@ export function AppShell() {
           </div>
           <div className="search-filter-bar">
             <div className="search-filter-field"><label htmlFor="search-category">{t("Category")}</label><Select id="search-category" aria-describedby="search-category-help"><option value="">{t("All categories")}</option></Select></div>
-            <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort by")}</label><Select id="search-sort"><option value="provider">{t("Relevance")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
+            <div className="search-filter-field"><label htmlFor="search-sort">{t("Sort by")}</label><Select id="search-sort"><option value="provider">{t("Relevance")}</option><option value="seeders">{t("Most seeders")}</option><option value="size">{t("Largest first")}</option><option value="size-asc">{t("Smallest first")}</option><option value="newest">{t("Newest first")}</option><option value="name">{t("Name")}</option></Select></div>
             <button id="search-reset" type="button" className="icon-button small secondary" aria-label={t("Reset filters")} title={t("Reset filters")}>{actionIcon('retry')}</button>
           </div>
           <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
@@ -561,10 +582,12 @@ export function AppShell() {
           </details>
         </fieldset>
       </form>
+      <div id="search-history-bar" className="search-history-bar" role="group" aria-label={t("Recent searches")} hidden></div>
       <div id="search-status" role="status" className="muted search-status"></div>
       <div className="search-result-filters">
         <div id="search-result-protocol-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by protocol")} hidden></div>
         <div id="search-result-size-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by size")} hidden></div>
+        <label id="search-result-refine-field" className="search-refine-field" hidden><span className="sr-only">{t("Refine loaded results")}</span><input id="search-result-refine" type="search" maxLength={120} placeholder={t("Refine results (e.g. 2160p, HEVC)…")} /></label>
         <button id="search-subscribe" type="button" className="small secondary search-subscribe-btn" hidden>{t("Subscribe")}</button>
       </div>
       <div id="search-results" className="rows"></div>
@@ -591,8 +614,19 @@ export function AppShell() {
           <button id="media-filter-continue" type="button" className="small secondary media-filter-continue" aria-label={t("Continue watching")} title={t("Continue watching")} aria-pressed="false" hidden>{actionIcon('play')}<span className="media-filter-continue-label">{t("Continue watching")}</span><span id="media-filter-continue-count" className="media-filter-continue-count"></span></button>
           <button id="media-filter-favorites" type="button" className="icon-button small secondary" aria-label={t("Favorites")} title={t("Favorites")} aria-pressed="false">{actionIcon('star')}</button>
           <button id="media-filter-unwatched" type="button" className="icon-button small secondary" aria-label={t("Unwatched")} title={t("Unwatched")} aria-pressed="false">{actionIcon('eye')}</button>
+          <button id="media-random-pick" type="button" className="icon-button small secondary" aria-label={t("Surprise me")} title={t("Pick a random title")}>{actionIcon('sparkles')}</button>
         </div>
         <p id="media-filter-help" className="sr-only">{t("Searches names in the current view and storage location.")}</p>
+        <label id="media-sort-field" className="media-location-field">
+          <span className="sr-only">{t("Sort media")}</span>
+          <Select id="media-sort" aria-label={t("Sort media")}>
+            <option value="recent">{t("Recently added")}</option>
+            <option value="title">{t("Title A–Z")}</option>
+            <option value="rating">{t("Highest rated")}</option>
+            <option value="year">{t("Release year")}</option>
+            <option value="size">{t("Largest first")}</option>
+          </Select>
+        </label>
         <label id="media-genre-field" className="media-location-field" hidden>
           <span className="sr-only">{t("Genre")}</span>
           <Select id="media-genre" aria-label={t("Genre")}><option value="">{t("All genres")}</option></Select>
@@ -648,7 +682,8 @@ export function AppShell() {
             <button type="button" className="small" data-region="west" aria-pressed="false">{t("Europe & US")}</button>
           </div>
           <label>{t("Genre")}<Select id="movies-filter-genre" /></label>
-          <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
+          <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="rating">{t("Highest rated")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
+          <label className="movies-hide-owned-option"><input id="movies-hide-owned" type="checkbox" />{t("Hide titles in library")}</label>
           <label>{t("Discovery source")}<Select id="movies-filter-source" /></label>
           <label>{t("Torrent published")}<Select id="movies-filter-period"><option value="">{t("Any time")}</option><option value="7">{t("Last 7 days")}</option><option value="30">{t("Last 30 days")}</option><option value="90">{t("Last 90 days")}</option></Select></label>
           <label>{t("Runtime")}<Select id="movies-filter-runtime"><option value="">{t("Any length")}</option><option value="short">{t("Under 90 minutes")}</option><option value="standard">{t("90–150 minutes")}</option><option value="long">{t("Over 150 minutes")}</option></Select></label>
@@ -675,6 +710,16 @@ export function AppShell() {
     <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" className="icon-button secondary" aria-label={t("Close movie details")} title={t("Close")}>{actionIcon('close')}</button></div>
     <div id="movie-detail-body"></div>
   </dialog>
+  <aside id="mini-resume-pill" className="mini-resume-pill" aria-label={t("Paused playback")} hidden>
+    <button id="mini-resume-return" type="button" className="mini-resume-main">
+      <span className="mini-resume-icon" aria-hidden="true">{actionIcon('play')}</span>
+      <span className="mini-resume-copy">
+        <strong id="mini-resume-title"></strong>
+        <small id="mini-resume-time"></small>
+      </span>
+    </button>
+    <button id="mini-resume-close" type="button" className="icon-button small secondary" aria-label={t("Dismiss paused playback")} title={t("Dismiss paused playback")}>{actionIcon('close')}</button>
+  </aside>
   <div id="drop-overlay" hidden>{t("Drop .torrent files to add them")}</div>
 </>;
 }

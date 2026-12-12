@@ -76,15 +76,34 @@ function MediaMembers({ group, selected, disabled, watchHistory }: {
   group: ReturnType<typeof mediaGroups>[number]; selected: string; disabled: boolean; watchHistory: WatchHistoryItem[];
 }) {
   const [open, setOpen] = useState(group.members.length > 1 && group.members.length <= 3);
+  const seasons = [...new Set(group.members.map(m => m.organization?.season ?? m.catalog?.season ?? 0).filter(s => s > 0))].sort((a, b) => a - b);
+  const selectedSeason = group.members.find(m => m.id === selected)?.organization?.season ?? group.members.find(m => m.id === selected)?.catalog?.season ?? 0;
+  const [seasonFilter, setSeasonFilter] = useState<number>(0);
+  const effectiveSeason = seasonFilter > 0 && seasons.includes(seasonFilter) ? seasonFilter : 0;
+  const visibleMembers = effectiveSeason > 0
+    ? group.members.filter(m => (m.organization?.season ?? m.catalog?.season ?? 0) === effectiveSeason)
+    : group.members;
   return <details className="media-group media-folder-files" open={open}
     onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t('Files in this folder')} <span className="muted">{group.members.length}</span></summary>
+    {seasons.length >= 2 && <div className="media-season-pills" role="group" aria-label={t('Season')}>
+      <button type="button" className={`small${effectiveSeason === 0 ? ' active' : ''}`} aria-pressed={effectiveSeason === 0}
+        onClick={() => setSeasonFilter(0)}>{t('All')}</button>
+      {seasons.map(s => <button key={s} type="button" className={`small${effectiveSeason === s ? ' active' : ''}`}
+        aria-pressed={effectiveSeason === s} data-active-season={s === selectedSeason ? '1' : undefined}
+        onClick={() => setSeasonFilter(s)}>{t`Season ${s}`}</button>)}
+    </div>}
     <div className="media-members">
-      {group.members.map(member => {
-        const badge = mediaItemStatus(member, mediaWatchState([member], watchHistory));
+      {visibleMembers.map(member => {
+        const ws = mediaWatchSummary([member], watchHistory);
+        const badge = mediaItemStatus(member, ws.state);
+        const showProg = ws.progressPct > 0 && ws.progressPct < 100;
         return <div className="media-member" key={member.id}>
           <button type="button" data-media-action="select-member" data-media-target={member.id}
-            aria-pressed={member.id === selected} disabled={disabled}>{member.groupMemberName || member.fileName}</button>
+            aria-pressed={member.id === selected} disabled={disabled}>
+            <span>{member.groupMemberName || member.fileName}</span>
+            {showProg && <span className="media-member-progress" aria-hidden="true"><span style={{ width: `${ws.progressPct}%` }} /></span>}
+          </button>
           <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>
         </div>;
       })}
@@ -395,6 +414,9 @@ export class MediaLibraryView {
   yearFilter = '';
   yearSignature = '';
   yearSelect = requiredElement<HTMLSelectElement>('media-year');
+  sortSelect = requiredElement<HTMLSelectElement>('media-sort');
+  randomPickButton = requiredElement<HTMLButtonElement>('media-random-pick');
+  sortMode: 'recent' | 'title' | 'rating' | 'year' | 'size' = 'recent';
   continueOnly = false;
   favoritesOnly = false;
   unwatchedOnly = false;
@@ -460,6 +482,36 @@ export class MediaLibraryView {
       if (this.working) return;
       this.yearFilter = this.yearSelect.value;
       this.localFiltersChanged();
+    });
+    try {
+      const savedSort = localStorage.getItem('cloud-torrent:media-sort');
+      if (savedSort && ['recent', 'title', 'rating', 'year', 'size'].includes(savedSort)) {
+        this.sortMode = savedSort as typeof this.sortMode;
+        this.sortSelect.value = savedSort;
+      }
+    } catch { /* ignore */ }
+    this.sortSelect.addEventListener('change', () => {
+      if (this.working) return;
+      this.sortMode = (this.sortSelect.value || 'recent') as typeof this.sortMode;
+      try { localStorage.setItem('cloud-torrent:media-sort', this.sortMode); } catch { /* ignore */ }
+      this.render();
+    });
+    this.randomPickButton.addEventListener('click', () => {
+      if (this.working) return;
+      const groups = mediaGroups(this.visibleItems());
+      if (!groups.length) return;
+      const unwatched = groups.filter(g => mediaWatchState(g.members, this.watchHistory) !== 'watched');
+      const pool = unwatched.length ? unwatched : groups;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      const pick = chosen.members[0];
+      if (!pick) return;
+      this.actionMenus.close();
+      if (pick.id !== this.selected) this.closePlayer();
+      this.selected = pick.id;
+      this.detailOpen = true;
+      this.catalogSelection = '';
+      this.render();
+      void this.loadPreviews();
     });
     requiredElement('media-filter-continue').addEventListener('click', () => {
       if (this.working) return;
@@ -1002,7 +1054,20 @@ export class MediaLibraryView {
     const groups = mediaGroups(visible);
     if (this.continueOnly) {
       groups.sort((a, b) => (continueRecency.get(b.id) ?? 0) - (continueRecency.get(a.id) ?? 0));
+    } else if (this.sortMode === 'title') {
+      groups.sort((a, b) => title(a.members[0]).localeCompare(title(b.members[0]), undefined, { numeric: true }));
+    } else if (this.sortMode === 'rating') {
+      groups.sort((a, b) => (b.members[0].catalog?.rating ?? 0) - (a.members[0].catalog?.rating ?? 0));
+    } else if (this.sortMode === 'year') {
+      groups.sort((a, b) => (b.members[0].organization?.year || b.members[0].catalog?.year || 0) - (a.members[0].organization?.year || a.members[0].catalog?.year || 0));
+    } else if (this.sortMode === 'size') {
+      const groupSize = (g: typeof groups[number]) => g.members.reduce((sum, m) => sum + (m.size || 0), 0);
+      groups.sort((a, b) => groupSize(b) - groupSize(a));
     }
+    this.sortSelect.value = this.sortMode;
+    this.sortSelect.disabled = this.working || switching;
+    this.sortSelect.dispatchEvent(new Event('custom-select-sync'));
+    this.randomPickButton.disabled = this.working || switching || groups.length < 2;
     this.list.hidden = switching || this.inspection || this.detailOpen && !!this.selected;
     this.detail.hidden = switching || !this.inspection && !this.detailOpen && groups.length > 0;
     requiredElement('media-view').classList.toggle('showing-detail', this.detailOpen && !!this.selected);
