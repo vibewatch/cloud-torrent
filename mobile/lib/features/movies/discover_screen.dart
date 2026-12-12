@@ -8,6 +8,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/models/catalog.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/poster_image.dart';
+import 'watchlist_sheet.dart';
 
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen({super.key, required this.controller});
@@ -21,6 +22,9 @@ class DiscoverScreen extends StatefulWidget {
 class _DiscoverScreenState extends State<DiscoverScreen> {
   final _searchCtrl = TextEditingController();
   String _kind = 'movie';
+  String _region = 'all';
+  String _sort = 'latest';
+  bool _refreshingCatalog = false;
   List<Release> _movies = const [];
   List<Release> _series = const [];
   Map<String, AcquisitionStatus> _statuses = const {};
@@ -74,13 +78,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<Release> _filtered() {
     final base = _kind == 'movie' ? _movies : _series;
     final q = _searchCtrl.text.trim().toLowerCase();
-    if (q.isEmpty) return base;
-    return base.where((r) {
+    final list = base.where((r) {
+      if (_region != 'all' && (r.region ?? '').toLowerCase() != _region) {
+        return false;
+      }
+      if (q.isEmpty) return true;
       return r.name.toLowerCase().contains(q) ||
           (r.originalName?.toLowerCase().contains(q) ?? false) ||
           r.director.any((d) => d.toLowerCase().contains(q)) ||
           r.stars.any((st) => st.toLowerCase().contains(q));
     }).toList();
+    if (_sort == 'rating') {
+      list.sort((a, b) => (b.rating ?? 0).compareTo(a.rating ?? 0));
+    } else if (_sort == 'year') {
+      list.sort((a, b) => b.year.compareTo(a.year));
+    }
+    return list;
+  }
+
+  Future<void> _triggerCatalogRefresh() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() => _refreshingCatalog = true);
+    try {
+      await api.refreshCatalog();
+      await _load();
+    } finally {
+      if (mounted) setState(() => _refreshingCatalog = false);
+    }
   }
 
   WatchlistItem? _watchlistEntryFor(Release release) {
@@ -125,13 +150,80 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SegmentedButton<String>(
-                    segments: [
-                      ButtonSegment(value: 'movie', label: Text(s.discoverMovies), icon: const Icon(Icons.movie_outlined)),
-                      ButtonSegment(value: 'series', label: Text(s.discoverSeries), icon: const Icon(Icons.tv_rounded)),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SegmentedButton<String>(
+                          segments: [
+                            ButtonSegment(value: 'movie', label: Text(s.discoverMovies), icon: const Icon(Icons.movie_outlined)),
+                            ButtonSegment(value: 'series', label: Text(s.discoverSeries), icon: const Icon(Icons.tv_rounded)),
+                          ],
+                          selected: {_kind},
+                          onSelectionChanged: (sel) => setState(() => _kind = sel.first),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: s.watchlist,
+                        onPressed: () {
+                          unawaited(
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => WatchlistScreen(controller: widget.controller),
+                              ),
+                            ),
+                          );
+                        },
+                        icon: Badge.count(
+                          isLabelVisible: _watchlist.isNotEmpty,
+                          count: _watchlist.length,
+                          child: const Icon(Icons.bookmarks_outlined),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton.filledTonal(
+                        tooltip: s.refresh,
+                        onPressed: _refreshingCatalog ? null : () => unawaited(_triggerCatalogRefresh()),
+                        icon: _refreshingCatalog
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.sync_rounded),
+                      ),
                     ],
-                    selected: {_kind},
-                    onSelectionChanged: (sel) => setState(() => _kind = sel.first),
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final reg in [
+                          ('all', s.all),
+                          ('chinese', s.isZh ? '华语' : 'Chinese'),
+                          ('western', s.isZh ? '欧美' : 'Western'),
+                          ('japanese', s.isZh ? '日本' : 'Japanese'),
+                          ('korean', s.isZh ? '韩国' : 'Korean'),
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(reg.$2),
+                              selected: _region == reg.$1,
+                              onSelected: (_) => setState(() => _region = reg.$1),
+                            ),
+                          ),
+                        PopupMenuButton<String>(
+                          onSelected: (v) => setState(() => _sort = v),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(value: 'latest', child: Text(s.isZh ? '最新发布' : 'Latest')),
+                            PopupMenuItem(value: 'rating', child: Text(s.isZh ? '评分最高' : 'Highest rated')),
+                            PopupMenuItem(value: 'year', child: Text(s.isZh ? '按年份' : 'Newest year')),
+                          ],
+                          child: Chip(
+                            avatar: const Icon(Icons.sort_rounded, size: 16),
+                            label: Text(s.isZh ? '排序' : 'Sort'),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 10),
                   TextField(

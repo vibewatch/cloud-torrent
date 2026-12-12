@@ -4,6 +4,7 @@ import 'package:cloud_torrent_mobile/app/app.dart';
 import 'package:cloud_torrent_mobile/app/app_controller.dart';
 import 'package:cloud_torrent_mobile/core/models/server_profile.dart';
 import 'package:cloud_torrent_mobile/core/network/api_client.dart';
+import 'package:cloud_torrent_mobile/core/offline/offline_manager.dart';
 import 'package:cloud_torrent_mobile/core/storage/server_store.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,6 +105,7 @@ void main() {
   testWidgets('shows onboarding screen when no servers are configured and supports zh-CN', (tester) async {
     final controller = AppController(
       store: InMemoryServerStore(initialLocale: 'zh'),
+      offlineManager: OfflineDownloadManager(enabled: false),
       enablePolling: false,
     );
     await controller.init();
@@ -132,6 +134,7 @@ void main() {
         initialLocale: 'en',
       ),
       clientFactory: (p) => CloudTorrentApiClient(profile: p, httpClient: mockHttp),
+      offlineManager: OfflineDownloadManager(enabled: false),
       enablePolling: false,
     );
     await controller.init();

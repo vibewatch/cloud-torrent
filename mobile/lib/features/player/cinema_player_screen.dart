@@ -1,17 +1,30 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/media.dart';
+import '../../core/models/player_prefs.dart';
 import '../../core/network/api_client.dart';
 import '../../core/utils/formatters.dart';
+import 'player_sheets.dart';
+
+class LocalSubtitleSource {
+  const LocalSubtitleSource({required this.label, required this.filePath, this.language});
+
+  final String label;
+  final String filePath;
+  final String? language;
+}
 
 class CinemaPlayerScreen extends StatefulWidget {
   const CinemaPlayerScreen({
@@ -20,12 +33,16 @@ class CinemaPlayerScreen extends StatefulWidget {
     required this.item,
     this.playlist = const [],
     this.initialPositionSeconds,
+    this.localFilePath,
+    this.localSubtitles = const [],
   });
 
   final AppController controller;
   final MediaItem item;
   final List<MediaItem> playlist;
   final double? initialPositionSeconds;
+  final String? localFilePath;
+  final List<LocalSubtitleSource> localSubtitles;
 
   @override
   State<CinemaPlayerScreen> createState() => _CinemaPlayerScreenState();
@@ -38,15 +55,30 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
 
   MediaInfo? _mediaInfo;
   bool _showOverlay = true;
+  bool _screenLocked = false;
   bool _fillScreen = false;
   bool _isLongPress2x = false;
   double _baseSpeed = 1.0;
+  double _brightness = 1.0;
+  double _volumePercent = 100.0;
+  double _audioBoostPercent = 100.0;
+  double _audioDelaySec = 0.0;
+  double _subDelaySec = 0.0;
+  int _activeMaxHeight = 0; // 0 = Original Direct Play
+  double _hlsStartOffset = 0.0;
+  String? _activeJobId;
+  bool _preparingHls = false;
   double? _dragSeekSeconds;
+  double? _horizontalStartSec;
+  double _horizontalAccumDx = 0;
+  bool _upNextDismissed = false;
+  List<PlayerBookmark> _bookmarks = const [];
   String? _hudNotice;
   Timer? _overlayTimer;
   Timer? _syncTimer;
   Timer? _hudTimer;
   bool _appliedInitialSeek = false;
+  double? _pendingResumeSeconds;
   String _activeSubtitleLabel = '';
 
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -57,18 +89,34 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   Tracks _tracks = const Tracks();
   Track _activeTrack = const Track();
 
-  CloudTorrentApiClient get _api => widget.controller.client!;
+  bool get _isOffline => widget.localFilePath != null && widget.localFilePath!.isNotEmpty;
+  CloudTorrentApiClient? get _api => widget.controller.client;
+  PlayerPrefs get _prefs => widget.controller.playerPrefs;
 
   int get _currentIndex => widget.playlist.indexWhere((e) => e.id == _currentItem.id);
   MediaItem? get _nextEpisode {
+    if (_isOffline) return null;
     final idx = _currentIndex;
     if (idx < 0 || idx + 1 >= widget.playlist.length) return null;
     return widget.playlist[idx + 1];
   }
 
+  double get _contentDurationSec {
+    final probed = _mediaInfo?.duration ?? 0;
+    final native = _duration.inMilliseconds / 1000.0;
+    if (_activeMaxHeight > 0 && probed > 0) return probed > native ? probed : native;
+    return native > 0 ? native : probed;
+  }
+
+  double get _contentPositionSec {
+    if (_dragSeekSeconds != null) return _dragSeekSeconds!;
+    final raw = _position.inMilliseconds / 1000.0;
+    return (_activeMaxHeight > 0 ? _hlsStartOffset : 0.0) + raw;
+  }
+
   MediaChapter? get _activeIntroChapter {
     final chapters = _mediaInfo?.chapters ?? const [];
-    final sec = _position.inMilliseconds / 1000.0;
+    final sec = _contentPositionSec;
     for (final ch in chapters) {
       final isIntro = ch.kind == 'intro' ||
           ch.title.toLowerCase().contains('intro') ||
@@ -81,19 +129,27 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     return null;
   }
 
+  bool get _shouldShowUpNext {
+    final next = _nextEpisode;
+    if (next == null || _upNextDismissed || !_prefs.autoPlayNext) return false;
+    final dur = _contentDurationSec;
+    final pos = _contentPositionSec;
+    return dur > 30 && (dur - pos) <= 15 && (dur - pos) > 0.5;
+  }
+
   @override
   void initState() {
     super.initState();
     _currentItem = widget.item;
+    _activeMaxHeight = _isOffline ? 0 : _prefs.defaultQuality;
     _player = Player(
-      configuration: const PlayerConfiguration(
-        bufferSize: 64 * 1024 * 1024,
-      ),
+      configuration: const PlayerConfiguration(bufferSize: 64 * 1024 * 1024),
     );
     _videoController = VideoController(_player);
     _enterImmersiveLandscape();
     unawaited(WakelockPlus.enable());
     _bindStreams();
+    unawaited(_loadBookmarks(_currentItem.id));
     unawaited(_openItem(_currentItem, resumeSeconds: widget.initialPositionSeconds));
     _syncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       unawaited(_syncProgress());
@@ -111,7 +167,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     );
   }
 
-  void _restorePortrait() {
+  void _restoreOrientations() {
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     unawaited(
       SystemChrome.setPreferredOrientations(const [
@@ -128,9 +184,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _player.stream.playing.listen((v) {
         if (!mounted) return;
         setState(() => _playing = v);
-        if (!v) {
-          unawaited(_syncProgress());
-        }
+        if (!v) unawaited(_syncProgress());
       }),
     );
     _subs.add(
@@ -152,7 +206,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         if (!_appliedInitialSeek && v.inSeconds > 0) {
           _appliedInitialSeek = true;
           final target = _pendingResumeSeconds;
-          if (target != null && target > 5 && target < v.inSeconds - 10) {
+          if (_activeMaxHeight == 0 && target != null && target > 5 && target < v.inSeconds - 10) {
             unawaited(_player.seek(Duration(milliseconds: (target * 1000).round())));
           }
         }
@@ -170,35 +224,76 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         setState(() => _activeTrack = t);
       }),
     );
+    _subs.add(
+      _player.stream.completed.listen((done) {
+        if (!mounted || !done) return;
+        unawaited(_syncProgress(forceCompleted: true));
+        final next = _nextEpisode;
+        if (next != null && _prefs.autoPlayNext) {
+          unawaited(_openItem(next, resumeSeconds: 0));
+        }
+      }),
+    );
   }
 
-  double? _pendingResumeSeconds;
+  Future<void> _setMpvProperty(String key, String value) async {
+    try {
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        await platform.setProperty(key, value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _releaseActiveJob() async {
+    final jobId = _activeJobId;
+    _activeJobId = null;
+    if (jobId != null && _api != null) {
+      await _api!.releaseMediaJob(jobId);
+    }
+  }
 
   Future<void> _openItem(MediaItem item, {double? resumeSeconds}) async {
+    await _releaseActiveJob();
     setState(() {
       _currentItem = item;
       _mediaInfo = null;
       _appliedInitialSeek = false;
       _position = Duration.zero;
       _duration = Duration.zero;
+      _hlsStartOffset = 0;
       _buffering = true;
+      _preparingHls = false;
+      _upNextDismissed = false;
       _activeSubtitleLabel = '';
     });
+    unawaited(_loadBookmarks(item.id));
 
     final hist = widget.controller.historyForMediaItem(item.id);
     _pendingResumeSeconds = resumeSeconds ?? (hist != null && hist.isInProgress ? hist.position : null);
 
-    final streamUrl = _api.mediaContentUrl(item.id);
-    await _player.open(
-      Media(streamUrl, httpHeaders: _api.authHeaders),
-      play: true,
-    );
+    if (_isOffline) {
+      await _player.open(Media(widget.localFilePath!), play: true);
+      if (widget.localSubtitles.isNotEmpty) {
+        unawaited(_loadLocalSubtitle(widget.localSubtitles.first, silent: true));
+      }
+      return;
+    }
+
+    final api = _api;
+    if (api == null) return;
+
+    if (_activeMaxHeight > 0) {
+      unawaited(_openTranscodedStream(item, _activeMaxHeight, _pendingResumeSeconds ?? 0));
+    } else {
+      final streamUrl = api.mediaContentUrl(item.id);
+      await _player.open(Media(streamUrl, httpHeaders: api.authHeaders), play: true);
+    }
 
     try {
-      final info = await _api.getMediaInfo(item.id);
+      final info = await api.getMediaInfo(item.id);
       if (!mounted || _currentItem.id != item.id) return;
       setState(() => _mediaInfo = info);
-      // Auto-load preferred Chinese sidecar if present.
       if (info.sidecars.isNotEmpty) {
         final preferred = info.sidecars.firstWhere(
           (sc) =>
@@ -212,31 +307,155 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     } catch (_) {}
   }
 
-  Future<void> _loadSidecar(SidecarSubtitle sidecar, {bool silent = false}) async {
+  Future<void> _openTranscodedStream(MediaItem item, int maxHeight, double startSec) async {
+    final api = _api;
+    if (api == null) return;
+    await _releaseActiveJob();
+    setState(() {
+      _preparingHls = true;
+      _buffering = true;
+      _activeMaxHeight = maxHeight;
+      _hlsStartOffset = startSec >= 2 ? startSec.floorToDouble() : 0;
+    });
     try {
-      final url = _api.sidecarSubtitleUrl(_currentItem.id, sidecar.id);
+      var job = await api.prepareMedia(
+        itemId: item.id,
+        mode: 'transcode',
+        maxHeight: maxHeight,
+        start: _hlsStartOffset > 0 ? _hlsStartOffset : null,
+      );
+      if (!mounted || _currentItem.id != item.id) {
+        await api.releaseMediaJob(job.id);
+        return;
+      }
+      _activeJobId = job.id;
+      var attempts = 0;
+      while (job.status == 'starting' && attempts < 30 && mounted && _activeJobId == job.id) {
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        job = await api.getMediaJob(job.id);
+        attempts++;
+      }
+      if (!mounted || _activeJobId != job.id) return;
+      if (job.status == 'failed' || job.url.isEmpty) {
+        _flashHud(job.error ?? 'Transcode failed');
+        setState(() {
+          _preparingHls = false;
+          _activeMaxHeight = 0;
+          _hlsStartOffset = 0;
+        });
+        await _player.open(Media(api.mediaContentUrl(item.id), httpHeaders: api.authHeaders), play: true);
+        return;
+      }
+      setState(() {
+        _preparingHls = false;
+        _hlsStartOffset = job.startOffset;
+        _appliedInitialSeek = true;
+      });
+      await _player.open(
+        Media(api.resolveAssetUrl(job.url), httpHeaders: api.authHeaders),
+        play: true,
+      );
+      if (_hlsStartOffset > 0) {
+        await _setMpvProperty('sub-delay', (_subDelaySec - _hlsStartOffset).toStringAsFixed(2));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _preparingHls = false);
+        _flashHud(e.toString());
+      }
+    }
+  }
+
+  Future<void> _switchQuality(int maxHeight) async {
+    if (_isOffline || maxHeight == _activeMaxHeight) return;
+    final originalLabel = AppStrings.of(context).originalQuality;
+    final pos = _contentPositionSec;
+    unawaited(widget.controller.updatePlayerPrefs(_prefs.copyWith(defaultQuality: maxHeight)));
+    if (maxHeight == 0) {
+      await _releaseActiveJob();
+      if (!mounted) return;
+      setState(() {
+        _activeMaxHeight = 0;
+        _hlsStartOffset = 0;
+        _appliedInitialSeek = false;
+        _pendingResumeSeconds = pos;
+      });
+      await _setMpvProperty('sub-delay', _subDelaySec.toStringAsFixed(2));
+      final api = _api!;
+      await _player.open(Media(api.mediaContentUrl(_currentItem.id), httpHeaders: api.authHeaders), play: true);
+      if (mounted) _flashHud(originalLabel);
+    } else {
+      _flashHud('${maxHeight}p HLS');
+      await _openTranscodedStream(_currentItem, maxHeight, pos);
+    }
+  }
+
+  Future<void> _loadLocalSubtitle(LocalSubtitleSource source, {bool silent = false}) async {
+    try {
+      final text = await File(source.filePath).readAsString();
       await _player.setSubtitleTrack(
-        SubtitleTrack.uri(
-          url,
-          title: sidecar.label,
-          language: sidecar.language,
-        ),
+        SubtitleTrack.data(text, title: source.label, language: source.language),
       );
       if (!mounted) return;
-      setState(() => _activeSubtitleLabel = sidecar.label);
-      if (!silent) {
-        _flashHud('${AppStrings.of(context).subtitleApplied}: ${sidecar.label}');
-      }
+      setState(() => _activeSubtitleLabel = source.label);
+      if (!silent) _flashHud('${AppStrings.of(context).subtitleApplied}: ${source.label}');
     } catch (_) {}
   }
 
-  Future<void> _syncProgress() async {
-    final posSec = _position.inMilliseconds / 1000.0;
-    final durSec = _duration.inMilliseconds / 1000.0;
-    if (posSec < 2 || durSec <= 0) return;
-    final completed = durSec > 30 && (posSec / durSec) >= 0.94;
+  // Authenticated sidecar fetch via API client so Basic Auth servers work reliably.
+  Future<void> _loadSidecar(SidecarSubtitle sidecar, {bool silent = false}) async {
+    final api = _api;
+    if (api == null) return;
     try {
-      await _api.upsertWatchHistory(
+      final content = await api.downloadSidecarSubtitleVtt(_currentItem.id, sidecar.id);
+      if (!mounted) return;
+      await _player.setSubtitleTrack(
+        SubtitleTrack.data(content, title: sidecar.label, language: sidecar.language),
+      );
+      if (!mounted) return;
+      setState(() => _activeSubtitleLabel = sidecar.label);
+      if (!silent) _flashHud('${AppStrings.of(context).subtitleApplied}: ${sidecar.label}');
+    } catch (_) {}
+  }
+
+  Future<void> _loadBookmarks(String itemId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cloud_torrent_bookmarks_$itemId');
+      if (raw == null || raw.isEmpty) {
+        if (mounted) setState(() => _bookmarks = const []);
+        return;
+      }
+      final list = (jsonDecode(raw) as List)
+          .whereType<Map<String, dynamic>>()
+          .map(PlayerBookmark.fromJson)
+          .toList();
+      if (mounted) setState(() => _bookmarks = list);
+    } catch (_) {}
+  }
+
+  Future<void> _saveBookmarks(String itemId, List<PlayerBookmark> items) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'cloud_torrent_bookmarks_$itemId',
+        jsonEncode(items.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _syncProgress({bool forceCompleted = false}) async {
+    final posSec = _contentPositionSec;
+    final durSec = _contentDurationSec;
+    if ((posSec < 2 && !forceCompleted) || durSec <= 0) return;
+    final completed = forceCompleted || (durSec > 30 && (posSec / durSec) >= 0.94);
+    final api = _api;
+    if (api == null) {
+      await widget.controller.queueOfflineProgress(_currentItem, posSec, durSec, completed);
+      return;
+    }
+    try {
+      await api.upsertWatchHistory(
         key: 'item:${_currentItem.id}',
         itemId: _currentItem.id,
         title: _currentItem.displayTitle,
@@ -248,16 +467,16 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         completed: completed,
         subtitleKey: _activeSubtitleLabel.isNotEmpty ? _activeSubtitleLabel : null,
       );
-    } catch (_) {}
+    } catch (_) {
+      await widget.controller.queueOfflineProgress(_currentItem, posSec, durSec, completed);
+    }
   }
 
   void _resetOverlayTimer() {
     _overlayTimer?.cancel();
     if (_showOverlay) {
       _overlayTimer = Timer(const Duration(seconds: 4), () {
-        if (mounted && _playing) {
-          setState(() => _showOverlay = false);
-        }
+        if (mounted && _playing) setState(() => _showOverlay = false);
       });
     }
   }
@@ -275,10 +494,76 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     });
   }
 
+  Future<void> _seekToContentSec(double targetSec) async {
+    final dur = _contentDurationSec;
+    final clamped = dur > 0 ? targetSec.clamp(0.0, dur - 0.5) : targetSec.clamp(0.0, 1e9);
+    if (_activeMaxHeight > 0) {
+      final local = clamped - _hlsStartOffset;
+      final localDur = _duration.inMilliseconds / 1000.0;
+      if (local >= 0 && local <= localDur - 0.5) {
+        await _player.seek(Duration(milliseconds: (local * 1000).round()));
+      } else {
+        await _openTranscodedStream(_currentItem, _activeMaxHeight, clamped);
+      }
+      return;
+    }
+    await _player.seek(Duration(milliseconds: (clamped * 1000).round()));
+  }
+
   Future<void> _seekBy(int deltaSeconds) async {
-    final target = (_position.inSeconds + deltaSeconds).clamp(0, _duration.inSeconds > 0 ? _duration.inSeconds : 1 << 30);
-    await _player.seek(Duration(seconds: target));
+    final target = _contentPositionSec + deltaSeconds;
+    await _seekToContentSec(target);
     _flashHud(deltaSeconds > 0 ? '+${deltaSeconds}s' : '${deltaSeconds}s');
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.mediaPlayPause) {
+      unawaited(_player.playOrPause());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      unawaited(_seekBy(10));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(_seekBy(-10));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _volumePercent = (_volumePercent + 10).clamp(0, 100);
+      unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
+      _flashHud('${AppStrings.of(context).volume} ${_volumePercent.round()}%');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _volumePercent = (_volumePercent - 10).clamp(0, 100);
+      unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
+      _flashHud('${AppStrings.of(context).volume} ${_volumePercent.round()}%');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyM) {
+      _volumePercent = _volumePercent > 0 ? 0 : 100;
+      unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
+      _flashHud('${AppStrings.of(context).volume} ${_volumePercent.round()}%');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyC) {
+      unawaited(_openSubtitleSheet());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyA) {
+      unawaited(_openAudioSheet());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      Navigator.of(context).pop();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _openAudioSheet() async {
@@ -287,39 +572,22 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: CinemaColors.darkSurface,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(s.audioTracks, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 10),
-            if (tracks.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Text(s.originalQuality, style: const TextStyle(color: Colors.white70)),
-              ),
-            for (final track in tracks)
-              ListTile(
-                leading: Icon(
-                  _activeTrack.audio.id == track.id ? Icons.check_circle_rounded : Icons.audiotrack_rounded,
-                  color: _activeTrack.audio.id == track.id ? CinemaColors.accent : Colors.white70,
-                ),
-                title: Text(
-                  [
-                    if (track.title != null && track.title!.isNotEmpty) track.title!,
-                    if (track.language != null && track.language!.isNotEmpty) track.language!.toUpperCase(),
-                    if (track.codec != null && track.codec!.isNotEmpty) track.codec!.toUpperCase(),
-                    if (track.channels != null && track.channels!.isNotEmpty) track.channels!,
-                  ].join(' · ').ifEmpty('Track #${track.id}'),
-                ),
-                onTap: () {
-                  unawaited(_player.setAudioTrack(track));
-                  Navigator.pop(ctx);
-                },
-              ),
-          ],
-        ),
+      isScrollControlled: true,
+      builder: (_) => PlayerAudioSheet(
+        strings: s,
+        tracks: tracks,
+        activeTrackId: _activeTrack.audio.id,
+        audioBoostPercent: _audioBoostPercent,
+        audioDelaySec: _audioDelaySec,
+        onSelectTrack: (track) => unawaited(_player.setAudioTrack(track)),
+        onChangeBoost: (pct) {
+          _audioBoostPercent = pct;
+          unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
+        },
+        onChangeDelay: (sec) {
+          _audioDelaySec = sec;
+          unawaited(_setMpvProperty('audio-delay', sec.toStringAsFixed(2)));
+        },
       ),
     );
   }
@@ -335,9 +603,9 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
         child: DraggableScrollableSheet(
-          initialChildSize: 0.65,
-          minChildSize: 0.4,
-          maxChildSize: 0.9,
+          initialChildSize: 0.72,
+          minChildSize: 0.45,
+          maxChildSize: 0.94,
           expand: false,
           builder: (_, scrollCtrl) => ListView(
             controller: scrollCtrl,
@@ -348,18 +616,20 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                   Expanded(
                     child: Text(s.subtitles, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                   ),
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      unawaited(_openOnlineSubtitlesSheet());
-                    },
-                    icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                    label: Text(s.onlineSubtitles),
-                  ),
+                  if (!_isOffline && _api != null)
+                    FilledButton.tonalIcon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        unawaited(_openOnlineSubtitlesSheet());
+                      },
+                      icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                      label: Text(s.onlineSubtitles),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
               ListTile(
+                dense: true,
                 leading: Icon(
                   _activeTrack.subtitle.id == 'no' ? Icons.check_circle_rounded : Icons.subtitles_off_outlined,
                   color: _activeTrack.subtitle.id == 'no' ? CinemaColors.accent : Colors.white70,
@@ -371,8 +641,22 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                   Navigator.pop(ctx);
                 },
               ),
+              for (final local in widget.localSubtitles)
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    _activeSubtitleLabel == local.label ? Icons.check_circle_rounded : Icons.closed_caption_rounded,
+                    color: _activeSubtitleLabel == local.label ? CinemaColors.accent : Colors.white70,
+                  ),
+                  title: Text(local.label),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_loadLocalSubtitle(local));
+                  },
+                ),
               for (final sc in sidecars)
                 ListTile(
+                  dense: true,
                   leading: Icon(
                     _activeSubtitleLabel == sc.label ? Icons.check_circle_rounded : Icons.closed_caption_rounded,
                     color: _activeSubtitleLabel == sc.label ? CinemaColors.accent : Colors.white70,
@@ -386,6 +670,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                 ),
               for (final sub in embedded)
                 ListTile(
+                  dense: true,
                   leading: Icon(
                     _activeTrack.subtitle.id == sub.id ? Icons.check_circle_rounded : Icons.subtitles_rounded,
                     color: _activeTrack.subtitle.id == sub.id ? CinemaColors.accent : Colors.white70,
@@ -403,6 +688,20 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                     Navigator.pop(ctx);
                   },
                 ),
+              PlayerSubtitleStylePanel(
+                strings: s,
+                prefs: _prefs,
+                subDelaySec: _subDelaySec,
+                onUpdatePrefs: (next) {
+                  unawaited(widget.controller.updatePlayerPrefs(next));
+                  if (mounted) setState(() {});
+                },
+                onChangeDelay: (sec) {
+                  _subDelaySec = sec;
+                  final effective = sec - (_activeMaxHeight > 0 ? _hlsStartOffset : 0);
+                  unawaited(_setMpvProperty('sub-delay', effective.toStringAsFixed(2)));
+                },
+              ),
             ],
           ),
         ),
@@ -411,13 +710,15 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   }
 
   Future<void> _openOnlineSubtitlesSheet() async {
+    final api = _api;
+    if (api == null) return;
     final s = AppStrings.of(context);
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: CinemaColors.darkSurface,
       isScrollControlled: true,
-      builder: (ctx) => _OnlineSubtitlesSheet(
-        api: _api,
+      builder: (_) => OnlineSubtitlesSheet(
+        api: api,
         itemId: _currentItem.id,
         strings: s,
         onApply: (sub, vttContent) async {
@@ -429,10 +730,21 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
           _flashHud('${s.subtitleApplied}: ${sub.language}');
         },
         onSaved: () {
-          if (mounted) {
-            _flashHud(s.subtitleSaved);
-          }
+          if (mounted) _flashHud(s.subtitleSaved);
         },
+      ),
+    );
+  }
+
+  Future<void> _openQualitySheet() async {
+    if (_isOffline) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CinemaColors.darkSurface,
+      builder: (_) => PlayerQualitySheet(
+        strings: AppStrings.of(context),
+        activeMaxHeight: _activeMaxHeight,
+        onSelectQuality: (h) => unawaited(_switchQuality(h)),
       ),
     );
   }
@@ -475,32 +787,51 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     );
   }
 
-  Future<void> _openChaptersSheet() async {
+  Future<void> _openChaptersBookmarksSheet() async {
     final s = AppStrings.of(context);
-    final chapters = _mediaInfo?.chapters ?? const <MediaChapter>[];
-    if (chapters.isEmpty) return;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: CinemaColors.darkSurface,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(s.chapters, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            for (final ch in chapters)
-              ListTile(
-                title: Text(ch.title.isNotEmpty ? ch.title : formatDuration(ch.start)),
-                trailing: Text(formatDuration(ch.start), style: const TextStyle(color: Colors.white70)),
-                onTap: () {
-                  unawaited(_player.seek(Duration(milliseconds: (ch.start * 1000).round())));
-                  Navigator.pop(ctx);
-                },
-              ),
-          ],
-        ),
+      isScrollControlled: true,
+      builder: (_) => PlayerChaptersBookmarksSheet(
+        strings: s,
+        chapters: _mediaInfo?.chapters ?? const [],
+        bookmarks: _bookmarks,
+        currentPositionSec: _contentPositionSec,
+        onJump: (sec) => unawaited(_seekToContentSec(sec)),
+        onAddBookmark: (bm) async {
+          final updated = [..._bookmarks, bm]..sort((a, b) => a.seconds.compareTo(b.seconds));
+          setState(() => _bookmarks = updated);
+          await _saveBookmarks(_currentItem.id, updated);
+        },
+        onDeleteBookmark: (index) async {
+          final updated = List<PlayerBookmark>.of(_bookmarks)..removeAt(index);
+          setState(() => _bookmarks = updated);
+          await _saveBookmarks(_currentItem.id, updated);
+        },
       ),
+    );
+  }
+
+  SubtitleViewConfiguration _buildSubtitleConfig() {
+    final bgColor = switch (_prefs.subtitleBg) {
+      'dim' => const Color(0x8A000000),
+      'solid' => const Color(0xE0000000),
+      _ => Colors.transparent,
+    };
+    return SubtitleViewConfiguration(
+      style: TextStyle(
+        fontSize: _prefs.subtitleFontPx,
+        height: 1.35,
+        color: Colors.white,
+        backgroundColor: bgColor,
+        fontWeight: FontWeight.w600,
+        shadows: const [
+          Shadow(blurRadius: 6, color: Colors.black, offset: Offset(0, 1.5)),
+          Shadow(blurRadius: 12, color: Colors.black87),
+        ],
+      ),
+      padding: EdgeInsets.fromLTRB(24, 0, 24, _prefs.subtitleLift),
     );
   }
 
@@ -513,8 +844,9 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       unawaited(sub.cancel());
     }
     unawaited(_syncProgress().then((_) => widget.controller.refreshWatchHistory()));
+    unawaited(_releaseActiveJob());
     unawaited(WakelockPlus.disable());
-    _restorePortrait();
+    _restoreOrientations();
     unawaited(_player.dispose());
     super.dispose();
   }
@@ -522,486 +854,468 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final probedDur = _mediaInfo?.duration ?? 0;
-    final durSec = _duration.inMilliseconds > 0
-        ? _duration.inMilliseconds / 1000.0
-        : (probedDur > 0 ? probedDur : 0.0);
-    final posSec = _dragSeekSeconds ?? (_position.inMilliseconds / 1000.0);
+    final durSec = _contentDurationSec;
+    final posSec = _contentPositionSec;
     final intro = _activeIntroChapter;
     final nextEp = _nextEpisode;
     final epCode = formatEpisodeCode(_currentItem.season, _currentItem.episode);
+    final chapters = _mediaInfo?.chapters ?? const <MediaChapter>[];
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          Center(
-            child: Video(
-              controller: _videoController,
-              fit: _fillScreen ? BoxFit.cover : BoxFit.contain,
-              controls: NoVideoControls,
-              subtitleViewConfiguration: const SubtitleViewConfiguration(
-                style: TextStyle(
-                  fontSize: 22,
-                  height: 1.35,
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  shadows: [
-                    Shadow(blurRadius: 6, color: Colors.black, offset: Offset(0, 1.5)),
-                    Shadow(blurRadius: 12, color: Colors.black87),
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _handleKeyEvent,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Center(
+              child: Video(
+                controller: _videoController,
+                fit: _fillScreen ? BoxFit.cover : BoxFit.contain,
+                controls: NoVideoControls,
+                subtitleViewConfiguration: _buildSubtitleConfig(),
+              ),
+            ),
+
+            // Software brightness veil (left-side vertical swipe)
+            if (_brightness < 0.99)
+              IgnorePointer(
+                child: Container(
+                  color: Colors.black.withValues(alpha: (1.0 - _brightness).clamp(0.0, 0.78)),
+                ),
+              ),
+
+            // Cinema gesture layer: tap overlay, double-tap ±10s, long-press 2x,
+            // left vertical = brightness, right vertical = volume, horizontal = seek.
+            if (!_screenLocked)
+              Positioned.fill(
+                child: LayoutBuilder(
+                  builder: (ctx, constraints) {
+                    final halfW = constraints.maxWidth / 2;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _toggleOverlay,
+                      onDoubleTapDown: (d) {
+                        unawaited(_seekBy(d.localPosition.dx < halfW ? -10 : 10));
+                      },
+                      onLongPressStart: (_) {
+                        setState(() => _isLongPress2x = true);
+                        unawaited(_player.setRate(2.0));
+                      },
+                      onLongPressEnd: (_) {
+                        setState(() => _isLongPress2x = false);
+                        unawaited(_player.setRate(_baseSpeed));
+                      },
+                      onVerticalDragUpdate: (details) {
+                        final delta = -details.delta.dy / (constraints.maxHeight * 0.65);
+                        if (details.localPosition.dx < halfW) {
+                          setState(() => _brightness = (_brightness + delta).clamp(0.22, 1.0));
+                          _flashHud('${s.brightness} ${(_brightness * 100).round()}%');
+                        } else {
+                          _volumePercent = (_volumePercent + delta * 100).clamp(0.0, 100.0);
+                          unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
+                          _flashHud('${s.volume} ${_volumePercent.round()}%');
+                        }
+                      },
+                      onHorizontalDragStart: (_) {
+                        _horizontalStartSec = _contentPositionSec;
+                        _horizontalAccumDx = 0;
+                      },
+                      onHorizontalDragUpdate: (details) {
+                        if (_horizontalStartSec == null || durSec <= 0) return;
+                        _horizontalAccumDx += details.delta.dx;
+                        final deltaSec = (_horizontalAccumDx / constraints.maxWidth) * (durSec > 1800 ? 300 : durSec * 0.4);
+                        final target = (_horizontalStartSec! + deltaSec).clamp(0.0, durSec);
+                        setState(() => _dragSeekSeconds = target);
+                        final diff = (target - _horizontalStartSec!).round();
+                        _flashHud('${formatDuration(target)} (${diff >= 0 ? '+' : ''}${diff}s)');
+                      },
+                      onHorizontalDragEnd: (_) {
+                        final target = _dragSeekSeconds;
+                        _horizontalStartSec = null;
+                        _horizontalAccumDx = 0;
+                        setState(() => _dragSeekSeconds = null);
+                        if (target != null) unawaited(_seekToContentSec(target));
+                      },
+                    );
+                  },
+                ),
+              ),
+
+            if (_screenLocked)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _flashHud(s.screenLocked),
+                  child: SafeArea(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 16),
+                        child: IconButton.filled(
+                          style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                          onPressed: () {
+                            setState(() {
+                              _screenLocked = false;
+                              _showOverlay = true;
+                            });
+                            _flashHud(s.screenUnlocked);
+                            _resetOverlayTimer();
+                          },
+                          icon: const Icon(Icons.lock_open_rounded, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_buffering || _preparingHls)
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(color: CinemaColors.accent),
+                    if (_preparingHls) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(14)),
+                        child: Text(s.preparingStream, style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+                      ),
+                    ],
                   ],
                 ),
-                padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
               ),
-            ),
-          ),
 
-          // Gesture layer: tap overlay, double-tap ±10s, long-press 2x speed
-          Positioned.fill(
-            child: Row(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: _toggleOverlay,
-                    onDoubleTap: () => _seekBy(-10),
-                    onLongPressStart: (_) {
-                      setState(() => _isLongPress2x = true);
-                      unawaited(_player.setRate(2.0));
-                    },
-                    onLongPressEnd: (_) {
-                      setState(() => _isLongPress2x = false);
-                      unawaited(_player.setRate(_baseSpeed));
-                    },
-                  ),
-                ),
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: _toggleOverlay,
-                    onDoubleTap: () => _seekBy(10),
-                    onLongPressStart: (_) {
-                      setState(() => _isLongPress2x = true);
-                      unawaited(_player.setRate(2.0));
-                    },
-                    onLongPressEnd: (_) {
-                      setState(() => _isLongPress2x = false);
-                      unawaited(_player.setRate(_baseSpeed));
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          if (_buffering)
-            const Center(
-              child: CircularProgressIndicator(color: CinemaColors.accent),
-            ),
-
-          if (_isLongPress2x || _hudNotice != null)
-            Positioned(
-              top: 24,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    _isLongPress2x ? '2.0x ⏩' : _hudNotice!,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+            if (_isLongPress2x || _hudNotice != null)
+              Positioned(
+                top: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.76),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      _isLongPress2x ? '2.0x ⏩' : _hudNotice!,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
                   ),
                 ),
               ),
-            ),
 
-          if (intro != null)
-            Positioned(
-              right: 24,
-              bottom: _showOverlay ? 104 : 28,
-              child: FilledButton.icon(
-                onPressed: () => unawaited(_player.seek(Duration(milliseconds: (intro.end * 1000).round()))),
-                icon: const Icon(Icons.skip_next_rounded),
-                label: Text(s.skipIntro),
-              ),
-            ),
-
-          // Cinema Controls Overlay
-          IgnorePointer(
-            ignoring: !_showOverlay,
-            child: AnimatedOpacity(
-              opacity: _showOverlay ? 1.0 : 0.0,
-              duration: const Duration(milliseconds: 200),
-              child: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0xB8000000),
-                      Color(0x00000000),
-                      Color(0x00000000),
-                      Color(0xCC000000),
-                    ],
-                    stops: [0.0, 0.25, 0.68, 1.0],
-                  ),
+            if (!_screenLocked && intro != null)
+              Positioned(
+                right: 24,
+                bottom: _showOverlay ? 108 : 28,
+                child: FilledButton.icon(
+                  onPressed: () => unawaited(_seekToContentSec(intro.end)),
+                  icon: const Icon(Icons.skip_next_rounded),
+                  label: Text(s.skipIntro),
                 ),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      // Top Bar
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Row(
+              ),
+
+            if (!_screenLocked && _shouldShowUpNext && nextEp != null)
+              Positioned(
+                right: 20,
+                bottom: _showOverlay ? 108 : 24,
+                child: Card(
+                  color: CinemaColors.darkSurface.withValues(alpha: 0.94),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            IconButton(
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+                            Text(
+                              '${s.upNextIn} ${(_contentDurationSec - _contentPositionSec).ceil().clamp(1, 15)}s',
+                              style: const TextStyle(fontSize: 11.5, color: Colors.white70),
                             ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    epCode.isNotEmpty
-                                        ? '${_currentItem.displayTitle} · $epCode'
-                                        : _currentItem.displayTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                  Text(
-                                    s.originalQuality,
-                                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if ((_mediaInfo?.chapters.isNotEmpty ?? false))
-                              TextButton.icon(
-                                onPressed: _openChaptersSheet,
-                                icon: const Icon(Icons.bookmarks_outlined, color: Colors.white, size: 18),
-                                label: Text(s.chapters, style: const TextStyle(color: Colors.white)),
-                              ),
-                            IconButton(
-                              tooltip: s.aspectRatio,
-                              onPressed: () {
-                                setState(() => _fillScreen = !_fillScreen);
-                                _flashHud(_fillScreen ? s.fillScreen : s.fitScreen);
-                              },
-                              icon: Icon(
-                                _fillScreen ? Icons.fit_screen_rounded : Icons.crop_free_rounded,
-                                color: Colors.white,
-                              ),
+                            Text(
+                              formatEpisodeCode(nextEp.season, nextEp.episode).ifEmpty(nextEp.displayTitle),
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                             ),
                           ],
                         ),
+                        const SizedBox(width: 12),
+                        FilledButton(
+                          onPressed: () {
+                            unawaited(_syncProgress());
+                            unawaited(_openItem(nextEp, resumeSeconds: 0));
+                          },
+                          child: Text(s.nextEpisode),
+                        ),
+                        IconButton(
+                          onPressed: () => setState(() => _upNextDismissed = true),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+            // Cinema Controls Overlay
+            if (!_screenLocked)
+              IgnorePointer(
+                ignoring: !_showOverlay,
+                child: AnimatedOpacity(
+                  opacity: _showOverlay ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xB8000000),
+                          Color(0x00000000),
+                          Color(0x00000000),
+                          Color(0xCC000000),
+                        ],
+                        stops: [0.0, 0.25, 0.68, 1.0],
                       ),
-
-                      const Spacer(),
-
-                      // Center Transport Controls
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                    ),
+                    child: SafeArea(
+                      child: Column(
                         children: [
-                          IconButton(
-                            iconSize: 36,
-                            color: Colors.white,
-                            onPressed: () => _seekBy(-10),
-                            icon: const Icon(Icons.replay_10_rounded),
-                          ),
-                          const SizedBox(width: 28),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: CinemaColors.accent.withValues(alpha: 0.92),
-                              shape: BoxShape.circle,
+                          // Top Bar
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  onPressed: () => Navigator.of(context).pop(),
+                                  icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        epCode.isNotEmpty
+                                            ? '${_currentItem.displayTitle} · $epCode'
+                                            : _currentItem.displayTitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                      Text(
+                                        _isOffline
+                                            ? s.offlineMode
+                                            : (_activeMaxHeight > 0 ? '${_activeMaxHeight}p HLS' : s.originalQuality),
+                                        style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: s.chapters,
+                                  onPressed: _openChaptersBookmarksSheet,
+                                  icon: const Icon(Icons.bookmarks_outlined, color: Colors.white),
+                                ),
+                                IconButton(
+                                  tooltip: s.screenLocked,
+                                  onPressed: () {
+                                    setState(() {
+                                      _screenLocked = true;
+                                      _showOverlay = false;
+                                    });
+                                    _flashHud(s.screenLocked);
+                                  },
+                                  icon: const Icon(Icons.lock_outline_rounded, color: Colors.white),
+                                ),
+                                IconButton(
+                                  tooltip: s.aspectRatio,
+                                  onPressed: () {
+                                    setState(() => _fillScreen = !_fillScreen);
+                                    _flashHud(_fillScreen ? s.fillScreen : s.fitScreen);
+                                  },
+                                  icon: Icon(
+                                    _fillScreen ? Icons.fit_screen_rounded : Icons.crop_free_rounded,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
                             ),
-                            child: IconButton(
-                              iconSize: 42,
-                              color: Colors.white,
-                              onPressed: () {
-                                unawaited(_player.playOrPause());
-                                _resetOverlayTimer();
-                              },
-                              icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                            ),
                           ),
-                          const SizedBox(width: 28),
-                          IconButton(
-                            iconSize: 36,
-                            color: Colors.white,
-                            onPressed: () => _seekBy(10),
-                            icon: const Icon(Icons.forward_10_rounded),
+
+                          const Spacer(),
+
+                          // Center Transport Controls
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              IconButton(
+                                iconSize: 36,
+                                color: Colors.white,
+                                onPressed: () => _seekBy(-10),
+                                icon: const Icon(Icons.replay_10_rounded),
+                              ),
+                              const SizedBox(width: 28),
+                              Container(
+                                decoration: BoxDecoration(
+                                  color: CinemaColors.accent.withValues(alpha: 0.92),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: IconButton(
+                                  iconSize: 42,
+                                  color: Colors.white,
+                                  onPressed: () {
+                                    unawaited(_player.playOrPause());
+                                    _resetOverlayTimer();
+                                  },
+                                  icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                                ),
+                              ),
+                              const SizedBox(width: 28),
+                              IconButton(
+                                iconSize: 36,
+                                color: Colors.white,
+                                onPressed: () => _seekBy(10),
+                                icon: const Icon(Icons.forward_10_rounded),
+                              ),
+                            ],
+                          ),
+
+                          const Spacer(),
+
+                          // Bottom Seekbar with Chapter Ticks + Track Actions
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      formatDuration(posSec),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          if (durSec > 0 && chapters.isNotEmpty)
+                                            Positioned.fill(
+                                              left: 16,
+                                              right: 16,
+                                              child: IgnorePointer(
+                                                child: LayoutBuilder(
+                                                  builder: (_, box) => Stack(
+                                                    children: [
+                                                      for (final ch in chapters)
+                                                        if (ch.start > 1 && ch.start < durSec - 1)
+                                                          Positioned(
+                                                            left: (ch.start / durSec).clamp(0.0, 1.0) * box.maxWidth,
+                                                            top: 14,
+                                                            bottom: 14,
+                                                            child: Container(width: 2, color: Colors.white70),
+                                                          ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          SliderTheme(
+                                            data: SliderTheme.of(context).copyWith(
+                                              activeTrackColor: CinemaColors.accent,
+                                              inactiveTrackColor: Colors.white24,
+                                              thumbColor: CinemaColors.accent,
+                                              trackHeight: 3.5,
+                                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                                            ),
+                                            child: Slider(
+                                              value: durSec > 0 ? posSec.clamp(0, durSec) : 0,
+                                              max: durSec > 0 ? durSec : 1,
+                                              onChanged: (v) {
+                                                setState(() => _dragSeekSeconds = v);
+                                                _overlayTimer?.cancel();
+                                              },
+                                              onChangeEnd: (v) {
+                                                setState(() => _dragSeekSeconds = null);
+                                                unawaited(_seekToContentSec(v));
+                                                _resetOverlayTimer();
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      formatDuration(durSec),
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: [
+                                      if (!_isOffline)
+                                        TextButton.icon(
+                                          onPressed: _openQualitySheet,
+                                          icon: const Icon(Icons.high_quality_outlined, color: Colors.white, size: 18),
+                                          label: Text(
+                                            _activeMaxHeight > 0 ? '${_activeMaxHeight}p' : s.quality,
+                                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                                          ),
+                                        ),
+                                      TextButton.icon(
+                                        onPressed: _openAudioSheet,
+                                        icon: const Icon(Icons.audiotrack_rounded, color: Colors.white, size: 18),
+                                        label: Text(s.audioTracks, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                                      ),
+                                      TextButton.icon(
+                                        onPressed: _openSubtitleSheet,
+                                        icon: const Icon(Icons.subtitles_rounded, color: Colors.white, size: 18),
+                                        label: Text(s.subtitles, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                                      ),
+                                      TextButton.icon(
+                                        onPressed: _openSpeedSheet,
+                                        icon: const Icon(Icons.speed_rounded, color: Colors.white, size: 18),
+                                        label: Text('${_baseSpeed}x', style: const TextStyle(color: Colors.white, fontSize: 13)),
+                                      ),
+                                      if (nextEp != null)
+                                        TextButton.icon(
+                                          onPressed: () {
+                                            unawaited(_syncProgress());
+                                            unawaited(_openItem(nextEp, resumeSeconds: 0));
+                                          },
+                                          icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+                                          label: Text(s.nextEpisode, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
-
-                      const Spacer(),
-
-                      // Bottom Seekbar + Track Actions
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  formatDuration(posSec),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                                Expanded(
-                                  child: SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      activeTrackColor: CinemaColors.accent,
-                                      inactiveTrackColor: Colors.white24,
-                                      thumbColor: CinemaColors.accent,
-                                      trackHeight: 3.5,
-                                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                                    ),
-                                    child: Slider(
-                                      value: durSec > 0 ? posSec.clamp(0, durSec) : 0,
-                                      max: durSec > 0 ? durSec : 1,
-                                      onChanged: (v) {
-                                        setState(() => _dragSeekSeconds = v);
-                                        _overlayTimer?.cancel();
-                                      },
-                                      onChangeEnd: (v) {
-                                        setState(() => _dragSeekSeconds = null);
-                                        unawaited(_player.seek(Duration(milliseconds: (v * 1000).round())));
-                                        _resetOverlayTimer();
-                                      },
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  formatDuration(durSec),
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Row(
-                              children: [
-                                TextButton.icon(
-                                  onPressed: _openAudioSheet,
-                                  icon: const Icon(Icons.audiotrack_rounded, color: Colors.white, size: 18),
-                                  label: Text(s.audioTracks, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                                ),
-                                TextButton.icon(
-                                  onPressed: _openSubtitleSheet,
-                                  icon: const Icon(Icons.subtitles_rounded, color: Colors.white, size: 18),
-                                  label: Text(s.subtitles, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                                ),
-                                TextButton.icon(
-                                  onPressed: _openSpeedSheet,
-                                  icon: const Icon(Icons.speed_rounded, color: Colors.white, size: 18),
-                                  label: Text('${_baseSpeed}x', style: const TextStyle(color: Colors.white, fontSize: 13)),
-                                ),
-                                const Spacer(),
-                                if (nextEp != null)
-                                  TextButton.icon(
-                                    onPressed: () {
-                                      unawaited(_syncProgress());
-                                      unawaited(_openItem(nextEp, resumeSeconds: 0));
-                                    },
-                                    icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
-                                    label: Text(s.nextEpisode, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _OnlineSubtitlesSheet extends StatefulWidget {
-  const _OnlineSubtitlesSheet({
-    required this.api,
-    required this.itemId,
-    required this.strings,
-    required this.onApply,
-    required this.onSaved,
-  });
-
-  final CloudTorrentApiClient api;
-  final String itemId;
-  final AppStrings strings;
-  final Future<void> Function(OnlineSubtitleResult sub, String vttContent) onApply;
-  final VoidCallback onSaved;
-
-  @override
-  State<_OnlineSubtitlesSheet> createState() => _OnlineSubtitlesSheetState();
-}
-
-class _OnlineSubtitlesSheetState extends State<_OnlineSubtitlesSheet> {
-  List<OnlineSubtitleResult> _results = const [];
-  bool _loading = true;
-  String? _error;
-  String? _busyId;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_search());
-  }
-
-  Future<void> _search() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final list = await widget.api.searchOnlineSubtitles(itemId: widget.itemId);
-      if (!mounted) return;
-      setState(() {
-        _results = list;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = widget.strings;
-    return SafeArea(
-      child: DraggableScrollableSheet(
-        initialChildSize: 0.72,
-        minChildSize: 0.45,
-        maxChildSize: 0.92,
-        expand: false,
-        builder: (_, scrollCtrl) => Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(s.onlineSubtitles, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                  ),
-                  IconButton(onPressed: _search, icon: const Icon(Icons.refresh_rounded)),
-                ],
-              ),
-            ),
-            if (_loading)
-              Expanded(
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const CircularProgressIndicator(color: CinemaColors.accent),
-                      const SizedBox(height: 12),
-                      Text(s.searchingSubtitles, style: const TextStyle(color: Colors.white70)),
-                    ],
-                  ),
-                ),
-              )
-            else if (_error != null)
-              Expanded(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                  ),
-                ),
-              )
-            else if (_results.isEmpty)
-              Expanded(
-                child: Center(child: Text(s.noSubtitlesFound, style: const TextStyle(color: Colors.white70))),
-              )
-            else
-              Expanded(
-                child: ListView.separated(
-                  controller: scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  itemCount: _results.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (_, i) {
-                    final sub = _results[i];
-                    final busy = _busyId == sub.id;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(sub.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(
-                        [
-                          sub.language,
-                          if (sub.provider.isNotEmpty) sub.provider,
-                          if (sub.hashMatched) 'HASH MATCH',
-                        ].join(' · '),
-                      ),
-                      trailing: busy
-                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: s.saveSubtitlePermanently,
-                                  icon: const Icon(Icons.save_alt_rounded),
-                                  onPressed: () async {
-                                    setState(() => _busyId = sub.id);
-                                    try {
-                                      await widget.api.saveOnlineSubtitle(
-                                        token: sub.id,
-                                        itemId: widget.itemId,
-                                        language: sub.langCode,
-                                      );
-                                      widget.onSaved();
-                                    } finally {
-                                      if (mounted) setState(() => _busyId = null);
-                                    }
-                                  },
-                                ),
-                                IconButton(
-                                  tooltip: s.play,
-                                  icon: const Icon(Icons.play_circle_outline_rounded, color: CinemaColors.accent),
-                                  onPressed: () async {
-                                    setState(() => _busyId = sub.id);
-                                    try {
-                                      final vtt = await widget.api.downloadOnlineSubtitleVtt(sub.id);
-                                      await widget.onApply(sub, vtt);
-                                      if (context.mounted) Navigator.pop(context);
-                                    } finally {
-                                      if (mounted) setState(() => _busyId = null);
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                    );
-                  },
                 ),
               ),
           ],

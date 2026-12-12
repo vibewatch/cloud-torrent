@@ -1,0 +1,241 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cloud_torrent_mobile/core/models/management.dart';
+import 'package:cloud_torrent_mobile/core/models/media.dart';
+import 'package:cloud_torrent_mobile/core/models/player_prefs.dart';
+import 'package:cloud_torrent_mobile/core/models/server_profile.dart';
+import 'package:cloud_torrent_mobile/core/network/api_client.dart';
+import 'package:cloud_torrent_mobile/core/offline/offline_manager.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  group('Server pairing URI (Iter 14)', () {
+    test('exports and parses cloudtorrent://connect URI cleanly', () {
+      const srv = ServerProfile(
+        id: 's1',
+        name: 'Cinema NAS',
+        baseUrl: 'https://cinema.example.com',
+        username: 'alice',
+        password: 'pw',
+      );
+      final safeUri = srv.toPairingUri();
+      expect(safeUri.scheme, 'cloudtorrent');
+      expect(safeUri.queryParameters['pass'], isNull);
+
+      final fullUri = srv.toPairingUri(includeCredentials: true);
+      final parsed = ServerProfile.tryParsePairingUri(fullUri.toString());
+      expect(parsed, isNotNull);
+      expect(parsed!.baseUrl, 'https://cinema.example.com');
+      expect(parsed.name, 'Cinema NAS');
+      expect(parsed.username, 'alice');
+      expect(parsed.password, 'pw');
+
+      expect(ServerProfile.tryParsePairingUri('https://not-pairing.com'), isNull);
+    });
+  });
+
+  group('PlayerPrefs & Management Models (Iter 1, 3, 7, 8, 9, 13)', () {
+    test('PlayerPrefs round-trips JSON and maps subtitle font sizes', () {
+      const prefs = PlayerPrefs(
+        subtitleSize: 'large',
+        subtitleBg: 'dim',
+        defaultQuality: 720,
+      );
+      final restored = PlayerPrefs.fromJson(prefs.toJson());
+      expect(restored.subtitleFontPx, 26);
+      expect(restored.subtitleBg, 'dim');
+      expect(restored.defaultQuality, 720);
+    });
+
+    test('parses MediaImportPlanModel, MetadataCandidateModel, SubscriptionRuleModel & IntegrationsOverviewModel', () {
+      final plan = MediaImportPlanModel.fromJson({
+        'naming': {'category': 'movie', 'title': 'Arrival', 'year': 2016},
+        'scope': 'parent',
+        'destination': 'Cinema NAS',
+        'token': 'tok_import_1',
+        'files': [
+          {'id': 'f1', 'source': 'Arrival.mkv', 'target': 'Movies/Arrival (2016)/Arrival.2016.mkv', 'category': 'movie'},
+        ],
+        'subtitles': [
+          {'id': 'f1', 'source': 'Arrival.zh.srt', 'target': 'Movies/Arrival (2016)/Arrival.2016.zh.srt', 'category': 'movie'},
+        ],
+        'skipped': [
+          {'source': 'sample.mkv', 'reason': 'Sample clip excluded'},
+        ],
+      });
+      expect(plan.token, 'tok_import_1');
+      expect(plan.files.single.target, contains('Arrival.2016.mkv'));
+      expect(plan.subtitles.length, 1);
+      expect(plan.skipped.single.reason, contains('Sample'));
+
+      final cand = MetadataCandidateModel.fromJson({
+        'id': 'tt2543164',
+        'kind': 'movie',
+        'name': '降临',
+        'year': 2016,
+        'rating': 7.9,
+      });
+      expect(cand.id, 'tt2543164');
+      expect(cand.rating, 7.9);
+
+      final rule = SubscriptionRuleModel.fromJson({
+        'id': 'sub1',
+        'name': '4K Sci-Fi',
+        'kind': 'search',
+        'query': 'Sci-Fi 2160p',
+        'protocol': 'all',
+        'minQuality': '2160p',
+        'preferChineseSub': true,
+        'intervalMinutes': 60,
+        'enabled': true,
+      });
+      expect(rule.toPayload()['query'], 'Sci-Fi 2160p');
+      expect(rule.copyWith(enabled: false).enabled, isFalse);
+
+      final integ = IntegrationsOverviewModel.fromJson({
+        'tmdb': {'configured': true, 'source': 'saved'},
+        'assrt': {'configured': true, 'source': 'env'},
+        'outboundProxy': {'configured': true, 'source': 'saved'},
+        'notifications': {'enabled': true},
+      });
+      expect(integ.tmdb.configured, isTrue);
+      expect(integ.assrt.configured, isTrue);
+      expect(integ.outboundProxy.configured, isTrue);
+      expect(integ.notificationsEnabled, isTrue);
+    });
+  });
+
+  group('Extended API Client Endpoints (Iter 1, 3, 6, 7, 8, 9, 13)', () {
+    const profile = ServerProfile(
+      id: 'srv',
+      name: 'NAS',
+      baseUrl: 'https://nas.example.com',
+      username: 'u',
+      password: 'p',
+    );
+
+    test('calls sidecar, prepare, selection, import, metadata, subscriptions & configure endpoints accurately', () async {
+      final calls = <(String method, String path, String query, String body)>[];
+      final mock = MockClient((req) async {
+        calls.add((req.method, req.url.path, req.url.query, req.body));
+        if (req.url.path == '/api/media/sidecar') {
+          return http.Response('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello', 200);
+        }
+        if (req.url.path == '/api/media/prepare') {
+          return http.Response(jsonEncode({'id': 'job1', 'status': 'ready', 'url': '/media/job1/index.m3u8', 'startOffset': 600}), 200);
+        }
+        if (req.url.path.endsWith('/import')) {
+          return http.Response(jsonEncode({'naming': {'category': 'movie', 'title': 'Film', 'year': 2025}, 'scope': 'parent', 'destination': 'NAS', 'token': 't1', 'files': <dynamic>[]}), 200);
+        }
+        if (req.url.path.endsWith('/metadata') && req.method == 'GET') {
+          return http.Response(jsonEncode({'candidates': [{'id': 'tt1234567', 'kind': 'movie', 'name': 'Film', 'year': 2025}]}), 200);
+        }
+        return http.Response(jsonEncode({'ok': true, 'items': <dynamic>[]}), 200);
+      });
+
+      final api = CloudTorrentApiClient(profile: profile, httpClient: mock);
+      final vtt = await api.downloadSidecarSubtitleVtt('id1', 'sc1');
+      expect(vtt, contains('WEBVTT'));
+
+      final job = await api.prepareMedia(itemId: 'id1', maxHeight: 720, start: 600);
+      expect(job.startOffset, 600);
+
+      await api.confirmFileSelection(infoHash: 'h1', files: const ['a.mkv']);
+      final preview = await api.previewMediaImport(
+        itemId: 'id1',
+        naming: const MediaOrganization(category: 'movie', title: 'Film', year: 2025),
+      );
+      expect(preview.token, 't1');
+
+      final cands = await api.searchMetadataCandidates(itemId: 'id1', query: 'Film');
+      expect(cands.single.id, 'tt1234567');
+
+      await api.bindMediaMetadata(itemId: 'id1', candidateId: 'tt1234567', kind: 'movie');
+      await api.updateServerRateLimits(downloadKiB: 4096, uploadKiB: 512);
+
+      expect(calls[0].$2, '/api/media/sidecar');
+      expect(calls[0].$3, contains('id=sc1'));
+      expect(calls[1].$2, '/api/media/prepare');
+      expect(jsonDecode(calls[1].$4)['start'], 600);
+      expect(calls[2].$2, '/api/selection');
+      expect(calls[6].$2, '/api/configure');
+    });
+  });
+
+  group('OfflineDownloadManager (Iter 4)', () {
+    test('downloads media + sidecars to disk, persists manifest, and flushes pending watch progress', () async {
+      final tmp = await Directory.systemTemp.createTemp('ct_offline_test_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      var syncedCalls = 0;
+      final mock = MockClient((req) async {
+        if (req.url.path.endsWith('/content')) {
+          return http.Response('FAKE_MKV_BYTES_1234567890', 200, headers: {'content-length': '25'});
+        }
+        if (req.url.path == '/api/media/info') {
+          return http.Response(jsonEncode({
+            'duration': 3600,
+            'sidecars': [{'id': 's1', 'label': 'Chinese', 'language': 'zh'}],
+          }), 200);
+        }
+        if (req.url.path == '/api/media/sidecar') {
+          return http.Response.bytes(
+            utf8.encode('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n你好'),
+            200,
+            headers: {'content-type': 'text/vtt; charset=utf-8'},
+          );
+        }
+        if (req.url.path == '/api/watch-history') {
+          syncedCalls++;
+          return http.Response(jsonEncode({'ok': true}), 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      const profile = ServerProfile(id: 's', name: 'S', baseUrl: 'https://s.example.com');
+      final api = CloudTorrentApiClient(profile: profile, httpClient: mock);
+      final mgr = OfflineDownloadManager(rootOverride: tmp, httpClient: mock);
+      await mgr.init();
+
+      const item = MediaItem(id: 'm1', fileName: 'Movie.mkv', size: 25);
+      await mgr.enqueueDownload(api, item);
+      // Wait briefly for async stream download to finish.
+      for (var i = 0; i < 20; i++) {
+        if (mgr.itemFor('m1')?.isCompleted == true) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+
+      final saved = mgr.itemFor('m1');
+      expect(saved, isNotNull);
+      expect(saved!.isCompleted, isTrue);
+      expect(saved.downloadedBytes, 25);
+      expect(saved.subtitles.length, 1);
+      expect(await File(saved.filePath).readAsString(), 'FAKE_MKV_BYTES_1234567890');
+      expect(await File(saved.subtitles.single.filePath).readAsString(), contains('你好'));
+
+      // Queue offline progress and verify flush to server on reconnect.
+      await mgr.queueProgress(const PendingProgressSync(
+        itemId: 'm1',
+        title: 'Movie',
+        position: 900,
+        duration: 3600,
+        completed: false,
+      ));
+      expect(mgr.pendingSyncCount, 1);
+      final flushed = await mgr.flushPendingProgress(api);
+      expect(flushed, 1);
+      expect(mgr.pendingSyncCount, 0);
+      expect(syncedCalls, 1);
+
+      await mgr.removeOfflineItem('m1');
+      expect(mgr.items, isEmpty);
+      expect(await File(saved.filePath).exists(), isFalse);
+      mgr.dispose();
+    });
+  });
+}

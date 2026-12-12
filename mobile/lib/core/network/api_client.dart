@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/app_state.dart';
 import '../models/catalog.dart';
+import '../models/management.dart';
 import '../models/media.dart';
 import '../models/search.dart';
 import '../models/server_profile.dart';
@@ -55,11 +56,49 @@ class CloudTorrentApiClient {
 
   String sidecarSubtitleUrl(String itemId, String sidecarId) {
     return profile
-        .resolveUri('/api/media/subtitle', {
+        .resolveUri('/api/media/sidecar', {
           'itemId': itemId,
-          'sidecar': sidecarId,
+          'id': sidecarId,
         })
         .toString();
+  }
+
+  Future<String> downloadSidecarSubtitleVtt(String itemId, String sidecarId) async {
+    final uri = profile.resolveUri('/api/media/sidecar', {
+      'itemId': itemId,
+      'id': sidecarId,
+    });
+    final resp = await _send(() => _client.get(uri, headers: _headers()));
+    return utf8.decode(resp.bodyBytes, allowMalformed: true);
+  }
+
+  Future<MediaJobModel> prepareMedia({
+    required String itemId,
+    String mode = 'transcode',
+    int? maxHeight,
+    double? start,
+    int? audio,
+  }) async {
+    final json = await _postJson('/api/media/prepare', {
+      'itemId': itemId,
+      'mode': mode,
+      if (maxHeight != null && maxHeight > 0) 'maxHeight': maxHeight,
+      if (start != null && start >= 2) 'start': start.floor(),
+      'audio': ?audio,
+    });
+    return MediaJobModel.fromJson(json);
+  }
+
+  Future<MediaJobModel> getMediaJob(String jobId) async {
+    final json = await _getJson('/api/media/jobs/${Uri.encodeComponent(jobId)}');
+    return MediaJobModel.fromJson(json);
+  }
+
+  Future<void> releaseMediaJob(String jobId) async {
+    final uri = profile.resolveUri('/api/media/jobs/${Uri.encodeComponent(jobId)}');
+    try {
+      await _send(() => _client.delete(uri, headers: _headers()));
+    } catch (_) {}
   }
 
   String onlineSubtitleUrl(String token) {
@@ -117,6 +156,173 @@ class CloudTorrentApiClient {
         body: '$command:$infoHash',
       ),
     );
+  }
+
+  Future<void> confirmFileSelection({
+    required String infoHash,
+    bool all = false,
+    List<String> files = const [],
+  }) async {
+    await _postJson('/api/selection', {
+      'infoHash': infoHash,
+      'all': all,
+      if (!all) 'files': files,
+    });
+  }
+
+  Future<void> controlTorrentFile(String command, String infoHash, String filePath) async {
+    final uri = profile.resolveUri('/api/file');
+    await _send(
+      () => _client.post(
+        uri,
+        headers: _headers({'Content-Type': 'text/plain; charset=utf-8'}),
+        body: '$command:$infoHash:$filePath',
+      ),
+    );
+  }
+
+  Future<MediaOrganization> suggestMediaImport(String itemId) async {
+    final json = await _getJson(
+      '/api/media-library/${Uri.encodeComponent(itemId)}/import',
+      {'suggest': '1'},
+    );
+    return MediaOrganization.fromJson(json);
+  }
+
+  Future<MediaImportPlanModel> previewMediaImport({
+    required String itemId,
+    required MediaOrganization naming,
+    String scope = 'parent',
+  }) async {
+    final params = <String, String>{
+      'scope': scope,
+      'category': naming.category,
+      'title': naming.title,
+      if (naming.year != null && naming.year! > 0) 'year': naming.year.toString(),
+      if (naming.season != null && naming.season! > 0) 'season': naming.season.toString(),
+      if (naming.episode != null && naming.episode! > 0) 'episode': naming.episode.toString(),
+      if (naming.artist != null && naming.artist!.isNotEmpty) 'artist': naming.artist!,
+      if (naming.album != null && naming.album!.isNotEmpty) 'album': naming.album!,
+    };
+    final json = await _getJson('/api/media-library/${Uri.encodeComponent(itemId)}/import', params);
+    return MediaImportPlanModel.fromJson(json);
+  }
+
+  Future<MediaImportPlanModel> commitMediaImport({
+    required String itemId,
+    required MediaOrganization naming,
+    required String token,
+    String scope = 'parent',
+  }) async {
+    final json = await _postJson('/api/media-library/${Uri.encodeComponent(itemId)}/import', {
+      'scope': scope,
+      'token': token,
+      'naming': {
+        'category': naming.category,
+        'title': naming.title,
+        if (naming.year != null && naming.year! > 0) 'year': naming.year,
+        if (naming.season != null && naming.season! > 0) 'season': naming.season,
+        if (naming.episode != null && naming.episode! > 0) 'episode': naming.episode,
+        if (naming.artist != null && naming.artist!.isNotEmpty) 'artist': naming.artist,
+        if (naming.album != null && naming.album!.isNotEmpty) 'album': naming.album,
+      },
+    });
+    return MediaImportPlanModel.fromJson(json);
+  }
+
+  Future<List<MetadataCandidateModel>> searchMetadataCandidates({
+    required String itemId,
+    String? query,
+    String? kind,
+    int? year,
+  }) async {
+    final params = <String, String>{
+      if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+      if (kind != null && kind.isNotEmpty) 'kind': kind,
+      if (year != null && year > 1888) 'year': year.toString(),
+    };
+    final json = await _getJson('/api/media-library/${Uri.encodeComponent(itemId)}/metadata', params);
+    final raw = json['candidates'];
+    if (raw is List) {
+      return raw.whereType<Map<String, dynamic>>().map(MetadataCandidateModel.fromJson).toList();
+    }
+    return const [];
+  }
+
+  Future<void> bindMediaMetadata({
+    required String itemId,
+    required String candidateId,
+    required String kind,
+    String scope = 'group',
+  }) async {
+    await _postJson('/api/media-library/${Uri.encodeComponent(itemId)}/metadata', {
+      'id': candidateId,
+      'kind': kind,
+      'scope': scope,
+    });
+  }
+
+  Future<List<SubscriptionRuleModel>> getSubscriptions() async {
+    final json = await _getJson('/api/subscriptions');
+    final raw = json['items'];
+    if (raw is List) {
+      return raw.whereType<Map<String, dynamic>>().map(SubscriptionRuleModel.fromJson).toList();
+    }
+    return const [];
+  }
+
+  Future<SubscriptionRuleModel> saveSubscription(SubscriptionRuleModel rule) async {
+    final json = await _postJson('/api/subscriptions', rule.toPayload());
+    final item = json['item'] is Map<String, dynamic> ? json['item'] as Map<String, dynamic> : json;
+    return SubscriptionRuleModel.fromJson(item);
+  }
+
+  Future<void> deleteSubscription(String id) async {
+    final uri = profile.resolveUri('/api/subscriptions', {'id': id});
+    await _send(() => _client.delete(uri, headers: _headers()));
+  }
+
+  Future<void> runSubscriptions({String? id}) async {
+    await _postJson('/api/subscriptions/run', {
+      if (id != null && id.isNotEmpty) 'id': id,
+    });
+  }
+
+  Future<void> refreshCatalog() async {
+    await _postJson('/api/catalog/refresh', const {});
+  }
+
+  Future<IntegrationsOverviewModel> getIntegrations() async {
+    final json = await _getJson('/api/integrations');
+    return IntegrationsOverviewModel.fromJson(json);
+  }
+
+  Future<void> saveRateSchedule(RateScheduleModel schedule) async {
+    await _postJson('/api/integrations', {'rateSchedule': schedule.toJson()});
+  }
+
+  Future<String> testIntegration(String provider) async {
+    final json = await _postJson('/api/integrations/test', {'provider': provider});
+    return (json['message'] as String?) ?? (json['status'] as String?) ?? 'OK';
+  }
+
+  Future<String> testNotifications() async {
+    final json = await _postJson('/api/integrations/notifications/test', const {});
+    return (json['message'] as String?) ?? 'OK';
+  }
+
+  Future<void> updateServerRateLimits({
+    required int downloadKiB,
+    required int uploadKiB,
+  }) async {
+    await _postJson('/api/configure', {
+      'DownloadRateLimit': downloadKiB,
+      'UploadRateLimit': uploadKiB,
+    });
+  }
+
+  Future<Map<String, dynamic>> getDiagnostics() async {
+    return _getJson('/api/diagnostics');
   }
 
   Future<List<Release>> getMovies() async {
@@ -312,6 +518,7 @@ class CloudTorrentApiClient {
     double? duration,
     bool? completed,
     bool? favorite,
+    bool? dismissedContinue,
     int? audioTrack,
     String? subtitleKey,
   }) async {
@@ -326,6 +533,7 @@ class CloudTorrentApiClient {
       if (duration != null && duration > 0) 'duration': duration,
       'completed': ?completed,
       'favorite': ?favorite,
+      'dismissedContinue': ?dismissedContinue,
       'audioTrack': ?audioTrack,
       'subtitleKey': ?subtitleKey,
     };

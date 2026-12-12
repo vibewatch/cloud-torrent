@@ -33,6 +33,7 @@
 			<array>
 				<string>magnet</string>
 				<string>ed2k</string>
+				<string>cloudtorrent</string>
 			</array>
 		</dict>
 	</array>

@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
+import '../features/audio/audio_controller.dart';
 import '../core/models/app_state.dart';
 import '../core/models/media.dart';
+import '../core/models/player_prefs.dart';
 import '../core/models/server_profile.dart';
 import '../core/network/api_client.dart';
+import '../core/offline/offline_manager.dart';
 import '../core/storage/server_store.dart';
 
 typedef ApiClientFactory = CloudTorrentApiClient Function(ServerProfile profile);
@@ -15,12 +18,18 @@ class AppController extends ChangeNotifier {
   AppController({
     ServerVault? store,
     ApiClientFactory? clientFactory,
+    OfflineDownloadManager? offlineManager,
+    AudioPlayerController? audioController,
     this.enablePolling = true,
   }) : _store = store ?? SecureServerStore(),
-       _clientFactory = clientFactory ?? ((p) => CloudTorrentApiClient(profile: p));
+       _clientFactory = clientFactory ?? ((p) => CloudTorrentApiClient(profile: p)),
+       offline = offlineManager ?? OfflineDownloadManager(),
+       audio = audioController ?? AudioPlayerController();
 
   final ServerVault _store;
   final ApiClientFactory _clientFactory;
+  final OfflineDownloadManager offline;
+  final AudioPlayerController audio;
   final bool enablePolling;
 
   bool _initialized = false;
@@ -29,6 +38,7 @@ class AppController extends ChangeNotifier {
   CloudTorrentApiClient? _client;
   ThemeMode _themeMode = ThemeMode.dark;
   Locale? _locale;
+  PlayerPrefs _playerPrefs = const PlayerPrefs();
   AppStateModel? _appState;
   Map<String, WatchHistoryItem> _watchHistory = const {};
   String? _connectionError;
@@ -40,13 +50,16 @@ class AppController extends ChangeNotifier {
   CloudTorrentApiClient? get client => _client;
   ThemeMode get themeMode => _themeMode;
   Locale? get locale => _locale;
+  PlayerPrefs get playerPrefs => _playerPrefs;
   AppStateModel? get appState => _appState;
   Map<String, WatchHistoryItem> get watchHistory => _watchHistory;
   String? get connectionError => _connectionError;
 
   Future<void> init() async {
+    await offline.init();
     _servers = await _store.loadServers();
     _themeMode = await _store.loadThemeMode();
+    _playerPrefs = await _store.loadPlayerPrefs();
     final localeCode = await _store.loadLocaleCode();
     _locale = localeCode != null && localeCode.isNotEmpty ? Locale(localeCode) : null;
     final activeId = await _store.loadActiveServerId();
@@ -132,6 +145,12 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> updatePlayerPrefs(PlayerPrefs prefs) async {
+    _playerPrefs = prefs;
+    await _store.savePlayerPrefs(prefs);
+    notifyListeners();
+  }
+
   Future<void> refreshState() async {
     final api = _client;
     if (api == null) return;
@@ -140,6 +159,9 @@ class AppController extends ChangeNotifier {
       if (_client != api) return;
       _appState = state;
       _connectionError = null;
+      if (offline.pendingSyncCount > 0) {
+        unawaited(offline.flushPendingProgress(api));
+      }
       notifyListeners();
     } catch (e) {
       if (_client != api) return;
@@ -188,6 +210,49 @@ class AppController extends ChangeNotifier {
     await refreshWatchHistory();
   }
 
+  Future<void> setWatchedState(MediaItem item, {required bool completed}) async {
+    final api = _client;
+    if (api == null) return;
+    await api.upsertWatchHistory(
+      key: 'item:${item.id}',
+      itemId: item.id,
+      title: item.displayTitle,
+      seriesTitle: item.effectiveCategory == 'series' ? item.displayTitle : null,
+      season: item.season,
+      episode: item.episode,
+      position: completed ? 0 : 0,
+      completed: completed,
+    );
+    await refreshWatchHistory();
+  }
+
+  Future<void> dismissContinueWatching(MediaItem item) async {
+    final api = _client;
+    if (api == null) return;
+    final key = 'item:${item.id}';
+    await api.upsertWatchHistory(
+      key: key,
+      itemId: item.id,
+      title: item.displayTitle,
+      dismissedContinue: true,
+    );
+    await refreshWatchHistory();
+  }
+
+  Future<void> queueOfflineProgress(MediaItem item, double position, double duration, bool completed) async {
+    await offline.queueProgress(
+      PendingProgressSync(
+        itemId: item.id,
+        title: item.displayTitle,
+        position: position,
+        duration: duration,
+        completed: completed,
+        season: item.season,
+        episode: item.episode,
+      ),
+    );
+  }
+
   Future<bool> handleIncomingLink(String rawLink) async {
     final api = _client;
     final trimmed = rawLink.trim();
@@ -213,6 +278,8 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _pollTimer?.cancel();
     _client?.close();
+    audio.dispose();
+    offline.dispose();
     super.dispose();
   }
 }

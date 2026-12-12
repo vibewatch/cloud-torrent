@@ -4,6 +4,7 @@ import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/i18n/app_strings.dart';
+import '../core/models/server_profile.dart';
 import '../core/utils/formatters.dart';
 import '../features/servers/server_connect_screen.dart';
 import '../features/shell/app_shell.dart';
@@ -53,6 +54,20 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> {
 
   Future<void> _handleUri(Uri uri) async {
     final raw = uri.toString();
+    final paired = ServerProfile.tryParsePairingUri(raw);
+    if (paired != null) {
+      try {
+        final state = await widget.controller.testServer(paired);
+        await widget.controller.saveAndActivateServer(
+          paired.copyWith(serverTitle: state.title, serverVersion: state.version),
+        );
+        final s = AppStrings.forLocale(widget.controller.locale);
+        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.connectedTo}: ${paired.name}')));
+      } catch (e) {
+        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+      return;
+    }
     if (!isSupportedTransferLink(raw)) return;
     try {
       final handled = await widget.controller.handleIncomingLink(raw);

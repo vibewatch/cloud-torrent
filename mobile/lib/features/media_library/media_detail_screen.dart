@@ -9,6 +9,7 @@ import '../../core/models/media.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/poster_image.dart';
 import '../player/cinema_player_screen.dart';
+import 'metadata_matcher_sheet.dart';
 
 class MediaDetailScreen extends StatefulWidget {
   const MediaDetailScreen({
@@ -71,6 +72,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   }
 
   void _launchPlayer(MediaItem target, {double? position}) {
+    if (target.effectiveCategory == 'music' || target.mediaType == 'audio') {
+      final list = widget.episodes.isNotEmpty ? widget.episodes : [target];
+      final idx = list.indexWhere((e) => e.id == target.id);
+      unawaited(widget.controller.audio.playQueue(widget.controller.client!, list, idx < 0 ? 0 : idx));
+      return;
+    }
+    final offlineItem = widget.controller.offline.itemFor(target.id);
     unawaited(
       Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -79,8 +87,33 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
             item: target,
             playlist: widget.episodes.isNotEmpty ? widget.episodes : [target],
             initialPositionSeconds: position,
+            localFilePath: offlineItem != null && offlineItem.isCompleted ? offlineItem.filePath : null,
+            localSubtitles: offlineItem != null && offlineItem.isCompleted
+                ? offlineItem.subtitles
+                    .map((sc) => LocalSubtitleSource(label: sc.label, filePath: sc.filePath, language: sc.language))
+                    .toList()
+                : const [],
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _openMetadataMatcher() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (_) => MetadataMatcherSheet(
+        api: widget.controller.client!,
+        item: _selected,
+        onBound: () {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(AppStrings.of(context).save)),
+            );
+          }
+        },
       ),
     );
   }
@@ -109,6 +142,35 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
               color: isFav ? CinemaColors.accent : null,
             ),
+          ),
+          PopupMenuButton<String>(
+            onSelected: (action) async {
+              if (action == 'match') {
+                await _openMetadataMatcher();
+              } else if (action == 'watched') {
+                await widget.controller.setWatchedState(_selected, completed: !(hist?.completed == true));
+                if (mounted) setState(() {});
+              } else if (action == 'dismiss-continue') {
+                await widget.controller.dismissContinueWatching(_selected);
+                if (mounted) setState(() {});
+              } else if (action == 'offline') {
+                final startedMsg = s.downloadStarted;
+                await widget.controller.offline.enqueueDownload(api, _selected);
+                if (mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(startedMsg)));
+                }
+              }
+            },
+            itemBuilder: (_) => [
+              if (_selected.effectiveCategory != 'music')
+                PopupMenuItem(value: 'match', child: Text(s.matchMetadata)),
+              PopupMenuItem(value: 'offline', child: Text(s.downloadOffline)),
+              PopupMenuItem(
+                value: 'watched',
+                child: Text(hist?.completed == true ? s.markUnwatched : s.markWatched),
+              ),
+              if (hasResume) PopupMenuItem(value: 'dismiss-continue', child: Text(s.dismissContinue)),
+            ],
           ),
         ],
       ),
@@ -175,6 +237,32 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                               : s.play,
                         ),
                       ),
+                    ),
+                    const SizedBox(height: 8),
+                    AnimatedBuilder(
+                      animation: widget.controller.offline,
+                      builder: (_, _) {
+                        final off = widget.controller.offline.itemFor(_selected.id);
+                        if (off != null && off.isCompleted) {
+                          return OutlinedButton.icon(
+                            onPressed: () => _launchPlayer(_selected),
+                            icon: const Icon(Icons.offline_pin_rounded, color: CinemaColors.success, size: 18),
+                            label: Text(s.offlineMode),
+                          );
+                        }
+                        if (off != null && off.isDownloading) {
+                          return OutlinedButton.icon(
+                            onPressed: () => widget.controller.offline.pauseDownload(_selected.id),
+                            icon: const Icon(Icons.downloading_rounded, size: 18),
+                            label: Text('${(off.progress * 100).round()}%'),
+                          );
+                        }
+                        return OutlinedButton.icon(
+                          onPressed: () => unawaited(widget.controller.offline.enqueueDownload(api, _selected)),
+                          icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                          label: Text(s.downloadOffline),
+                        );
+                      },
                     ),
                   ],
                 ),

@@ -10,7 +10,8 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/poster_image.dart';
 import 'media_detail_screen.dart';
 
-enum _LibraryFilter { all, continueWatching, favorites, movie, series, music }
+enum _LibraryFilter { all, continueWatching, unwatched, favorites, movie, series, music }
+enum _LibrarySort { recent, title, rating, year, size }
 
 class _LibraryEntry {
   _LibraryEntry({
@@ -36,7 +37,10 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   List<MediaItem> _items = const [];
   List<MediaLocation> _locations = const [];
   String? _selectedLocationId;
+  String? _selectedGenre;
+  int? _selectedYear;
   _LibraryFilter _filter = _LibraryFilter.all;
+  _LibrarySort _sort = _LibrarySort.recent;
   bool _loading = true;
   String? _error;
 
@@ -105,12 +109,20 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
         return a.fileName.compareTo(b.fileName);
       });
       final primary = members.first;
+      if (_selectedGenre != null && !(primary.catalog?.genres.contains(_selectedGenre) ?? false)) {
+        continue;
+      }
+      if (_selectedYear != null && primary.year != _selectedYear) {
+        continue;
+      }
       final anyInProgress = members.any((m) => widget.controller.historyForMediaItem(m.id)?.isInProgress == true);
       final anyFavorite = members.any((m) => widget.controller.historyForMediaItem(m.id)?.favorite == true);
+      final allWatched = members.every((m) => widget.controller.historyForMediaItem(m.id)?.completed == true);
 
       final keep = switch (_filter) {
         _LibraryFilter.all => true,
         _LibraryFilter.continueWatching => anyInProgress,
+        _LibraryFilter.unwatched => !allWatched,
         _LibraryFilter.favorites => anyFavorite,
         _LibraryFilter.movie => primary.effectiveCategory == 'movie',
         _LibraryFilter.series => primary.effectiveCategory == 'series',
@@ -122,13 +134,38 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     }
 
     if (_filter == _LibraryFilter.continueWatching) {
-      entries.sort((a, b) {
-        final aTs = _latestUpdatedAt(a.members);
-        final bTs = _latestUpdatedAt(b.members);
-        return bTs.compareTo(aTs);
-      });
+      entries.sort((a, b) => _latestUpdatedAt(b.members).compareTo(_latestUpdatedAt(a.members)));
+    } else {
+      switch (_sort) {
+        case _LibrarySort.recent:
+          break;
+        case _LibrarySort.title:
+          entries.sort((a, b) => a.primary.displayTitle.toLowerCase().compareTo(b.primary.displayTitle.toLowerCase()));
+        case _LibrarySort.rating:
+          entries.sort((a, b) => (b.primary.catalog?.rating ?? 0).compareTo(a.primary.catalog?.rating ?? 0));
+        case _LibrarySort.year:
+          entries.sort((a, b) => b.primary.year.compareTo(a.primary.year));
+        case _LibrarySort.size:
+          entries.sort((a, b) => b.primary.size.compareTo(a.primary.size));
+      }
     }
     return entries;
+  }
+
+  List<String> _availableGenres() {
+    final set = <String>{};
+    for (final it in _items) {
+      if (it.catalog != null) set.addAll(it.catalog!.genres);
+    }
+    return set.toList()..sort();
+  }
+
+  List<int> _availableYears() {
+    final set = <int>{};
+    for (final it in _items) {
+      if (it.year > 1900) set.add(it.year);
+    }
+    return set.toList()..sort((a, b) => b.compareTo(a));
   }
 
   int _latestUpdatedAt(List<MediaItem> members) {
@@ -202,6 +239,11 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                           onTap: () => setState(() => _filter = _LibraryFilter.continueWatching),
                         ),
                         _FilterChip(
+                          label: s.unwatched,
+                          selected: _filter == _LibraryFilter.unwatched,
+                          onTap: () => setState(() => _filter = _LibraryFilter.unwatched),
+                        ),
+                        _FilterChip(
                           label: s.favorites,
                           icon: Icons.favorite_outline_rounded,
                           selected: _filter == _LibraryFilter.favorites,
@@ -222,9 +264,57 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                           selected: _filter == _LibraryFilter.music,
                           onTap: () => setState(() => _filter = _LibraryFilter.music),
                         ),
+                        PopupMenuButton<_LibrarySort>(
+                          tooltip: s.isZh ? '排序' : 'Sort',
+                          onSelected: (v) => setState(() => _sort = v),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(value: _LibrarySort.recent, child: Text(s.isZh ? '最近入库' : 'Recently added')),
+                            PopupMenuItem(value: _LibrarySort.title, child: Text(s.isZh ? '按标题' : 'Title')),
+                            PopupMenuItem(value: _LibrarySort.rating, child: Text(s.isZh ? '按评分' : 'Rating')),
+                            PopupMenuItem(value: _LibrarySort.year, child: Text(s.isZh ? '按年份' : 'Year')),
+                            PopupMenuItem(value: _LibrarySort.size, child: Text(s.isZh ? '按体积' : 'Size')),
+                          ],
+                          child: Chip(
+                            avatar: const Icon(Icons.sort_rounded, size: 16),
+                            label: Text(s.isZh ? '排序' : 'Sort'),
+                          ),
+                        ),
                       ],
                     ),
                   ),
+                  if (_availableGenres().isNotEmpty || _availableYears().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          if (_selectedGenre != null || _selectedYear != null)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ActionChip(
+                                label: Text(s.clear),
+                                onPressed: () => setState(() {
+                                  _selectedGenre = null;
+                                  _selectedYear = null;
+                                }),
+                              ),
+                            ),
+                          for (final g in _availableGenres().take(8))
+                            _FilterChip(
+                              label: g,
+                              selected: _selectedGenre == g,
+                              onTap: () => setState(() => _selectedGenre = _selectedGenre == g ? null : g),
+                            ),
+                          for (final y in _availableYears().take(6))
+                            _FilterChip(
+                              label: '$y',
+                              selected: _selectedYear == y,
+                              onTap: () => setState(() => _selectedYear = _selectedYear == y ? null : y),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (_locations.length > 1) ...[
                     const SizedBox(height: 8),
                     SingleChildScrollView(

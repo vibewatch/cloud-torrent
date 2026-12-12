@@ -402,6 +402,50 @@ class OnlineSubtitleResult {
   }
 }
 
+class MediaJobModel {
+  const MediaJobModel({
+    required this.id,
+    required this.status,
+    this.url = '',
+    this.startOffset = 0,
+    this.directVideo = false,
+    this.hwAccel = '',
+    this.maxHeight = 0,
+    this.videoCodec = '',
+    this.audioCodec = '',
+    this.resolution = '',
+    this.error,
+  });
+
+  final String id;
+  final String status;
+  final String url;
+  final double startOffset;
+  final bool directVideo;
+  final String hwAccel;
+  final int maxHeight;
+  final String videoCodec;
+  final String audioCodec;
+  final String resolution;
+  final String? error;
+
+  factory MediaJobModel.fromJson(Map<String, dynamic> json) {
+    return MediaJobModel(
+      id: (json['id'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      url: (json['url'] as String?) ?? '',
+      startOffset: (json['startOffset'] as num?)?.toDouble() ?? 0,
+      directVideo: json['directVideo'] == true,
+      hwAccel: (json['hwAccel'] as String?) ?? '',
+      maxHeight: (json['maxHeight'] as num?)?.toInt() ?? 0,
+      videoCodec: (json['videoCodec'] as String?) ?? '',
+      audioCodec: (json['audioCodec'] as String?) ?? '',
+      resolution: (json['resolution'] as String?) ?? '',
+      error: json['error'] as String?,
+    );
+  }
+}
+
 class WatchHistoryItem {
   const WatchHistoryItem({
     required this.key,

@@ -1,13 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/app_state.dart';
+import '../../core/models/management.dart';
 import '../../core/utils/formatters.dart';
+import '../offline/offline_screen.dart';
 import '../servers/server_connect_screen.dart';
+import '../subscriptions/subscriptions_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -20,21 +25,28 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   NetworkStatusResponse? _network;
+  IntegrationsOverviewModel? _integrations;
   bool _refreshingNet = false;
+  String? _testingKey;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_loadNetwork());
+    unawaited(_loadAll());
   }
 
-  Future<void> _loadNetwork() async {
+  Future<void> _loadAll() async {
     final api = widget.controller.client;
     if (api == null) return;
-    try {
-      final net = await api.getNetworkStatus();
-      if (mounted) setState(() => _network = net);
-    } catch (_) {}
+    final results = await Future.wait([
+      api.getNetworkStatus().then<NetworkStatusResponse?>((v) => v).catchError((_) => null),
+      api.getIntegrations().then<IntegrationsOverviewModel?>((v) => v).catchError((_) => null),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      if (results[0] is NetworkStatusResponse) _network = results[0] as NetworkStatusResponse;
+      if (results[1] is IntegrationsOverviewModel) _integrations = results[1] as IntegrationsOverviewModel;
+    });
   }
 
   Future<void> _triggerRefreshNetwork() async {
@@ -50,6 +62,100 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _editBandwidthLimits() async {
+    final s = AppStrings.of(context);
+    final cfg = widget.controller.appState?.config;
+    final dlCtrl = TextEditingController(text: '${cfg?.downloadRateLimit ?? 0}');
+    final ulCtrl = TextEditingController(text: '${cfg?.uploadRateLimit ?? 0}');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.rateLimit),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: dlCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: s.isZh ? '下载限速 (KiB/s，0 = 不限)' : 'Download limit (KiB/s, 0 = unlimited)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ulCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: s.isZh ? '上传限速 (KiB/s，0 = 不限)' : 'Upload limit (KiB/s, 0 = unlimited)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.cancel)),
+          FilledButton(
+            onPressed: () async {
+              final dl = int.tryParse(dlCtrl.text.trim()) ?? 0;
+              final ul = int.tryParse(ulCtrl.text.trim()) ?? 0;
+              await widget.controller.client!.updateServerRateLimits(downloadKiB: dl, uploadKiB: ul);
+              unawaited(widget.controller.refreshState());
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: Text(s.save),
+          ),
+        ],
+      ),
+    );
+    dlCtrl.dispose();
+    ulCtrl.dispose();
+  }
+
+  Future<void> _runTest(String key, Future<String> Function() fn) async {
+    setState(() => _testingKey = key);
+    try {
+      final msg = await fn();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$key: $msg')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$key: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _testingKey = null);
+    }
+  }
+
+  Future<void> _showDiagnostics() async {
+    final s = AppStrings.of(context);
+    try {
+      final data = await widget.controller.client!.getDiagnostics();
+      final pretty = const JsonEncoder.withIndent('  ').convert(data);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.isZh ? '脱敏诊断报告' : 'Sanitized Diagnostics'),
+          content: SizedBox(
+            width: 440,
+            height: 360,
+            child: SingleChildScrollView(
+              child: SelectableText(pretty, style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace')),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                unawaited(Clipboard.setData(ClipboardData(text: pretty)));
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.linkCopied)));
+              },
+              child: Text(s.copyLink),
+            ),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(s.close)),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
@@ -58,11 +164,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final state = widget.controller.appState;
     final p2p = _network?.p2p ?? state?.p2p;
     final rl = _network?.rateLimit ?? state?.rateLimit;
+    final integ = _integrations;
 
     return RefreshIndicator(
       color: CinemaColors.accent,
       onRefresh: () async {
-        await Future.wait([widget.controller.refreshState(), _loadNetwork()]);
+        await Future.wait([widget.controller.refreshState(), _loadAll()]);
       },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -93,6 +200,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Text(s.switchServer),
                   ),
                 ),
+                if (srv != null) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.qr_code_2_rounded, size: 20),
+                    title: Text(s.exportPairing),
+                    onTap: () {
+                      unawaited(Clipboard.setData(ClipboardData(text: srv.toPairingUri().toString())));
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.linkCopied)));
+                    },
+                  ),
+                ],
                 if (state != null) ...[
                   const Divider(height: 1),
                   ListTile(
@@ -112,13 +231,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ListTile(
                     dense: true,
                     title: Text(s.rateLimit),
-                    trailing: Text(
-                      (rl != null && (rl.downloadRateLimit > 0 || rl.uploadRateLimit > 0))
-                          ? '↓ ${rl.downloadRateLimit} / ↑ ${rl.uploadRateLimit} KiB/s'
-                          : s.unlimited,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          (rl != null && (rl.downloadRateLimit > 0 || rl.uploadRateLimit > 0))
+                              ? '↓ ${rl.downloadRateLimit} / ↑ ${rl.uploadRateLimit} KiB/s'
+                              : s.unlimited,
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.edit_outlined, size: 16),
+                      ],
                     ),
+                    onTap: _editBandwidthLimits,
                   ),
                 ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          // Quick Tools: Offline Downloads, Subscriptions & Diagnostics
+          Card(
+            child: Column(
+              children: [
+                AnimatedBuilder(
+                  animation: widget.controller.offline,
+                  builder: (_, _) => ListTile(
+                    leading: const Icon(Icons.offline_pin_rounded, color: CinemaColors.success),
+                    title: Text(s.offlineDownloads),
+                    subtitle: Text(
+                      '${widget.controller.offline.completedItems.length} · ${formatBytes(widget.controller.offline.totalBytesUsed)}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      unawaited(
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => OfflineDownloadsScreen(controller: widget.controller),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.rss_feed_rounded, color: CinemaColors.accent),
+                  title: Text(s.subscriptions),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => SubscriptionsScreen(controller: widget.controller),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.health_and_safety_outlined),
+                  title: Text(s.isZh ? '查看脱敏诊断报告' : 'View sanitized diagnostics'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _showDiagnostics,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.cleaning_services_outlined),
+                  title: Text(s.clearCache),
+                  onTap: () {
+                    PaintingBinding.instance.imageCache.clear();
+                    PaintingBinding.instance.imageCache.clearLiveImages();
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.cacheCleared)));
+                  },
+                ),
               ],
             ),
           ),
@@ -160,19 +349,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         if (_network != null && _network!.providersTotal > 0) ...[
                           const Divider(height: 16),
-                          _KeyVal(
-                            'Indexers',
-                            '${_network!.providersHealthy} / ${_network!.providersTotal} healthy',
-                          ),
+                          _KeyVal('Indexers', '${_network!.providersHealthy} / ${_network!.providersTotal} healthy'),
                         ],
                       ],
                     ),
             ),
           ),
 
+          if (integ != null) ...[
+            const SizedBox(height: 20),
+            Text(s.isZh ? '集成、代理与推送测试' : 'Integrations, Proxy & Notifications', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  _IntegrationRow(
+                    title: 'TMDB',
+                    configured: integ.tmdb.configured,
+                    busy: _testingKey == 'tmdb',
+                    onTest: () => unawaited(_runTest('tmdb', () => widget.controller.client!.testIntegration('tmdb'))),
+                  ),
+                  const Divider(height: 1),
+                  _IntegrationRow(
+                    title: 'ASSRT / OpenSubtitles',
+                    configured: integ.assrt.configured || integ.openSubtitles.configured,
+                    busy: _testingKey == 'assrt',
+                    onTest: () => unawaited(_runTest('assrt', () => widget.controller.client!.testIntegration('assrt'))),
+                  ),
+                  const Divider(height: 1),
+                  _IntegrationRow(
+                    title: s.isZh ? '出站代理' : 'Outbound Proxy',
+                    configured: integ.outboundProxy.configured,
+                    busy: _testingKey == 'proxy',
+                    onTest: () => unawaited(_runTest('proxy', () => widget.controller.client!.testIntegration('proxy'))),
+                  ),
+                  const Divider(height: 1),
+                  _IntegrationRow(
+                    title: s.isZh ? '消息推送通知' : 'Push Notifications',
+                    configured: integ.notificationsEnabled,
+                    busy: _testingKey == 'notifications',
+                    onTest: () => unawaited(_runTest('notifications', () => widget.controller.client!.testNotifications())),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
           const SizedBox(height: 20),
 
-          // Appearance & Language
+          // Appearance, Language & Default Player Quality
           Text(s.appearance, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Card(
@@ -207,11 +432,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       unawaited(widget.controller.setLocaleCode(code.isEmpty ? null : code));
                     },
                   ),
+                  const SizedBox(height: 16),
+                  Text(s.quality, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  SegmentedButton<int>(
+                    segments: const [
+                      ButtonSegment(value: 0, label: Text('Orig')),
+                      ButtonSegment(value: 1080, label: Text('1080p')),
+                      ButtonSegment(value: 720, label: Text('720p')),
+                      ButtonSegment(value: 480, label: Text('480p')),
+                    ],
+                    selected: {widget.controller.playerPrefs.defaultQuality},
+                    onSelectionChanged: (sel) => unawaited(
+                      widget.controller.updatePlayerPrefs(
+                        widget.controller.playerPrefs.copyWith(defaultQuality: sel.first),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _IntegrationRow extends StatelessWidget {
+  const _IntegrationRow({
+    required this.title,
+    required this.configured,
+    required this.busy,
+    required this.onTest,
+  });
+
+  final String title;
+  final bool configured;
+  final bool busy;
+  final VoidCallback onTest;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      dense: true,
+      leading: Icon(
+        Icons.circle,
+        size: 10,
+        color: configured ? CinemaColors.success : Colors.grey,
+      ),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+      trailing: TextButton(
+        onPressed: busy ? null : onTest,
+        child: busy
+            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Text('Test'),
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/theme.dart';
@@ -10,6 +11,7 @@ import '../../core/models/search.dart';
 import '../../core/utils/formatters.dart';
 
 enum _ProtocolFilter { all, bt, p2p }
+enum _SearchSort { health, size, name }
 
 class ResourceSearchScreen extends StatefulWidget {
   const ResourceSearchScreen({super.key, required this.controller});
@@ -21,8 +23,12 @@ class ResourceSearchScreen extends StatefulWidget {
 }
 
 class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
+  static const _historyKey = 'cloud_torrent_search_history_v1';
   final _queryCtrl = TextEditingController();
   _ProtocolFilter _protocol = _ProtocolFilter.all;
+  _SearchSort _sort = _SearchSort.health;
+  int _minSizeGb = 0; // 0 = any, 1 = >= 1 GiB, 5 = >= 5 GiB
+  List<String> _history = const [];
   List<SearchResultItem> _results = const [];
   bool _hasMore = false;
   int _page = 1;
@@ -31,6 +37,29 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
   bool _loadingMore = false;
   String? _error;
   String? _busyLink;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadHistory());
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_historyKey);
+      if (mounted && saved != null) setState(() => _history = saved);
+    } catch (_) {}
+  }
+
+  Future<void> _recordHistory(String query) async {
+    final updated = [query, ..._history.where((e) => e.toLowerCase() != query.toLowerCase())].take(8).toList();
+    setState(() => _history = updated);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_historyKey, updated);
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -55,6 +84,7 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
     });
 
     try {
+      if (!append) unawaited(_recordHistory(q));
       final resp = await api.searchResources(q, page: nextPage);
       if (!mounted) return;
       setState(() {
@@ -75,13 +105,24 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
     }
   }
 
-  // Non-destructive client-side protocol filter so switching tabs never drops results.
+  // Non-destructive client-side protocol + size filter + sort so switching never drops results.
   List<SearchResultItem> _visibleResults() {
-    return switch (_protocol) {
+    final minBytes = _minSizeGb * 1024 * 1024 * 1024;
+    final filtered = switch (_protocol) {
       _ProtocolFilter.all => _results,
       _ProtocolFilter.bt => _results.where((r) => r.isBitTorrent).toList(),
       _ProtocolFilter.p2p => _results.where((r) => r.isP2pEd2k).toList(),
-    };
+    }.where((r) => minBytes == 0 || r.size >= minBytes).toList();
+
+    switch (_sort) {
+      case _SearchSort.health:
+        filtered.sort((a, b) => b.healthCount.compareTo(a.healthCount));
+      case _SearchSort.size:
+        filtered.sort((a, b) => b.size.compareTo(a.size));
+      case _SearchSort.name:
+        filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    return filtered;
   }
 
   Future<void> _download(SearchResultItem item) async {
@@ -197,6 +238,25 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                             selected: _protocol == _ProtocolFilter.p2p,
                             onSelected: (_) => setState(() => _protocol = _ProtocolFilter.p2p),
                           ),
+                          const SizedBox(width: 8),
+                          ChoiceChip(
+                            label: Text(_minSizeGb == 0 ? (s.isZh ? '体积不限' : 'Any size') : '≥ $_minSizeGb GiB'),
+                            selected: _minSizeGb > 0,
+                            onSelected: (_) => setState(() => _minSizeGb = _minSizeGb == 0 ? 1 : (_minSizeGb == 1 ? 5 : 0)),
+                          ),
+                          const SizedBox(width: 8),
+                          PopupMenuButton<_SearchSort>(
+                            onSelected: (v) => setState(() => _sort = v),
+                            itemBuilder: (_) => [
+                              PopupMenuItem(value: _SearchSort.health, child: Text(s.isZh ? '按健康度' : 'Seeders / Sources')),
+                              PopupMenuItem(value: _SearchSort.size, child: Text(s.isZh ? '按体积' : 'Size')),
+                              PopupMenuItem(value: _SearchSort.name, child: Text(s.isZh ? '按名称' : 'Name')),
+                            ],
+                            child: Chip(
+                              avatar: const Icon(Icons.sort_rounded, size: 16),
+                              label: Text(s.isZh ? '排序' : 'Sort'),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -209,6 +269,24 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                     ),
                 ],
               ),
+              if (_lastQuery.isEmpty && _history.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final h in _history)
+                      ActionChip(
+                        avatar: const Icon(Icons.history_rounded, size: 15),
+                        label: Text(h),
+                        onPressed: () {
+                          _queryCtrl.text = h;
+                          unawaited(_runSearch());
+                        },
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

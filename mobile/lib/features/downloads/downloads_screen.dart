@@ -6,9 +6,11 @@ import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/app_state.dart';
+import '../../core/models/media.dart';
 import '../../core/utils/formatters.dart';
+import '../media_library/media_import_sheet.dart';
 
-enum _DownloadFilter { all, active, completed, seeding }
+enum _DownloadFilter { all, active, completed, seeding, staged }
 
 class DownloadsScreen extends StatefulWidget {
   const DownloadsScreen({super.key, required this.controller});
@@ -22,6 +24,25 @@ class DownloadsScreen extends StatefulWidget {
 class _DownloadsScreenState extends State<DownloadsScreen> {
   _DownloadFilter _filter = _DownloadFilter.all;
   String? _busyHash;
+  List<MediaItem> _stagedItems = const [];
+  bool _loadingStaged = false;
+
+  Future<void> _loadStaged() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() => _loadingStaged = true);
+    try {
+      final resp = await api.getMediaLibrary(storage: 'staged');
+      if (mounted) {
+        setState(() {
+          _stagedItems = resp.items;
+          _loadingStaged = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingStaged = false);
+    }
+  }
 
   List<TorrentItem> _filtered(List<TorrentItem> all) {
     return switch (_filter) {
@@ -29,6 +50,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       _DownloadFilter.active => all.where((t) => !t.isCompleted).toList(),
       _DownloadFilter.completed => all.where((t) => t.isCompleted).toList(),
       _DownloadFilter.seeding => all.where((t) => t.isSeeding).toList(),
+      _DownloadFilter.staged => const [],
     };
   }
 
@@ -53,49 +75,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (_) => SafeArea(
-        child: DraggableScrollableSheet(
-          initialChildSize: 0.65,
-          minChildSize: 0.4,
-          maxChildSize: 0.9,
-          expand: false,
-          builder: (_, scrollCtrl) => FutureBuilder<List<TorrentFile>>(
-            future: api.getTorrentFiles(item.infoHash),
-            builder: (ctx, snap) {
-              if (!snap.hasData) {
-                return const Center(child: CircularProgressIndicator(color: CinemaColors.accent));
-              }
-              final files = snap.data!;
-              return ListView.separated(
-                controller: scrollCtrl,
-                padding: const EdgeInsets.all(16),
-                itemCount: files.length + 1,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (_, idx) {
-                  if (idx == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Text(
-                        '${s.torrentFiles} (${files.length})',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                      ),
-                    );
-                  }
-                  final f = files[idx - 1];
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      f.ready ? Icons.check_circle_rounded : Icons.insert_drive_file_outlined,
-                      color: f.ready ? CinemaColors.success : null,
-                    ),
-                    title: Text(f.path, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                    subtitle: Text('${formatBytes(f.size)} · ${f.percent.toStringAsFixed(0)}%'),
-                  );
-                },
-              );
-            },
-          ),
-        ),
+      builder: (_) => _TorrentFileSelectionSheet(
+        api: api,
+        item: item,
+        strings: s,
+        onConfirmed: () => unawaited(widget.controller.refreshState()),
       ),
     );
   }
@@ -104,6 +88,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final s = AppStrings.of(context);
     final textCtrl = TextEditingController();
     String? inlineError;
+    var chooseFiles = false;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -124,6 +109,14 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   errorText: inlineError,
                 ),
               ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: chooseFiles,
+                onChanged: (v) => setDialogState(() => chooseFiles = v == true),
+                title: Text(s.chooseFiles),
+              ),
             ],
           ),
           actions: [
@@ -136,7 +129,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   return;
                 }
                 try {
-                  await widget.controller.client!.addUrl(payload);
+                  await widget.controller.client!.addUrl(payload, review: chooseFiles);
                   unawaited(widget.controller.refreshState());
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {
@@ -146,7 +139,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   setDialogState(() => inlineError = e.toString());
                 }
               },
-              child: Text(s.quickAddSubmit),
+              child: Text(chooseFiles ? s.chooseFiles : s.quickAddSubmit),
             ),
           ],
         ),
@@ -214,6 +207,10 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                             _Chip(s.filterActive, _filter == _DownloadFilter.active, () => setState(() => _filter = _DownloadFilter.active)),
                             _Chip(s.filterCompleted, _filter == _DownloadFilter.completed, () => setState(() => _filter = _DownloadFilter.completed)),
                             _Chip(s.filterSeeding, _filter == _DownloadFilter.seeding, () => setState(() => _filter = _DownloadFilter.seeding)),
+                            _Chip(s.organizeAndImport, _filter == _DownloadFilter.staged, () {
+                              setState(() => _filter = _DownloadFilter.staged);
+                              unawaited(_loadStaged());
+                            }),
                           ],
                         ),
                       ),
@@ -231,7 +228,41 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
           ),
           Expanded(
-            child: items.isEmpty
+            child: _filter == _DownloadFilter.staged
+                ? _loadingStaged
+                    ? const Center(child: CircularProgressIndicator(color: CinemaColors.accent))
+                    : _stagedItems.isEmpty
+                        ? Center(child: Text(s.noDownloads))
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                            itemCount: _stagedItems.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 8),
+                            itemBuilder: (_, idx) {
+                              final item = _stagedItems[idx];
+                              return Card(
+                                child: ListTile(
+                                  title: Text(item.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  subtitle: Text('${item.fileName} · ${formatBytes(item.size)}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  trailing: FilledButton(
+                                    onPressed: () async {
+                                      await showModalBottomSheet<void>(
+                                        context: context,
+                                        isScrollControlled: true,
+                                        backgroundColor: Theme.of(context).colorScheme.surface,
+                                        builder: (_) => MediaImportSheet(
+                                          api: widget.controller.client!,
+                                          item: item,
+                                          onImported: () => unawaited(_loadStaged()),
+                                        ),
+                                      );
+                                    },
+                                    child: Text(s.isZh ? '入库' : 'Import'),
+                                  ),
+                                ),
+                              );
+                            },
+                          )
+                : items.isEmpty
                 ? ListView(
                     children: [
                       const SizedBox(height: 110),
@@ -408,6 +439,152 @@ class _Chip extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap()),
+    );
+  }
+}
+
+class _TorrentFileSelectionSheet extends StatefulWidget {
+  const _TorrentFileSelectionSheet({
+    required this.api,
+    required this.item,
+    required this.strings,
+    required this.onConfirmed,
+  });
+
+  final dynamic api;
+  final TorrentItem item;
+  final AppStrings strings;
+  final VoidCallback onConfirmed;
+
+  @override
+  State<_TorrentFileSelectionSheet> createState() => _TorrentFileSelectionSheetState();
+}
+
+class _TorrentFileSelectionSheetState extends State<_TorrentFileSelectionSheet> {
+  List<TorrentFile> _files = const [];
+  final Set<String> _selected = {};
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await widget.api.getTorrentFiles(widget.item.infoHash) as List<TorrentFile>;
+      if (!mounted) return;
+      setState(() {
+        _files = list;
+        for (final f in list) {
+          if (f.selected || !widget.item.review) _selected.add(f.path);
+        }
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  bool _isVideo(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.mkv') || lower.endsWith('.mp4') || lower.endsWith('.avi') || lower.endsWith('.mov') || lower.endsWith('.ts');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final totalSelectedBytes = _files.where((f) => _selected.contains(f.path)).fold<int>(0, (sum, f) => sum + f.size);
+
+    return SafeArea(
+      child: DraggableScrollableSheet(
+        initialChildSize: 0.72,
+        minChildSize: 0.45,
+        maxChildSize: 0.92,
+        expand: false,
+        builder: (_, scrollCtrl) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${s.torrentFiles} (${_selected.length}/${_files.length} · ${formatBytes(totalSelectedBytes)})',
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _selected
+                          ..clear()
+                          ..addAll(_files.where((f) => _isVideo(f.path)).map((f) => f.path));
+                      });
+                    },
+                    child: Text(s.isZh ? '仅视频' : 'Video only'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator(color: CinemaColors.accent))
+                  : ListView.separated(
+                      controller: scrollCtrl,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      itemCount: _files.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final f = _files[idx];
+                        return CheckboxListTile(
+                          dense: true,
+                          value: _selected.contains(f.path),
+                          onChanged: (v) {
+                            setState(() {
+                              if (v == true) {
+                                _selected.add(f.path);
+                              } else {
+                                _selected.remove(f.path);
+                              }
+                            });
+                          },
+                          title: Text(f.path, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                          subtitle: Text('${formatBytes(f.size)} · ${f.percent.toStringAsFixed(0)}%'),
+                        );
+                      },
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _saving || _selected.isEmpty
+                      ? null
+                      : () async {
+                          setState(() => _saving = true);
+                          try {
+                            await widget.api.confirmFileSelection(
+                              infoHash: widget.item.infoHash,
+                              all: _selected.length == _files.length,
+                              files: _selected.toList(),
+                            );
+                            widget.onConfirmed();
+                            if (context.mounted) Navigator.pop(context);
+                          } finally {
+                            if (mounted) setState(() => _saving = false);
+                          }
+                        },
+                  child: Text(s.confirm),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

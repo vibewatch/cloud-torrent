@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -6,6 +9,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/models/server_profile.dart';
 import '../../core/network/api_client.dart';
 import '../../core/utils/formatters.dart';
+import '../offline/offline_screen.dart';
 
 class ServerConnectScreen extends StatefulWidget {
   const ServerConnectScreen({
@@ -38,6 +42,48 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
     _userCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _importPairingLink() async {
+    final s = AppStrings.of(context);
+    final ctrl = TextEditingController();
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if (clip?.text != null && clip!.text!.trim().startsWith('cloudtorrent://')) {
+      ctrl.text = clip.text!.trim();
+    }
+    if (!mounted) {
+      ctrl.dispose();
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.pairViaUri),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          decoration: const InputDecoration(hintText: 'cloudtorrent://connect?url=https://...'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.cancel)),
+          FilledButton(
+            onPressed: () {
+              final parsed = ServerProfile.tryParsePairingUri(ctrl.text);
+              if (parsed == null) {
+                setState(() => _errorText = s.invalidServerUrl);
+                Navigator.pop(ctx);
+                return;
+              }
+              _populateForEdit(parsed);
+              _editingId = null;
+              Navigator.pop(ctx);
+            },
+            child: Text(s.confirm),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
   }
 
   void _populateForEdit(ServerProfile profile) {
@@ -244,9 +290,20 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          _editingId == null ? s.addServer : s.editServer,
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _editingId == null ? s.addServer : s.editServer,
+                                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _importPairingLink,
+                              icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                              label: Text(s.pairViaUri),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 14),
                         TextField(
@@ -329,6 +386,22 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                     ),
                   ),
                 ),
+                if (widget.controller.offline.completedItems.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      unawaited(
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => OfflineDownloadsScreen(controller: widget.controller),
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.offline_pin_rounded, color: CinemaColors.success),
+                    label: Text('${s.offlineDownloads} (${widget.controller.offline.completedItems.length})'),
+                  ),
+                ],
               ],
             ),
           ),

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/player_prefs.dart';
 import '../models/server_profile.dart';
 
 abstract class ServerVault {
@@ -15,6 +16,8 @@ abstract class ServerVault {
   Future<void> saveThemeMode(ThemeMode mode);
   Future<String?> loadLocaleCode();
   Future<void> saveLocaleCode(String? code);
+  Future<PlayerPrefs> loadPlayerPrefs();
+  Future<void> savePlayerPrefs(PlayerPrefs prefs);
 }
 
 class SecureServerStore implements ServerVault {
@@ -26,6 +29,7 @@ class SecureServerStore implements ServerVault {
   static const _activeServerKey = 'cloud_torrent_active_server_v1';
   static const _themeKey = 'cloud_torrent_theme_v1';
   static const _localeKey = 'cloud_torrent_locale_v1';
+  static const _playerPrefsKey = 'cloud_torrent_player_prefs_v1';
 
   final FlutterSecureStorage _secure;
 
@@ -108,6 +112,26 @@ class SecureServerStore implements ServerVault {
       await prefs.setString(_localeKey, code);
     }
   }
+
+  @override
+  Future<PlayerPrefs> loadPlayerPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_playerPrefsKey);
+      if (raw == null || raw.isEmpty) return const PlayerPrefs();
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return PlayerPrefs.fromJson(decoded);
+      }
+    } catch (_) {}
+    return const PlayerPrefs();
+  }
+
+  @override
+  Future<void> savePlayerPrefs(PlayerPrefs playerPrefs) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_playerPrefsKey, jsonEncode(playerPrefs.toJson()));
+  }
 }
 
 class InMemoryServerStore implements ServerVault {
@@ -116,15 +140,18 @@ class InMemoryServerStore implements ServerVault {
     String? initialActiveId,
     ThemeMode initialTheme = ThemeMode.dark,
     String? initialLocale,
+    PlayerPrefs initialPlayerPrefs = const PlayerPrefs(),
   }) : _servers = List.of(initialServers ?? const []),
        _activeId = initialActiveId,
        _theme = initialTheme,
-       _locale = initialLocale;
+       _locale = initialLocale,
+       _playerPrefs = initialPlayerPrefs;
 
   List<ServerProfile> _servers;
   String? _activeId;
   ThemeMode _theme;
   String? _locale;
+  PlayerPrefs _playerPrefs;
 
   @override
   Future<List<ServerProfile>> loadServers() async => List.of(_servers);
@@ -156,5 +183,13 @@ class InMemoryServerStore implements ServerVault {
   @override
   Future<void> saveLocaleCode(String? code) async {
     _locale = code;
+  }
+
+  @override
+  Future<PlayerPrefs> loadPlayerPrefs() async => _playerPrefs;
+
+  @override
+  Future<void> savePlayerPrefs(PlayerPrefs prefs) async {
+    _playerPrefs = prefs;
   }
 }

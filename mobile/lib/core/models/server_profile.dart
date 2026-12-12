@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../utils/formatters.dart';
+
 class ServerProfile {
   const ServerProfile({
     required this.id,
@@ -59,6 +61,35 @@ class ServerProfile {
       password: password ?? this.password,
       serverVersion: serverVersion ?? this.serverVersion,
       serverTitle: serverTitle ?? this.serverTitle,
+    );
+  }
+
+  Uri toPairingUri({bool includeCredentials = false}) {
+    return Uri(
+      scheme: 'cloudtorrent',
+      host: 'connect',
+      queryParameters: {
+        'url': baseUrl,
+        'name': name,
+        if (includeCredentials && username.isNotEmpty) 'user': username,
+        if (includeCredentials && password.isNotEmpty) 'pass': password,
+      },
+    );
+  }
+
+  static ServerProfile? tryParsePairingUri(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'cloudtorrent') return null;
+    final rawUrl = uri.queryParameters['url'] ?? '';
+    final normalized = normalizeServerUrl(rawUrl);
+    if (normalized == null) return null;
+    final name = (uri.queryParameters['name'] ?? '').trim();
+    return ServerProfile(
+      id: 'srv_${DateTime.now().microsecondsSinceEpoch}',
+      name: name.isEmpty ? Uri.parse(normalized).host : name,
+      baseUrl: normalized,
+      username: (uri.queryParameters['user'] ?? '').trim(),
+      password: uri.queryParameters['pass'] ?? '',
     );
   }
 

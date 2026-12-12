@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
+import '../audio/mini_audio_bar.dart';
 import '../downloads/downloads_screen.dart';
 import '../media_library/media_library_screen.dart';
 import '../movies/discover_screen.dart';
+import '../offline/offline_screen.dart';
 import '../search/resource_search_screen.dart';
 import '../settings/settings_screen.dart';
 
@@ -79,6 +83,71 @@ class _AppShellState extends State<AppShell> {
       ],
     );
 
+    Widget buildContent() {
+      final warnings = widget.controller.appState?.warnings ?? const <String>[];
+      final connErr = widget.controller.connectionError;
+      return Column(
+        children: [
+          if (connErr != null)
+            Material(
+              color: CinemaColors.warning.withValues(alpha: 0.18),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.cloud_off_rounded, size: 18, color: CinemaColors.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        s.serverUnreachable,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (widget.controller.offline.completedItems.isNotEmpty)
+                      TextButton(
+                        onPressed: () {
+                          unawaited(
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => OfflineDownloadsScreen(controller: widget.controller),
+                              ),
+                            ),
+                          );
+                        },
+                        child: Text(s.offlineDownloads),
+                      ),
+                    TextButton(
+                      onPressed: () => unawaited(widget.controller.refreshState()),
+                      child: Text(s.retry),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (warnings.isNotEmpty)
+            Material(
+              color: CinemaColors.warning.withValues(alpha: 0.14),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, size: 16, color: CinemaColors.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(warnings.first, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(child: IndexedStack(index: _index, children: pages)),
+          MiniAudioBar(audio: widget.controller.audio),
+        ],
+      );
+    }
+
     if (wide) {
       return Scaffold(
         appBar: appBar,
@@ -102,9 +171,7 @@ class _AppShellState extends State<AppShell> {
               ],
             ),
             const VerticalDivider(width: 1),
-            Expanded(
-              child: IndexedStack(index: _index, children: pages),
-            ),
+            Expanded(child: buildContent()),
           ],
         ),
       );
@@ -112,7 +179,7 @@ class _AppShellState extends State<AppShell> {
 
     return Scaffold(
       appBar: appBar,
-      body: IndexedStack(index: _index, children: pages),
+      body: buildContent(),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
