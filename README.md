@@ -88,6 +88,7 @@ go run ./cmd/cloud-torrent --host 127.0.0.1 --port 3000
 | **System Architecture** | [Architecture Overview](docs/architecture/overview.md) | [系统架构总览](docs/architecture/overview.zh-CN.md) | Package topology, BT/eD2K/KAD/HTTP engines, storage, playback & security |
 | **HTTP API** | [HTTP API Reference](docs/architecture/api.md) | [HTTP API 参考](docs/architecture/api.zh-CN.md) | Complete REST API, network/subscriptions/notifications, streaming, subtitles & health probes |
 | **Developer Setup** | [Developer Setup](docs/development/setup.md) | [开发与构建指南](docs/development/setup.zh-CN.md) | Repo layout, Go + Vite workflow, engineering invariants, versioning |
+| **Mobile Client (Android & iOS)** | [mobile/README.md](mobile/README.md) | [mobile/README.md](mobile/README.md) | Flutter + `media_kit` (`libmpv`) native hardware-decoded player, multi-server vault & CI builds |
 | **Testing & QA** | [Testing Guide](docs/development/testing.md) | [测试与质量保障](docs/development/testing.zh-CN.md) | Go race/fuzz/bench, Node unit, Playwright E2E, real-media integration |
 
 ## License

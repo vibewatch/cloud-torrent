@@ -1,0 +1,179 @@
+import 'package:flutter/widgets.dart';
+
+class AppStrings {
+  const AppStrings._(this.isZh);
+
+  final bool isZh;
+
+  static AppStrings of(BuildContext context) {
+    final code = Localizations.localeOf(context).languageCode.toLowerCase();
+    return AppStrings._(code.startsWith('zh'));
+  }
+
+  static AppStrings forLocale(Locale? locale) {
+    final code = (locale?.languageCode ?? 'en').toLowerCase();
+    return AppStrings._(code.startsWith('zh'));
+  }
+
+  String _t(String en, String zh) => isZh ? zh : en;
+
+  String get appTitle => 'Cloud Torrent';
+
+  // Tabs
+  String get tabMedia => _t('Media library', '媒体库');
+  String get tabDiscover => _t('Movies & TV', '影视发现');
+  String get tabSearch => _t('Resource search', '资源搜索');
+  String get tabDownloads => _t('Downloads', '下载');
+  String get tabSettings => _t('Settings', '设置');
+
+  // Server connection & onboarding
+  String get connectServer => _t('Connect to Server', '连接服务器');
+  String get connectSubtitle => _t(
+    'Connect to your self-hosted Cloud Torrent server to stream 4K/HDR media natively and manage BitTorrent, eD2K/KAD, and HTTP downloads.',
+    '连接您自托管的 Cloud Torrent 服务器，原画硬解播放 4K/HDR 影音并管理 BitTorrent、eD2K/KAD 与 HTTP 下载。',
+  );
+  String get savedServers => _t('Saved servers', '已保存的服务器');
+  String get addServer => _t('Add server', '添加服务器');
+  String get editServer => _t('Edit server', '编辑服务器');
+  String get serverName => _t('Server name', '服务器名称');
+  String get serverNameHint => _t('Home NAS / Cloud VPS', '家庭 NAS / 云端服务器');
+  String get serverUrl => _t('Server URL', '服务器地址');
+  String get serverUrlHint => _t('https://media.example.com or http://192.168.1.50:3000', 'https://media.example.com 或 http://192.168.1.50:3000');
+  String get usernameOptional => _t('Username (optional)', '用户名（可选）');
+  String get passwordOptional => _t('Password (optional)', '密码（可选）');
+  String get testAndSave => _t('Test & Connect', '测试并连接');
+  String get testingConnection => _t('Testing connection…', '正在测试连接…');
+  String get connectedTo => _t('Connected', '已连接');
+  String get switchServer => _t('Switch server', '切换服务器');
+  String get invalidServerUrl => _t('Enter a valid http:// or https:// server address.', '请输入有效的 http:// 或 https:// 服务器地址。');
+  String get authRequiredError => _t('Authentication failed. Check username and password.', '认证失败，请检查用户名和密码。');
+  String get serverUnreachable => _t('Could not reach server. Check URL and network.', '无法连接服务器，请检查地址与网络。');
+  String get deleteServer => _t('Remove server', '删除服务器');
+  String get activeBadge => _t('Active', '当前');
+
+  // Common actions
+  String get retry => _t('Retry', '重试');
+  String get refresh => _t('Refresh', '刷新');
+  String get cancel => _t('Cancel', '取消');
+  String get confirm => _t('Confirm', '确认');
+  String get save => _t('Save', '保存');
+  String get delete => _t('Delete', '删除');
+  String get close => _t('Close', '关闭');
+  String get play => _t('Play', '播放');
+  String get resume => _t('Resume', '继续播放');
+  String get pause => _t('Pause', '暂停');
+  String get start => _t('Start', '开始');
+  String get copyLink => _t('Copy link', '复制链接');
+  String get linkCopied => _t('Link copied', '链接已复制');
+  String get download => _t('Download', '下载');
+  String get downloadStarted => _t('Added to download queue', '已加入下载队列');
+  String get search => _t('Search', '搜索');
+  String get all => _t('All', '全部');
+  String get clear => _t('Clear', '清除');
+
+  // Media Library
+  String get continueWatching => _t('Continue watching', '继续观看');
+  String get favorites => _t('Favorites', '收藏');
+  String get movies => _t('Movies', '电影');
+  String get tvSeries => _t('TV Series', '剧集');
+  String get music => _t('Music', '音乐');
+  String get searchLibraryHint => _t('Filter library by title or filename…', '按片名或文件名筛选媒体库…');
+  String get emptyLibraryTitle => _t('Your Media Library is empty', '媒体库暂无内容');
+  String get emptyLibraryBody => _t(
+    'Import completed downloads from your server or grab new releases from Movies & TV.',
+    '您可以在下载完成后整理入库，或前往“影视发现”下载最新电影与剧集。',
+  );
+  String get episodes => _t('Episodes', '选集');
+  String get previews => _t('12-Frame Previews', '12 帧画质预览');
+  String get mediaTracks => _t('Audio & Subtitles', '音轨与字幕');
+  String get synopsis => _t('Synopsis', '剧情简介');
+  String get castAndCrew => _t('Cast & Crew', '演职员');
+  String get director => _t('Director', '导演');
+  String get stars => _t('Stars', '主演');
+  String get watched => _t('Watched', '已看完');
+  String get addToFavorites => _t('Favorite', '收藏');
+  String get removeFromFavorites => _t('Favorited', '已收藏');
+
+  // Cinema Player
+  String get audioTracks => _t('Audio tracks', '音轨');
+  String get subtitles => _t('Subtitles', '字幕');
+  String get subtitleOff => _t('Off', '关闭字幕');
+  String get onlineSubtitles => _t('Online subtitles', '在线字幕');
+  String get searchingSubtitles => _t('Searching Shooter, ASSRT & OpenSubtitles…', '正在搜索射手、伪射手与 OpenSubtitles…');
+  String get noSubtitlesFound => _t('No online subtitles found.', '未找到匹配的在线字幕。');
+  String get saveSubtitlePermanently => _t('Save beside video', '永久保存至片库');
+  String get subtitleSaved => _t('Saved UTF-8 subtitle beside video', '已保存 UTF-8 外挂字幕至视频同目录');
+  String get subtitleApplied => _t('Subtitle loaded', '已加载字幕');
+  String get playbackSpeed => _t('Speed', '倍速');
+  String get chapters => _t('Chapters', '章节');
+  String get skipIntro => _t('Skip Intro', '跳过片头');
+  String get nextEpisode => _t('Next Episode', '下一集');
+  String get aspectRatio => _t('Aspect', '画面比例');
+  String get fitScreen => _t('Fit', '适应');
+  String get fillScreen => _t('Fill', '铺满');
+  String get originalQuality => _t('Original · Direct Play', '原画 · 硬解直连');
+  String get hardwareDecoded => _t('libmpv Hardware Decode', 'libmpv 硬件解码');
+
+  // Discover
+  String get discoverMovies => _t('Movies', '电影');
+  String get discoverSeries => _t('TV Series', '剧集');
+  String get searchCatalogHint => _t('Search title, director, actor…', '搜索片名、导演、主演…');
+  String get availableDownloads => _t('Available editions', '可用下载版本');
+  String get loadingEditions => _t('Fetching live torrent & eD2K editions…', '正在获取实时 BT 与 eD2K 片源…');
+  String get noEditions => _t('No download editions found yet.', '暂未找到可用片源。');
+  String get inLibrary => _t('In Library', '已入库');
+  String get downloading => _t('Downloading', '下载中');
+  String get watchlist => _t('Watchlist', '追剧关注');
+  String get addToWatchlist => _t('Add to Watchlist', '加入追剧关注');
+  String get inWatchlist => _t('Watching', '已关注');
+  String get removedFromWatchlist => _t('Removed from Watchlist', '已取消追剧关注');
+  String get addedToWatchlist => _t('Added to Watchlist', '已加入追剧关注');
+  String get camWarning => _t('CAM / TS', '枪版');
+  String get chineseSub => _t('CN Sub', '中字');
+
+  // Resource Search
+  String get searchResourcesHint => _t('Search magnet, BT, eD2K, KAD, IMDb ID…', '搜索电影、剧集、IMDb 编号、eD2K/KAD…');
+  String get protocolAll => _t('All networks', '全部网络');
+  String get protocolBT => _t('BitTorrent', 'BT 种子');
+  String get protocolP2P => _t('eD2K / KAD', 'eD2K / KAD');
+  String get loadMore => _t('Load more', '加载更多');
+  String get subscribeSearch => _t('Subscribe to search', '订阅当前搜索');
+  String get subscriptionCreated => _t('Search subscription saved', '搜索订阅已创建');
+  String get searchEmptyPrompt => _t('Search across 33+ BitTorrent sites, eD2K servers, and KAD DHT.', '一键跨 33+ BT 站点、eD2K 服务器与 KAD DHT 搜索资源。');
+  String get noSearchResults => _t('No results matched this filter.', '当前筛选条件下没有匹配结果。');
+
+  // Downloads
+  String get quickAdd => _t('Add link', '添加下载');
+  String get quickAddHint => _t('Paste magnet:, ed2k://, or https:// link(s)', '粘贴磁力链接、ed2k:// 或 HTTP(S) 下载地址');
+  String get quickAddSubmit => _t('Start download', '开始下载');
+  String get filterActive => _t('Active', '进行中');
+  String get filterCompleted => _t('Completed', '已完成');
+  String get filterSeeding => _t('Seeding', '做种中');
+  String get noDownloads => _t('No transfers in this view.', '当前视图下没有任务。');
+  String get deleteTaskOnly => _t('Remove task (keep files)', '仅移除任务（保留文件）');
+  String get purgeTaskAndFiles => _t('Cancel & delete files', '取消并删除文件');
+  String get torrentFiles => _t('Files', '文件列表');
+  String get seeding => _t('Seeding', '做种中');
+  String get queued => _t('Queued', '排队中');
+  String get paused => _t('Paused', '已暂停');
+  String get completed => _t('Completed', '已完成');
+
+  // Settings & Network
+  String get appearance => _t('Appearance & Language', '外观与语言');
+  String get themeMode => _t('Theme', '主题外观');
+  String get themeDark => _t('Cinema Dark', '影院深色');
+  String get themeLight => _t('Light', '浅色');
+  String get themeSystem => _t('System', '跟随系统');
+  String get language => _t('Language', '界面语言');
+  String get languageAuto => _t('System default', '跟随系统');
+  String get p2pNetworkStatus => _t('P2P Network Health', 'P2P 网络健康状态');
+  String get refreshNetwork => _t('Refresh P2P', '刷新网络');
+  String get highId => _t('HighID', 'HighID');
+  String get lowId => _t('LowID', 'LowID');
+  String get serverInfo => _t('Server & Storage', '服务器与存储');
+  String get diskFree => _t('Disk free', '剩余空间');
+  String get version => _t('Version', '版本');
+  String get rateLimit => _t('Rate limit', '限速状态');
+  String get unlimited => _t('Unlimited', '不限速');
+  String get deepLinkAdded => _t('Received link and sent to server', '已拦截链接并发送至服务器下载');
+}

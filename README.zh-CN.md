@@ -88,6 +88,7 @@ go run ./cmd/cloud-torrent --host 127.0.0.1 --port 3000
 | **技术架构** | [系统架构总览](docs/architecture/overview.zh-CN.md) | [Architecture Overview](docs/architecture/overview.md) | 包结构、BT/eD2K/KAD/HTTP 引擎、存储与安全边界、播放与并发模型 |
 | **接口参考** | [HTTP API 参考](docs/architecture/api.zh-CN.md) | [HTTP API Reference](docs/architecture/api.md) | 完整 REST、网络状态/订阅/通知、流式播放、字幕保存与健康探针契约 |
 | **开发者指南** | [开发与构建指南](docs/development/setup.zh-CN.md) | [Developer Setup](docs/development/setup.md) | 源码结构、本地联调、核心工程不变量与发版流程 |
+| **移动端 (Android & iOS)** | [mobile/README.md](mobile/README.md) | [mobile/README.md](mobile/README.md) | Flutter + `media_kit` (`libmpv`) 原生硬解影院客户端、多服务器安全存储与双端 CI 打包 |
 | **测试体系** | [测试与质量保障](docs/development/testing.zh-CN.md) | [Testing Guide](docs/development/testing.md) | Go 竞态/模糊/基准测试、前端单测、Playwright E2E 与真实媒体集成测试 |
 
 ## 许可证

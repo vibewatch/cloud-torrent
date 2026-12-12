@@ -1,0 +1,442 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../app/theme.dart';
+import '../../core/i18n/app_strings.dart';
+import '../../core/models/media.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/poster_image.dart';
+import 'media_detail_screen.dart';
+
+enum _LibraryFilter { all, continueWatching, favorites, movie, series, music }
+
+class _LibraryEntry {
+  _LibraryEntry({
+    required this.primary,
+    required this.members,
+  });
+
+  final MediaItem primary;
+  final List<MediaItem> members;
+}
+
+class MediaLibraryScreen extends StatefulWidget {
+  const MediaLibraryScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<MediaLibraryScreen> createState() => _MediaLibraryScreenState();
+}
+
+class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
+  final _searchCtrl = TextEditingController();
+  List<MediaItem> _items = const [];
+  List<MediaLocation> _locations = const [];
+  String? _selectedLocationId;
+  _LibraryFilter _filter = _LibraryFilter.all;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await Future.wait([
+        api.getMediaLibrary(storage: 'stored', locationId: _selectedLocationId),
+        widget.controller.refreshWatchHistory(),
+      ]);
+      if (!mounted) return;
+      final lib = results[0] as MediaLibraryResponse;
+      setState(() {
+        _items = lib.items;
+        _locations = lib.locations;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  List<_LibraryEntry> _buildEntries() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final grouped = <String, List<MediaItem>>{};
+    for (final item in _items) {
+      if (q.isNotEmpty &&
+          !item.displayTitle.toLowerCase().contains(q) &&
+          !item.fileName.toLowerCase().contains(q)) {
+        continue;
+      }
+      final key = item.effectiveCategory == 'series'
+          ? 'series:${item.displayTitle.toLowerCase()}'
+          : 'single:${item.id}';
+      grouped.putIfAbsent(key, () => []).add(item);
+    }
+
+    final entries = <_LibraryEntry>[];
+    for (final members in grouped.values) {
+      members.sort((a, b) {
+        final sCmp = (a.season ?? 0).compareTo(b.season ?? 0);
+        if (sCmp != 0) return sCmp;
+        final eCmp = (a.episode ?? 0).compareTo(b.episode ?? 0);
+        if (eCmp != 0) return eCmp;
+        return a.fileName.compareTo(b.fileName);
+      });
+      final primary = members.first;
+      final anyInProgress = members.any((m) => widget.controller.historyForMediaItem(m.id)?.isInProgress == true);
+      final anyFavorite = members.any((m) => widget.controller.historyForMediaItem(m.id)?.favorite == true);
+
+      final keep = switch (_filter) {
+        _LibraryFilter.all => true,
+        _LibraryFilter.continueWatching => anyInProgress,
+        _LibraryFilter.favorites => anyFavorite,
+        _LibraryFilter.movie => primary.effectiveCategory == 'movie',
+        _LibraryFilter.series => primary.effectiveCategory == 'series',
+        _LibraryFilter.music => primary.effectiveCategory == 'music',
+      };
+      if (keep) {
+        entries.add(_LibraryEntry(primary: primary, members: members));
+      }
+    }
+
+    if (_filter == _LibraryFilter.continueWatching) {
+      entries.sort((a, b) {
+        final aTs = _latestUpdatedAt(a.members);
+        final bTs = _latestUpdatedAt(b.members);
+        return bTs.compareTo(aTs);
+      });
+    }
+    return entries;
+  }
+
+  int _latestUpdatedAt(List<MediaItem> members) {
+    var latest = 0;
+    for (final m in members) {
+      final ts = widget.controller.historyForMediaItem(m.id)?.updatedAt ?? 0;
+      if (ts > latest) latest = ts;
+    }
+    return latest;
+  }
+
+  double _bestProgress(List<MediaItem> members) {
+    for (final m in members) {
+      final hist = widget.controller.historyForMediaItem(m.id);
+      if (hist != null && hist.isInProgress) {
+        return hist.progressFraction;
+      }
+    }
+    return 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final api = widget.controller.client!;
+    final theme = Theme.of(context);
+    final entries = _buildEntries();
+
+    return RefreshIndicator(
+      color: CinemaColors.accent,
+      onRefresh: _load,
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: s.searchLibraryHint,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                              icon: const Icon(Icons.clear_rounded),
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _FilterChip(
+                          label: s.all,
+                          selected: _filter == _LibraryFilter.all,
+                          onTap: () => setState(() => _filter = _LibraryFilter.all),
+                        ),
+                        _FilterChip(
+                          label: s.continueWatching,
+                          icon: Icons.play_circle_outline_rounded,
+                          selected: _filter == _LibraryFilter.continueWatching,
+                          onTap: () => setState(() => _filter = _LibraryFilter.continueWatching),
+                        ),
+                        _FilterChip(
+                          label: s.favorites,
+                          icon: Icons.favorite_outline_rounded,
+                          selected: _filter == _LibraryFilter.favorites,
+                          onTap: () => setState(() => _filter = _LibraryFilter.favorites),
+                        ),
+                        _FilterChip(
+                          label: s.movies,
+                          selected: _filter == _LibraryFilter.movie,
+                          onTap: () => setState(() => _filter = _LibraryFilter.movie),
+                        ),
+                        _FilterChip(
+                          label: s.tvSeries,
+                          selected: _filter == _LibraryFilter.series,
+                          onTap: () => setState(() => _filter = _LibraryFilter.series),
+                        ),
+                        _FilterChip(
+                          label: s.music,
+                          selected: _filter == _LibraryFilter.music,
+                          onTap: () => setState(() => _filter = _LibraryFilter.music),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_locations.length > 1) ...[
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _FilterChip(
+                            label: s.all,
+                            selected: _selectedLocationId == null,
+                            onTap: () {
+                              setState(() => _selectedLocationId = null);
+                              unawaited(_load());
+                            },
+                          ),
+                          for (final loc in _locations)
+                            _FilterChip(
+                              label: loc.name,
+                              selected: _selectedLocationId == loc.id,
+                              onTap: () {
+                                setState(() => _selectedLocationId = loc.id);
+                                unawaited(_load());
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (_loading)
+            const SliverFillRemaining(
+              child: Center(child: CircularProgressIndicator(color: CinemaColors.accent)),
+            )
+          else if (_error != null)
+            SliverFillRemaining(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_error!, textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      FilledButton(onPressed: _load, child: Text(s.retry)),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else if (entries.isEmpty)
+            SliverFillRemaining(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.video_library_outlined, size: 48, color: theme.colorScheme.onSurface.withValues(alpha: 0.35)),
+                      const SizedBox(height: 12),
+                      Text(s.emptyLibraryTitle, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 6),
+                      Text(
+                        s.emptyLibraryBody,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.65)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 175,
+                  mainAxisSpacing: 14,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 0.57,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (_, index) {
+                    final entry = entries[index];
+                    final item = entry.primary;
+                    final progress = _bestProgress(entry.members);
+                    final fav = entry.members.any((m) => widget.controller.historyForMediaItem(m.id)?.favorite == true);
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => MediaDetailScreen(
+                              controller: widget.controller,
+                              primaryItem: item,
+                              episodes: entry.members,
+                            ),
+                          ),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                AuthenticatedPoster(
+                                  client: api,
+                                  path: item.posterPath,
+                                  fallbackTitle: item.displayTitle,
+                                ),
+                                if (entry.members.length > 1)
+                                  Positioned(
+                                    top: 6,
+                                    left: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(alpha: 0.72),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '${entry.members.length} EP',
+                                        style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                if (fav)
+                                  const Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: Icon(Icons.favorite_rounded, color: CinemaColors.accent, size: 18),
+                                  ),
+                                if (progress > 0)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    child: ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(12)),
+                                      child: LinearProgressIndicator(
+                                        value: progress,
+                                        minHeight: 4,
+                                        color: CinemaColors.accent,
+                                        backgroundColor: Colors.black45,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            item.displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                          Text(
+                            [
+                              if (item.year > 0) '${item.year}',
+                              if (item.organization?.resolution != null) item.organization!.resolution!,
+                              if (item.size > 0 && entry.members.length == 1) formatBytes(item.size),
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 11.5,
+                              color: theme.colorScheme.onSurface.withValues(alpha: 0.62),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                  childCount: entries.length,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        avatar: icon != null ? Icon(icon, size: 16) : null,
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => onTap(),
+      ),
+    );
+  }
+}

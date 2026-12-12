@@ -1,0 +1,567 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../app/theme.dart';
+import '../../core/i18n/app_strings.dart';
+import '../../core/models/catalog.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/poster_image.dart';
+
+class DiscoverScreen extends StatefulWidget {
+  const DiscoverScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<DiscoverScreen> createState() => _DiscoverScreenState();
+}
+
+class _DiscoverScreenState extends State<DiscoverScreen> {
+  final _searchCtrl = TextEditingController();
+  String _kind = 'movie';
+  List<Release> _movies = const [];
+  List<Release> _series = const [];
+  Map<String, AcquisitionStatus> _statuses = const {};
+  List<WatchlistItem> _watchlist = const [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await Future.wait([
+        api.getMovies(),
+        api.getSeries(),
+        api.getAcquisitions().catchError((_) => const <String, AcquisitionStatus>{}),
+        api.getWatchlist().catchError((_) => const <WatchlistItem>[]),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _movies = results[0] as List<Release>;
+        _series = results[1] as List<Release>;
+        _statuses = results[2] as Map<String, AcquisitionStatus>;
+        _watchlist = results[3] as List<WatchlistItem>;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  List<Release> _filtered() {
+    final base = _kind == 'movie' ? _movies : _series;
+    final q = _searchCtrl.text.trim().toLowerCase();
+    if (q.isEmpty) return base;
+    return base.where((r) {
+      return r.name.toLowerCase().contains(q) ||
+          (r.originalName?.toLowerCase().contains(q) ?? false) ||
+          r.director.any((d) => d.toLowerCase().contains(q)) ||
+          r.stars.any((st) => st.toLowerCase().contains(q));
+    }).toList();
+  }
+
+  WatchlistItem? _watchlistEntryFor(Release release) {
+    for (final w in _watchlist) {
+      if (w.catalogId == release.id && w.kind == release.kind) return w;
+    }
+    return null;
+  }
+
+  Future<void> _openReleaseDetail(Release release) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _ReleaseDetailSheet(
+        controller: widget.controller,
+        release: release,
+        initialWatchlistItem: _watchlistEntryFor(release),
+        onChanged: () => unawaited(_load()),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final api = widget.controller.client!;
+    final theme = Theme.of(context);
+    final list = _filtered();
+
+    return RefreshIndicator(
+      color: CinemaColors.accent,
+      onRefresh: _load,
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(value: 'movie', label: Text(s.discoverMovies), icon: const Icon(Icons.movie_outlined)),
+                      ButtonSegment(value: 'series', label: Text(s.discoverSeries), icon: const Icon(Icons.tv_rounded)),
+                    ],
+                    selected: {_kind},
+                    onSelectionChanged: (sel) => setState(() => _kind = sel.first),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _searchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: s.searchCatalogHint,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                              icon: const Icon(Icons.clear_rounded),
+                            )
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_loading)
+            const SliverFillRemaining(
+              child: Center(child: CircularProgressIndicator(color: CinemaColors.accent)),
+            )
+          else if (_error != null)
+            SliverFillRemaining(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _load, child: Text(s.retry)),
+                  ],
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 175,
+                  mainAxisSpacing: 14,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 0.56,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (_, index) {
+                    final r = list[index];
+                    final status = _statuses['${r.kind}:${r.id}'];
+                    final watched = _watchlistEntryFor(r) != null;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => unawaited(_openReleaseDetail(r)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                AuthenticatedPoster(
+                                  client: api,
+                                  path: r.poster,
+                                  fallbackTitle: r.name,
+                                ),
+                                if (r.rating != null && r.rating! > 0)
+                                  Positioned(
+                                    top: 6,
+                                    left: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(alpha: 0.76),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '★ ${r.rating!.toStringAsFixed(1)}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFFFD166),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (status != null && (status.state == 'library' || status.state == 'downloading'))
+                                  Positioned(
+                                    bottom: 6,
+                                    left: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: status.state == 'library' ? CinemaColors.success : CinemaColors.info,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        status.state == 'library' ? s.inLibrary : s.downloading,
+                                        style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                if (watched)
+                                  const Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: Icon(Icons.bookmark_rounded, color: CinemaColors.accent, size: 19),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            r.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                          Text(
+                            [
+                              if (r.year > 0) '${r.year}',
+                              if (r.kind == 'series' && (r.season ?? 0) > 0)
+                                formatEpisodeCode(r.season, r.episode),
+                              if (r.genres.isNotEmpty) r.genres.first,
+                            ].where((e) => e.isNotEmpty).join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 11.5,
+                              color: theme.colorScheme.onSurface.withValues(alpha: 0.62),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                  childCount: list.length,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReleaseDetailSheet extends StatefulWidget {
+  const _ReleaseDetailSheet({
+    required this.controller,
+    required this.release,
+    required this.initialWatchlistItem,
+    required this.onChanged,
+  });
+
+  final AppController controller;
+  final Release release;
+  final WatchlistItem? initialWatchlistItem;
+  final VoidCallback onChanged;
+
+  @override
+  State<_ReleaseDetailSheet> createState() => _ReleaseDetailSheetState();
+}
+
+class _ReleaseDetailSheetState extends State<_ReleaseDetailSheet> {
+  List<MovieTorrent> _editions = const [];
+  bool _loading = true;
+  String? _error;
+  WatchlistItem? _watchlistItem;
+  bool _watchlistBusy = false;
+  String? _downloadingName;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchlistItem = widget.initialWatchlistItem;
+    unawaited(_loadEditions());
+  }
+
+  Future<void> _loadEditions() async {
+    try {
+      final list = await widget.controller.client!.getCatalogDownloads(
+        widget.release.id,
+        widget.release.kind,
+      );
+      if (!mounted) return;
+      setState(() {
+        _editions = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _toggleWatchlist() async {
+    final s = AppStrings.of(context);
+    final api = widget.controller.client!;
+    setState(() => _watchlistBusy = true);
+    try {
+      if (_watchlistItem != null) {
+        await api.removeFromWatchlist(_watchlistItem!.id);
+        setState(() => _watchlistItem = null);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.removedFromWatchlist)));
+        }
+      } else {
+        final created = await api.addToWatchlist(widget.release);
+        setState(() => _watchlistItem = created);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.addedToWatchlist)));
+        }
+      }
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _watchlistBusy = false);
+    }
+  }
+
+  Future<void> _downloadEdition(MovieTorrent edition) async {
+    final link = edition.bestLink;
+    if (link == null) return;
+    final s = AppStrings.of(context);
+    setState(() => _downloadingName = edition.name);
+    try {
+      await widget.controller.client!.acquireCatalogTitle(
+        catalogId: widget.release.id,
+        kind: widget.release.kind,
+        source: link,
+      );
+      unawaited(widget.controller.refreshState());
+      widget.onChanged();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.downloadStarted)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingName = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final api = widget.controller.client!;
+    final theme = Theme.of(context);
+    final r = widget.release;
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.78,
+      minChildSize: 0.5,
+      maxChildSize: 0.94,
+      expand: false,
+      builder: (_, scrollCtrl) => ListView(
+        controller: scrollCtrl,
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 106,
+                height: 158,
+                child: AuthenticatedPoster(client: api, path: r.poster, fallbackTitle: r.name),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(r.name, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                    if (r.originalName != null && r.originalName!.isNotEmpty && r.originalName != r.name)
+                      Text(
+                        r.originalName!,
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
+                      ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (r.year > 0) _Badge('${r.year}'),
+                        if (r.rating != null && r.rating! > 0)
+                          _Badge('★ ${r.rating!.toStringAsFixed(1)}', color: CinemaColors.warning),
+                        if (r.runtime != null && r.runtime! > 0) _Badge('${r.runtime} min'),
+                        for (final g in r.genres.take(3)) _Badge(g),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _watchlistBusy ? null : _toggleWatchlist,
+                      icon: Icon(_watchlistItem != null ? Icons.bookmark_added_rounded : Icons.bookmark_add_outlined),
+                      label: Text(_watchlistItem != null ? s.inWatchlist : s.addToWatchlist),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (r.summary != null && r.summary!.trim().isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text(
+              r.summary!.trim(),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                height: 1.48,
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.84),
+              ),
+            ),
+          ],
+          if (r.director.isNotEmpty || r.stars.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            if (r.director.isNotEmpty)
+              Text('${s.director}: ${r.director.join(', ')}', style: theme.textTheme.bodySmall),
+            if (r.stars.isNotEmpty)
+              Text('${s.stars}: ${r.stars.take(6).join(', ')}', style: theme.textTheme.bodySmall),
+          ],
+          const SizedBox(height: 20),
+          Text(s.availableDownloads, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 10),
+          if (_loading)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: CinemaColors.accent)),
+                  const SizedBox(width: 10),
+                  Text(s.loadingEditions),
+                ],
+              ),
+            )
+          else if (_error != null)
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error))
+          else if (_editions.isEmpty)
+            Text(s.noEditions, style: theme.textTheme.bodySmall)
+          else
+            for (final ed in _editions) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(ed.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
+                                children: [
+                                  if (ed.quality != null && ed.quality!.isNotEmpty) _Badge(ed.quality!, color: CinemaColors.accent),
+                                  if (ed.hdr != null && ed.hdr!.isNotEmpty) _Badge(ed.hdr!, color: CinemaColors.warning),
+                                  if (ed.audio != null && ed.audio!.isNotEmpty) _Badge(ed.audio!),
+                                  if (ed.hasChineseSub) _Badge(s.chineseSub, color: CinemaColors.success),
+                                  if (ed.cam) _Badge(s.camWarning, color: theme.colorScheme.error),
+                                  if (ed.size > 0) _Badge(formatBytes(ed.size)),
+                                  if (ed.seeders > 0) _Badge('↑ ${ed.seeders}'),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton(
+                              onPressed: ed.bestLink == null || _downloadingName == ed.name
+                                  ? null
+                                  : () => unawaited(_downloadEdition(ed)),
+                              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8)),
+                              child: _downloadingName == ed.name
+                                  ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                  : Text(s.download),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge(this.label, {this.color});
+
+  final String label;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final c = color ?? scheme.onSurface.withValues(alpha: 0.78);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color != null ? color!.withValues(alpha: 0.16) : scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c)),
+    );
+  }
+}
