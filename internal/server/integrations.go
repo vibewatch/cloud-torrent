@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -604,10 +605,17 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var entry customIndexerDefinition
+			originChanged := false
 			if foundIdx >= 0 {
 				entry = s.integrations.CustomIndexers[foundIdx]
+				originChanged = !sameCustomIndexerOrigin(entry.URL, validatedCustomURL)
 			} else {
 				entry.ID = newCustomIndexerID()
+			}
+			if originChanged {
+				// Never carry stored credentials across a scheme/host/port change.
+				entry.APIKey = ""
+				entry.Cookie = ""
 			}
 			entry.Name = boundedSearchValue(strings.TrimSpace(up.Name), 80)
 			entry.Kind = validatedCustomKind
@@ -778,7 +786,11 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		probeResp, err := testClient.Do(probeReq)
 		if err != nil {
-			http.Error(w, "Proxy test failed: "+err.Error(), http.StatusBadGateway)
+			msg := "Proxy connection test failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				msg = "Proxy connection test timed out"
+			}
+			http.Error(w, msg, http.StatusBadGateway)
 			return
 		}
 		defer probeResp.Body.Close()
@@ -865,15 +877,17 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 				Cookie:  strings.TrimSpace(req.Cookie),
 				Enabled: true,
 			}
-			// Preserve stored credentials when testing an existing custom indexer without re-entering secrets.
+			// Preserve stored credentials only when testing the same saved origin (scheme/host/port).
 			if strings.TrimSpace(req.ID) != "" && (def.APIKey == "" || def.Cookie == "") {
 				for _, saved := range s.getIntegrations().CustomIndexers {
 					if saved.ID == strings.TrimSpace(req.ID) {
-						if def.APIKey == "" {
-							def.APIKey = saved.APIKey
-						}
-						if def.Cookie == "" {
-							def.Cookie = saved.Cookie
+						if sameCustomIndexerOrigin(saved.URL, def.URL) {
+							if def.APIKey == "" {
+								def.APIKey = saved.APIKey
+							}
+							if def.Cookie == "" {
+								def.Cookie = saved.Cookie
+							}
 						}
 						break
 					}
@@ -901,6 +915,11 @@ func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 			s.recordProviderOutcome(def.providerID(), rtt, len(results), true, err)
 		}
 		if err != nil {
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				http.Error(w, "Custom indexer test failed", http.StatusBadGateway)
+				return
+			}
 			http.Error(w, fmt.Sprintf("Custom indexer test failed: %v", err), http.StatusBadGateway)
 			return
 		}

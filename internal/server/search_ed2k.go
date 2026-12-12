@@ -87,8 +87,7 @@ func (s *Server) usesMockHTTPTransport() bool {
 	if client == nil || client.Transport == nil {
 		return false
 	}
-	_, isStd := client.Transport.(*http.Transport)
-	return !isStd
+	return !isManagedRemoteTransport(client.Transport)
 }
 
 func (s *Server) searchED2K(ctx context.Context, query string, page int) ([]searchResult, bool, error) {

@@ -32,10 +32,17 @@ func (s *Server) setNetworkDialer(dial func(ctx context.Context, network, addr s
 	}
 	s.remoteMu.Lock()
 	if s.remote != nil {
-		if tr, ok := s.remote.Transport.(*http.Transport); ok {
+		switch tr := s.remote.Transport.(type) {
+		case *http.Transport:
 			cloned := tr.Clone()
 			cloned.DialContext = dial
 			s.remote.Transport = cloned
+		case *publicHostRoundTripper:
+			if tr.base != nil {
+				cloned := tr.base.Clone()
+				cloned.DialContext = dial
+				s.remote.Transport = cloned
+			}
 		}
 	}
 	s.remoteMu.Unlock()

@@ -5,16 +5,21 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 )
 
 const (
@@ -325,6 +330,32 @@ func errString(err error) string {
 	return err.Error()
 }
 
+func sanitizeNotificationTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("request timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New("request canceled")
+	case errors.Is(err, netpolicy.ErrDisallowedDestination):
+		return errors.New("only public internet addresses are allowed")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return errors.New("DNS lookup failed")
+	}
+	var uaErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certErr x509.CertificateInvalidError
+	var tlsRecErr tls.RecordHeaderError
+	if errors.As(err, &uaErr) || errors.As(err, &hostErr) || errors.As(err, &certErr) || errors.As(err, &tlsRecErr) {
+		return errors.New("TLS verification failed")
+	}
+	return errors.New("connection failed")
+}
+
 func (s *Server) postNotificationJSON(ctx context.Context, targetURL string, payload []byte, extraHeaders map[string]string) error {
 	cleanURL, err := validateNotificationURL(targetURL, "notification URL")
 	if err != nil {
@@ -332,7 +363,7 @@ func (s *Server) postNotificationJSON(ctx context.Context, targetURL string, pay
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cleanURL, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return errors.New("invalid notification request")
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "CloudTorrent-Notify/1.0")
@@ -349,7 +380,7 @@ func (s *Server) postNotificationJSON(ctx context.Context, targetURL string, pay
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return sanitizeNotificationTransportError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))

@@ -9,11 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 )
 
 func buildTestSubtitleZip(t *testing.T, files map[string]string) []byte {
@@ -191,5 +194,321 @@ func TestNotificationWebhookDoesNotFollowRedirects(t *testing.T) {
 	}
 	if redirectTargetHit.Load() != 0 {
 		t.Fatal("webhook POST followed redirect and leaked signature to redirect target")
+	}
+}
+
+func TestOutboundProxyEnforcesNetpolicyOnInitialAndRedirectTargets(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if r.URL.Hostname() == "8.8.8.8" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "unexpected-proxy-reach")
+	}))
+	defer proxySrv.Close()
+
+	client, err := newRemoteHTTPClient(proxySrv.URL)
+	if err != nil {
+		t.Fatalf("newRemoteHTTPClient(%q): %v", proxySrv.URL, err)
+	}
+	defer client.CloseIdleConnections()
+
+	// Direct requests to loopback/metadata/internal/obfuscated targets must fail before reaching proxy.
+	for _, bad := range []string{
+		"http://127.0.0.1:8080/secret",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://localhost:8080/",
+		"http://metadata.google.internal/",
+		"http://0177.0.0.1/",
+	} {
+		resp, err := client.Get(bad)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if !errors.Is(err, netpolicy.ErrDisallowedDestination) {
+			t.Fatalf("expected ErrDisallowedDestination for %q through proxy, got %v", bad, err)
+		}
+	}
+	if got := proxyHits.Load(); got != 0 {
+		t.Fatalf("proxy received %d requests for disallowed initial destinations", got)
+	}
+
+	// Redirect from an allowed public target to cloud metadata must be blocked before reaching proxy a second time.
+	resp, err := client.Get("http://8.8.8.8/start")
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, netpolicy.ErrDisallowedDestination) {
+		t.Fatalf("expected redirect to metadata IP through proxy to fail with ErrDisallowedDestination, got %v", err)
+	}
+	if got := proxyHits.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 proxy hit (initial public target only), got %d", got)
+	}
+
+	// SOCKS5 and SOCKS5H clients must also reject private/metadata destinations before dialing.
+	for _, proxyURL := range []string{"socks5://127.0.0.1:1", "socks5h://127.0.0.1:1"} {
+		sc, err := newRemoteHTTPClient(proxyURL)
+		if err != nil {
+			t.Fatalf("newRemoteHTTPClient(%q): %v", proxyURL, err)
+		}
+		r, err := sc.Get("http://169.254.169.254/latest/meta-data/")
+		if r != nil {
+			r.Body.Close()
+		}
+		sc.CloseIdleConnections()
+		if !errors.Is(err, netpolicy.ErrDisallowedDestination) {
+			t.Fatalf("%s failed to block metadata target with ErrDisallowedDestination: %v", proxyURL, err)
+		}
+	}
+
+	// applyOutboundProxy must keep updating across proxy transitions and not be mistaken for a mock transport.
+	s := testServer(t)
+	s.remote = remoteClient()
+	s.integrationsMu.Lock()
+	s.integrations.OutboundProxy = proxySrv.URL
+	s.integrationsMu.Unlock()
+	s.applyOutboundProxy()
+	if s.usesMockHTTPTransport() {
+		t.Fatal("proxied transport must not be treated as a mock test transport")
+	}
+	if _, ok := s.httpClient().Transport.(*publicHostRoundTripper); !ok {
+		t.Fatalf("expected *publicHostRoundTripper after enabling HTTP proxy, got %T", s.httpClient().Transport)
+	}
+	s.integrationsMu.Lock()
+	s.integrations.OutboundProxy = ""
+	s.integrationsMu.Unlock()
+	s.applyOutboundProxy()
+	if _, ok := s.httpClient().Transport.(*http.Transport); !ok {
+		t.Fatalf("expected *http.Transport after clearing proxy, got %T", s.httpClient().Transport)
+	}
+}
+
+func TestASSRTDownloadURLAllowlistAndTokenSanitization(t *testing.T) {
+	for _, bad := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"https://evil.example/sub.srt",
+		"http://dl.assrt.net/123.srt",
+		"https://dl.assrt.net:8443/123.srt",
+		"https://user:pass@dl.assrt.net/123.srt",
+		"https://assrt.net.evil.example/123.srt",
+	} {
+		if _, ok := allowedASSRTDownloadURL(bad); ok {
+			t.Fatalf("expected %q to be rejected by allowedASSRTDownloadURL", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://dl.assrt.net/123.srt",
+		"https://file0.assrt.org/sub.zip",
+	} {
+		if _, ok := allowedASSRTDownloadURL(good); !ok {
+			t.Fatalf("expected %q to be accepted by allowedASSRTDownloadURL", good)
+		}
+	}
+
+	s := testServer(t)
+	s.integrationsMu.Lock()
+	s.integrations.ASSRTAPIToken = "ASSRT_SUPER_SECRET_TOKEN"
+	s.integrationsMu.Unlock()
+
+	var evilHit atomic.Int32
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "api.assrt.net" && strings.Contains(r.URL.Path, "/detail") {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"status":0,"sub":{"subs":[{"url":"http://169.254.169.254/secret","filelist":[{"f":"a.srt","url":"https://evil.example/steal.srt"}]}]}}`)),
+				Request:    r,
+			}, nil
+		}
+		evilHit.Add(1)
+		return nil, errors.New("should not be reached")
+	})}
+	if _, _, err := s.downloadASSRTSubtitle(context.Background(), "42"); err == nil {
+		t.Fatal("expected disallowed ASSRT download host to be rejected")
+	}
+	if evilHit.Load() != 0 {
+		t.Fatal("disallowed ASSRT download host was fetched")
+	}
+
+	// Transport error must never echo the ASSRT token from the query string.
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("connection refused")}
+	})}
+	if _, _, err := s.downloadASSRTSubtitle(context.Background(), "42"); err == nil || strings.Contains(err.Error(), "ASSRT_SUPER_SECRET_TOKEN") {
+		t.Fatalf("ASSRT detail error leaked token or was nil: %v", err)
+	}
+	if _, err := s.searchASSRTSubtitles(context.Background(), "Inception"); err == nil || strings.Contains(err.Error(), "ASSRT_SUPER_SECRET_TOKEN") {
+		t.Fatalf("ASSRT search error leaked token or was nil: %v", err)
+	}
+}
+
+func TestProxyIntegrationTestDoesNotReflectRawTransportErrors(t *testing.T) {
+	s := testServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/integrations/test", strings.NewReader(`{"provider":"proxy","url":"http://127.0.0.1:1"}`))
+	rec := httptest.NewRecorder()
+	s.serveIntegrationsTest(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 from unreachable proxy test, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, leak := range []string{"127.0.0.1", "connect:", "connection refused"} {
+		if strings.Contains(strings.ToLower(body), leak) {
+			t.Fatalf("proxy test leaked raw transport error %q: %s", leak, body)
+		}
+	}
+}
+
+func TestCustomIndexerOriginBindingAndErrorRedaction(t *testing.T) {
+	s := testServer(t)
+	var seenHost, seenQuery, seenCookie string
+	var failNext atomic.Bool
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seenHost = r.URL.Host
+		seenQuery = r.URL.RawQuery
+		seenCookie = r.Header.Get("Cookie")
+		if failNext.Load() {
+			return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("dial tcp: connection refused")}
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/xml"}},
+			Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`)),
+			Request:    r,
+		}, nil
+	})}
+
+	// Save a custom Torznab indexer with write-only API key and Cookie.
+	savePayload := `{
+		"upsertCustomIndexer": {
+			"name": "Trusted Torznab",
+			"kind": "torznab",
+			"url": "https://trusted.example/api",
+			"apiKey": "SUPER_SECRET_INDEXER_KEY",
+			"cookie": "session=SUPER_SECRET_COOKIE",
+			"enabled": true
+		}
+	}`
+	recSave := httptest.NewRecorder()
+	s.serveIntegrations(recSave, httptest.NewRequest(http.MethodPost, "/api/integrations", strings.NewReader(savePayload)))
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("save custom indexer failed: %d %s", recSave.Code, recSave.Body.String())
+	}
+	var saved integrationsResponse
+	if err := json.Unmarshal(recSave.Body.Bytes(), &saved); err != nil || len(saved.CustomIndexers) != 1 {
+		t.Fatalf("unexpected saved custom indexers: %v %+v", err, saved.CustomIndexers)
+	}
+	indexerID := saved.CustomIndexers[0].ID
+
+	// 1. Testing with saved ID + DIFFERENT origin must NOT forward stored APIKey or Cookie.
+	testEvilBody, _ := json.Marshal(map[string]any{
+		"provider": "custom-indexer",
+		"id":       indexerID,
+		"kind":     "torznab",
+		"url":      "https://attacker.example/collect",
+	})
+	recEvil := httptest.NewRecorder()
+	s.serveIntegrationsTest(recEvil, httptest.NewRequest(http.MethodPost, "/api/integrations/test", bytes.NewReader(testEvilBody)))
+	if seenHost != "attacker.example" {
+		t.Fatalf("expected request to attacker.example, got %q", seenHost)
+	}
+	if strings.Contains(seenQuery, "SUPER_SECRET_INDEXER_KEY") || strings.Contains(seenCookie, "SUPER_SECRET_COOKIE") {
+		t.Fatalf("saved credentials exfiltrated to cross-origin URL: query=%q cookie=%q", seenQuery, seenCookie)
+	}
+
+	// 2. Testing with saved ID + SAME origin (different path) MUST still reuse saved credentials.
+	seenHost, seenQuery, seenCookie = "", "", ""
+	testSameBody, _ := json.Marshal(map[string]any{
+		"provider": "custom-indexer",
+		"id":       indexerID,
+		"kind":     "torznab",
+		"url":      "https://trusted.example/api/v2",
+	})
+	recSame := httptest.NewRecorder()
+	s.serveIntegrationsTest(recSame, httptest.NewRequest(http.MethodPost, "/api/integrations/test", bytes.NewReader(testSameBody)))
+	if recSame.Code != http.StatusOK {
+		t.Fatalf("same-origin test failed: %d %s", recSame.Code, recSame.Body.String())
+	}
+	if !strings.Contains(seenQuery, "SUPER_SECRET_INDEXER_KEY") || seenCookie != "session=SUPER_SECRET_COOKIE" {
+		t.Fatalf("expected same-origin test to reuse stored credentials, got query=%q cookie=%q", seenQuery, seenCookie)
+	}
+
+	// 3. Transport failure on test must NEVER reflect apikey/passkey in HTTP 502 response.
+	failNext.Store(true)
+	recFail := httptest.NewRecorder()
+	s.serveIntegrationsTest(recFail, httptest.NewRequest(http.MethodPost, "/api/integrations/test", bytes.NewReader(testSameBody)))
+	if recFail.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on failed custom indexer test, got %d", recFail.Code)
+	}
+	if strings.Contains(recFail.Body.String(), "SUPER_SECRET_INDEXER_KEY") || strings.Contains(recFail.Body.String(), "apikey=") {
+		t.Fatalf("custom indexer test 502 leaked API key: %s", recFail.Body.String())
+	}
+
+	// 4. Updating an existing indexer's URL to a DIFFERENT origin must clear previously saved credentials.
+	updatePayload, _ := json.Marshal(map[string]any{
+		"upsertCustomIndexer": map[string]any{
+			"id":      indexerID,
+			"name":    "Moved Indexer",
+			"kind":    "torznab",
+			"url":     "https://moved.example/api",
+			"enabled": true,
+		},
+	})
+	recUpd := httptest.NewRecorder()
+	s.serveIntegrations(recUpd, httptest.NewRequest(http.MethodPost, "/api/integrations", bytes.NewReader(updatePayload)))
+	if recUpd.Code != http.StatusOK {
+		t.Fatalf("update custom indexer failed: %d %s", recUpd.Code, recUpd.Body.String())
+	}
+	cfg := s.getIntegrations()
+	if cfg.CustomIndexers[0].APIKey != "" || cfg.CustomIndexers[0].Cookie != "" {
+		t.Fatalf("expected stored secrets to be cleared on origin change, got apiKey=%q cookie=%q", cfg.CustomIndexers[0].APIKey, cfg.CustomIndexers[0].Cookie)
+	}
+}
+
+func TestNotificationTransportErrorsNeverLeakCredentials(t *testing.T) {
+	s := testServer(t)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Post", URL: r.URL.String(), Err: errors.New("dial tcp: i/o timeout")}
+	})}
+
+	savePayload := `{
+		"notifications": {
+			"enabled": true,
+			"webhookUrl": "https://secret-hook.example.com/WEBHOOK_SECRET_PATH",
+			"webhookSecret": "HMAC_SECRET_111",
+			"telegramBotToken": "123456:TG_SECRET_TOKEN_999",
+			"telegramChatId": "998877",
+			"barkUrl": "https://api.day.app/BARK_SECRET_KEY_888",
+			"feishuWebhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/FEISHU_SECRET_HOOK_777",
+			"wecomWebhookUrl": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=WECOM_SECRET_KEY_666"
+		}
+	}`
+	recSave := httptest.NewRecorder()
+	s.serveIntegrations(recSave, httptest.NewRequest(http.MethodPost, "/api/integrations", strings.NewReader(savePayload)))
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("save notifications failed: %d %s", recSave.Code, recSave.Body.String())
+	}
+
+	recTest := httptest.NewRecorder()
+	s.serveNotificationsTest(recTest, httptest.NewRequest(http.MethodPost, "/api/integrations/notifications/test", nil))
+	if recTest.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 from failing notification channels, got %d: %s", recTest.Code, recTest.Body.String())
+	}
+	body := recTest.Body.String()
+	for _, secret := range []string{
+		"WEBHOOK_SECRET_PATH",
+		"secret-hook.example.com",
+		"HMAC_SECRET_111",
+		"TG_SECRET_TOKEN_999",
+		"BARK_SECRET_KEY_888",
+		"FEISHU_SECRET_HOOK_777",
+		"WECOM_SECRET_KEY_666",
+		"api.telegram.org",
+	} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("notification test response leaked secret %q: %s", secret, body)
+		}
 	}
 }

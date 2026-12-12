@@ -89,6 +89,44 @@ func (s *Server) effectiveOutboundProxy() string {
 	return strings.TrimSpace(os.Getenv("OUTBOUND_PROXY"))
 }
 
+type publicHostRoundTripper struct {
+	base         *http.Transport
+	validateHost func(ctx context.Context, host string) error
+}
+
+func (rt *publicHostRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("invalid request")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if (scheme != "http" && scheme != "https") || req.URL.User != nil {
+		return nil, errors.New("invalid destination URL")
+	}
+	validate := rt.validateHost
+	if validate == nil {
+		validate = netpolicy.ValidatePublicHost
+	}
+	if err := validate(req.Context(), req.URL.Hostname()); err != nil {
+		return nil, err
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func (rt *publicHostRoundTripper) CloseIdleConnections() {
+	if rt != nil && rt.base != nil {
+		rt.base.CloseIdleConnections()
+	}
+}
+
+func isManagedRemoteTransport(rt http.RoundTripper) bool {
+	switch rt.(type) {
+	case *http.Transport, *publicHostRoundTripper:
+		return true
+	default:
+		return false
+	}
+}
+
 func newRemoteHTTPClient(proxyRaw string) (*http.Client, error) {
 	cleanProxy, err := validateOutboundProxyURL(proxyRaw)
 	if err != nil {
@@ -101,6 +139,7 @@ func newRemoteHTTPClient(proxyRaw string) (*http.Client, error) {
 		IdleConnTimeout:       30 * time.Second,
 		DialContext:           netpolicy.DialContext,
 	}
+	var roundTripper http.RoundTripper = transport
 	if cleanProxy != "" {
 		parsed, err := url.Parse(cleanProxy)
 		if err != nil {
@@ -110,8 +149,10 @@ func newRemoteHTTPClient(proxyRaw string) (*http.Client, error) {
 		switch parsed.Scheme {
 		case "http", "https":
 			transport.Proxy = http.ProxyURL(parsed)
-			// Allow dialing the admin-configured proxy endpoint (which may be on loopback/LAN).
+			// Allow dialing the admin-configured proxy endpoint (which may be on loopback/LAN),
+			// while publicHostRoundTripper enforces netpolicy on every target & redirect host.
 			transport.DialContext = baseDialer.DialContext
+			roundTripper = &publicHostRoundTripper{base: transport}
 		case "socks5", "socks5h":
 			var auth *proxy.Auth
 			if parsed.User != nil {
@@ -125,18 +166,27 @@ func newRemoteHTTPClient(proxyRaw string) (*http.Client, error) {
 			if err != nil {
 				return nil, fmt.Errorf("invalid SOCKS5 proxy: %w", err)
 			}
+			var socksDial func(context.Context, string, string) (net.Conn, error)
 			if cd, ok := dialer.(proxy.ContextDialer); ok {
-				transport.DialContext = cd.DialContext
+				socksDial = cd.DialContext
 			} else {
-				transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+				socksDial = func(_ context.Context, network, addr string) (net.Conn, error) {
 					return dialer.Dial(network, addr)
 				}
+			}
+			if parsed.Scheme == "socks5" {
+				// Local DNS resolution + IP pinning prevents both direct SSRF and DNS rebinding.
+				transport.DialContext = netpolicy.WrapDialContext(socksDial)
+			} else {
+				// socks5h delegates resolution to the proxy while still rejecting non-public targets.
+				transport.DialContext = socksDial
+				roundTripper = &publicHostRoundTripper{base: transport}
 			}
 		}
 	}
 	return &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: transport,
+		Transport: roundTripper,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 				return errors.New("invalid redirect")
@@ -165,11 +215,9 @@ func (s *Server) applyOutboundProxy() {
 	s.remoteMu.Lock()
 	oldClient := s.remote
 	// Preserve custom/mock transports installed by unit tests.
-	if oldClient != nil && oldClient.Transport != nil {
-		if _, isStd := oldClient.Transport.(*http.Transport); !isStd {
-			s.remoteMu.Unlock()
-			return
-		}
+	if oldClient != nil && oldClient.Transport != nil && !isManagedRemoteTransport(oldClient.Transport) {
+		s.remoteMu.Unlock()
+		return
 	}
 	s.remote = nextClient
 	s.remoteMu.Unlock()

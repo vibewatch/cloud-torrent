@@ -158,6 +158,19 @@ func (s *Server) searchShooterSubtitles(ctx context.Context, shooterHash, fileNa
 	return results, nil
 }
 
+func allowedASSRTDownloadURL(raw string) (*url.URL, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" || parsed.Host == "" {
+		return nil, false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "assrt.net" || strings.HasSuffix(host, ".assrt.net") ||
+		host == "assrt.org" || strings.HasSuffix(host, ".assrt.org") {
+		return parsed, true
+	}
+	return nil, false
+}
+
 // searchASSRTSubtitles queries ASSRT (伪射手) when an optional API token is configured.
 func (s *Server) searchASSRTSubtitles(ctx context.Context, queryText string) ([]onlineSubtitleResult, error) {
 	token := s.assrtAPIToken()
@@ -183,7 +196,7 @@ func (s *Server) searchASSRTSubtitles(ctx context.Context, queryText string) ([]
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assrtAPIBase+"/search?"+params.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid assrt search request")
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
 	started := time.Now()
@@ -193,7 +206,7 @@ func (s *Server) searchASSRTSubtitles(ctx context.Context, queryText string) ([]
 		if !errors.Is(err, errInvalidProviderRedirect) && shouldRecordProviderTransportFailure(ctx, rtt) {
 			s.recordProviderHostFailure("api.assrt.net")
 		}
-		return nil, err
+		return nil, errors.New("assrt search failed")
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
@@ -282,12 +295,12 @@ func (s *Server) downloadASSRTSubtitle(ctx context.Context, subID string) ([]byt
 	params := url.Values{"token": {token}, "id": {strings.TrimSpace(subID)}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assrtAPIBase+"/detail?"+params.Encode(), nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("invalid assrt detail request")
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
 	resp, err := providerHTTPClient(s.httpClient(), "api.assrt.net").Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("assrt detail fetch failed")
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
@@ -330,18 +343,18 @@ func (s *Server) downloadASSRTSubtitle(ctx context.Context, subID string) ([]byt
 	if chosenURL == "" {
 		return nil, "", errors.New("assrt download url unavailable")
 	}
-	parsed, err := url.Parse(chosenURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.User != nil {
-		return nil, "", errors.New("invalid assrt download url")
+	parsed, ok := allowedASSRTDownloadURL(chosenURL)
+	if !ok {
+		return nil, "", errors.New("disallowed assrt download host")
 	}
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("invalid assrt download request")
 	}
 	dlReq.Header.Set("User-Agent", providerUserAgent)
 	dlResp, err := providerHTTPClient(s.httpClient(), parsed.Hostname()).Do(dlReq)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("assrt subtitle download failed")
 	}
 	defer dlResp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(dlResp.Body, maxSubtitleBytes+1))

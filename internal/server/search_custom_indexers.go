@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jpillora/cloud-torrent/internal/ed2k"
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 	"golang.org/x/net/html"
 )
 
@@ -162,6 +163,38 @@ func validateCustomIndexerURL(raw, kind string) (string, error) {
 	return boundedSearchValue(trimmed, 1024), nil
 }
 
+func customIndexerOrigin(raw string) (scheme, host, port string, ok bool) {
+	sample := strings.ReplaceAll(strings.TrimSpace(raw), "{q}", "test")
+	sample = strings.ReplaceAll(sample, "{page}", "1")
+	parsed, err := url.Parse(sample)
+	if err != nil || parsed.Host == "" {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", false
+	}
+	host = strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
+	if host == "" {
+		return "", "", "", false
+	}
+	port = parsed.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme, host, port, true
+}
+
+func sameCustomIndexerOrigin(a, b string) bool {
+	sa, ha, pa, oka := customIndexerOrigin(a)
+	sb, hb, pb, okb := customIndexerOrigin(b)
+	return oka && okb && sa == sb && ha == hb && pa == pb
+}
+
 func sanitizeCustomCategories(cats []int) []int {
 	var out []int
 	for _, c := range cats {
@@ -274,7 +307,7 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, errors.New("invalid custom indexer request")
 	}
 	req.Header.Set("User-Agent", providerUserAgent)
 	if cookie := strings.TrimSpace(def.Cookie); cookie != "" {
@@ -301,7 +334,18 @@ func (s *Server) runCustomIndexerDirect(ctx context.Context, def customIndexerDe
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, false, err
+		switch {
+		case errors.Is(err, errInvalidProviderRedirect):
+			return nil, false, errInvalidProviderRedirect
+		case errors.Is(err, netpolicy.ErrDisallowedDestination):
+			return nil, false, netpolicy.ErrDisallowedDestination
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, false, errors.New("custom indexer request timed out")
+		case errors.Is(err, context.Canceled):
+			return nil, false, context.Canceled
+		default:
+			return nil, false, errors.New("custom indexer connection failed")
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
