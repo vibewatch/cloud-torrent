@@ -310,6 +310,7 @@ export class Player {
   feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   telemetryTimer: ReturnType<typeof setInterval> | undefined;
   nerdStatsTimer: ReturnType<typeof setInterval> | undefined;
+  fullscreenIdleTimer: ReturnType<typeof setTimeout> | undefined;
   nerdStatsOpen = false;
   onlineSubtitlesController: AbortController | undefined;
   onlineSubtitleDownloadController: AbortController | undefined;
@@ -593,10 +594,28 @@ export class Player {
     $('tools').addEventListener('click', event => {
       if (event.target instanceof Node) this.closeControlMenus(event.target);
     });
+    const hasBlockingOverlay = (): boolean => Boolean(
+      root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') ||
+      !$('studio').hidden || !$('shortcuts').hidden || !$('online-subtitles').hidden,
+    );
+    const scheduleFullscreenIdle = (): void => {
+      clearTimeout(this.fullscreenIdleTimer);
+      this.fullscreenIdleTimer = undefined;
+      if (!this.media.isFullscreen() || this.media.paused() || this.panel.classList.contains('audio-only')) return;
+      this.fullscreenIdleTimer = setTimeout(() => {
+        this.fullscreenIdleTimer = undefined;
+        if (!this.media.isFullscreen() || this.media.paused() || this.panel.classList.contains('audio-only')) return;
+        if (hasBlockingOverlay()) return;
+        this.media.userActive(false);
+        this.panel.classList.add('controls-idle');
+        this.updateBitmapCaptions();
+      }, 2500);
+    };
     const activateControls = (): void => {
       const wasIdle = this.panel.classList.contains('controls-idle');
       this.panel.classList.remove('controls-idle');
       this.media.userActive(true);
+      scheduleFullscreenIdle();
       if (wasIdle) this.updateBitmapCaptions();
     };
     const isKeyboardFocusIn = (container: HTMLElement): boolean => {
@@ -606,10 +625,10 @@ export class Player {
     };
     this.media.on('useractive', activateControls);
     this.media.on('userinactive', () => {
-      if (root.querySelector('.vjs-lock-showing, [aria-expanded="true"]') || isKeyboardFocusIn(barEl) || this.heading.matches(':hover')) {
+      if (hasBlockingOverlay() || (!this.media.isFullscreen() && (isKeyboardFocusIn(barEl) || this.heading.matches(':hover')))) {
         this.media.userActive(true); return;
       }
-      if (!this.media.paused() && !this.panel.classList.contains('audio-only') && !isKeyboardFocusIn(this.heading)) {
+      if (!this.media.paused() && !this.panel.classList.contains('audio-only') && (this.media.isFullscreen() || !isKeyboardFocusIn(this.heading))) {
         this.panel.classList.add('controls-idle');
         this.updateBitmapCaptions();
       }
@@ -618,11 +637,13 @@ export class Player {
       if (this.audioGraph && this.audioGraph.ctx.state === 'suspended') {
         void this.audioGraph.ctx.resume().catch(() => {});
       }
+      scheduleFullscreenIdle();
       this.syncMediaSessionState('playing');
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
     });
     this.media.on('playing', () => {
+      scheduleFullscreenIdle();
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
     });
@@ -637,6 +658,8 @@ export class Player {
       this.gpu.resetForSourceChange();
     });
     this.media.on('pause', () => {
+      clearTimeout(this.fullscreenIdleTimer);
+      this.fullscreenIdleTimer = undefined;
       this.healthCheckAnchorTime = null;
       this.endPointerHold();
       this.panel.classList.remove('controls-idle');
@@ -797,6 +820,12 @@ export class Player {
       const active = document.activeElement;
       if (active instanceof HTMLElement && root.contains(active) && !active.matches(':focus-visible, input, select, textarea')) {
         active.blur();
+      }
+      if (this.media.isFullscreen()) {
+        scheduleFullscreenIdle();
+      } else {
+        clearTimeout(this.fullscreenIdleTimer);
+        this.fullscreenIdleTimer = undefined;
       }
       this.syncHeadingHost();
       this.positionMenus();
@@ -4276,6 +4305,8 @@ export class Player {
     this.setZoom(1);
     this.resetFinePicture();
     this.setAspect('contain'); this.setPicturePreset('standard');
+    clearTimeout(this.fullscreenIdleTimer);
+    this.fullscreenIdleTimer = undefined;
     this.toggleNerdStats(false);
     this.syncMediaSessionState('none');
     this.spatialEnabled = false;

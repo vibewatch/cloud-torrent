@@ -1400,6 +1400,15 @@ input.readonly-input:hover { border-color: var(--control-border); }
   transition: opacity var(--motion-normal) var(--ease-out), visibility var(--motion-normal) var(--ease-out);
 }
 #video.vjs-has-started.vjs-playing.vjs-user-inactive .vjs-control-bar { opacity: 0; pointer-events: none; }
+#video.vjs-fullscreen.vjs-playing.vjs-user-inactive:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))),
+#video.vjs-fullscreen.vjs-playing.vjs-user-inactive:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))) *,
+#video:fullscreen.vjs-playing.vjs-user-inactive:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))),
+#video:fullscreen.vjs-playing.vjs-user-inactive:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))) *,
+.player-panel.controls-idle:not(.audio-only) #video.vjs-playing:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))),
+.player-panel.controls-idle:not(.audio-only) #video.vjs-playing:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))) .vjs-tech,
+.player-panel.controls-idle:not(.audio-only) #video.vjs-playing:not(:has(.vjs-lock-showing, [aria-expanded="true"], #player-studio:not([hidden]), #player-shortcuts:not([hidden]), #player-online-subtitles:not([hidden]))) canvas {
+  cursor: none;
+}
 #video.vjs-error .vjs-control-bar { display: flex !important; opacity: 1; visibility: visible; pointer-events: auto; }
 #video .vjs-control-bar:has(.vjs-hover.vjs-menu-button-popup, .vjs-lock-showing) { z-index: 6; }
 #video .vjs-progress-control { display: flex; align-items: center; position: absolute; top: 0; right: 0; left: 0; width: 100%; height: var(--player-timeline-height); cursor: pointer; }

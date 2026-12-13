@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.91] — Fullscreen Mouse Cursor Auto-Hide
+
+### Fixed
+- **Fullscreen Idle Cursor & Controls Hide (`web/src/app.css`, `web/src/player.ts`, `web/src/videojs.ts`):** Added `cursor: none` when fullscreen video playback enters idle (`vjs-user-inactive` / `controls-idle`, keeping normal cursor when studio/subtitle/shortcut overlays are open), added a 2.5s fullscreen pointer-inactivity timer so stationary cursors fade out cleanly even when resting over the top bar or controls, and ensured `VideoJS10Player.userActive()` keeps `vjs-user-active`/`vjs-user-inactive` mutually exclusive.
+
+---
+
 ## [0.1.90] — Cross-Client (Web + Android/iOS) Deep Review Fixes
 
 ### Fixed

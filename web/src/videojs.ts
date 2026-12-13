@@ -1115,6 +1115,8 @@ export class VideoJS10Player {
     if (active === undefined) return this.userActiveState;
     const storeState = this.playerEl.store.state as { toggleControls?: (forceShow?: boolean) => boolean };
     storeState.toggleControls?.(active);
+    this.containerEl.classList.toggle('vjs-user-active', active);
+    this.containerEl.classList.toggle('vjs-user-inactive', !active);
     if (active !== this.userActiveState) {
       this.applyUserActive(active, true);
     }

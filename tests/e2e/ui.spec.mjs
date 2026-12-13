@@ -10205,6 +10205,19 @@ test('web commercial features: mini-resume pill, global shortcuts, nerd stats, s
   await page.locator('#mini-resume-return').click();
   await expect(page.locator('#media-player-slot #player-dialog')).toBeVisible();
   await expect(page.locator('#mini-resume-pill')).toBeHidden();
+
+  // 6. Fullscreen playback hides mouse cursor when idle and restores it on mouse movement
+  await page.evaluate(() => {
+    const v = document.getElementById('video');
+    v.classList.add('vjs-fullscreen', 'vjs-playing');
+    v.vjs10.userActive(false);
+    document.getElementById('player-dialog').classList.add('controls-idle');
+  });
+  await expect(page.locator('#video')).toHaveCSS('cursor', 'none');
+  await expect(mediaTech(page)).toHaveCSS('cursor', 'none');
+  await page.locator('#video').dispatchEvent('pointermove', { bubbles: true, clientX: 200, clientY: 200 });
+  await expect(page.locator('#player-dialog')).not.toHaveClass(/controls-idle/);
+  await expect(page.locator('#video')).not.toHaveCSS('cursor', 'none');
   expect(f.errors).toEqual([]);
 });
 
