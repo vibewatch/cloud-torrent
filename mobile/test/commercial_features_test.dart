@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_torrent_mobile/app/app_controller.dart';
 import 'package:cloud_torrent_mobile/core/models/management.dart';
 import 'package:cloud_torrent_mobile/core/models/media.dart';
 import 'package:cloud_torrent_mobile/core/models/player_prefs.dart';
 import 'package:cloud_torrent_mobile/core/models/server_profile.dart';
 import 'package:cloud_torrent_mobile/core/network/api_client.dart';
 import 'package:cloud_torrent_mobile/core/offline/offline_manager.dart';
+import 'package:cloud_torrent_mobile/core/storage/server_store.dart';
+import 'package:cloud_torrent_mobile/core/utils/formatters.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -238,6 +241,57 @@ void main() {
       expect(mgr.items, isEmpty);
       expect(await File(saved.filePath).exists(), isFalse);
       mgr.dispose();
+    });
+  });
+
+  group('Shared Link Extraction & Lifecycle Polling', () {
+    test('extractTransferLinkFromText extracts magnet, ed2k, and HTTP URLs from messy share text', () {
+      expect(
+        extractTransferLinkFromText('Watch this: magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film'),
+        'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film',
+      );
+      expect(
+        extractTransferLinkFromText('Check ed2k://|file|Movie.mkv|1024|AABBCCDD|/ from channel'),
+        'ed2k://|file|Movie.mkv|1024|AABBCCDD|/',
+      );
+      expect(
+        extractTransferLinkFromText('Download ISO https://releases.example.com/ubuntu.iso now'),
+        'https://releases.example.com/ubuntu.iso',
+      );
+      expect(extractTransferLinkFromText('just plain chat text'), isNull);
+    });
+
+    test('AppController pauses polling in background and resumes cleanly on foreground', () async {
+      const srv = ServerProfile(id: 's1', name: 'NAS', baseUrl: 'https://nas.example.com');
+      var stateCalls = 0;
+      final mock = MockClient((req) async {
+        if (req.url.path == '/api/state') {
+          stateCalls++;
+          return http.Response(jsonEncode({'Stats': {'Title': 'NAS', 'Version': '0.1.91'}, 'Torrents': <String, dynamic>{}}), 200);
+        }
+        return http.Response(jsonEncode({'items': <dynamic>[]}), 200);
+      });
+      final ctrl = AppController(
+        store: InMemoryServerStore(initialServers: const [srv], initialActiveId: 's1'),
+        clientFactory: (p) => CloudTorrentApiClient(profile: p, httpClient: mock),
+        offlineManager: OfflineDownloadManager(enabled: false),
+        enablePolling: true,
+      );
+      await ctrl.init();
+      expect(ctrl.isPollingActive, isTrue);
+
+      ctrl.setAppForeground(false);
+      expect(ctrl.inForeground, isFalse);
+      expect(ctrl.isPollingActive, isFalse);
+
+      final beforeResume = stateCalls;
+      ctrl.setAppForeground(true);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.inForeground, isTrue);
+      expect(ctrl.isPollingActive, isTrue);
+      expect(stateCalls, greaterThan(beforeResume));
+
+      ctrl.dispose();
     });
   });
 }

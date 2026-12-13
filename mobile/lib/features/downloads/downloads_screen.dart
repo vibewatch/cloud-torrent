@@ -10,6 +10,7 @@ import '../../core/models/media.dart';
 import '../../core/network/api_client.dart';
 import '../../core/utils/formatters.dart';
 import '../media_library/media_import_sheet.dart';
+import '../player/cinema_player_screen.dart';
 
 enum _DownloadFilter { all, active, completed, seeding, staged }
 
@@ -242,6 +243,34 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               final item = _stagedItems[idx];
                               return Card(
                                 child: ListTile(
+                                  onTap: () {
+                                    unawaited(
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => CinemaPlayerScreen(
+                                            controller: widget.controller,
+                                            item: item,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  leading: IconButton(
+                                    tooltip: s.play,
+                                    onPressed: () {
+                                      unawaited(
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => CinemaPlayerScreen(
+                                              controller: widget.controller,
+                                              item: item,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.play_circle_outline_rounded, color: CinemaColors.accent),
+                                  ),
                                   title: Text(item.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
                                   subtitle: Text('${item.fileName} · ${formatBytes(item.size)}', maxLines: 1, overflow: TextOverflow.ellipsis),
                                   trailing: FilledButton(

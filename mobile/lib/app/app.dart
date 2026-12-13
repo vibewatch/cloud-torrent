@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/i18n/app_strings.dart';
 import '../core/models/server_profile.dart';
+import '../core/platform/native_bridge.dart';
 import '../core/utils/formatters.dart';
 import '../features/servers/server_connect_screen.dart';
 import '../features/shell/app_shell.dart';
@@ -25,15 +26,55 @@ class CloudTorrentApp extends StatefulWidget {
   State<CloudTorrentApp> createState() => _CloudTorrentAppState();
 }
 
-class _CloudTorrentAppState extends State<CloudTorrentApp> {
+class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingObserver {
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<Uri>? _linkSub;
+  StreamSubscription<String>? _sharedSub;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.enableDeepLinks) {
       unawaited(_initDeepLinks());
+      unawaited(_initSharedText());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    widget.controller.setAppForeground(active);
+  }
+
+  Future<void> _initSharedText() async {
+    final bridge = NativePlatformBridge.instance;
+    bridge.ensureInitialized();
+    _sharedSub = bridge.sharedTextStream.listen((text) {
+      unawaited(_handleSharedText(text));
+    });
+    final pending = await bridge.consumePendingSharedText();
+    if (pending != null && pending.isNotEmpty) {
+      unawaited(_handleSharedText(pending));
+    }
+  }
+
+  Future<void> _handleSharedText(String rawText) async {
+    final paired = ServerProfile.tryParsePairingUri(rawText);
+    if (paired != null) {
+      await _handleUri(Uri.parse(rawText.trim()));
+      return;
+    }
+    final link = extractTransferLinkFromText(rawText);
+    if (link == null) return;
+    try {
+      final handled = await widget.controller.handleIncomingLink(link);
+      if (handled) {
+        final s = AppStrings.forLocale(widget.controller.locale);
+        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.sharedLinkAdded)));
+      }
+    } catch (e) {
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
     }
   }
 
@@ -82,7 +123,9 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_linkSub?.cancel());
+    unawaited(_sharedSub?.cancel());
     super.dispose();
   }
 

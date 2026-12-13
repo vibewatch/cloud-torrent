@@ -100,3 +100,16 @@ bool isSupportedTransferLink(String raw) {
       lower.startsWith('http://') ||
       lower.startsWith('https://');
 }
+
+/// Extracts the first supported magnet, eD2K, or HTTP(S) link from arbitrary shared text
+/// (e.g. a Chrome/Telegram share payload containing a title alongside the URL).
+String? extractTransferLinkFromText(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (isSupportedTransferLink(trimmed) && !RegExp(r'\s').hasMatch(trimmed)) {
+    return trimmed;
+  }
+  final pattern = RegExp(r'(?:magnet:\?[^\s]+|ed2k://\|[^\s]+|https?://[^\s]+)', caseSensitive: false);
+  final match = pattern.firstMatch(trimmed);
+  return match?.group(0);
+}

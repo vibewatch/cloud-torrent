@@ -190,34 +190,39 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final api = widget.controller.client!;
     final theme = Theme.of(context);
-    final entries = _buildEntries();
 
-    return RefreshIndicator(
-      color: CinemaColors.accent,
-      onRefresh: _load,
-      child: CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            sliver: SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: s.searchLibraryHint,
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                              icon: const Icon(Icons.clear_rounded),
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        final api = widget.controller.client;
+        if (api == null) return const SizedBox.shrink();
+        final entries = _buildEntries();
+
+        return RefreshIndicator(
+          color: CinemaColors.accent,
+          onRefresh: _load,
+          child: CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextField(
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: s.searchLibraryHint,
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          suffixIcon: _searchCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                  icon: const Icon(Icons.clear_rounded),
                             )
                           : null,
                     ),
@@ -500,6 +505,8 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
             ),
         ],
       ),
+        );
+      },
     );
   }
 }

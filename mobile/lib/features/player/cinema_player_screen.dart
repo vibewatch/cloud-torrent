@@ -15,6 +15,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/models/player_prefs.dart';
 import '../../core/network/api_client.dart';
+import '../../core/platform/native_bridge.dart';
 import '../../core/utils/formatters.dart';
 import 'player_sheets.dart';
 
@@ -78,8 +79,15 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   Timer? _syncTimer;
   Timer? _hudTimer;
   bool _appliedInitialSeek = false;
+  bool _restoredSavedAudio = false;
+  int? _preferredAudioIndex;
+  String? _preferredSubtitleKey;
   double? _pendingResumeSeconds;
   String _activeSubtitleLabel = '';
+  bool _pipSupported = false;
+  bool _inPip = false;
+  String? _playbackError;
+  StreamSubscription<bool>? _pipSub;
 
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _playing = false;
@@ -148,6 +156,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     _videoController = VideoController(_player);
     _enterImmersiveLandscape();
     unawaited(WakelockPlus.enable());
+    unawaited(_initPip());
     _bindStreams();
     unawaited(_loadBookmarks(_currentItem.id));
     unawaited(_openItem(_currentItem, resumeSeconds: widget.initialPositionSeconds));
@@ -179,12 +188,56 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     );
   }
 
+  Future<void> _initPip() async {
+    final bridge = NativePlatformBridge.instance;
+    final supported = await bridge.isPipSupported();
+    if (!mounted) return;
+    setState(() {
+      _pipSupported = supported;
+      _inPip = bridge.isInPip;
+    });
+    _pipSub = bridge.pipModeStream.listen((active) {
+      if (!mounted) return;
+      setState(() {
+        _inPip = active;
+        if (active) _showOverlay = false;
+      });
+    });
+  }
+
+  void _syncAutoPip() {
+    if (!_pipSupported) return;
+    final video = _mediaInfo?.primaryVideo;
+    unawaited(
+      NativePlatformBridge.instance.setAutoPip(
+        enabled: _playing && _playbackError == null,
+        width: video?.width ?? 16,
+        height: video?.height ?? 9,
+      ),
+    );
+  }
+
   void _bindStreams() {
     _subs.add(
       _player.stream.playing.listen((v) {
         if (!mounted) return;
-        setState(() => _playing = v);
+        setState(() {
+          _playing = v;
+          if (v) _playbackError = null;
+        });
+        _syncAutoPip();
         if (!v) unawaited(_syncProgress());
+      }),
+    );
+    _subs.add(
+      _player.stream.error.listen((err) {
+        if (!mounted || err.trim().isEmpty) return;
+        setState(() {
+          _playbackError = err.trim();
+          _buffering = false;
+          _preparingHls = false;
+        });
+        _syncAutoPip();
       }),
     );
     _subs.add(
@@ -216,6 +269,27 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _player.stream.tracks.listen((t) {
         if (!mounted) return;
         setState(() => _tracks = t);
+        if (!_restoredSavedAudio && _preferredAudioIndex != null) {
+          final realAudios = t.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
+          if (realAudios.isNotEmpty) {
+            _restoredSavedAudio = true;
+            final idx = _preferredAudioIndex!;
+            if (idx >= 0 && idx < realAudios.length) {
+              unawaited(_player.setAudioTrack(realAudios[idx]));
+            }
+          }
+        }
+        if (_activeSubtitleLabel.isEmpty && _preferredSubtitleKey != null && _preferredSubtitleKey!.isNotEmpty) {
+          final want = _preferredSubtitleKey!.toLowerCase();
+          for (final sub in t.subtitle.where((s) => s.id != 'auto' && s.id != 'no')) {
+            final label = (sub.title ?? sub.language ?? sub.id).toLowerCase();
+            if (label == want) {
+              _activeSubtitleLabel = sub.title ?? sub.language ?? sub.id;
+              unawaited(_player.setSubtitleTrack(sub));
+              break;
+            }
+          }
+        }
       }),
     );
     _subs.add(
@@ -259,6 +333,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _currentItem = item;
       _mediaInfo = null;
       _appliedInitialSeek = false;
+      _restoredSavedAudio = false;
       _position = Duration.zero;
       _duration = Duration.zero;
       _hlsStartOffset = 0;
@@ -266,6 +341,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _audioDelaySec = 0;
       _buffering = true;
       _preparingHls = false;
+      _playbackError = null;
       _upNextDismissed = false;
       _activeSubtitleLabel = '';
     });
@@ -275,6 +351,8 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
 
     final hist = widget.controller.historyForMediaItem(item.id);
     _pendingResumeSeconds = resumeSeconds ?? (hist != null && hist.isInProgress ? hist.position : null);
+    _preferredAudioIndex = hist?.audioTrack;
+    _preferredSubtitleKey = hist?.subtitleKey;
 
     if (_isOffline) {
       await _player.open(Media(widget.localFilePath!), play: true);
@@ -299,13 +377,18 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       if (!mounted || _currentItem.id != item.id) return;
       setState(() => _mediaInfo = info);
       if (info.sidecars.isNotEmpty) {
-        final preferred = info.sidecars.firstWhere(
-          (sc) =>
-              (sc.language ?? '').toLowerCase().contains('zh') ||
-              sc.label.toLowerCase().contains('zh') ||
-              sc.label.contains('中'),
-          orElse: () => info.sidecars.first,
-        );
+        final savedSub = _preferredSubtitleKey?.toLowerCase();
+        final matchedSaved = savedSub != null && savedSub.isNotEmpty
+            ? info.sidecars.where((sc) => sc.label.toLowerCase() == savedSub).firstOrNull
+            : null;
+        final preferred = matchedSaved ??
+            info.sidecars.firstWhere(
+              (sc) =>
+                  (sc.language ?? '').toLowerCase().contains('zh') ||
+                  sc.label.toLowerCase().contains('zh') ||
+                  sc.label.contains('中'),
+              orElse: () => info.sidecars.first,
+            );
         unawaited(_loadSidecar(preferred, silent: true));
       }
     } catch (_) {}
@@ -318,6 +401,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     setState(() {
       _preparingHls = true;
       _buffering = true;
+      _playbackError = null;
       _activeMaxHeight = maxHeight;
       _hlsStartOffset = startSec >= 2 ? startSec.floorToDouble() : 0;
     });
@@ -459,6 +543,8 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       return;
     }
     try {
+      final realAudios = _tracks.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
+      final activeAudioIdx = realAudios.indexWhere((a) => a.id == _activeTrack.audio.id);
       await api.upsertWatchHistory(
         key: 'item:${_currentItem.id}',
         itemId: _currentItem.id,
@@ -469,6 +555,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         position: posSec,
         duration: durSec,
         completed: completed,
+        audioTrack: activeAudioIdx >= 0 ? activeAudioIdx : null,
         subtitleKey: _activeSubtitleLabel.isNotEmpty ? _activeSubtitleLabel : null,
       );
     } catch (_) {
@@ -844,6 +931,10 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     _overlayTimer?.cancel();
     _syncTimer?.cancel();
     _hudTimer?.cancel();
+    unawaited(_pipSub?.cancel());
+    if (_pipSupported) {
+      unawaited(NativePlatformBridge.instance.setAutoPip(enabled: false));
+    }
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
@@ -892,7 +983,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
 
             // Cinema gesture layer: tap overlay, double-tap ±10s, long-press 2x,
             // left vertical = brightness, right vertical = volume, horizontal = seek.
-            if (!_screenLocked)
+            if (!_screenLocked && !_inPip)
               Positioned.fill(
                 child: LayoutBuilder(
                   builder: (ctx, constraints) {
@@ -975,7 +1066,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                 ),
               ),
 
-            if (_buffering || _preparingHls)
+            if ((_buffering || _preparingHls) && _playbackError == null)
               Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -990,6 +1081,54 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                       ),
                     ],
                   ],
+                ),
+              ),
+
+            if (_playbackError != null && !_inPip)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Card(
+                    color: CinemaColors.darkSurface.withValues(alpha: 0.94),
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline_rounded, color: CinemaColors.accent, size: 34),
+                          const SizedBox(height: 8),
+                          Text(s.playbackErrorTitle, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                          const SizedBox(height: 6),
+                          Text(
+                            _playbackError!,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                          ),
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: () => unawaited(_openItem(_currentItem, resumeSeconds: _contentPositionSec)),
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: Text(s.retry),
+                              ),
+                              if (!_isOffline && _activeMaxHeight == 0)
+                                OutlinedButton.icon(
+                                  onPressed: () => unawaited(_switchQuality(1080)),
+                                  icon: const Icon(Icons.high_quality_outlined, size: 18),
+                                  label: Text(s.tryTranscodeFallback),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
 
@@ -1068,7 +1207,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
               ),
 
             // Cinema Controls Overlay
-            if (!_screenLocked)
+            if (!_screenLocked && !_inPip)
               IgnorePointer(
                 ignoring: !_showOverlay,
                 child: AnimatedOpacity(
@@ -1131,6 +1270,20 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                                   onPressed: _openChaptersBookmarksSheet,
                                   icon: const Icon(Icons.bookmarks_outlined, color: Colors.white),
                                 ),
+                                if (_pipSupported)
+                                  IconButton(
+                                    tooltip: s.pictureInPicture,
+                                    onPressed: () {
+                                      final video = _mediaInfo?.primaryVideo;
+                                      unawaited(
+                                        NativePlatformBridge.instance.enterPip(
+                                          width: video?.width ?? 16,
+                                          height: video?.height ?? 9,
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.picture_in_picture_alt_rounded, color: Colors.white),
+                                  ),
                                 IconButton(
                                   tooltip: s.screenLocked,
                                   onPressed: () {

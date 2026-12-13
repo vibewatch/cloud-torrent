@@ -153,6 +153,10 @@ class AppStrings {
   String get exportPairing => _t('Copy pairing link', '复制服务器配对链接');
   String get clearCache => _t('Clear image cache', '清理海报缓存');
   String get cacheCleared => _t('Image cache cleared', '海报缓存已清理');
+  String get pictureInPicture => _t('Picture-in-Picture', '画中画');
+  String get playbackErrorTitle => _t('Playback could not continue', '播放中断');
+  String get tryTranscodeFallback => _t('Try 1080p HLS', '切换 1080p 兼容流');
+  String get sharedLinkAdded => _t('Shared link sent to download queue', '已将分享的链接加入下载队列');
 
   // Discover
   String get discoverMovies => _t('Movies', '电影');

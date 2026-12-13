@@ -43,8 +43,11 @@ class AppController extends ChangeNotifier {
   Map<String, WatchHistoryItem> _watchHistory = const {};
   String? _connectionError;
   Timer? _pollTimer;
+  bool _inForeground = true;
 
   bool get initialized => _initialized;
+  bool get inForeground => _inForeground;
+  bool get isPollingActive => _pollTimer != null;
   List<ServerProfile> get servers => _servers;
   ServerProfile? get activeServer => _activeServer;
   CloudTorrentApiClient? get client => _client;
@@ -262,16 +265,36 @@ class AppController extends ChangeNotifier {
     return true;
   }
 
+  void setAppForeground(bool foreground) {
+    if (_inForeground == foreground) return;
+    _inForeground = foreground;
+    if (!foreground) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
+    if (_activeServer != null) {
+      _startPollingIfAllowed();
+      unawaited(refreshState());
+      unawaited(refreshWatchHistory());
+    }
+  }
+
+  void _startPollingIfAllowed() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (!enablePolling || !_inForeground || _activeServer == null) return;
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      unawaited(refreshState());
+    });
+  }
+
   void _setActiveServerInternal(ServerProfile profile) {
     _pollTimer?.cancel();
     _client?.close();
     _activeServer = profile;
     _client = _clientFactory(profile);
-    if (enablePolling) {
-      _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-        unawaited(refreshState());
-      });
-    }
+    _startPollingIfAllowed();
   }
 
   @override
