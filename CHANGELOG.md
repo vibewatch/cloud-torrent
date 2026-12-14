@@ -4,6 +4,15 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.106] — Dirty-Only Floating Settings Save Bar, 3-Group Settings Navigation & Single-Row Downloads Tools
+
+### Improved
+- **Dirty-Only Floating Settings Save Bar Across All Sections (`web/src/AppShell.tsx`, `web/src/app.tsx`, `web/src/SettingsIntegrations.tsx`, `web/src/SettingsDomainPanels.tsx`, `web/src/app.css`):** Removed persistent clean-state bottom save bars across all 7 Settings sections — the page stays 100% uncluttered until you actually edit a setting, at which point a unified floating bar (`Unsaved changes` + `Discard changes` + `Save settings`) appears smoothly across `Storage & downloads`, `Playback & automation`, `API keys & metadata`, and `Devices, sync & fleet`.
+- **Clearer 3-Group (`2 + 3 + 2`) Settings Navigation (`web/src/AppShell.tsx`, `web/src/zh-CN.ts`):** Reorganized the sidebar into 3 intuitive mental-model groups: `Downloads & storage` (Storage & downloads, Disk guardian & cleanup), `Media & automation` (Playback & automation, API keys & metadata, Torrent indexers), and `Devices & access` (Devices, sync & fleet, Profiles, security & system).
+- **Single-Row Downloads Quick Add (`web/src/AppShell.tsx`, `web/src/DownloadsWorkbench.tsx`, `web/src/app.css`):** Shortened the workbench trigger to `Tools` (`工具`) and merged it directly into the single `.quick-add-form` row so it no longer takes a dedicated second line.
+
+---
+
 ## [0.1.105] — Keep Core Download Switches Directly Accessible in Settings
 
 ### Fixed

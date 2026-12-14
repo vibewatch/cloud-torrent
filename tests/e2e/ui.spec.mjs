@@ -324,12 +324,14 @@ for (const width of [1440, 390, 320]) test(`design system keeps typography and c
   await page.keyboard.press('Escape');
   await page.locator('#settings-button').click();
   await expect(page.locator('.settings-grid > label').first()).toHaveCSS('font-size', '13px');
-  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '14px');
+  // Option B: Save/Discard bar stays hidden while clean and appears on edit.
+  await expect(page.locator('#settings-form .settings-actions')).toBeHidden();
   const upload = page.getByRole('switch', { name: 'Upload to peers' });
   await expect(upload).toBeChecked();
   await upload.focus();
   await page.keyboard.press('Space');
   await expect(upload).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '14px');
   await expect(page.locator('.switch-control input:focus-visible')).toHaveCount(1);
   await page.screenshot({ path: test.info().outputPath(`design-settings-${width}.png`), animations: 'disabled' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -337,7 +339,7 @@ for (const width of [1440, 390, 320]) test(`design system keeps typography and c
   await page.locator('#settings-button').click();
   await expect(upload).toBeChecked();
   await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
-  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCSS('font-size', '21px');
+  await expect(page.locator('#settings-dialog [data-close]').first()).toHaveCSS('font-size', '21px');
 });
 
 async function expectRenderedChineseFont(page, selectors) {
@@ -1197,7 +1199,10 @@ test.describe('UI design review', () => {
     await expect(page.locator('#config-directory')).toBeFocused();
     await expect(page.locator('#config-directory')).toBeInViewport();
     if (close === 'close') await page.getByRole('button', { name: 'Back from settings' }).click();
-    if (close === 'cancel') await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
+    if (close === 'cancel') {
+      await page.locator('#config-directory').fill('./cancel-draft');
+      await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
+    }
     await expect(page.locator('#settings-dialog')).toBeHidden();
     await expect(page.locator('#settings-button')).toBeFocused();
     await expect.poll(async () => Math.abs((await row.boundingBox()).y - before.y)).toBeLessThan(2);
@@ -1222,6 +1227,7 @@ test.describe('UI design review', () => {
       },
     });
     await page.locator('#settings-button').click();
+    await page.locator('#config-directory').fill('/earlier-draft');
     await page.getByRole('button', { name: 'Save settings' }).click();
     await expect.poll(() => !!release).toBeTruthy();
     await page.getByRole('button', { name: 'Discard changes', exact: true }).click();

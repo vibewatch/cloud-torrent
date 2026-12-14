@@ -220,7 +220,8 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: var(--spa
   border-radius: var(--radius-control);
   background: var(--surface);
 }
-.quick-add-form { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: var(--space-4); }
+.quick-add-form { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; gap: var(--space-3); }
+.quick-add-tools-slot { display: inline-flex; align-items: center; }
 .add-review-option { display: inline-flex; min-height: var(--control-compact); align-items: center; gap: var(--space-4); color: var(--muted); font-size: var(--text-caption); white-space: nowrap; cursor: pointer; }
 .upload-button { overflow: hidden; }
 .upload-button:focus-within { border-color: var(--line-strong); outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
@@ -808,7 +809,10 @@ input.readonly-input:hover { border-color: var(--control-border); }
 .metadata-credits { border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); padding: var(--space-4) var(--space-5); }
 .metadata-credits > summary { cursor: pointer; color: var(--muted); }
 .panel-actions { display: flex; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-6); }
-.settings-actions { position: sticky; bottom: var(--bottom-clearance); z-index: var(--layer-sticky); align-items: center; flex-wrap: wrap; padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); }
+.settings-actions { position: sticky; bottom: var(--bottom-clearance); z-index: var(--layer-sticky); align-items: center; flex-wrap: wrap; padding: var(--space-3) 0; border-top: var(--border-width) solid var(--line); border-radius: 0; background: var(--page); }
+.settings-actions-scope { margin-right: auto; color: var(--muted); font: var(--type-caption); }
+.settings-actions.is-dirty .settings-actions-scope { display: none; }
+.settings-actions:has(#settings-save-status:not(:empty)) .settings-actions-scope { display: none; }
 .settings-actions p { flex: 1 1 120px; font-size: var(--text-meta); }
 .settings-actions p[data-dirty="true"] {
   display: inline-flex;
@@ -2239,6 +2243,8 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .quick-add-form > #add-submit { flex: 0 0 auto; min-height: 36px; padding-inline: var(--space-4); }
   .quick-add-form > .upload-button { flex: 0 1 auto; min-height: 36px; padding: var(--space-1) var(--space-3); }
   .quick-add-form > .add-review-option { flex: 1 1 150px; min-width: 0; min-height: 36px; gap: var(--space-2); white-space: normal; }
+  .quick-add-tools-slot { flex: 0 0 auto; }
+  .quick-add-tools-slot button { min-height: 36px; padding-inline: var(--space-3); }
   .status-strip > div { padding: var(--space-1) var(--space-3); }
   .status-strip small { display: none; }
   .panel, .inline-panel { border-radius: var(--radius-control); }
@@ -2654,10 +2660,11 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 .settings-dirty-pill { background: var(--surface-warm); color: var(--orange); border: var(--border-width) solid var(--line-warning); }
 .settings-dirty-pill[hidden] { display: none; }
 .settings-actions.is-dirty {
-  border-top-color: var(--line-warning);
+  border: var(--border-width) solid var(--line-warning);
   background: var(--surface-raised);
-  padding-inline: var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-control);
+  box-shadow: var(--shadow-panel);
 }
 @media (max-width: 860px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
@@ -2676,8 +2683,8 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 }
 
 /* Downloads Workbench (#31) */
-.downloads-workbench { margin-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
-.downloads-workbench-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.downloads-workbench { margin-top: 0; display: inline-flex; align-items: center; }
+.downloads-workbench-bar { display: inline-flex; flex-wrap: nowrap; gap: var(--space-2); align-items: center; }
 .downloads-workbench-badge {
   display: inline-flex;
   align-items: center;

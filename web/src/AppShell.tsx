@@ -109,13 +109,14 @@ export function AppShell() {
             <input id="settings-search" type="search" placeholder={t("Search settings…")} />
           </label>
           <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
-            <div className="settings-nav-group-label">{t("Core operations")}</div>
+            <div className="settings-nav-group-label">{t("Downloads & storage")}</div>
             <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" data-keywords="storage downloads folder limit speed concurrency port encryption seeding" aria-selected="true" tabIndex={0} aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
             <button id="settings-tab-storage" type="button" role="tab" className="small" data-settings-tab="storage" data-keywords="disk guardian cleanup space junk sample empty folder subtitle enrich" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Disk guardian & cleanup")}</button>
-            <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" data-keywords="playback transcode gpu hardware hdr automation subscriptions notifications telegram" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
-            <div className="settings-nav-group-label">{t("Ecosystem & security")}</div>
+            <div className="settings-nav-group-label">{t("Media & automation")}</div>
+            <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" data-keywords="playback transcode gpu hardware hdr automation subscriptions notifications telegram schedule rate limit" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
             <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" data-keywords="api key tmdb omdb opensubtitles metadata proxy socks5" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
             <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" data-keywords="torrent indexer mirror rss torznab ed2k tracker" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
+            <div className="settings-nav-group-label">{t("Devices & access")}</div>
             <button id="settings-tab-ecosystem" type="button" role="tab" className="small" data-settings-tab="ecosystem" data-keywords="mobile qr pairing lan bookmarklet telegram trakt douban csv sync fleet node" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Devices, sync & fleet")}</button>
             <button id="settings-tab-security" type="button" role="tab" className="small" data-settings-tab="security" data-keywords="family profile pin admin viewer kid audit log logout session" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Profiles, security & system")}</button>
           </div>
@@ -186,7 +187,7 @@ export function AppShell() {
               <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
             </div>
           </details>
-          <div className="panel-actions settings-actions">
+          <div className="panel-actions settings-actions" hidden>
             <p id="settings-save-status" role="status" aria-live="polite"></p>
             <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
           </div>
@@ -211,8 +212,8 @@ export function AppShell() {
         <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
         <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
         <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
+        <div id="downloads-workbench-root" className="quick-add-tools-slot" />
       </form>
-      <div id="downloads-workbench-root" />
     </section>
 
     <div id="library-workspace" className="library-workspace" hidden>

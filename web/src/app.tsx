@@ -2089,7 +2089,11 @@ function renderSettingsStatus() {
   const dirty = settingsDirty();
   status.textContent = settingsSaving ? t('Saving…') : dirty ? t('Unsaved changes') : settingsSaved ? t('Saved') : '';
   status.dataset.dirty = String(dirty);
-  document.querySelector('.settings-actions')?.classList.toggle('is-dirty', dirty && !settingsSaving);
+  const actions = document.querySelector<HTMLElement>('#settings-form .settings-actions');
+  if (actions) {
+    actions.hidden = !dirty && !settingsSaving && !settingsSaved;
+    actions.classList.toggle('is-dirty', dirty && !settingsSaving);
+  }
   $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
 let activeSettingsTab: SettingsTab = 'general';

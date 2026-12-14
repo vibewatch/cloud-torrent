@@ -1846,5 +1846,17 @@ export default {
   'Advanced audio: Equalizer & sync': '高级音频：均衡器、声道与同步',
   'Advanced device tools: Bookmarklet & Telegram Bot': '高级设备工具：浏览器书签与 Telegram 遥控',
   'Advanced device tools: Multi-node fleet federation': '高级设备工具：多节点服务器集群协同',
+  'Applies to Storage & downloads': '仅作用于「存储与下载」',
+  'All changes saved': '所有更改已保存',
+  'Changes on this section apply immediately': '本分区操作实时生效',
+  'Media & storage': '媒体与存储',
+  'Downloads & storage': '下载与存储',
+  'Media & automation': '影视与自动化',
+  'Sources & metadata': '资源与资料源',
+  'Devices & access': '设备与成员',
+  'Provider settings saved.': '资料源与代理设置已保存。',
+  'Playback & automation settings saved.': '播放与自动化设置已保存。',
+  'Tools': '工具',
+  'Batch film list, batch import & transfer history': '片单批量找片、一键批量入库与传输历史账本',
 };
 

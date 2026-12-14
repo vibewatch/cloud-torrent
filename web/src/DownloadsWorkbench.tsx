@@ -207,9 +207,10 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
 
   return <div className="downloads-workbench">
     <div className="downloads-workbench-bar" role="toolbar" aria-label={t('Download tools')}>
-      <button id="downloads-workbench-trigger" type="button" className={`small ${mode !== 'none' ? 'primary' : 'secondary'}`}
+      <button id="downloads-workbench-trigger" type="button" className={`${mode !== 'none' ? 'primary' : 'secondary'}`}
+        title={t('Batch film list, batch import & transfer history')}
         onClick={() => openDrawer(mode !== 'none' ? 'none' : (stagedCount > 0 ? 'batch-import' : 'batch-list'))}>
-        {t('Downloads workbench')}{stagedCount > 0 ? <span className="downloads-workbench-badge">{stagedCount}</span> : null}
+        {t('Tools')}{stagedCount > 0 ? <span className="downloads-workbench-badge">{stagedCount}</span> : null}
       </button>
     </div>
 

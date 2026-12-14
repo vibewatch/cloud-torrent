@@ -254,6 +254,28 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
   if (!data) return null;
 
   if (tab === 'providers') {
+    const providersDirty = Boolean(
+      tmdbDraft.trim() || omdbDraft.trim() || osKeyDraft.trim() || assrtDraft.trim() || proxyDraft.trim() ||
+      osUaDraft !== (data.openSubtitlesUserAgent || ''),
+    );
+    const discardProviders = () => {
+      setTmdbDraft(''); setOmdbDraft(''); setOsKeyDraft(''); setAssrtDraft(''); setProxyDraft('');
+      setOsUaDraft(data.openSubtitlesUserAgent || '');
+      setFeedback({});
+    };
+    const saveAllProviders = async () => {
+      const payload: Record<string, unknown> = {};
+      if (tmdbDraft.trim()) payload.tmdbApiKey = tmdbDraft.trim();
+      if (omdbDraft.trim()) payload.omdbApiKey = omdbDraft.trim();
+      if (osKeyDraft.trim()) payload.openSubtitlesApiKey = osKeyDraft.trim();
+      if (osUaDraft !== (data.openSubtitlesUserAgent || '')) payload.openSubtitlesUserAgent = osUaDraft.trim();
+      if (assrtDraft.trim()) payload.assrtApiToken = assrtDraft.trim();
+      if (proxyDraft.trim()) payload.outboundProxy = proxyDraft.trim();
+      if (!Object.keys(payload).length) return;
+      if (await savePatch('providers:all', payload, t('Provider settings saved.'))) {
+        setTmdbDraft(''); setOmdbDraft(''); setOsKeyDraft(''); setAssrtDraft(''); setProxyDraft('');
+      }
+    };
     const renderKeyCard = (
       id: 'tmdb' | 'omdb' | 'opensubtitles' | 'assrt',
       title: string,
@@ -427,6 +449,13 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
           </div>
         </details>;
       })()}
+      {(providersDirty || busyKey === 'providers:all') && <div className={`panel-actions settings-actions${providersDirty ? ' is-dirty' : ''}`}>
+        <p data-dirty={String(providersDirty)} role="status" aria-live="polite">
+          {busyKey === 'providers:all' ? t('Saving…') : t('Unsaved changes')}
+        </p>
+        <button type="button" disabled={busyKey === 'providers:all'} onClick={discardProviders}>{t('Discard changes')}</button>
+        <button type="button" className="primary" disabled={busyKey === 'providers:all'} onClick={() => void saveAllProviders()}>{t('Save settings')}</button>
+      </div>}
     </>;
   }
 
@@ -870,6 +899,84 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
 
   const notifStatus = data.notifications;
   const runtimeSchedule = data.rateLimitRuntime;
+  const savedSched = data.rateSchedule;
+  const schedDirty = Boolean(
+    schedEnabled !== Boolean(savedSched?.enabled) ||
+    schedStart !== (savedSched?.startTime || '23:00') ||
+    schedEnd !== (savedSched?.endTime || '07:00') ||
+    schedDownKiB !== String(Math.round((savedSched?.downloadRateLimit || 0) / 1024)) ||
+    schedUpKiB !== String(Math.round((savedSched?.uploadRateLimit || 0) / 1024)) ||
+    JSON.stringify(schedDays) !== JSON.stringify(Array.isArray(savedSched?.daysOfWeek) ? savedSched.daysOfWeek : []),
+  );
+  const notifDirty = Boolean(
+    notifEnabled !== Boolean(notifStatus?.enabled) ||
+    notifTelegramChat !== (notifStatus?.telegramChatId || '') ||
+    notifOnDownload !== Boolean(notifStatus?.onDownloadDone) ||
+    notifOnImport !== Boolean(notifStatus?.onImportDone) ||
+    notifOnWatchlist !== Boolean(notifStatus?.onWatchlistMatch) ||
+    notifOnLowDisk !== Boolean(notifStatus?.onLowDisk) ||
+    notifLowDiskGb !== String(notifStatus?.lowDiskThresholdGb || 10) ||
+    notifWebhookUrl.trim() || notifWebhookSecret.trim() || notifTelegramToken.trim() ||
+    notifBarkUrl.trim() || notifFeishuUrl.trim() || notifWecomUrl.trim(),
+  );
+  const playbackDirty = schedDirty || notifDirty;
+  const discardPlayback = () => {
+    if (savedSched) {
+      setSchedEnabled(!!savedSched.enabled);
+      setSchedStart(savedSched.startTime || '23:00');
+      setSchedEnd(savedSched.endTime || '07:00');
+      setSchedDays(Array.isArray(savedSched.daysOfWeek) ? savedSched.daysOfWeek : []);
+      setSchedDownKiB(String(Math.round((savedSched.downloadRateLimit || 0) / 1024)));
+      setSchedUpKiB(String(Math.round((savedSched.uploadRateLimit || 0) / 1024)));
+    }
+    if (notifStatus) {
+      setNotifEnabled(!!notifStatus.enabled);
+      setNotifTelegramChat(notifStatus.telegramChatId || '');
+      setNotifOnDownload(!!notifStatus.onDownloadDone);
+      setNotifOnImport(!!notifStatus.onImportDone);
+      setNotifOnWatchlist(!!notifStatus.onWatchlistMatch);
+      setNotifOnLowDisk(!!notifStatus.onLowDisk);
+      setNotifLowDiskGb(String(notifStatus.lowDiskThresholdGb || 10));
+    }
+    setNotifWebhookUrl(''); setNotifWebhookSecret(''); setNotifTelegramToken('');
+    setNotifBarkUrl(''); setNotifFeishuUrl(''); setNotifWecomUrl('');
+  };
+  const saveAllPlayback = async () => {
+    const patch: Record<string, unknown> = {};
+    if (schedDirty) {
+      patch.rateSchedule = {
+        enabled: schedEnabled,
+        startTime: schedStart.trim(),
+        endTime: schedEnd.trim(),
+        daysOfWeek: schedDays,
+        downloadRateLimit: Math.max(0, Math.round((Number(schedDownKiB) || 0) * 1024)),
+        uploadRateLimit: Math.max(0, Math.round((Number(schedUpKiB) || 0) * 1024)),
+      };
+    }
+    if (notifDirty) {
+      const nPatch: Record<string, unknown> = {
+        enabled: notifEnabled,
+        telegramChatId: notifTelegramChat.trim(),
+        onDownloadDone: notifOnDownload,
+        onImportDone: notifOnImport,
+        onWatchlistMatch: notifOnWatchlist,
+        onLowDisk: notifOnLowDisk,
+        lowDiskThresholdGb: Math.max(1, Math.round(Number(notifLowDiskGb) || 10)),
+      };
+      if (notifWebhookUrl.trim()) nPatch.webhookUrl = notifWebhookUrl.trim();
+      if (notifWebhookSecret.trim()) nPatch.webhookSecret = notifWebhookSecret.trim();
+      if (notifTelegramToken.trim()) nPatch.telegramBotToken = notifTelegramToken.trim();
+      if (notifBarkUrl.trim()) nPatch.barkUrl = notifBarkUrl.trim();
+      if (notifFeishuUrl.trim()) nPatch.feishuWebhookUrl = notifFeishuUrl.trim();
+      if (notifWecomUrl.trim()) nPatch.wecomWebhookUrl = notifWecomUrl.trim();
+      patch.notifications = nPatch;
+    }
+    if (!Object.keys(patch).length) return;
+    if (await savePatch('playback:all', patch, t('Playback & automation settings saved.'))) {
+      setNotifWebhookUrl(''); setNotifWebhookSecret(''); setNotifTelegramToken('');
+      setNotifBarkUrl(''); setNotifFeishuUrl(''); setNotifWecomUrl('');
+    }
+  };
 
   return <>
     <div className="settings-card" data-settings-playback="true">
@@ -1163,5 +1270,12 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         </div>
       </form>
     </div>
+    {(playbackDirty || busyKey === 'playback:all') && <div className={`panel-actions settings-actions${playbackDirty ? ' is-dirty' : ''}`}>
+      <p data-dirty={String(playbackDirty)} role="status" aria-live="polite">
+        {busyKey === 'playback:all' ? t('Saving…') : t('Unsaved changes')}
+      </p>
+      <button type="button" disabled={busyKey === 'playback:all'} onClick={discardPlayback}>{t('Discard changes')}</button>
+      <button type="button" className="primary" disabled={busyKey === 'playback:all'} onClick={() => void saveAllPlayback()}>{t('Save settings')}</button>
+    </div>}
   </>;
 }

@@ -297,6 +297,17 @@ export function SettingsDomainPanels({
     };
 
     const onlineFleet = fleetNodes.filter(n => n.online).length;
+    const syncDirty = Boolean(
+      traktId.trim() !== (syncCfg?.traktClientId || '') ||
+      doubanId.trim() !== (syncCfg?.doubanUserId || '') ||
+      traktToken.trim(),
+    );
+    const discardSync = () => {
+      setTraktId(syncCfg?.traktClientId || '');
+      setDoubanId(syncCfg?.doubanUserId || '');
+      setTraktToken('');
+      setSyncMsg('');
+    };
 
     const toggleDesktopNotify = async (checked: boolean) => {
       if (!checked) {
@@ -454,6 +465,12 @@ export function SettingsDomainPanels({
           {fleetMsg && <p className="muted" role="status">{fleetMsg}</p>}
         </div>
       </details>
+
+      {syncDirty && <div className="panel-actions settings-actions is-dirty">
+        <p data-dirty="true" role="status" aria-live="polite">{t('Unsaved changes')}</p>
+        <button type="button" onClick={discardSync}>{t('Discard changes')}</button>
+        <button type="button" className="primary" onClick={() => void saveSync()}>{t('Save settings')}</button>
+      </div>}
     </>;
   }
 
