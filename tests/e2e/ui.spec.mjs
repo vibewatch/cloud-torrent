@@ -10269,9 +10269,9 @@ test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+
     body: JSON.stringify({ items: [{ id: 'h1', name: 'Alpha.2024.1080p.mkv', size: 1_500_000_000, outcome: 'completed', finishedAt: Date.now() }] }),
   }));
 
-  // 1. Media Library Continue Watching rail + collapsible Filter Drawer + Active Filter Chips (#33, #37)
-  await expect(page.locator('#media-continue-rail')).toBeVisible();
-  await expect(page.locator('#media-continue-rail')).toContainText('Alpha Cinema');
+  // 1. Media Library Continue Watching filter + collapsible Filter Drawer + Active Filter Chips (#33, #37)
+  await expect(page.locator('#media-filter-continue')).toBeVisible();
+  await expect(page.locator('#media-filter-continue-count')).toHaveText('1');
   await expect(page.locator('#media-filter-options')).toBeHidden();
   await page.locator('#media-more-filters').click();
   await expect(page.locator('#media-filter-options')).toBeVisible();

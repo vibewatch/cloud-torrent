@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.101] — Cleaner Media Library Gallery Without Duplicate Continue-Watching Row
+
+### Improved
+- **Streamlined Media Library Top Area (`web/src/AppShell.tsx`, `web/src/media-library.tsx`, `web/src/app.css`):** Removed the redundant standalone `#media-continue-rail` horizontal row above the Media Library poster wall since in-progress titles are already surfaced cleanly via the `#media-filter-continue` toolbar filter button and native per-card progress bars, bringing the poster grid straight to the top of the page.
+
+---
+
 ## [0.1.100] — Unified Document Scrolling & Integrated Downloads Telemetry Bar
 
 ### Improved

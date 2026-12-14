@@ -735,30 +735,6 @@ export class MediaLibraryView {
         }
       })();
     });
-    document.getElementById('media-continue-rail')?.addEventListener('click', event => {
-      if (this.working) return;
-      const playBtn = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-continue-play]') : null;
-      if (playBtn?.dataset.continuePlay) {
-        const targetItem = this.items.find(i => i.id === playBtn.dataset.continuePlay);
-        if (targetItem) {
-          this.selected = targetItem.id;
-          this.detailOpen = true;
-          this.render();
-          void this.playMember(targetItem, true, playBtn);
-          void this.loadPreviews();
-        }
-        return;
-      }
-      const card = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-continue-open]') : null;
-      if (card?.dataset.continueOpen) {
-        this.actionMenus.close();
-        if (card.dataset.continueOpen !== this.selected) this.closePlayer();
-        this.selected = card.dataset.continueOpen;
-        this.detailOpen = true;
-        this.render();
-        void this.loadPreviews();
-      }
-    });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) {
@@ -1287,55 +1263,6 @@ export class MediaLibraryView {
             <span aria-hidden="true">×</span>
           </button>)}
           <button type="button" className="text-button small" data-clear-facet="all">{t('Reset filters')}</button>
-        </>);
-      }
-    }
-    const continueRail = document.getElementById('media-continue-rail');
-    if (continueRail) {
-      const groupContinueTs = (g: { id: string; members: LibraryItem[] }) => {
-        let best = continueRecency.get(g.id) ?? -1;
-        for (const m of g.members) {
-          const ts1 = continueRecency.get(m.groupId || m.id);
-          if (ts1 !== undefined && ts1 > best) best = ts1;
-          const ts2 = continueRecency.get(m.id);
-          if (ts2 !== undefined && ts2 > best) best = ts2;
-        }
-        return best;
-      };
-      const railGroups = (!this.inspection && !this.detailOpen && !this.continueOnly && !this.query && continueCount > 0)
-        ? mediaGroups(storedForFacets)
-            .filter(g => groupContinueTs(g) >= 0)
-            .sort((a, b) => groupContinueTs(b) - groupContinueTs(a))
-            .slice(0, 10)
-        : [];
-      const showRail = railGroups.length > 0;
-      continueRail.hidden = !showRail;
-      if (showRail) {
-        renderInto(continueRail, <>
-          <div className="media-continue-rail-head">
-            <h3>{t('Continue watching')}</h3>
-            <span className="muted">{railGroups.length}</span>
-          </div>
-          <div className="media-continue-rail-track">
-            {railGroups.map(group => {
-              const summary = mediaWatchSummary(group.members, this.watchHistory);
-              const activeMember = group.members.find(m => this.watchHistory.some(w => w.itemId === m.id && !w.completed && w.position >= 5)) || group.members[0];
-              const localized = localizedRelease(activeMember.catalog);
-              const poster = localized?.poster || activeMember.previewThumbnail;
-              const label = title(activeMember);
-              return <div key={group.id} className="media-continue-card" data-continue-open={activeMember.id}>
-                <div className="media-continue-thumb">
-                  {poster ? <img src={poster} alt="" loading="lazy" /> : <span className="media-continue-placeholder">{label}</span>}
-                  <button type="button" className="media-continue-play-btn" data-continue-play={activeMember.id} aria-label={t`Resume ${label}`}>▶</button>
-                  <span className="media-continue-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(4, summary.progressPct))}%` }} /></span>
-                </div>
-                <div className="media-continue-copy">
-                  <strong>{label}</strong>
-                  <small>{summary.progressPct > 0 ? `${summary.progressPct}%` : t('In progress')}</small>
-                </div>
-              </div>;
-            })}
-          </div>
         </>);
       }
     }

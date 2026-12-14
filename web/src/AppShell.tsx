@@ -723,7 +723,6 @@ export function AppShell() {
         <button id="media-batch-sub-btn" type="button" className="small secondary" hidden>{t("Batch fill missing Chinese subtitles")}</button>
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
-      <section id="media-continue-rail" className="media-continue-rail" aria-label={t("Continue watching")} hidden></section>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
         <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")} hidden>
