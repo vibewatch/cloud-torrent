@@ -676,6 +676,7 @@ func (e *Engine) PauseActiveDownloads() int {
 	paused := 0
 	for _, t := range e.ts {
 		if t.Started && !t.SelectedReady && !t.Review {
+			t.PausedReason = "disk"
 			t.setStarted(false)
 			paused++
 		}
@@ -835,13 +836,19 @@ func (e *Engine) StartTorrent(hash string) error {
 			t.queueOrder = e.allocateQueueOrderLocked()
 		}
 		t.resetStallState()
+		t.PausedReason = ""
 		t.setStarted(true)
 		return nil
 	})
 }
 
 func (e *Engine) StopTorrent(hash string) error {
+	return e.StopTorrentWithReason(hash, "manual")
+}
+
+func (e *Engine) StopTorrentWithReason(hash, reason string) error {
 	return e.changeSelection(hash, func(t *Torrent) error {
+		t.PausedReason = reason
 		t.setStarted(false)
 		return nil
 	})

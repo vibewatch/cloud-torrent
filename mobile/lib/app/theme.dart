@@ -60,6 +60,7 @@ ThemeData buildCinemaDarkTheme() {
       margin: EdgeInsets.zero,
     ),
     navigationBarTheme: NavigationBarThemeData(
+      height: 64,
       backgroundColor: const Color(0xFF0E1118),
       surfaceTintColor: Colors.transparent,
       indicatorColor: CinemaColors.accent.withValues(alpha: 0.18),

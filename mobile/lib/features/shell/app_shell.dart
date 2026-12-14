@@ -185,21 +185,26 @@ class _AppShellState extends State<AppShell> {
     return Scaffold(
       appBar: appBar,
       body: buildContent(),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: [
-          for (var i = 0; i < destinations.length; i++)
-            NavigationDestination(
-              icon: i == 3 && activeCount > 0
-                  ? Badge.count(count: activeCount, child: Icon(destinations[i].icon))
-                  : Icon(destinations[i].icon),
-              selectedIcon: i == 3 && activeCount > 0
-                  ? Badge.count(count: activeCount, child: Icon(destinations[i].selected))
-                  : Icon(destinations[i].selected),
-              label: destinations[i].label,
-            ),
-        ],
+      bottomNavigationBar: DecoratedBox(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: CinemaColors.darkBorder, width: 1)),
+        ),
+        child: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: (i) => setState(() => _index = i),
+          destinations: [
+            for (var i = 0; i < destinations.length; i++)
+              NavigationDestination(
+                icon: i == 3 && activeCount > 0
+                    ? Badge.count(count: activeCount, child: Icon(destinations[i].icon))
+                    : Icon(destinations[i].icon),
+                selectedIcon: i == 3 && activeCount > 0
+                    ? Badge.count(count: activeCount, child: Icon(destinations[i].selected))
+                    : Icon(destinations[i].selected),
+                label: destinations[i].label,
+              ),
+          ],
+        ),
       ),
     );
   }

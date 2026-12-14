@@ -153,6 +153,11 @@ type Server struct {
 	diskAutoPausedWarning    string
 	autoReplaceMu            sync.Mutex
 	autoReplaceState         map[string]autoReplaceRecord
+	swapRecordsMu            sync.Mutex
+	swapRecords              map[string]sourceSwapRecord
+	savedViewsMu             sync.Mutex
+	savedViewsLoaded         bool
+	savedViews               map[string][]savedFilterView
 	transferHistoryMu        sync.Mutex
 	transferHistoryLoaded    bool
 	transferHistory          []transferHistoryEntry

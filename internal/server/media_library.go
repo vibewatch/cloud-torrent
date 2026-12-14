@@ -82,6 +82,7 @@ type mediaLibraryItem struct {
 	UpdatedAt         time.Time          `json:"updatedAt"`
 	PreviewCount      int                `json:"previewCount"`
 	PreviewThumbnail  string             `json:"previewThumbnail,omitempty"`
+	HasChineseSub     bool               `json:"hasChineseSub,omitempty"`
 	Path              string             `json:"-"`
 	DeletePath        string             `json:"-"`
 }
@@ -1523,10 +1524,24 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			}
 			items = filtered
 		}
+		for i := range items {
+			if items[i].MediaType == "video" {
+				items[i].HasChineseSub = itemHasChineseSidecar(items[i])
+			}
+		}
 		if r.URL.Query().Get("missingChineseSub") == "1" {
 			filtered := make([]mediaLibraryItem, 0, len(items))
 			for _, item := range items {
-				if item.MediaType == "video" && !itemHasChineseSidecar(item) {
+				if item.MediaType == "video" && !item.HasChineseSub {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		if r.URL.Query().Get("hasChineseSub") == "1" {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			for _, item := range items {
+				if item.MediaType == "video" && item.HasChineseSub {
 					filtered = append(filtered, item)
 				}
 			}

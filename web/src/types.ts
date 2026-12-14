@@ -59,6 +59,7 @@ export interface Torrent {
   SelectedSize?: number;
   SelectedDownloaded?: number;
   Status?: string;
+  PausedReason?: string;
   StallCount?: number;
   Error?: string;
   ArchiveState?: 'pending' | 'error';
@@ -173,6 +174,7 @@ export interface MediaItem {
   contentState: string;
   previewState: string;
   previewCount?: number;
+  hasChineseSub?: boolean;
   deleteState: string;
   catalog?: Release;
 }

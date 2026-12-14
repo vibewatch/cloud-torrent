@@ -18,8 +18,9 @@ import (
 var (
 	filmLinePattern      = regexp.MustCompile(`^(.+?)\s*[\(\[]?((?:19|20)\d{2})[\)\]]?\s*$`)
 	batchYearPattern     = regexp.MustCompile(`\b((?:19|20)\d{2})\b`)
-	batchBadTokensRe     = regexp.MustCompile(`(?i)\b(xxx|porn|femjoy|brazzers|cam|hdcam|hdts|telesync|ts|tc|telecine|workprint|dvdscr|screener|trailer|sample|teaser)\b`)
-	batchTVEpRe          = regexp.MustCompile(`(?i)\bS\d{1,3}E\d{1,3}\b|\bSeason\s*\d+\b|\bComplete\s+Series\b`)
+	batchBadTokensRe     = regexp.MustCompile(`(?i)\b(xxx|porn|femjoy|brazzers|cam|hdcam|hdts|telesync|ts|tc|telecine|workprint|dvdscr|screener|trailer|sample|teaser|mp3|flac|320kbps|192kbps|kbps|discography|soundtrack|ost|album|audiobook|ebook|epub|pdf|apk|dmg)\b|\.(iso|exe|zip|rar|mp3|flac)\b`)
+	batchTVEpRe          = regexp.MustCompile(`(?i)\bS(\d{1,3})E(\d{1,3})\b|\bSeason\s*\d+\b|\bComplete\s+Series\b`)
+	batchEpisodeCodeRe   = regexp.MustCompile(`(?i)\bS(\d{1,3})E(\d{1,3})\b`)
 	batchForeignDubRe    = regexp.MustCompile(`(?i)\b(ita|italian|french|truefrench|vff|vfq|german|deutsch|spanish|castellano|latino|russian|rus|polish|pl|hindi|hin|tamil|telugu|swedish|dubbed)\b`)
 	batchMultiEngRe      = regexp.MustCompile(`(?i)\b(multi|dual|eng|english)\b`)
 	batchInfoHashRe      = regexp.MustCompile(`(?i)xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})`)

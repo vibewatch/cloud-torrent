@@ -4,6 +4,21 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.104] — Accurate Task States, Reversible Source Swaps, Complete Batch Previews, Saved Views & Flush Mobile Nav (#39–#47)
+
+### Added & Improved
+- **Separate New Film Releases from New Uploads (`#39`):** Added strict full-date (`YYYY-MM-DD`) verification (`parseVerifiedReleaseDate` / `isRecentFilmRelease`) rejecting year-only, missing, and future dates; added a `Film release date` window filter (Last 90/180/365 days) distinct from `Torrent published`; labeled cards distinctly as `New release` vs `New upload`.
+- **Decluttered Media Posters Prioritizing Playback & Watch Progress (`#40`):** Replaced poster status rendering with `mediaPosterStatus`, omitting default `Ready` badges on playable stored items, moving preview generation/errors strictly to Details, and ensuring multi-episode groups stay playable whenever any member is ready.
+- **Complete Batch Import Preview & Explicit Per-Item Selection (`#41`):** Categorized skipped items into `conflict`, `blocked`, and `unresolved` with full summary counts; rendered every ready and skipped row (even when 0 ready), added individual checkboxes + `Select all ready` / `Clear selection`, submitted only checked IDs with their preview tokens, and reported stale-preview and partial success/failure outcomes separately.
+- **Unfinished, Active & Needs-Attention Download States (`#42`):** Renamed the broad scope to `Unfinished` with `All / Active / Queued / Paused` breakdown pills; aligned clicking the `Active` metric pill directly with the active sub-filter; added conditional overlapping `Needs attention` scope (never double-counted in `All`) flagging import conflicts, disk-protection pauses (`PausedReason="disk"`), actionable errors, and chronic stalls (`StallCount >= 3`) while protecting manual pauses and normal queueing.
+- **Reversible Source Replacement & Manual Pause Protection (`#43`):** Protected manually paused and disk-paused tasks from automatic replacement, rejected audio albums/ISOs/wrong-episode candidates via strict `candidateMatchesHint`, preserved original task & partial files in a `"replaced"` paused state instead of deleting on swap, added `POST /api/torrents/{hash}/rollback-source` (`Restore original`), and logged swaps and rollbacks in transfer history.
+- **Per-Profile Saved Discovery & Library Views (`#44`):** Added `GET/POST/DELETE /api/saved-views` persisted in `config/state/saved_views.json` isolated by `X-Profile-Id`, exposed verified `hasChineseSub` on Media Library items alongside strict `Runtime` (`Under 2 hours` / `<90m` / `>150m`), and mounted `SavedViewsBar` with save/apply/rename/update/delete + removable active filter chips on both Discovery and Media Library.
+- **Deduplicated Settings & Condensed Server Status (`#45`):** Removed duplicate Mobile Pairing from `Storage & downloads` (single canonical editor in `Devices, sync & fleet`), removed the duplicate `"Unsaved changes"` pill (keeping one styled `#settings-save-status` indicator), and condensed `#settings-overview-strip` into a collapsible 1-line summary that auto-expands on degraded health.
+- **Compact Downloads Header, Unified Workbench Entry & Flush Mobile Bottom Bar (`#46`):** Consolidated workbench triggers into a single `#downloads-workbench-trigger` button with positive staged count badge, hid total disk capacity into storage details, de-emphasized secondary transfer tech stats on narrow screens, and made Web mobile `.main-nav` flush edge-to-edge to the viewport bottom (eliminating the 8px floating gap) while adding a crisp top hairline and compact 64dp height to Flutter's `NavigationBar`.
+- **On-Demand Specialist Player & Device Admin Disclosures (`#47`):** Grouped VR projection, rotation/mirror/zoom, color sliders, GPU enhancements, A–B Loop, and 5-band Equalizer/sync under clearly labeled collapsible disclosures in Player Studio, and grouped Bookmarklet & Multi-Node Fleet Federation under compact collapsed device-tool cards in Settings.
+
+---
+
 ## [0.1.103] — Deduplicated Compact Downloads Header & Inline Telemetry Pills
 
 ### Improved

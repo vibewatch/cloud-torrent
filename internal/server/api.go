@@ -193,6 +193,16 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/replace-source")
 		s.serveTorrentReplaceSource(w, r, hash)
 		return
+	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/rollback-source"):
+		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/rollback-source")
+		s.serveTorrentRollbackSource(w, r, hash)
+		return
+	case action == "saved-views":
+		s.serveSavedViewsAPI(w, r, "")
+		return
+	case strings.HasPrefix(action, "saved-views/"):
+		s.serveSavedViewsAPI(w, r, strings.TrimPrefix(action, "saved-views/"))
+		return
 	case strings.HasPrefix(action, "batch-list/"):
 		s.serveBatchListAPI(w, r, strings.TrimPrefix(action, "batch-list/"))
 		return

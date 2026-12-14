@@ -90,12 +90,18 @@ export function AppShell() {
         </div>
         <button type="button" className="text-button" data-close aria-label={t("Back from settings")}><span aria-hidden="true">←</span>{t("Back")}</button>
       </div>
-      <div id="settings-overview-strip" className="settings-overview-strip" aria-label={t("Server overview")}>
-        <div><span>{t("Status")}</span><strong id="settings-kpi-status">—</strong></div>
-        <div><span>{t("Free space")}</span><strong id="settings-kpi-disk">—</strong></div>
-        <div><span>{t("Active downloads")}</span><strong id="settings-kpi-active">—</strong></div>
-        <div><span>{t("Speed cap")}</span><strong id="settings-kpi-limit">—</strong></div>
-      </div>
+      <details id="settings-overview-strip" className="settings-overview-disclosure" aria-label={t("Server overview")}>
+        <summary className="settings-overview-summary">
+          <span className="settings-overview-summary-label">{t("Server overview")}</span>
+          <span id="settings-kpi-summary" className="muted">—</span>
+        </summary>
+        <div className="settings-overview-strip">
+          <div><span>{t("Status")}</span><strong id="settings-kpi-status">—</strong></div>
+          <div><span>{t("Free space")}</span><strong id="settings-kpi-disk">—</strong></div>
+          <div><span>{t("Active downloads")}</span><strong id="settings-kpi-active">—</strong></div>
+          <div><span>{t("Speed cap")}</span><strong id="settings-kpi-limit">—</strong></div>
+        </div>
+      </details>
       <div className="settings-layout">
         <aside className="settings-sidebar" aria-label={t("Settings navigation")}>
           <label className="settings-search-box">
@@ -179,32 +185,11 @@ export function AppShell() {
             </div>
           </details>
           <div className="panel-actions settings-actions">
-            <span id="settings-dirty-pill" className="badge settings-dirty-pill" hidden>{t("Unsaved changes")}</span>
             <p id="settings-save-status" role="status" aria-live="polite"></p>
             <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
           </div>
         </form>
         <Diagnostics />
-        <details className="settings-advanced" id="mobile-pairing-details">
-          <summary>{t("Mobile app pairing (Android & iOS)")}</summary>
-          <p className="muted">{t("Scan the QR code or copy the link in the Cloud Torrent Flutter client. Passwords are never embedded.")}</p>
-          <div className="pairing-qr-layout">
-            <div id="mobile-pairing-qr" className="pairing-qr-box" aria-label={t("Mobile pairing QR code")} />
-            <div className="pairing-qr-fields">
-              <label htmlFor="mobile-pairing-lan">
-                {t("Optional local LAN address (auto-fast path on home Wi-Fi)")}
-                <input id="mobile-pairing-lan" placeholder="http://192.168.1.10:3000" />
-              </label>
-              <div className="pairing-link-row">
-                <input id="mobile-pairing-uri" className="readonly-input" readOnly aria-label={t("Mobile pairing link")} />
-                <button id="mobile-pairing-copy" type="button" className="small secondary">{actionIcon('copy')}{t("Copy pairing link")}</button>
-              </div>
-              <div className="settings-checks">
-                <SwitchField name="BrowserDesktopNotify">{t("Browser desktop notification when background downloads complete")}</SwitchField>
-              </div>
-            </div>
-          </div>
-        </details>
         <details className="metadata-credits">
           <summary>{t("Metadata credits")}</summary>
           <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
@@ -325,25 +310,6 @@ export function AppShell() {
               </div>
             </div>
             <div className="player-studio-group">
-              <span className="player-studio-label">{t("Picture enhancement")}</span>
-              <div className="player-pill-group" role="group" aria-label={t("Picture enhancement")}>
-                <button id="player-ambilight-toggle" type="button" className="small secondary" aria-pressed="false">{actionIcon('sparkles')}{t("Ambient glow")}</button>
-                <button id="player-sharpen" type="button" className="small secondary" aria-pressed="false">{t("Clarity boost")}</button>
-                <button id="player-deband" type="button" className="small secondary" aria-pressed="false">{t("Smooth gradients")}</button>
-                <button id="player-hdr-tonemap" type="button" className="small secondary" aria-pressed="false">{t("HDR balance")}</button>
-                <button id="player-super-res" type="button" className="small secondary" aria-pressed="false">{t("Detail upscale")}</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
-              <span className="player-studio-label">{t("View mode")}</span>
-              <div id="player-projection-group" className="player-pill-group" role="group" aria-label={t("View mode")}>
-                <button type="button" className="small active" data-projection="flat" aria-pressed="true">{t("Standard")}</button>
-                <button type="button" className="small" data-projection="vr180" aria-pressed="false">{actionIcon('globe')}{t("180° Panorama")}</button>
-                <button type="button" className="small" data-projection="vr360" aria-pressed="false">{actionIcon('globe')}{t("360° VR")}</button>
-                <button id="player-vr-reset" type="button" className="small secondary" hidden>{t("Center view")}</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
               <span className="player-studio-label">{t("Aspect & framing")}</span>
               <div id="player-aspect-group" className="player-pill-group" role="group" aria-label={t("Aspect & framing")}>
                 <button type="button" className="small active" data-aspect="contain" aria-pressed="true">{t("Fit")}</button>
@@ -351,27 +317,6 @@ export function AppShell() {
                 <button type="button" className="small" data-aspect="16:9" aria-pressed="false">16:9</button>
                 <button type="button" className="small" data-aspect="21:9" aria-pressed="false">21:9</button>
                 <button type="button" className="small" data-aspect="4:3" aria-pressed="false">4:3</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
-              <span className="player-studio-label">{t("Orientation & zoom")}</span>
-              <div className="player-pill-group">
-                <button id="player-rotate" type="button" className="small secondary">{actionIcon('rotate')}{t("Rotate 90°")}</button>
-                <button id="player-mirror" type="button" className="small secondary" aria-pressed="false">{t("Mirror")}</button>
-                <button type="button" className="small active" data-zoom="1" aria-pressed="true">100%</button>
-                <button type="button" className="small" data-zoom="1.25" aria-pressed="false">125%</button>
-                <button type="button" className="small" data-zoom="1.5" aria-pressed="false">150%</button>
-              </div>
-            </div>
-            <div className="player-studio-group">
-              <div className="player-shortcuts-heading">
-                <span className="player-studio-label">{t("Color adjustment")}</span>
-                <button id="player-fine-picture-reset" type="button" className="small secondary">{t("Reset")}</button>
-              </div>
-              <div className="player-slider-grid">
-                <label className="player-slider-row"><span>{t("Brightness")}</span><input id="player-brightness" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Brightness")} /><span id="player-brightness-value" className="player-slider-value">100%</span></label>
-                <label className="player-slider-row"><span>{t("Contrast")}</span><input id="player-contrast" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Contrast")} /><span id="player-contrast-value" className="player-slider-value">100%</span></label>
-                <label className="player-slider-row"><span>{t("Saturation")}</span><input id="player-saturation" type="range" min="0" max="200" step="5" defaultValue="100" aria-label={t("Saturation")} /><span id="player-saturation-value" className="player-slider-value">100%</span></label>
               </div>
             </div>
             <div className="player-studio-group">
@@ -398,9 +343,62 @@ export function AppShell() {
               <div className="player-pill-group">
                 <button id="player-picture-in-picture" type="button" className="small secondary">{actionIcon('pip')}{t("Picture in Picture")}</button>
                 <button id="player-screenshot" type="button" className="small secondary">{actionIcon('camera')}{t("Capture frame")}</button>
-                <button id="player-ab-loop" type="button" className="small secondary">{actionIcon('loop')}{t("Loop A–B")}</button>
               </div>
             </div>
+            <details id="player-advanced-picture" className="player-studio-disclosure">
+              <summary>
+                <span>{t("Advanced video & VR tools")}</span>
+                <span id="player-advanced-picture-badge" className="badge" hidden>{t("Active")}</span>
+              </summary>
+              <div className="player-studio-disclosure-body">
+                <div className="player-studio-group">
+                  <span className="player-studio-label">{t("Picture enhancement")}</span>
+                  <div className="player-pill-group" role="group" aria-label={t("Picture enhancement")}>
+                    <button id="player-ambilight-toggle" type="button" className="small secondary" aria-pressed="false">{actionIcon('sparkles')}{t("Ambient glow")}</button>
+                    <button id="player-sharpen" type="button" className="small secondary" aria-pressed="false">{t("Clarity boost")}</button>
+                    <button id="player-deband" type="button" className="small secondary" aria-pressed="false">{t("Smooth gradients")}</button>
+                    <button id="player-hdr-tonemap" type="button" className="small secondary" aria-pressed="false">{t("HDR balance")}</button>
+                    <button id="player-super-res" type="button" className="small secondary" aria-pressed="false">{t("Detail upscale")}</button>
+                  </div>
+                </div>
+                <div className="player-studio-group">
+                  <span className="player-studio-label">{t("View mode")}</span>
+                  <div id="player-projection-group" className="player-pill-group" role="group" aria-label={t("View mode")}>
+                    <button type="button" className="small active" data-projection="flat" aria-pressed="true">{t("Standard")}</button>
+                    <button type="button" className="small" data-projection="vr180" aria-pressed="false">{actionIcon('globe')}{t("180° Panorama")}</button>
+                    <button type="button" className="small" data-projection="vr360" aria-pressed="false">{actionIcon('globe')}{t("360° VR")}</button>
+                    <button id="player-vr-reset" type="button" className="small secondary" hidden>{t("Center view")}</button>
+                  </div>
+                </div>
+                <div className="player-studio-group">
+                  <span className="player-studio-label">{t("Orientation & zoom")}</span>
+                  <div className="player-pill-group">
+                    <button id="player-rotate" type="button" className="small secondary">{actionIcon('rotate')}{t("Rotate 90°")}</button>
+                    <button id="player-mirror" type="button" className="small secondary" aria-pressed="false">{t("Mirror")}</button>
+                    <button type="button" className="small active" data-zoom="1" aria-pressed="true">100%</button>
+                    <button type="button" className="small" data-zoom="1.25" aria-pressed="false">125%</button>
+                    <button type="button" className="small" data-zoom="1.5" aria-pressed="false">150%</button>
+                  </div>
+                </div>
+                <div className="player-studio-group">
+                  <div className="player-shortcuts-heading">
+                    <span className="player-studio-label">{t("Color adjustment")}</span>
+                    <button id="player-fine-picture-reset" type="button" className="small secondary">{t("Reset")}</button>
+                  </div>
+                  <div className="player-slider-grid">
+                    <label className="player-slider-row"><span>{t("Brightness")}</span><input id="player-brightness" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Brightness")} /><span id="player-brightness-value" className="player-slider-value">100%</span></label>
+                    <label className="player-slider-row"><span>{t("Contrast")}</span><input id="player-contrast" type="range" min="50" max="150" step="5" defaultValue="100" aria-label={t("Contrast")} /><span id="player-contrast-value" className="player-slider-value">100%</span></label>
+                    <label className="player-slider-row"><span>{t("Saturation")}</span><input id="player-saturation" type="range" min="0" max="200" step="5" defaultValue="100" aria-label={t("Saturation")} /><span id="player-saturation-value" className="player-slider-value">100%</span></label>
+                  </div>
+                </div>
+                <div className="player-studio-group">
+                  <span className="player-studio-label">{t("Loop A–B")}</span>
+                  <div className="player-pill-group">
+                    <button id="player-ab-loop" type="button" className="small secondary">{actionIcon('loop')}{t("Loop A–B")}</button>
+                  </div>
+                </div>
+              </div>
+            </details>
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Open in app")}</span>
               <div id="player-external-links" className="player-pill-group"></div>
@@ -430,19 +428,25 @@ export function AppShell() {
                 <button id="player-spatial-audio" type="button" className="small secondary" aria-pressed="false">{actionIcon('sparkles')}{t("Spatial sound")}</button>
               </div>
             </div>
-            <div className="player-studio-group">
-              <div className="player-shortcuts-heading">
-                <span className="player-studio-label">{t("Equalizer")}</span>
-                <button id="player-eq-reset" type="button" className="small secondary">{t("Reset")}</button>
-              </div>
-              <div id="player-eq-sliders" className="player-slider-grid">
-                <label className="player-slider-row"><span>60 Hz</span><input id="player-eq-0" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="0" aria-label="60 Hz" /><span id="player-eq-value-0" className="player-slider-value">0 dB</span></label>
-                <label className="player-slider-row"><span>230 Hz</span><input id="player-eq-1" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="1" aria-label="230 Hz" /><span id="player-eq-value-1" className="player-slider-value">0 dB</span></label>
-                <label className="player-slider-row"><span>910 Hz</span><input id="player-eq-2" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="2" aria-label="910 Hz" /><span id="player-eq-value-2" className="player-slider-value">0 dB</span></label>
-                <label className="player-slider-row"><span>3.6 kHz</span><input id="player-eq-3" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="3" aria-label="3.6 kHz" /><span id="player-eq-value-3" className="player-slider-value">0 dB</span></label>
-                <label className="player-slider-row"><span>14 kHz</span><input id="player-eq-4" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="4" aria-label="14 kHz" /><span id="player-eq-value-4" className="player-slider-value">0 dB</span></label>
-              </div>
-            </div>
+            <details id="player-advanced-audio" className="player-studio-disclosure">
+              <summary>
+                <span>{t("Advanced audio: Equalizer & sync")}</span>
+                <span id="player-advanced-audio-badge" className="badge" hidden>{t("Active")}</span>
+              </summary>
+              <div className="player-studio-disclosure-body">
+                <div className="player-studio-group">
+                  <div className="player-shortcuts-heading">
+                    <span className="player-studio-label">{t("Equalizer")}</span>
+                    <button id="player-eq-reset" type="button" className="small secondary">{t("Reset")}</button>
+                  </div>
+                  <div id="player-eq-sliders" className="player-slider-grid">
+                    <label className="player-slider-row"><span>60 Hz</span><input id="player-eq-0" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="0" aria-label="60 Hz" /><span id="player-eq-value-0" className="player-slider-value">0 dB</span></label>
+                    <label className="player-slider-row"><span>230 Hz</span><input id="player-eq-1" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="1" aria-label="230 Hz" /><span id="player-eq-value-1" className="player-slider-value">0 dB</span></label>
+                    <label className="player-slider-row"><span>910 Hz</span><input id="player-eq-2" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="2" aria-label="910 Hz" /><span id="player-eq-value-2" className="player-slider-value">0 dB</span></label>
+                    <label className="player-slider-row"><span>3.6 kHz</span><input id="player-eq-3" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="3" aria-label="3.6 kHz" /><span id="player-eq-value-3" className="player-slider-value">0 dB</span></label>
+                    <label className="player-slider-row"><span>14 kHz</span><input id="player-eq-4" type="range" min="-12" max="12" step="1" defaultValue="0" data-eq-band="4" aria-label="14 kHz" /><span id="player-eq-value-4" className="player-slider-value">0 dB</span></label>
+                  </div>
+                </div>
             <div className="player-studio-group">
               <span className="player-studio-label">{t("Channel output")}</span>
               <div id="player-audio-channel-group" className="player-pill-group" role="group" aria-label={t("Channel output")}>
@@ -462,6 +466,8 @@ export function AppShell() {
                 <button id="player-audio-delay-reset" type="button" className="small secondary">{t("Reset")}</button>
               </div>
             </div>
+              </div>
+            </details>
           </div>
           <div id="player-studio-panel-subtitles" className="player-studio-panel" hidden>
             <div className="player-studio-group">
@@ -583,16 +589,25 @@ export function AppShell() {
             <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
               <div><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
               <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total" className="sr-only">{t("Waiting for server")}</small></div>
-              <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
+              <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk" className="sr-only">{t("Waiting for server")}</small></div>
             </div>
           </div>
           <div className="library-heading-controls">
-            <div id="library-scope-switch" className="transfer-scope-switch library-scope-switch" role="group" aria-label={t("Item status")}>
-              <button type="button" className="small active" data-library-scope="all" aria-pressed="true">{t("All")}</button>
-              <button type="button" className="small" data-library-scope="downloading" aria-pressed="false">{t("Downloading")}</button>
-              <button type="button" className="small" data-library-scope="completed" aria-pressed="false">{t("Completed")}</button>
-              <button type="button" className="small" data-library-scope="seeding" aria-pressed="false" hidden>{t("Seeding")}</button>
-              <button type="button" className="small" data-library-scope="incomplete" aria-pressed="false" hidden>{t("Incomplete")}</button>
+            <div className="library-scope-stack">
+              <div id="library-scope-switch" className="transfer-scope-switch library-scope-switch" role="group" aria-label={t("Item status")}>
+                <button type="button" className="small active" data-library-scope="all" aria-pressed="true">{t("All")}</button>
+                <button type="button" className="small" data-library-scope="downloading" aria-pressed="false">{t("Unfinished")}</button>
+                <button type="button" className="small" data-library-scope="completed" aria-pressed="false">{t("Completed")}</button>
+                <button type="button" className="small attention-scope" data-library-scope="attention" aria-pressed="false" hidden>{t("Needs attention")}</button>
+                <button type="button" className="small" data-library-scope="seeding" aria-pressed="false" hidden>{t("Seeding")}</button>
+                <button type="button" className="small" data-library-scope="incomplete" aria-pressed="false" hidden>{t("Incomplete")}</button>
+              </div>
+              <div id="library-unfinished-subfilters" className="library-subfilters" role="group" aria-label={t("Unfinished breakdown")} hidden>
+                <button type="button" className="small active" data-unfinished-sub="all" aria-pressed="true">{t("All")}</button>
+                <button type="button" className="small" data-unfinished-sub="active" aria-pressed="false">{t("Active")}</button>
+                <button type="button" className="small" data-unfinished-sub="queued" aria-pressed="false">{t("Queued")}</button>
+                <button type="button" className="small" data-unfinished-sub="paused" aria-pressed="false">{t("Paused")}</button>
+              </div>
             </div>
             <div className="toolbar library-toolbar">
               <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
@@ -706,6 +721,7 @@ export function AppShell() {
         <div className="media-filter-drawer-toggles" role="group" aria-label={t("Quick filters")}>
           <button id="media-filter-favorites" type="button" className="small secondary" aria-pressed="false">{actionIcon('star')}{t("Favorites")}</button>
           <button id="media-filter-unwatched" type="button" className="small secondary" aria-pressed="false">{actionIcon('eye')}{t("Unwatched")}</button>
+          <button id="media-filter-has-sub" type="button" className="small secondary" aria-pressed="false">{actionIcon('captions')}{t("Has Chinese subtitles")}</button>
           <button id="media-filter-missing-sub" type="button" className="small secondary" aria-pressed="false">{actionIcon('captions')}{t("Missing Chinese subtitles")}</button>
           <button id="media-random-pick" type="button" className="small secondary" title={t("Pick a random title")}>{actionIcon('sparkles')}{t("Surprise me")}</button>
         </div>
@@ -718,7 +734,17 @@ export function AppShell() {
             <span>{t("Year")}</span>
             <Select id="media-year" aria-label={t("Year")}><option value="">{t("All years")}</option></Select>
           </label>
+          <label id="media-runtime-field" className="media-drawer-field">
+            <span>{t("Runtime")}</span>
+            <Select id="media-runtime" aria-label={t("Runtime")}>
+              <option value="">{t("Any length")}</option>
+              <option value="under120">{t("Under 2 hours")}</option>
+              <option value="short">{t("Under 90 minutes")}</option>
+              <option value="long">{t("Over 150 minutes")}</option>
+            </Select>
+          </label>
         </div>
+        <div id="media-saved-views-root" />
       </div>
       <div id="media-feedback" className="media-feedback">
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
@@ -766,10 +792,13 @@ export function AppShell() {
           <label>{t("Sort by")}<Select id="movies-filter-sort"><option value="newest">{t("Newest torrent")}</option><option value="rating">{t("Highest rated")}</option><option value="released">{t("Release date")}</option><option value="title">{t("Title A–Z")}</option></Select></label>
           <label className="movies-hide-owned-option"><input id="movies-hide-owned" type="checkbox" />{t("Hide titles in library")}</label>
           <label>{t("Discovery source")}<Select id="movies-filter-source" /></label>
+          <label>{t("Film release date")}<Select id="movies-filter-release-period"><option value="">{t("Any release date")}</option><option value="90">{t("Released in last 90 days")}</option><option value="180">{t("Released in last 180 days")}</option><option value="365">{t("Released in last year")}</option></Select></label>
           <label>{t("Torrent published")}<Select id="movies-filter-period"><option value="">{t("Any time")}</option><option value="7">{t("Last 7 days")}</option><option value="30">{t("Last 30 days")}</option><option value="90">{t("Last 90 days")}</option></Select></label>
           <label>{t("Runtime")}<Select id="movies-filter-runtime"><option value="">{t("Any length")}</option><option value="short">{t("Under 90 minutes")}</option><option value="standard">{t("90–150 minutes")}</option><option value="long">{t("Over 150 minutes")}</option></Select></label>
+          <div id="movies-saved-views-root" className="movies-saved-views-slot" />
           <div className="movie-filter-info"><p id="movies-description"></p><p id="movies-updated"></p></div>
         </div>
+        <div id="movies-active-chips" className="media-active-chips" role="group" aria-label={t("Active filters")} hidden></div>
       </div>
       <div id="movies-status" className="movies-status muted" role="status">{t("Loading new releases…")}</div>
       <div id="movies-posters-feedback" className="movie-more-action" hidden><button id="movies-posters-retry" type="button" className="secondary">{t("Retry covers")}</button></div>

@@ -27,7 +27,19 @@ type batchImportSkippedEntry struct {
 	ItemID   string `json:"itemId"`
 	FileName string `json:"fileName"`
 	Source   string `json:"source"`
+	Kind     string `json:"kind"` // "conflict" | "blocked" | "unresolved"
 	Reason   string `json:"reason"`
+}
+
+func classifyBatchSkipKind(reason string) string {
+	rl := strings.ToLower(reason)
+	if strings.Contains(rl, "exists") || strings.Contains(rl, "conflict") || strings.Contains(rl, "collision") || strings.Contains(rl, "duplicate") {
+		return "conflict"
+	}
+	if strings.Contains(rl, "blocked") || strings.Contains(rl, "busy") || strings.Contains(rl, "active transfer") {
+		return "blocked"
+	}
+	return "unresolved"
 }
 
 func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, action string) {
@@ -69,6 +81,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			if s.mediaLibrary.importBlocked(item) {
 				skipped = append(skipped, batchImportSkippedEntry{
 					ItemID: item.ID, FileName: item.FileName, Source: item.Path,
+					Kind:   "blocked",
 					Reason: "Import blocked (active transfer or busy file)",
 				})
 				continue
@@ -77,6 +90,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			if err := s.mediaLibrary.prepareImportUnit(item.ID, false, &plan, false, ""); err != nil {
 				skipped = append(skipped, batchImportSkippedEntry{
 					ItemID: item.ID, FileName: item.FileName, Source: item.Path,
+					Kind:   classifyBatchSkipKind(err.Error()),
 					Reason: err.Error(),
 				})
 				continue
@@ -84,6 +98,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			if plan.Token == "" || len(plan.Files) == 0 {
 				skipped = append(skipped, batchImportSkippedEntry{
 					ItemID: item.ID, FileName: item.FileName, Source: item.Path,
+					Kind:   "unresolved",
 					Reason: "No eligible canonical destination",
 				})
 				continue
@@ -92,6 +107,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			if prev, dup := seenTargets[target]; dup {
 				skipped = append(skipped, batchImportSkippedEntry{
 					ItemID: item.ID, FileName: item.FileName, Source: item.Path,
+					Kind:   "conflict",
 					Reason: "Duplicate target name with " + prev,
 				})
 				continue
@@ -118,9 +134,26 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			})
 		}
 
+		conflicts, unresolved := 0, 0
+		for _, sk := range skipped {
+			if sk.Kind == "conflict" {
+				conflicts++
+			} else {
+				unresolved++
+			}
+		}
+
 		writeJSON(w, map[string]any{
-			"ready":   ready,
-			"skipped": skipped,
+			"ready":     ready,
+			"skipped":   skipped,
+			"previewAt": time.Now().Unix(),
+			"counts": map[string]int{
+				"ready":      len(ready),
+				"conflicts":  conflicts,
+				"unresolved": unresolved,
+				"skipped":    len(skipped),
+				"total":      len(ready) + len(skipped),
+			},
 		})
 	case "confirm":
 		if r.Method != http.MethodPost {
@@ -147,15 +180,25 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 		}
 		imported := make([]string, 0, len(req.Items))
 		failed := make(map[string]string)
+		stale := false
+		seen := make(map[string]struct{}, len(req.Items))
 		for _, entry := range req.Items {
 			id := strings.TrimSpace(entry.ItemID)
 			tok := strings.TrimSpace(entry.Token)
 			if id == "" || tok == "" {
 				continue
 			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
 			var plan mediaImportPlan
 			if err := s.mediaLibrary.prepareImportUnit(id, false, &plan, true, tok); err != nil {
-				failed[id] = err.Error()
+				msg := err.Error()
+				failed[id] = msg
+				if strings.Contains(strings.ToLower(msg), "preview") || strings.Contains(strings.ToLower(msg), "token") || strings.Contains(strings.ToLower(msg), "changed") {
+					stale = true
+				}
 				continue
 			}
 			imported = append(imported, id)
@@ -165,7 +208,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			}
 		}
 		if len(imported) > 0 {
-			s.recordAudit(r, "batch_import", map[string]any{"count": len(imported)})
+			s.recordAudit(r, "batch_import", map[string]any{"count": len(imported), "failed": len(failed)})
 			if err := s.mediaLibrary.archiveCompleted(r.Context()); err != nil {
 				log.Printf("[batch-import] archive error: %v", err)
 			}
@@ -173,6 +216,7 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 		writeJSON(w, map[string]any{
 			"imported": imported,
 			"failed":   failed,
+			"stale":    stale,
 		})
 	default:
 		http.NotFound(w, r)

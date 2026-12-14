@@ -1,13 +1,13 @@
 import { t, language, initializeLanguage } from './i18n.js';
-import { awaitingArchive, bytes, canSeedTransfer, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, request, downloadFinished, errorMessage, RequestError } from './utils.js';
+import { awaitingArchive, bytes, canSeedTransfer, clamp, fileURL, fileComplete, fileReadiness, fileKind, isMedia, isTorrentActive, isTorrentPaused, isTorrentQueued, request, downloadFinished, errorMessage, RequestError, torrentAttentionReason } from './utils.js';
 import { Player } from './player.js';
 import { Fragment, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
 import { renderInto } from './render';
-import { qrCodeToSvg } from './qrcode.js';
 import { SettingsDomainPanels, type AdvancedSettingsDomain } from './SettingsDomainPanels';
 import { DownloadsWorkbench } from './DownloadsWorkbench';
 import { CommandPalette, ProfileSwitcherPopover } from './CommandPalette';
+import { SavedViewsBar } from './SavedViewsBar';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
 import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration, NetworkStatusResponse } from './types';
@@ -132,8 +132,9 @@ let settingsSaved = false;
 let mediaDraft = mediaSettings({});
 let settingsReturn: { view: string; scroll: number } | undefined;
 type View = 'library' | 'media' | 'movies' | 'discover' | 'settings';
-type LibraryScope = 'all' | 'downloading' | 'completed' | 'seeding' | 'incomplete';
-let activeView: View = 'movies', libraryScope: LibraryScope = 'all', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
+type LibraryScope = 'all' | 'downloading' | 'completed' | 'attention' | 'seeding' | 'incomplete';
+type UnfinishedSubfilter = 'all' | 'active' | 'queued' | 'paused';
+let activeView: View = 'movies', libraryScope: LibraryScope = 'all', unfinishedSubfilter: UnfinishedSubfilter = 'all', stateLoaded = false, libraryOpenToken = 0, libraryResolvedPath: string | undefined, libraryRestoring = false;
 let libraryNeedsRefresh = false;
 let libraryRefreshedAt = 0;
 let manualLibraryRefresh = false;
@@ -466,25 +467,52 @@ function renderLibrary() {
   const completedCount = summary ? summary.completed : (atRoot ? rawRootItems.filter(file => !file.Incomplete && fileReady(diskKey(file), file.Ready !== false) && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
   const incompleteCount = summary ? summary.incomplete : (atRoot ? rawRootItems.filter(file => !!file.Incomplete && !fusedUnfinishedByDisk.has(file.Name)).length : 0);
   const downloadingCount = unfinishedTorrents.length;
+  const activeSubCount = unfinishedTorrents.filter(([, torrent]) => isTorrentActive(torrent)).length;
+  const queuedSubCount = unfinishedTorrents.filter(([, torrent]) => isTorrentQueued(torrent)).length;
+  const pausedSubCount = unfinishedTorrents.filter(([, torrent]) => isTorrentPaused(torrent)).length;
+  const attentionTorrents = allTorrents.filter(([, torrent]) => torrentAttentionReason(torrent) !== null);
+  const attentionCount = attentionTorrents.length;
   const seedingCount = seedingTorrents.length;
+  // Needs attention is an overlapping filter, never added on top of All (#42).
   const allTotalCount = completedCount + incompleteCount + downloadingCount;
 
   if (atRoot) {
+    if (libraryScope === 'attention' && attentionCount === 0) libraryScope = 'all';
     for (const scopeButton of document.querySelectorAll<HTMLButtonElement>('[data-library-scope]')) {
       const scope = scopeButton.dataset.libraryScope as LibraryScope | undefined;
       if (!scope) continue;
       const isSelected = scope === libraryScope;
       if (scope === 'seeding') scopeButton.hidden = seedingCount === 0 && !state.Config?.EnableSeeding && !isSelected;
       if (scope === 'incomplete') scopeButton.hidden = incompleteCount === 0 && !isSelected;
+      if (scope === 'attention') scopeButton.hidden = attentionCount === 0 && !isSelected;
       scopeButton.classList.toggle('active', isSelected);
       scopeButton.setAttribute('aria-pressed', String(isSelected));
-      const base = scope === 'downloading' ? t('Downloading') : scope === 'completed' ? t('Completed') :
+      const base = scope === 'downloading' ? t('Unfinished') : scope === 'completed' ? t('Completed') :
+        scope === 'attention' ? t('Needs attention') :
         scope === 'seeding' ? t('Seeding') : scope === 'incomplete' ? t('Incomplete') : t('All');
       const count = scope === 'downloading' ? downloadingCount : scope === 'completed' ? completedCount :
+        scope === 'attention' ? attentionCount :
         scope === 'seeding' ? seedingCount : scope === 'incomplete' ? incompleteCount : allTotalCount;
       scopeButton.setAttribute('aria-label', base);
       scopeButton.textContent = allTotalCount > 0 || !!summary ? `${base} (${count})` : base;
     }
+    const subBar = document.getElementById('library-unfinished-subfilters');
+    if (subBar) {
+      subBar.hidden = libraryScope !== 'downloading' || downloadingCount === 0;
+      for (const btn of subBar.querySelectorAll<HTMLButtonElement>('[data-unfinished-sub]')) {
+        const sub = btn.dataset.unfinishedSub as UnfinishedSubfilter | undefined;
+        if (!sub) continue;
+        const selected = sub === unfinishedSubfilter;
+        btn.classList.toggle('active', selected);
+        btn.setAttribute('aria-pressed', String(selected));
+        const label = sub === 'active' ? t('Active') : sub === 'queued' ? t('Queued') : sub === 'paused' ? t('Paused') : t('All');
+        const subCount = sub === 'active' ? activeSubCount : sub === 'queued' ? queuedSubCount : sub === 'paused' ? pausedSubCount : downloadingCount;
+        btn.textContent = `${label} (${subCount})`;
+      }
+    }
+  } else {
+    const subBar = document.getElementById('library-unfinished-subfilters');
+    if (subBar) subBar.hidden = true;
   }
 
   const matchesQuery = (primary?: string, secondary?: string) => !query ||
@@ -495,8 +523,19 @@ function renderLibrary() {
     rootEntries = [];
     if (libraryScope === 'downloading') {
       for (const [hash, torrent] of unfinishedTorrents) {
+        if (unfinishedSubfilter === 'active' && !isTorrentActive(torrent)) continue;
+        if (unfinishedSubfilter === 'queued' && !isTorrentQueued(torrent)) continue;
+        if (unfinishedSubfilter === 'paused' && !isTorrentPaused(torrent)) continue;
         const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
         const diskFile = rootName && fusedUnfinishedByDisk.get(rootName)?.[0] === hash ? diskByName.get(rootName) : undefined;
+        if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
+        rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
+      }
+    } else if (libraryScope === 'attention') {
+      for (const [hash, torrent] of attentionTorrents) {
+        const rootName = !torrent.Review ? torrentRootName(hash, torrent, diskNames) : '';
+        const diskFile = rootName && (fusedUnfinishedByDisk.get(rootName)?.[0] === hash || fusedFinishedByDisk.get(rootName)?.[0] === hash)
+          ? diskByName.get(rootName) : undefined;
         if (!matchesQuery(diskFile?.Name, torrent.Name || hash)) continue;
         rootEntries.push(diskFile ? { key: diskKey(diskFile), file: diskFile, hash, torrent } : { key: hash, hash, torrent });
       }
@@ -879,8 +918,7 @@ function render() {
     }
   }
   previousUnfinished = currentUnfinished;
-  const active = torrents.filter(torrent => !awaitingArchive(torrent) && (torrent.Active === true ||
-    (torrent.Active == null && (torrent.Status ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status) : torrent.Started && Number(torrent.Percent) < 100)))).length;
+  const active = torrents.filter(torrent => isTorrentActive(torrent)).length;
   const unfinished = torrents.filter(torrent => !downloadFinished(torrent)).length;
   const completed = torrents.length - unfinished;
   text('stat-speed', speed);
@@ -888,7 +926,6 @@ function render() {
   const speedCapBtn = $('stat-speed-cap');
   speedCapBtn.hidden = dlCap <= 0;
   if (dlCap > 0) speedCapBtn.textContent = t`Limit ${bytes(dlCap)}/s`;
-  syncMobilePairingField();
   text('instance-download-speed', speed);
   text('stat-active', active);
   text('instance-active-downloads', active);
@@ -936,10 +973,18 @@ function render() {
   const kpiDisk = document.getElementById('settings-kpi-disk');
   const kpiActive = document.getElementById('settings-kpi-active');
   const kpiLimit = document.getElementById('settings-kpi-limit');
-  if (kpiStatus) kpiStatus.textContent = degraded ? t('Degraded') : t('Healthy');
-  if (kpiDisk) kpiDisk.textContent = diskFree != null ? bytes(diskFree) : '—';
-  if (kpiActive) kpiActive.textContent = `${active} / ${unfinished}`;
-  if (kpiLimit) kpiLimit.textContent = dlCap > 0 ? `${bytes(dlCap)}/s` : t('Unlimited');
+  const kpiSummary = document.getElementById('settings-kpi-summary');
+  const kpiDisclosure = document.getElementById('settings-overview-strip') as HTMLDetailsElement | null;
+  const statusText = degraded ? t('Degraded') : t('Healthy');
+  const diskText = diskFree != null ? bytes(diskFree) : '—';
+  const activeText = `${active} / ${unfinished}`;
+  const limitText = dlCap > 0 ? `${bytes(dlCap)}/s` : t('Unlimited');
+  if (kpiStatus) kpiStatus.textContent = statusText;
+  if (kpiDisk) kpiDisk.textContent = diskText;
+  if (kpiActive) kpiActive.textContent = activeText;
+  if (kpiLimit) kpiLimit.textContent = limitText;
+  if (kpiSummary) kpiSummary.textContent = `${statusText} · ${diskText} ${t('free')} · ${active} ${t('Active')}`;
+  if (kpiDisclosure && degraded && !kpiDisclosure.open) kpiDisclosure.open = true;
   positionInstanceStatus();
   if (activeView === 'library') {
     // Paginated rows are rendered by LibraryStore updates and navigation unless active torrent state changed.
@@ -1272,12 +1317,25 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
+  if (action === 'open-storage') { setSettingsTab('storage'); navigate('settings'); return; }
   if (action === 'torrent-replace-source') {
     try {
       const res = await request(`/api/torrents/${encodeURIComponent(hash)}/replace-source`, { method: 'POST' });
-      const data = await res.json() as { replacement?: { name?: string } };
-      notice(t`Swapped to healthier source: ${data.replacement?.name || hash}`);
-      await poll();
+      const data = await res.json() as { replacement?: { name?: string }; originalPreserved?: boolean };
+      notice(data.originalPreserved
+        ? t`Swapped to healthier source: ${data.replacement?.name || hash} (original preserved)`
+        : t`Swapped to healthier source: ${data.replacement?.name || hash}`);
+      await poll(true);
+    } catch (err) {
+      report(err);
+    }
+    return;
+  }
+  if (action === 'torrent-rollback-source') {
+    try {
+      await request(`/api/torrents/${encodeURIComponent(hash)}/rollback-source`, { method: 'POST' });
+      notice(t('Restored original download task.'));
+      await poll(true);
     } catch (err) {
       report(err);
     }
@@ -1673,9 +1731,10 @@ for (const scopeButton of document.querySelectorAll<HTMLButtonElement>('[data-li
   scopeButton.addEventListener('click', () => {
     const next = scopeButton.dataset.libraryScope as LibraryScope | undefined;
     if (!next || next === libraryScope) return;
-    if (!['all', 'downloading', 'completed', 'seeding', 'incomplete'].includes(next)) return;
+    if (!['all', 'downloading', 'completed', 'attention', 'seeding', 'incomplete'].includes(next)) return;
     const prevStatus = statusForScope(libraryScope);
     libraryScope = next;
+    unfinishedSubfilter = 'all';
     selectingFiles = false;
     selectedFiles.clear();
     if (prevStatus !== statusForScope(next)) {
@@ -1685,6 +1744,13 @@ for (const scopeButton of document.querySelectorAll<HTMLButtonElement>('[data-li
     }
   });
 }
+document.getElementById('library-unfinished-subfilters')?.addEventListener('click', event => {
+  const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-unfinished-sub]') : null;
+  const next = btn?.dataset.unfinishedSub as UnfinishedSubfilter | undefined;
+  if (!next || next === unfinishedSubfilter) return;
+  unfinishedSubfilter = next;
+  renderLibrary();
+});
 function searchLibrary() {
   clearTimeout(fileSearchTimer);
   library.invalidate();
@@ -1827,8 +1893,11 @@ $('mini-resume-close').addEventListener('click', () => {
 });
 $('stat-speed-cap').addEventListener('click', () => { setSettingsTab('general'); navigate('settings'); });
 const openActiveDownloadsScope = () => {
-  const btn = document.querySelector<HTMLButtonElement>('[data-library-scope="downloading"]');
-  btn?.click();
+  libraryScope = 'downloading';
+  unfinishedSubfilter = 'active';
+  selectingFiles = false;
+  selectedFiles.clear();
+  renderLibrary();
 };
 const openDiskGuardian = () => {
   setSettingsTab('storage');
@@ -1842,34 +1911,28 @@ document.getElementById('stat-storage-trigger')?.addEventListener('click', openD
 document.getElementById('stat-storage-trigger')?.addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDiskGuardian(); }
 });
-function syncMobilePairingField() {
-  const input = document.getElementById('mobile-pairing-uri') as HTMLInputElement | null;
-  if (!input) return;
-  const lanInput = document.getElementById('mobile-pairing-lan') as HTMLInputElement | null;
-  const params = new URLSearchParams({
-    url: location.origin,
-    name: state.Stats?.Title || 'Cloud Torrent',
-  });
-  const lan = lanInput?.value.trim() || '';
-  if (lan) params.set('lan', lan);
-  const uri = `cloudtorrent://connect?${params.toString()}`;
-  input.value = uri;
-  const qrBox = document.getElementById('mobile-pairing-qr');
-  if (qrBox) {
-    try {
-      qrBox.innerHTML = qrCodeToSvg(uri);
-    } catch {
-      qrBox.textContent = '';
-    }
+let profileChangeSeq = 0;
+function renderSavedViewsBars() {
+  const moviesHost = document.getElementById('movies-saved-views-root');
+  if (moviesHost) {
+    renderInto(moviesHost, <SavedViewsBar
+      scope="discovery"
+      profileSeq={profileChangeSeq}
+      getCurrentSnapshot={() => movieView.getFilterSnapshot()}
+      onApplyView={view => movieView.applySavedView(view)}
+      onNotice={notice}
+    />);
   }
-}
-const mobilePairingLanInput = document.getElementById('mobile-pairing-lan') as HTMLInputElement | null;
-if (mobilePairingLanInput) {
-  try { mobilePairingLanInput.value = localStorage.getItem('ct.pairingLanUrl') || ''; } catch { /* ignore */ }
-  mobilePairingLanInput.addEventListener('input', () => {
-    try { localStorage.setItem('ct.pairingLanUrl', mobilePairingLanInput.value.trim()); } catch { /* ignore */ }
-    syncMobilePairingField();
-  });
+  const mediaHost = document.getElementById('media-saved-views-root');
+  if (mediaHost) {
+    renderInto(mediaHost, <SavedViewsBar
+      scope="library"
+      profileSeq={profileChangeSeq}
+      getCurrentSnapshot={() => mediaLibraryView.getFilterSnapshot()}
+      onApplyView={view => mediaLibraryView.applySavedView(view)}
+      onNotice={notice}
+    />);
+  }
 }
 const downloadsWorkbenchHost = document.getElementById('downloads-workbench-root');
 if (downloadsWorkbenchHost) {
@@ -1921,6 +1984,8 @@ if (profileMenu && profileBtn) {
   window.addEventListener('resize', positionProfileMenu);
   renderInto(profileMenu, <ProfileSwitcherPopover
     onProfileChanged={() => {
+      profileChangeSeq++;
+      renderSavedViewsBars();
       void mediaLibraryView.load(true);
     }}
   />);
@@ -1929,40 +1994,7 @@ document.getElementById('cmdk-trigger')?.addEventListener('click', () => {
   cmdPaletteOpen = true;
   renderCommandPalette();
 });
-syncMobilePairingField();
-$('mobile-pairing-copy').addEventListener('click', async () => {
-  syncMobilePairingField();
-  const value = ($('mobile-pairing-uri') as HTMLInputElement).value;
-  try {
-    await navigator.clipboard.writeText(value);
-    notice(t('Mobile pairing link copied'));
-  } catch {
-    notice(t('Could not copy to clipboard'), true);
-  }
-});
-const browserNotifyToggle = document.querySelector<HTMLInputElement>('#mobile-pairing-details input[name="BrowserDesktopNotify"]');
-if (browserNotifyToggle) {
-  try { browserNotifyToggle.checked = localStorage.getItem('cloud-torrent:desktop-notify') === '1'; } catch { /* ignore */ }
-  browserNotifyToggle.addEventListener('change', async () => {
-    if (!browserNotifyToggle.checked) {
-      try { localStorage.removeItem('cloud-torrent:desktop-notify'); } catch { /* ignore */ }
-      return;
-    }
-    if (typeof Notification !== 'function') {
-      browserNotifyToggle.checked = false;
-      notice(t('Desktop notifications are not supported in this browser.'), true);
-      return;
-    }
-    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-    if (perm === 'granted') {
-      try { localStorage.setItem('cloud-torrent:desktop-notify', '1'); } catch { /* ignore */ }
-      notice(t('Desktop notifications enabled'));
-    } else {
-      browserNotifyToggle.checked = false;
-      notice(t('Notification permission was declined.'), true);
-    }
-  });
-}
+renderSavedViewsBars();
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing) return;
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
@@ -2057,8 +2089,6 @@ function renderSettingsStatus() {
   const dirty = settingsDirty();
   status.textContent = settingsSaving ? t('Saving…') : dirty ? t('Unsaved changes') : settingsSaved ? t('Saved') : '';
   status.dataset.dirty = String(dirty);
-  const pill = document.getElementById('settings-dirty-pill');
-  if (pill) pill.hidden = !dirty || settingsSaving;
   document.querySelector('.settings-actions')?.classList.toggle('is-dirty', dirty && !settingsSaving);
   $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
@@ -2085,7 +2115,7 @@ function setSettingsTab(tab: SettingsTab) {
       renderInto(integrationsRoot, <SettingsDomainPanels
         domain={tab as AdvancedSettingsDomain}
         instanceTitle={state.Stats?.Title || 'Cloud Torrent'}
-        onProfileChanged={() => { void mediaLibraryView.load(true); }}
+        onProfileChanged={() => { profileChangeSeq++; renderSavedViewsBars(); void mediaLibraryView.load(true); }}
       />);
     } else {
       renderInto(integrationsRoot, <SettingsIntegrations

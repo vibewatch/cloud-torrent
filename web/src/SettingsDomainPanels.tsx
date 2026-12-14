@@ -44,6 +44,9 @@ export function SettingsDomainPanels({
   const [lanUrl, setLanUrl] = useState(() => {
     try { return localStorage.getItem('ct.pairingLanUrl') || ''; } catch { return ''; }
   });
+  const [desktopNotify, setDesktopNotify] = useState(() => {
+    try { return localStorage.getItem('cloud-torrent:desktop-notify') === '1'; } catch { return false; }
+  });
   const [pairMsg, setPairMsg] = useState('');
   const [bookmarkletMsg, setBookmarkletMsg] = useState('');
   const [syncCfg, setSyncCfg] = useState<SyncConfig | null>(null);
@@ -295,8 +298,29 @@ export function SettingsDomainPanels({
 
     const onlineFleet = fleetNodes.filter(n => n.online).length;
 
+    const toggleDesktopNotify = async (checked: boolean) => {
+      if (!checked) {
+        setDesktopNotify(false);
+        try { localStorage.removeItem('cloud-torrent:desktop-notify'); } catch { /* ignore */ }
+        return;
+      }
+      if (typeof Notification !== 'function') {
+        setPairMsg(t('Desktop notifications are not supported in this browser.'));
+        return;
+      }
+      const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      if (perm === 'granted') {
+        setDesktopNotify(true);
+        try { localStorage.setItem('cloud-torrent:desktop-notify', '1'); } catch { /* ignore */ }
+        setPairMsg(t('Desktop notifications enabled'));
+      } else {
+        setDesktopNotify(false);
+        setPairMsg(t('Notification permission was declined.'));
+      }
+    };
+
     return <>
-      <details className="settings-disclosure-card" open>
+      <details className="settings-disclosure-card" id="mobile-pairing-details" open>
         <summary>
           <div className="settings-disclosure-title">
             <strong>{t('Mobile app pairing (Android & iOS)')}</strong>
@@ -308,46 +332,29 @@ export function SettingsDomainPanels({
         </summary>
         <div className="settings-disclosure-body">
           <div className="pairing-qr-layout">
-            <div className="pairing-qr-box" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+            <div id="mobile-pairing-qr" className="pairing-qr-box" aria-label={t('Mobile pairing QR code')} dangerouslySetInnerHTML={{ __html: qrSvg }} />
             <div className="pairing-qr-fields">
-              <label>{t('Optional local LAN address (auto-fast path on home Wi-Fi)')}
-                <input value={lanUrl} placeholder="http://192.168.1.10:3000" onChange={e => {
+              <label htmlFor="mobile-pairing-lan">{t('Optional local LAN address (auto-fast path on home Wi-Fi)')}
+                <input id="mobile-pairing-lan" value={lanUrl} placeholder="http://192.168.1.10:3000" onChange={e => {
                   const v = e.currentTarget.value;
                   setLanUrl(v);
                   try { localStorage.setItem('ct.pairingLanUrl', v.trim()); } catch { /* ignore */ }
                 }} />
               </label>
               <div className="pairing-link-row">
-                <input className="readonly-input" readOnly value={pairingUri} onFocus={e => e.currentTarget.select()} />
-                <button type="button" className="small secondary" onClick={async () => {
+                <input id="mobile-pairing-uri" className="readonly-input" readOnly value={pairingUri} aria-label={t('Mobile pairing link')} onFocus={e => e.currentTarget.select()} />
+                <button id="mobile-pairing-copy" type="button" className="small secondary" onClick={async () => {
                   try { await navigator.clipboard.writeText(pairingUri); setPairMsg(t('Mobile pairing link copied')); }
                   catch { setPairMsg(t('Could not copy to clipboard')); }
                 }}>{t('Copy pairing link')}</button>
               </div>
+              <label className="cleanup-row">
+                <input type="checkbox" name="BrowserDesktopNotify" checked={desktopNotify} onChange={e => void toggleDesktopNotify(e.currentTarget.checked)} />
+                <span>{t('Browser desktop notification when background downloads complete')}</span>
+              </label>
               {pairMsg && <span className="muted" role="status">{pairMsg}</span>}
             </div>
           </div>
-        </div>
-      </details>
-
-      <details className="settings-disclosure-card">
-        <summary>
-          <div className="settings-disclosure-title">
-            <strong>{t('Browser Bookmarklet & Telegram Bot commands')}</strong>
-            <span className="muted">{t('One-click magnet capture from any webpage plus Telegram remote commands')}</span>
-          </div>
-          <span className="status-pill" data-status="complete">{t('Zero-install')}</span>
-        </summary>
-        <div className="settings-disclosure-body">
-          <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
-          <div className="pairing-link-row">
-            <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
-            <button type="button" className="small secondary" onClick={async () => {
-              try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
-              catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
-            }}>{t('Copy Bookmarklet')}</button>
-          </div>
-          {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
         </div>
       </details>
 
@@ -382,48 +389,71 @@ export function SettingsDomainPanels({
         </div>
       </details>
 
-      <div className="settings-card">
-        <div className="settings-card-header">
-          <div>
-            <h3>{t('Multi-node fleet federation')}</h3>
-            <p className="muted">{t('Connect peer Cloud Torrent servers (e.g. overseas download node + home NAS) for unified status, cross-node streaming, and remote pulls.')}</p>
+      <details className="settings-disclosure-card">
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Advanced device tools: Bookmarklet & Telegram Bot')}</strong>
+            <span className="muted">{t('One-click magnet capture from any webpage plus Telegram remote commands')}</span>
           </div>
-          <div className="settings-card-badges">
-            <span className="status-pill" data-status={onlineFleet > 0 ? 'complete' : 'waiting'}>
-              {fleetNodes.length > 0 ? `${onlineFleet}/${fleetNodes.length} ${t('Healthy')}` : t('Single node')}
-            </span>
+          <span className="status-pill" data-status="complete">{t('Zero-install')}</span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
+          <div className="pairing-link-row">
+            <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
+            <button type="button" className="small secondary" onClick={async () => {
+              try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
+              catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
+            }}>{t('Copy Bookmarklet')}</button>
+          </div>
+          {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
+        </div>
+      </details>
+
+      <details className="settings-disclosure-card">
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Advanced device tools: Multi-node fleet federation')}</strong>
+            <span className="muted">{t('Connect peer Cloud Torrent servers (e.g. overseas download node + home NAS) for unified status, cross-node streaming, and remote pulls.')}</span>
+          </div>
+          <span className="status-pill" data-status={onlineFleet > 0 ? 'complete' : 'waiting'}>
+            {fleetNodes.length > 0 ? `${onlineFleet}/${fleetNodes.length} ${t('Healthy')}` : t('Single node')}
+          </span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <div className="settings-inline-actions">
             <button type="button" className="small secondary" onClick={() => setShowAddFleet(v => !v)}>
               {showAddFleet ? t('Cancel') : `+ ${t('Add peer node')}`}
             </button>
-          </div>
-        </div>
-        {fleetNodes.length > 0 && <div className="storage-roots">
-          {fleetNodes.map(n => <div key={n.id} className="storage-root-card">
-            <div className="storage-root-head">
-              <strong>{n.online ? '🟢' : '🔴'} {n.name}</strong>
-              <button type="button" className="small secondary" onClick={async () => {
-                await request(`/api/fleet/nodes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
-                await loadEcosystem();
-              }}>×</button>
-            </div>
-            <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
-            <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
-          </div>)}
-        </div>}
-        {showAddFleet && <div className="settings-inline-form">
-          <div className="settings-grid">
-            <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
-            <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
-            <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
-            <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
-          </div>
-          <div className="settings-inline-actions">
-            <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={async () => { await addFleetNode(); setShowAddFleet(false); }}>{t('Add peer node')}</button>
             <button type="button" className="small secondary" onClick={() => void loadEcosystem()}>{t('Refresh')}</button>
           </div>
-        </div>}
-        {fleetMsg && <p className="muted" role="status">{fleetMsg}</p>}
-      </div>
+          {fleetNodes.length > 0 && <div className="storage-roots">
+            {fleetNodes.map(n => <div key={n.id} className="storage-root-card">
+              <div className="storage-root-head">
+                <strong>{n.online ? '🟢' : '🔴'} {n.name}</strong>
+                <button type="button" className="small secondary" onClick={async () => {
+                  await request(`/api/fleet/nodes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
+                  await loadEcosystem();
+                }}>×</button>
+              </div>
+              <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
+              <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
+            </div>)}
+          </div>}
+          {showAddFleet && <div className="settings-inline-form">
+            <div className="settings-grid">
+              <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
+              <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
+              <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
+              <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
+            </div>
+            <div className="settings-inline-actions">
+              <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={async () => { await addFleetNode(); setShowAddFleet(false); }}>{t('Add peer node')}</button>
+            </div>
+          </div>}
+          {fleetMsg && <p className="muted" role="status">{fleetMsg}</p>}
+        </div>
+      </details>
     </>;
   }
 

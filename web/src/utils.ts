@@ -658,6 +658,92 @@ export function setActiveProfileId(id: string): void {
   } catch { /* ignore storage errors */ }
 }
 
+export function isTorrentActive(torrent: Torrent | undefined): boolean {
+  if (!torrent || awaitingArchive(torrent) || downloadFinished(torrent)) return false;
+  if (torrent.Active === true) return true;
+  if (torrent.Active == null) {
+    return torrent.Status
+      ? ['metadata', 'waiting', 'downloading'].includes(torrent.Status)
+      : !!torrent.Started && Number(torrent.Percent) < 100;
+  }
+  return false;
+}
+
+export function isTorrentQueued(torrent: Torrent | undefined): boolean {
+  if (!torrent || awaitingArchive(torrent) || downloadFinished(torrent) || torrent.Review) return false;
+  if (torrent.Error || torrent.Status === 'error') return false;
+  return torrent.Status === 'queued' || (!!torrent.Started && torrent.Active === false);
+}
+
+export function isTorrentPaused(torrent: Torrent | undefined): boolean {
+  if (!torrent || awaitingArchive(torrent) || downloadFinished(torrent) || torrent.Review) return false;
+  if (torrent.Error || torrent.Status === 'error') return false;
+  return !torrent.Started;
+}
+
+export interface TorrentAttention {
+  code: 'import-error' | 'disk-paused' | 'error' | 'stalled';
+  reason: string;
+  actionLabel: string;
+  action: 'open-storage' | 'torrent-replace-source' | 'torrent-toggle';
+}
+
+export function torrentAttentionReason(torrent: Torrent | undefined): TorrentAttention | null {
+  if (!torrent || torrent.Review) return null;
+  if (torrent.ArchiveState === 'error' || torrent.ArchiveError) {
+    return {
+      code: 'import-error',
+      reason: torrent.ArchiveError || t('Import conflict or failure'),
+      actionLabel: t('Check storage'),
+      action: 'open-storage',
+    };
+  }
+  if (downloadFinished(torrent)) return null;
+  if (torrent.PausedReason === 'disk') {
+    return {
+      code: 'disk-paused',
+      reason: t('Paused automatically to protect low disk space'),
+      actionLabel: t('Check storage'),
+      action: 'open-storage',
+    };
+  }
+  // Never flag manual pauses, intentional replacements, or normal queueing as failures (#42).
+  if (torrent.PausedReason === 'manual' || torrent.PausedReason === 'replaced') return null;
+  if (torrent.Error || torrent.Status === 'error') {
+    return {
+      code: 'error',
+      reason: torrent.Error || t('Download error'),
+      actionLabel: t('Swap source'),
+      action: 'torrent-replace-source',
+    };
+  }
+  if (torrent.Started && (torrent.StallCount ?? 0) >= 3 && !isTorrentQueued(torrent)) {
+    return {
+      code: 'stalled',
+      reason: t`Stalled (${torrent.StallCount} zero-speed checks)`,
+      actionLabel: t('Swap source'),
+      action: 'torrent-replace-source',
+    };
+  }
+  return null;
+}
+
+export function parseVerifiedReleaseDate(raw?: string, now = Date.now()): { dateMs: number; verified: boolean; future: boolean } {
+  const s = (raw || '').trim();
+  // Require full YYYY-MM-DD (reject year-only "2024" or empty) so partial dates are not misclassified (#39).
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return { dateMs: NaN, verified: false, future: false };
+  const ms = Date.parse(s.slice(0, 10) + 'T00:00:00Z');
+  if (!Number.isFinite(ms)) return { dateMs: NaN, verified: false, future: false };
+  if (ms > now + 86400000) return { dateMs: ms, verified: false, future: true };
+  return { dateMs: ms, verified: true, future: false };
+}
+
+export function isRecentFilmRelease(raw?: string, windowDays = 90, now = Date.now()): boolean {
+  const parsed = parseVerifiedReleaseDate(raw, now);
+  if (!parsed.verified) return false;
+  return parsed.dateMs >= now - windowDays * 86400000;
+}
+
 export async function request(url: string, { body, method = 'GET', headers, ...options }: RequestInit = {}) {
   const merged = new Headers(headers);
   const pid = activeProfileId();

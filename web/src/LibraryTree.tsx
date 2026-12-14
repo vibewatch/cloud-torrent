@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { t, language } from './i18n';
 import { actionIcon, fileIcon } from './icons';
 import { TransferAction, TransferFileRow } from './Transfers';
-import { awaitingArchive, bytes, canSeedTransfer, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, protocolBadgeLabel, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, canSeedTransfer, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, protocolBadgeLabel, torrentAttentionReason, torrentStatus, torrentStatusCode } from './utils';
 import type { Configuration, LibraryFile, Torrent, TorrentFile } from './types';
 import type { LibraryStore } from './library-store';
 
@@ -99,17 +99,18 @@ export function LibraryTree(props: Props) {
     const canSeed = canSeedTransfer(torrent, config);
     const protoBadge = protocolBadgeLabel(torrent.Protocol);
     const showToggle = !archiveOnly && (!finished || canSeed || retryable);
+    const attention = torrentAttentionReason(torrent);
+    const isReplacedBackup = !finished && torrent.PausedReason === 'replaced';
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? tFiles.length;
     const cancelLabel = finished ? (canSeed ? t('Stop seeding') : t('Remove download task')) : t('Cancel download');
-    return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}`}>
+    return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}`}>
       <div className="row library-row library-transfer-row">
         <div className="library-transfer-body">
           <div className="row-icon" data-status={status} aria-hidden="true">{complete ? '✓' : status === 'error' || status === 'archive-error' ? '!' : status === 'paused' ? 'Ⅱ' : status === 'downloading' ? '↓' : '…'}</div>
           <div className="row-main">
             <span className="row-title-line">
               <span className="row-title" title={torrent.Name || hash}>{torrent.Name || hash}</span>
-              <span className="status-pill" data-status={status}>{torrentStatus(torrent, config)}</span>
-              {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
+              <span className="status-pill" data-status={status}>{torrent.PausedReason === 'disk' ? t('Disk paused') : isReplacedBackup ? t('Backup paused') : torrentStatus(torrent, config)}</span>
             </span>
             <div className="row-meta library-transfer-meta">
               <span>{unknownSize ? (Number(downloadedBytes) > 0 ? bytes(downloadedBytes) : t('Size unknown')) : finished && Number(targetBytes) > 0 ?
@@ -117,20 +118,31 @@ export function LibraryTree(props: Props) {
                 `${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}`}</span>
               {!unknownSize && !finished && <span>{progress.toFixed(1)}%</span>}
               {((!finished && status === 'downloading') || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
-              {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
-              {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
-              {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && canSeed)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
               {!archiveOnly && !finished && (['downloading', 'waiting', 'metadata', 'queued'].includes(torrent.Status || '') || (!torrent.Status && torrent.Started && progress < 100)) && <span>{etaLabel(torrent.ETASeconds)}</span>}
+              <span className="library-transfer-tech">
+                {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
+                {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
+                {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
+                {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) && (!finished || (!!torrent.Started && canSeed)) && <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
+              </span>
             </div>
             {!finished && <progress className="library-row-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
-            {torrent.Error && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
+            {attention && <div className="transfer-attention-bar" role="status">
+              <span>{attention.reason}</span>
+              <button type="button" className="small secondary" data-action={attention.action} data-hash={hash} disabled={busy({ hash })}>{attention.actionLabel}</button>
+            </div>}
+            {isReplacedBackup && <div className="transfer-attention-bar" role="status">
+              <span>{t('Original task preserved after source swap')}</span>
+              <button type="button" className="small secondary" data-action="torrent-rollback-source" data-hash={hash} disabled={busy({ hash })}>{t('Restore original')}</button>
+            </div>}
+            {torrent.Error && !attention && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
             {archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error &&
               <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
           </div>
         </div>
         <div className="row-actions library-transfer-actions">
           {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
-            showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}
+            showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished && !attention} disabled={busy({ hash })} />)}
           <TransferAction label={cancelLabel} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
         </div>
       </div>

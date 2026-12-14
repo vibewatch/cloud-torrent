@@ -36,6 +36,7 @@ type Torrent struct {
 	Ready              bool
 	SelectedReady      bool
 	Status             string
+	PausedReason       string `json:",omitempty"`
 	StallCount         int    `json:",omitempty"`
 	ArchiveState       string `json:",omitempty"`
 	ArchiveError       string `json:",omitempty"`

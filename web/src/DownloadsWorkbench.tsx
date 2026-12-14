@@ -4,18 +4,42 @@ import { bytes, errorMessage, request } from './utils.js';
 
 type DrawerMode = 'none' | 'batch-list' | 'batch-import' | 'history';
 
+interface BatchReadyItem {
+  itemId: string;
+  title: string;
+  fileName?: string;
+  source?: string;
+  target: string;
+  size: number;
+  token: string;
+}
+
+interface BatchSkippedItem {
+  itemId: string;
+  fileName: string;
+  source?: string;
+  kind?: 'conflict' | 'blocked' | 'unresolved';
+  reason: string;
+}
+
+interface BatchPreviewPayload {
+  ready: BatchReadyItem[];
+  skipped: BatchSkippedItem[];
+  counts?: { ready: number; conflicts: number; unresolved: number; skipped: number; total: number };
+}
+
 export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) {
   const [mode, setMode] = useState<DrawerMode>('none');
   const [stagedCount, setStagedCount] = useState<number>(0);
 
-  // Batch Import state
-  const [batchPreview, setBatchPreview] = useState<{
-    ready: { itemId: string; title: string; target: string; size: number; token: string }[];
-    skipped: { itemId: string; fileName: string; reason: string }[];
-  } | null>(null);
+  // Batch Import state (#41: full preview & explicit per-item selection)
+  const [batchPreview, setBatchPreview] = useState<BatchPreviewPayload | null>(null);
+  const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set());
   const [batchFetchSubs, setBatchFetchSubs] = useState(true);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchMsg, setBatchMsg] = useState('');
+  const [batchStale, setBatchStale] = useState(false);
+  const [batchResult, setBatchResult] = useState<{ imported: string[]; failed: Record<string, string> } | null>(null);
 
   // Batch Film List state
   const [filmListText, setFilmListText] = useState('');
@@ -47,36 +71,61 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
     void refreshStagedCount();
   }, [refreshStagedCount]);
 
-  const openBatchImport = async () => {
-    if (mode === 'batch-import') { setMode('none'); return; }
-    setMode('batch-import');
-    setBatchBusy(true); setBatchMsg('');
+  const loadBatchPreview = useCallback(async () => {
+    setBatchBusy(true); setBatchMsg(''); setBatchStale(false);
     try {
       const res = await request('/api/media-library/batch-import/preview');
-      const data = await res.json() as typeof batchPreview;
-      setBatchPreview(data);
-      setStagedCount(data?.ready?.length ?? 0);
+      const data = await res.json() as BatchPreviewPayload;
+      const ready = Array.isArray(data.ready) ? data.ready : [];
+      const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+      setBatchPreview({ ready, skipped, counts: data.counts });
+      setBatchSelected(new Set(ready.map(r => r.itemId)));
+      setStagedCount(ready.length);
     } catch (err) { setBatchMsg(errorMessage(err)); }
     finally { setBatchBusy(false); }
+  }, []);
+
+  const openBatchImport = async () => {
+    setMode('batch-import');
+    setBatchResult(null);
+    await loadBatchPreview();
   };
 
   const confirmBatchImport = async () => {
-    if (!batchPreview || batchPreview.ready.length === 0) return;
-    setBatchBusy(true); setBatchMsg('');
+    if (!batchPreview) return;
+    const chosen = batchPreview.ready.filter(r => batchSelected.has(r.itemId));
+    if (chosen.length === 0) return;
+    setBatchBusy(true); setBatchMsg(''); setBatchStale(false); setBatchResult(null);
     try {
       const res = await request('/api/media-library/batch-import/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          items: batchPreview.ready.map(r => ({ itemId: r.itemId, token: r.token })),
+          items: chosen.map(r => ({ itemId: r.itemId, token: r.token })),
           fetchSubtitles: batchFetchSubs,
         }),
       });
-      const data = await res.json() as { imported: string[] };
-      setBatchMsg(t`Batch import queued ${data.imported.length} item(s).`);
-      setBatchPreview(null);
-      setStagedCount(0);
-      onImported?.();
+      const data = await res.json() as { imported?: string[]; failed?: Record<string, string>; stale?: boolean };
+      const imported = Array.isArray(data.imported) ? data.imported : [];
+      const failed = data.failed && typeof data.failed === 'object' ? data.failed : {};
+      const failCount = Object.keys(failed).length;
+      setBatchResult({ imported, failed });
+      setBatchStale(Boolean(data.stale));
+      if (data.stale) {
+        setBatchMsg(t`Preview became stale (${imported.length} imported, ${failCount} failed). Refresh preview before retrying.`);
+      } else if (failCount > 0) {
+        setBatchMsg(t`Imported ${imported.length} item(s); ${failCount} failed.`);
+      } else {
+        setBatchMsg(t`Batch import queued ${imported.length} item(s).`);
+      }
+      if (imported.length > 0) {
+        const importedSet = new Set(imported);
+        const remaining = batchPreview.ready.filter(r => !importedSet.has(r.itemId));
+        setBatchPreview({ ...batchPreview, ready: remaining });
+        setBatchSelected(prev => new Set([...prev].filter(id => !importedSet.has(id))));
+        setStagedCount(remaining.length);
+        onImported?.();
+      }
     } catch (err) { setBatchMsg(errorMessage(err)); }
     finally { setBatchBusy(false); }
   };
@@ -150,20 +199,17 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
     return () => window.removeEventListener('keydown', onKey);
   }, [mode]);
 
+  const readyItems = batchPreview?.ready ?? [];
+  const skippedItems = batchPreview?.skipped ?? [];
+  const conflictCount = batchPreview?.counts?.conflicts ?? skippedItems.filter(s => s.kind === 'conflict').length;
+  const unresolvedCount = batchPreview?.counts?.unresolved ?? (skippedItems.length - conflictCount);
+  const selectedReadyCount = readyItems.filter(r => batchSelected.has(r.itemId)).length;
+
   return <div className="downloads-workbench">
     <div className="downloads-workbench-bar" role="toolbar" aria-label={t('Download tools')}>
-      <span className="downloads-workbench-label">{t('Batch tools')}</span>
-      <button type="button" className={`small ${mode === 'batch-list' ? 'primary' : 'secondary'}`}
-        onClick={() => openDrawer('batch-list')}>
-        {t('Batch film list')}
-      </button>
-      <button type="button" className={`small ${mode === 'batch-import' ? 'primary' : 'secondary'}`}
-        onClick={() => openDrawer('batch-import')}>
-        {t('Batch import ready')}{stagedCount > 0 ? <span className="downloads-workbench-badge">{stagedCount}</span> : null}
-      </button>
-      <button type="button" className={`small ${mode === 'history' ? 'primary' : 'secondary'}`}
-        onClick={() => openDrawer('history')}>
-        {t('Transfer history')}
+      <button id="downloads-workbench-trigger" type="button" className={`small ${mode !== 'none' ? 'primary' : 'secondary'}`}
+        onClick={() => openDrawer(mode !== 'none' ? 'none' : (stagedCount > 0 ? 'batch-import' : 'batch-list'))}>
+        {t('Downloads workbench')}{stagedCount > 0 ? <span className="downloads-workbench-badge">{stagedCount}</span> : null}
       </button>
     </div>
 
@@ -179,7 +225,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
         </div>
         <div className="workbench-sheet-tabs" role="tablist" aria-label={t('Download tools')}>
           <button type="button" role="tab" aria-selected={mode === 'batch-list'} className={`small ${mode === 'batch-list' ? 'primary' : 'secondary'}`} onClick={() => setMode('batch-list')}>{t('Batch film list')}</button>
-          <button type="button" role="tab" aria-selected={mode === 'batch-import'} className={`small ${mode === 'batch-import' ? 'primary' : 'secondary'}`} onClick={() => { setMode('none'); void openBatchImport(); }}>{t('Batch import ready')}{stagedCount > 0 ? ` (${stagedCount})` : ''}</button>
+          <button type="button" role="tab" aria-selected={mode === 'batch-import'} className={`small ${mode === 'batch-import' ? 'primary' : 'secondary'}`} onClick={() => void openBatchImport()}>{t('Batch import ready')}{stagedCount > 0 ? ` (${stagedCount})` : ''}</button>
           <button type="button" role="tab" aria-selected={mode === 'history'} className={`small ${mode === 'history' ? 'primary' : 'secondary'}`} onClick={() => { setMode('history'); void loadHistory(); }}>{t('Transfer history')}</button>
         </div>
         <div className="workbench-sheet-body">
@@ -228,24 +274,78 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
           </>}
 
           {mode === 'batch-import' && <>
+            {batchPreview && <div className="workbench-summary-bar" role="status">
+              <span className="badge">{t`Ready ${readyItems.length}`}</span>
+              {conflictCount > 0 && <span className="status-pill" data-status="error">{t`Conflicts ${conflictCount}`}</span>}
+              {unresolvedCount > 0 && <span className="status-pill" data-status="queued">{t`Needs review ${unresolvedCount}`}</span>}
+            </div>}
             <div className="settings-inline-actions">
               <label className="cleanup-row">
                 <input type="checkbox" checked={batchFetchSubs} onChange={e => setBatchFetchSubs(e.currentTarget.checked)} />
                 <span>{t('Auto-fetch Chinese subtitles')}</span>
               </label>
-              {batchPreview && batchPreview.ready.length > 0 && (
-                <button type="button" className="small primary" disabled={batchBusy} onClick={() => void confirmBatchImport()}>
-                  {t`Import all ready (${batchPreview.ready.length})`}
-                </button>
-              )}
+              <button type="button" className="small secondary" disabled={batchBusy} onClick={() => void loadBatchPreview()}>
+                {t('Refresh preview')}
+              </button>
             </div>
-            {batchPreview && batchPreview.ready.length === 0 && <p className="muted">{t('No completed staged videos are waiting to import.')}</p>}
-            {batchPreview && batchPreview.ready.length > 0 && <div className="storage-cleanup-list">
-              {batchPreview.ready.slice(0, 30).map(r => <div key={r.itemId} className="workbench-row">
-                <span className="workbench-row-title">✓ {r.title}</span>
-                <span className="workbench-row-meta">{r.target} · {bytes(r.size)}</span>
-              </div>)}
-              {batchPreview.skipped.slice(0, 10).map(sk => <div key={sk.itemId} className="muted">✗ {sk.fileName}: {sk.reason}</div>)}
+            {readyItems.length > 0 && <div className="settings-inline-actions">
+              <button type="button" className="small secondary" disabled={batchBusy}
+                onClick={() => setBatchSelected(new Set(readyItems.map(r => r.itemId)))}>
+                {t`Select all ready (${readyItems.length})`}
+              </button>
+              <button type="button" className="small secondary" disabled={batchBusy || selectedReadyCount === 0}
+                onClick={() => setBatchSelected(new Set())}>
+                {t('Clear selection')}
+              </button>
+              <button type="button" className="small primary" disabled={batchBusy || selectedReadyCount === 0}
+                onClick={() => void confirmBatchImport()}>
+                {t`Import selected (${selectedReadyCount})`}
+              </button>
+            </div>}
+            {batchStale && <div className="inline-alert warning" role="alert">
+              {t('Some preview tokens expired because files changed on disk. Refresh preview to review the latest plan before retrying.')}
+            </div>}
+            {batchPreview && readyItems.length === 0 && skippedItems.length === 0 && (
+              <p className="muted">{t('No completed staged videos are waiting to import.')}</p>
+            )}
+            {batchPreview && readyItems.length === 0 && skippedItems.length > 0 && (
+              <p className="muted">{t('No items are ready for automatic import. Review the skipped items below.')}</p>
+            )}
+            {readyItems.length > 0 && <div className="workbench-full-list" aria-label={t('Ready to import')}>
+              {readyItems.map(r => <label key={r.itemId} className="workbench-row workbench-check-row">
+                <input type="checkbox" checked={batchSelected.has(r.itemId)} onChange={() => {
+                  setBatchSelected(prev => {
+                    const next = new Set(prev);
+                    if (next.has(r.itemId)) next.delete(r.itemId);
+                    else next.add(r.itemId);
+                    return next;
+                  });
+                }} />
+                <span className="workbench-row-copy">
+                  <span className="workbench-row-title">{r.title}</span>
+                  <span className="workbench-row-meta">{r.source || r.fileName || r.title} → {r.target} · {bytes(r.size)}</span>
+                </span>
+              </label>)}
+            </div>}
+            {skippedItems.length > 0 && <div className="workbench-skipped-section" aria-label={t('Skipped items')}>
+              <h4>{t`Excluded & needs review (${skippedItems.length})`}</h4>
+              <div className="workbench-full-list">
+                {skippedItems.map(sk => <div key={sk.itemId} className="workbench-row">
+                  <span className="workbench-row-copy">
+                    <span className="workbench-row-title">{sk.fileName}</span>
+                    <span className="workbench-row-meta">{sk.source ? `${sk.source} · ` : ''}{sk.reason}</span>
+                  </span>
+                  <span className="status-pill" data-status={sk.kind === 'conflict' ? 'error' : 'queued'}>
+                    {sk.kind === 'conflict' ? t('Conflict') : sk.kind === 'blocked' ? t('Blocked') : t('Needs review')}
+                  </span>
+                </div>)}
+              </div>
+            </div>}
+            {batchResult && Object.keys(batchResult.failed).length > 0 && <div className="workbench-skipped-section" role="alert">
+              <h4>{t`Failed items (${Object.keys(batchResult.failed).length})`}</h4>
+              {Object.entries(batchResult.failed).map(([id, reason]) => (
+                <div key={id} className="torrent-error">{id}: {reason}</div>
+              ))}
             </div>}
             {batchMsg && <p className="muted" role="status">{batchMsg}</p>}
           </>}
@@ -256,6 +356,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
                 <option value="">{t('All')}</option>
                 <option value="completed">{t('Completed')}</option>
                 <option value="replaced">{t('Source swapped')}</option>
+                <option value="rolled_back">{t('Rolled back')}</option>
                 <option value="failed">{t('Failed')}</option>
               </select>
               <button type="button" className="small secondary" onClick={() => void loadHistory()}>{t('Refresh')}</button>
@@ -265,7 +366,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
               }}>{t('Clear')}</button>}
             </div>
             {history.length > 0 ? <div className="storage-cleanup-list">
-              {history.slice(0, 40).map(h => <div key={h.id} className="workbench-row">
+              {history.slice(0, 50).map(h => <div key={h.id} className="workbench-row">
                 <span className="workbench-row-title">[{h.outcome}] {h.name}</span>
                 <span className="workbench-row-meta">{bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}</span>
               </div>)}

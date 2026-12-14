@@ -7,6 +7,7 @@ import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryIt
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
+import type { SavedFilterView } from './SavedViewsBar.js';
 import { MediaImportEditor, validNaming } from './MediaImportEditor';
 import { MediaMetadataMatcher, type MetadataCandidate } from './MediaMetadataMatcher';
 
@@ -273,7 +274,7 @@ function MediaDescription({ defaultOpen, children }: { defaultOpen: boolean; chi
 }
 
 function LibraryArtwork({ poster, preview, label, kind, badge, progressPct, favorite }: {
-  poster?: string; preview?: string; label: string; kind?: string; badge: { label: string; tone: MediaStatusTone }; progressPct?: number; favorite?: boolean;
+  poster?: string; preview?: string; label: string; kind?: string; badge: { label: string; tone: MediaStatusTone } | null; progressPct?: number; favorite?: boolean;
 }) {
   const [failed, setFailed] = useState<string[]>([]);
   const source = [poster, preview].find(url => url && !failed.includes(url));
@@ -285,11 +286,11 @@ function LibraryArtwork({ poster, preview, label, kind, badge, progressPct, favo
         title={failed.length ? t('Preview unavailable') : undefined}>
         <span className="media-placeholder-title">{label}</span>
       </span>}
-    <span className="media-card-badges">
-      <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>
+    {(badge || favorite || (!source && kind)) && <span className="media-card-badges">
+      {badge && <span className="media-status-badge" data-tone={badge.tone}>{badge.label}</span>}
       {favorite && <span className="media-fav-badge" aria-label={t('Favorite')} title={t('Favorite')}>★</span>}
       {!source && kind && <span className="media-placeholder-kind" aria-hidden="true">{kind}</span>}
-    </span>
+    </span>}
     {showProgress && <span className="media-card-progress" aria-hidden="true">
       <span style={{ width: `${progressPct}%` }} />
     </span>}
@@ -529,6 +530,28 @@ export function mediaItemStatus(item: LibraryItem, watchState?: MediaWatchState)
   return { label: t('Ready'), tone: 'ready' };
 }
 
+export function mediaPosterStatus(members: LibraryItem[], watchState?: MediaWatchState): { label: string; tone: MediaStatusTone } | null {
+  // Prioritize genuine playback availability and watch progress on posters; move preview generation/error to Details (#40).
+  const playable = members.some(m => m.contentState === 'ready' && m.deleteState === 'active' && m.storageState !== 'error');
+  if (!playable) {
+    const first = members[0];
+    if (!first) return null;
+    if (first.contentState === 'missing') return { label: t('Missing'), tone: 'danger' };
+    if (first.contentState !== 'ready') {
+      return first.contentState === 'checking'
+        ? { label: t('Checking'), tone: 'warning' }
+        : { label: t('Downloading'), tone: 'active' };
+    }
+    if (first.storageState === 'error') return { label: t('Import failed'), tone: 'danger' };
+    if (first.storageState === 'importing') return { label: t('Importing'), tone: 'active' };
+    if (first.storageState === 'staged') return { label: t('Staged'), tone: 'warning' };
+  }
+  if (watchState === 'watching') return { label: t('In progress'), tone: 'active' };
+  if (watchState === 'watched') return { label: t('Watched'), tone: 'watched' };
+  // Omit the default Ready badge on stored playable posters to eliminate visual noise (#40).
+  return null;
+}
+
 export function mediaStorageStatus(item: LibraryItem): string {
   switch (item.storageState) {
     case 'staged': return t('Staged');
@@ -576,7 +599,9 @@ export class MediaLibraryView {
   continueOnly = false;
   favoritesOnly = false;
   unwatchedOnly = false;
+  hasSubOnly = false;
   missingSubOnly = false;
+  runtimeFilter = '';
   query = '';
   searchInput = requiredElement<HTMLInputElement>('media-filter');
   filter = 'all';
@@ -701,27 +726,47 @@ export class MediaLibraryView {
       const facet = chip.dataset.clearFacet;
       if (facet === 'favorites') { this.favoritesOnly = false; this.localFiltersChanged(); }
       else if (facet === 'unwatched') { this.unwatchedOnly = false; this.localFiltersChanged(); }
+      else if (facet === 'hasSub') { this.hasSubOnly = false; this.localFiltersChanged(); }
       else if (facet === 'missingSub') { this.missingSubOnly = false; void this.load(); }
       else if (facet === 'genre') { this.genreFilter = ''; this.localFiltersChanged(); }
       else if (facet === 'year') { this.yearFilter = ''; this.localFiltersChanged(); }
+      else if (facet === 'runtime') { this.runtimeFilter = ''; this.localFiltersChanged(); }
       else if (facet === 'all') {
         const hadMissingSub = this.missingSubOnly;
         this.favoritesOnly = false;
         this.unwatchedOnly = false;
+        this.hasSubOnly = false;
         this.missingSubOnly = false;
         this.genreFilter = '';
         this.yearFilter = '';
+        this.runtimeFilter = '';
         if (hadMissingSub) void this.load();
         else this.localFiltersChanged();
+      }
+    });
+    document.getElementById('media-filter-has-sub')?.addEventListener('click', () => {
+      if (this.working) return;
+      this.hasSubOnly = !this.hasSubOnly;
+      if (this.hasSubOnly && this.missingSubOnly) {
+        this.missingSubOnly = false;
+        void this.load();
+      } else {
+        this.localFiltersChanged();
       }
     });
     document.getElementById('media-filter-missing-sub')?.addEventListener('click', () => {
       if (this.working) return;
       this.missingSubOnly = !this.missingSubOnly;
+      if (this.missingSubOnly) this.hasSubOnly = false;
       this.actionMenus.close();
       this.closePlayer();
       this.detailOpen = false;
       void this.load();
+    });
+    document.getElementById('media-runtime')?.addEventListener('change', event => {
+      if (this.working) return;
+      this.runtimeFilter = (event.currentTarget as HTMLSelectElement).value;
+      this.localFiltersChanged();
     });
     document.getElementById('media-batch-sub-btn')?.addEventListener('click', () => {
       if (this.working) return;
@@ -901,6 +946,50 @@ export class MediaLibraryView {
     }
   }
 
+  getFilterSnapshot(): { filters: Record<string, unknown>; sort: string } {
+    return {
+      filters: {
+        category: this.filter,
+        query: this.query,
+        continueOnly: this.continueOnly,
+        favoritesOnly: this.favoritesOnly,
+        unwatchedOnly: this.unwatchedOnly,
+        hasSubOnly: this.hasSubOnly,
+        missingSubOnly: this.missingSubOnly,
+        genre: this.genreFilter,
+        year: this.yearFilter,
+        runtime: this.runtimeFilter,
+        location: this.locationFilter,
+      },
+      sort: this.sortMode,
+    };
+  }
+
+  applySavedView(view: SavedFilterView): void {
+    const f = view.filters || {};
+    const nextCategory = typeof f.category === 'string' && ['all', 'movie', 'series', 'music'].includes(f.category) ? f.category : 'all';
+    const nextMissingSub = Boolean(f.missingSubOnly);
+    const needsReload = nextCategory !== this.filter || nextMissingSub !== this.missingSubOnly;
+    this.filter = nextCategory;
+    this.query = typeof f.query === 'string' ? f.query.trim().toLowerCase() : '';
+    this.searchInput.value = this.query;
+    this.continueOnly = Boolean(f.continueOnly);
+    this.favoritesOnly = Boolean(f.favoritesOnly);
+    this.unwatchedOnly = Boolean(f.unwatchedOnly);
+    this.hasSubOnly = !nextMissingSub && Boolean(f.hasSubOnly);
+    this.missingSubOnly = nextMissingSub;
+    this.genreFilter = typeof f.genre === 'string' ? f.genre : '';
+    this.yearFilter = typeof f.year === 'string' ? f.year : '';
+    this.runtimeFilter = typeof f.runtime === 'string' ? f.runtime : '';
+    this.locationFilter = typeof f.location === 'string' ? f.location : '';
+    if (typeof view.sort === 'string' && ['recent', 'title', 'rating', 'year', 'size'].includes(view.sort)) {
+      this.sortMode = view.sort as typeof this.sortMode;
+    }
+    this.detailOpen = false;
+    if (needsReload) void this.load();
+    else this.localFiltersChanged();
+  }
+
   selectedItem(): LibraryItem | undefined {
     return this.visibleItems().find(item => item.id === this.selected);
   }
@@ -943,6 +1032,23 @@ export class MediaLibraryView {
       const targetYear = Number(this.yearFilter);
       const yearGroups = new Set(items.filter(item => (item.organization?.year || item.catalog?.year) === targetYear).map(item => item.groupId || item.id));
       items = items.filter(item => yearGroups.has(item.groupId || item.id));
+    }
+    if (this.hasSubOnly) {
+      // Strictly require verified Chinese subtitle availability (#44).
+      const subGroups = new Set(items.filter(item => item.hasChineseSub === true).map(item => item.groupId || item.id));
+      items = items.filter(item => subGroups.has(item.groupId || item.id));
+    }
+    if (this.runtimeFilter) {
+      // Strictly require positive known runtime; never treat unknown runtime as a confirmed match (#44).
+      const rtGroups = new Set(items.filter(item => {
+        const rt = item.catalog?.runtime || 0;
+        if (rt <= 0) return false;
+        if (this.runtimeFilter === 'under120') return rt < 120;
+        if (this.runtimeFilter === 'short') return rt < 90;
+        if (this.runtimeFilter === 'long') return rt > 150;
+        return true;
+      }).map(item => item.groupId || item.id));
+      items = items.filter(item => rtGroups.has(item.groupId || item.id));
     }
     if (!this.locationFilter && !this.query) return items;
     const matches = new Set(items.filter(item => (!this.locationFilter || item.locationId === this.locationFilter) &&
@@ -1230,11 +1336,23 @@ export class MediaLibraryView {
     unwatchedButton.disabled = this.working || switching;
     unwatchedButton.classList.toggle('active', this.unwatchedOnly);
     unwatchedButton.setAttribute('aria-pressed', String(this.unwatchedOnly));
+    const hasSubBtn = document.getElementById('media-filter-has-sub') as HTMLButtonElement | null;
+    if (hasSubBtn) {
+      hasSubBtn.disabled = this.working || switching;
+      hasSubBtn.classList.toggle('active', this.hasSubOnly);
+      hasSubBtn.setAttribute('aria-pressed', String(this.hasSubOnly));
+    }
     const missingSubBtn = document.getElementById('media-filter-missing-sub') as HTMLButtonElement | null;
     if (missingSubBtn) {
       missingSubBtn.disabled = this.working || switching;
       missingSubBtn.classList.toggle('active', this.missingSubOnly);
       missingSubBtn.setAttribute('aria-pressed', String(this.missingSubOnly));
+    }
+    const runtimeSelect = document.getElementById('media-runtime') as HTMLSelectElement | null;
+    if (runtimeSelect) {
+      runtimeSelect.value = this.runtimeFilter;
+      runtimeSelect.disabled = this.working || switching;
+      runtimeSelect.dispatchEvent(new Event('custom-select-sync'));
     }
     const batchSubBtn = document.getElementById('media-batch-sub-btn') as HTMLButtonElement | null;
     if (batchSubBtn) {
@@ -1244,9 +1362,14 @@ export class MediaLibraryView {
     const activeFacetChips: { key: string; label: string }[] = [];
     if (this.favoritesOnly) activeFacetChips.push({ key: 'favorites', label: `★ ${t('Favorites')}` });
     if (this.unwatchedOnly) activeFacetChips.push({ key: 'unwatched', label: t('Unwatched') });
+    if (this.hasSubOnly) activeFacetChips.push({ key: 'hasSub', label: t('Has Chinese subtitles') });
     if (this.missingSubOnly) activeFacetChips.push({ key: 'missingSub', label: t('Missing Chinese subtitles') });
     if (this.genreFilter) activeFacetChips.push({ key: 'genre', label: `${t('Genre')}: ${t(this.genreFilter)}` });
     if (this.yearFilter) activeFacetChips.push({ key: 'year', label: `${t('Year')}: ${this.yearFilter}` });
+    if (this.runtimeFilter) {
+      const rtLabel = this.runtimeFilter === 'under120' ? t('Under 2 hours') : this.runtimeFilter === 'short' ? t('Under 90 minutes') : t('Over 150 minutes');
+      activeFacetChips.push({ key: 'runtime', label: `${t('Runtime')}: ${rtLabel}` });
+    }
     const filterBadge = document.getElementById('media-filter-badge');
     if (filterBadge) {
       filterBadge.hidden = activeFacetChips.length === 0;
@@ -1331,7 +1454,7 @@ export class MediaLibraryView {
         isAudio ? t('{0} tracks', group.members.length) : t('{0} media files', group.members.length);
       const year = item.organization?.year || item.catalog?.year;
       const watchSummary = mediaWatchSummary(group.members, this.watchHistory);
-      const badge = mediaItemStatus(item, watchSummary.state);
+      const badge = mediaPosterStatus(group.members, watchSummary.state);
       const folderMatchesCatalog = !isAudio && group.folder && !!original.catalog?.name &&
         (titleCompareKey(group.name) === titleCompareKey(original.catalog.name) ||
           (!!original.catalog.originalName && titleCompareKey(group.name) === titleCompareKey(original.catalog.originalName)));

@@ -1,7 +1,8 @@
 import { cloneElement, isValidElement, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { t, language } from './i18n.js';
 import { actionIcon } from './icons.js';
-import { bytes, errorMessage, isDirectHTTPSourceUrl, request } from './utils.js';
+import { bytes, errorMessage, isDirectHTTPSourceUrl, isRecentFilmRelease, parseVerifiedReleaseDate, request } from './utils.js';
+import type { SavedFilterView } from './SavedViewsBar.js';
 import { renderInto, requiredElement } from './render.js';
 import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent, WatchlistItem } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
@@ -11,7 +12,7 @@ import { CatalogRefresh } from './catalog-refresh';
 const REFRESH_INTERVAL = 5 * 60 * 1000;
 const SEEN_KEY = 'cloud-torrent.movies.seen';
 const RELEASE_BATCH_SIZE = 24;
-interface Filters { query: string; region?: string; genre: string; source: string; period: string; runtime: string; sort: string }
+interface Filters { query: string; region?: string; genre: string; source: string; releasePeriod?: string; period: string; runtime: string; sort: string }
 interface CatalogRelease extends Release { variants?: number }
 interface Season extends CatalogRelease { episodes: CatalogRelease[] }
 interface DownloadOption {
@@ -34,7 +35,7 @@ interface DownloadOption {
 interface DownloadState { loading: boolean; items: DownloadOption[]; error: string }
 export type MovieButton = (label: ReactNode, action: string, data?: ActionData, className?: string,
   props?: ButtonHTMLAttributes<HTMLButtonElement>) => ReactNode;
-const filterDefaults = (): Filters => ({ query: '', region: '', genre: '', source: '', period: '', runtime: '', sort: 'newest' });
+const filterDefaults = (): Filters => ({ query: '', region: '', genre: '', source: '', releasePeriod: '', period: '', runtime: '', sort: 'newest' });
 const filterKeys: (keyof Filters)[] = ['query', 'genre', 'source', 'period', 'runtime', 'sort'];
 const releaseKinds: ReleaseKind[] = ['movie', 'series'];
 const releaseKey = (movie: Release) => `${movie.kind}:${movie.id}`;
@@ -79,6 +80,7 @@ export function filterReleases<T extends Release>(movies: T[], filters: Filters,
     if (region && releaseRegion(movie) !== region) return false;
     if (filters.genre && !movie.genres?.includes(filters.genre)) return false;
     if (filters.source && !movie.sources?.includes(filters.source)) return false;
+    if (filters.releasePeriod && !isRecentFilmRelease(movie.released, Number(filters.releasePeriod), now)) return false;
     if (filters.period && !(Date.parse(movie.published) >= now - Number(filters.period) * 86400000)) return false;
     const runtime = movie.runtime || 0;
     if (filters.runtime === 'short' && !(runtime > 0 && runtime < 90)) return false;
@@ -89,8 +91,14 @@ export function filterReleases<T extends Release>(movies: T[], filters: Filters,
   return result.sort((a, b) => {
     if (filters.sort === 'title') return a.name.localeCompare(b.name, undefined, { numeric: true }) || releaseKey(a).localeCompare(releaseKey(b));
     if (filters.sort === 'rating') return (b.rating || 0) - (a.rating || 0) || (Date.parse(b.published || '') || 0) - (Date.parse(a.published || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
-    const date = filters.sort === 'released' ? 'released' : 'published';
-    return (Date.parse(b[date] || '') || 0) - (Date.parse(a[date] || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
+    if (filters.sort === 'released') {
+      const pa = parseVerifiedReleaseDate(a.released, now);
+      const pb = parseVerifiedReleaseDate(b.released, now);
+      const ma = pa.verified ? pa.dateMs : 0;
+      const mb = pb.verified ? pb.dateMs : 0;
+      return mb - ma || (Date.parse(b.published || '') || 0) - (Date.parse(a.published || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
+    }
+    return (Date.parse(b.published || '') || 0) - (Date.parse(a.published || '') || 0) || releaseKey(a).localeCompare(releaseKey(b));
   });
 }
 
@@ -293,6 +301,12 @@ export class MovieView {
         this.render();
       });
     }
+    const releasePeriodControl = document.getElementById('movies-filter-release-period') as HTMLSelectElement | null;
+    releasePeriodControl?.addEventListener('change', () => {
+      this.filters[this.kind].releasePeriod = releasePeriodControl.value;
+      this.visible[this.kind] = RELEASE_BATCH_SIZE;
+      this.render();
+    });
     const resetFilters = (): void => {
       this.filters[this.kind] = filterDefaults();
       this.hideOwned = false;
@@ -304,6 +318,26 @@ export class MovieView {
     };
     requiredElement('movies-filter-reset').addEventListener('click', resetFilters);
     requiredElement('movies-empty-reset').addEventListener('click', resetFilters);
+    document.getElementById('movies-active-chips')?.addEventListener('click', event => {
+      const chip = (event.target as Element | null)?.closest<HTMLElement>('[data-clear-movie-facet]');
+      const facet = chip?.dataset.clearMovieFacet;
+      if (!facet) return;
+      if (facet === 'all') { resetFilters(); return; }
+      if (facet === 'hideOwned') {
+        this.hideOwned = false;
+        requiredElement<HTMLInputElement>('movies-hide-owned').checked = false;
+      } else if (facet === 'region') {
+        this.filters[this.kind].region = '';
+      } else if (facet === 'releasePeriod') {
+        this.filters[this.kind].releasePeriod = '';
+      } else if (facet in this.filters[this.kind]) {
+        const k = facet as keyof Filters;
+        this.filters[this.kind][k] = filterDefaults()[k] ?? '';
+      }
+      this.visible[this.kind] = RELEASE_BATCH_SIZE;
+      this.syncFilters();
+      this.render();
+    });
     requiredElement<HTMLInputElement>('movies-hide-owned').addEventListener('change', () => {
       this.hideOwned = requiredElement<HTMLInputElement>('movies-hide-owned').checked;
       this.visible[this.kind] = RELEASE_BATCH_SIZE;
@@ -375,6 +409,47 @@ export class MovieView {
     this.postersVisible = visible;
     this.render();
     this.renderDetails();
+  }
+
+  getFilterSnapshot(): { filters: Record<string, unknown>; sort: string } {
+    const f = this.filters[this.kind];
+    return {
+      filters: {
+        kind: this.kind,
+        query: f.query,
+        region: f.region || '',
+        genre: f.genre,
+        source: f.source,
+        releasePeriod: f.releasePeriod || '',
+        period: f.period,
+        runtime: f.runtime,
+        hideOwned: this.hideOwned,
+      },
+      sort: f.sort,
+    };
+  }
+
+  applySavedView(view: SavedFilterView): void {
+    const f = view.filters || {};
+    const targetKind: ReleaseKind = f.kind === 'series' ? 'series' : 'movie';
+    if (targetKind !== this.kind || this.watchlistActive) {
+      this.setKind(targetKind);
+    }
+    this.filters[this.kind] = {
+      query: typeof f.query === 'string' ? f.query : '',
+      region: typeof f.region === 'string' ? f.region : '',
+      genre: typeof f.genre === 'string' ? f.genre : '',
+      source: typeof f.source === 'string' ? f.source : '',
+      releasePeriod: typeof f.releasePeriod === 'string' ? f.releasePeriod : '',
+      period: typeof f.period === 'string' ? f.period : '',
+      runtime: typeof f.runtime === 'string' ? f.runtime : '',
+      sort: typeof view.sort === 'string' && view.sort ? view.sort : 'newest',
+    };
+    this.hideOwned = Boolean(f.hideOwned);
+    requiredElement<HTMLInputElement>('movies-hide-owned').checked = this.hideOwned;
+    this.visible[this.kind] = RELEASE_BATCH_SIZE;
+    this.syncFilters();
+    this.render();
   }
 
   syncFilters(): void {
@@ -1007,9 +1082,11 @@ export class MovieView {
     requiredElement('movies-posters-feedback').hidden = !this.failedPosters.size || this.dialog.open;
     requiredElement('movies-cover-credit').hidden = this.kind !== 'series' || !filtered.length;
     const activeFilters = filterKeys.some(key => this.filters[this.kind][key] !== filterDefaults()[key]) ||
-      (this.filters[this.kind].region || '') !== '' || this.hideOwned;
+      (this.filters[this.kind].region || '') !== '' || (this.filters[this.kind].releasePeriod || '') !== '' || this.hideOwned;
     const extraFilters = filterKeys.filter(key => key !== 'query' && this.filters[this.kind][key] !== filterDefaults()[key]).length +
-      ((this.filters[this.kind].region || '') !== '' ? 1 : 0) + (this.hideOwned ? 1 : 0);
+      ((this.filters[this.kind].region || '') !== '' ? 1 : 0) +
+      ((this.filters[this.kind].releasePeriod || '') !== '' ? 1 : 0) +
+      (this.hideOwned ? 1 : 0);
     const filterLabel = extraFilters ? t`Filters (${extraFilters})` : t('Filters');
     requiredElement('movies-filter-label').textContent = filterLabel;
     const moreFilters = requiredElement('movies-more-filters');
@@ -1022,6 +1099,32 @@ export class MovieView {
     reset.disabled = !activeFilters;
     reset.hidden = !activeFilters;
     requiredElement('movies-empty-reset').hidden = !activeFilters || !!error;
+    const movieChipsHost = document.getElementById('movies-active-chips');
+    if (movieChipsHost) {
+      const f = this.filters[this.kind];
+      const chips: { key: string; label: string }[] = [];
+      if (f.releasePeriod) chips.push({ key: 'releasePeriod', label: t`Released in last ${f.releasePeriod} days` });
+      if (this.hideOwned) chips.push({ key: 'hideOwned', label: t('Hide titles in library') });
+      if (f.region) chips.push({ key: 'region', label: `${t('Region')}: ${f.region.toUpperCase()}` });
+      if (f.genre) chips.push({ key: 'genre', label: `${t('Genre')}: ${t(f.genre)}` });
+      if (f.source) chips.push({ key: 'source', label: `${t('Discovery source')}: ${f.source}` });
+      if (f.period) chips.push({ key: 'period', label: t`Torrent published: ${f.period}d` });
+      if (f.runtime) chips.push({ key: 'runtime', label: `${t('Runtime')}: ${f.runtime}` });
+      movieChipsHost.hidden = chips.length === 0;
+      if (chips.length > 0) {
+        renderInto(movieChipsHost, <>
+          {chips.map(c => <button key={c.key} type="button" className="small media-active-chip" data-clear-movie-facet={c.key}>
+            <span>{c.label}</span><span aria-hidden="true">×</span>
+          </button>)}
+          <button type="button" className="text-button small" data-clear-movie-facet="all">{t('Reset filters')}</button>
+        </>);
+      }
+    }
+    const releasePeriodEl = document.getElementById('movies-filter-release-period') as HTMLSelectElement | null;
+    if (releasePeriodEl) {
+      releasePeriodEl.value = this.filters[this.kind].releasePeriod || '';
+      releasePeriodEl.dispatchEvent(new Event('custom-select-sync'));
+    }
     renderInto(this.wall, filtered.slice(0, visible).map(movie => {
       const facts = [String(movie.year)];
       if (movie.rating && movie.rating > 0) facts.push(`★ ${movie.rating.toFixed(1)}`);
@@ -1030,10 +1133,14 @@ export class MovieView {
       const seasonBadge = season ? seasonTitleStatus(season, this.titles) : undefined;
       const titleStatus = season ? seasonBadge?.status : this.titles.get(releaseKey(movie));
       const titleLabel = season ? seasonBadge?.label : (titleStatus ? titleStatusLabel(titleStatus) : undefined);
+      // Distinguish verified recent film releases from fresh uploads of older films (#39).
+      const isNewRelease = isRecentFilmRelease(movie.released, 90);
+      const isNewUpload = !isNewRelease && Date.parse(movie.published) > this.seenSince[this.kind];
       const poster = this.poster(movie, true, <>
         <div className="movie-card-badges">
           {titleStatus && titleLabel ? <span className={`movie-new${titleStatus.state === 'library' && titleStatus.storageState !== 'staged' ? ' movie-owned' : ''}`} data-tone={titleStatusTone(titleStatus)}>{titleLabel}</span> :
-            Date.parse(movie.published) > this.seenSince[this.kind] && <span className="movie-new" data-tone="new">{t('New')}</span>}
+            isNewRelease ? <span className="movie-new" data-tone="new">{t('New release')}</span> :
+            isNewUpload ? <span className="movie-new" data-tone="neutral">{t('New upload')}</span> : null}
           {!titleStatus && <span className="movie-published">{movieDate(movie.published)}</span>}
         </div>
         <div className="movie-overlay">

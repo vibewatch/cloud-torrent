@@ -289,6 +289,6 @@
     --control-height: var(--control-touch);
     --control-compact: var(--control-touch);
     --control-input-size: var(--text-title);
-    --bottom-clearance: calc(80px + env(safe-area-inset-bottom, 0px));
+    --bottom-clearance: calc(68px + env(safe-area-inset-bottom, 0px));
   }
 }

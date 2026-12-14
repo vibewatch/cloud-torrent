@@ -8148,6 +8148,7 @@ test('client-first player handles native audioTracks, Web Audio DSP, dual subtit
   await expect(page.locator('#player-telemetry')).toHaveCount(0);
   await studio.locator('[data-aspect="21:9"]').click();
   await expect(page.locator('#video')).toHaveAttribute('data-aspect', '21:9');
+  await page.locator('#player-advanced-picture summary').click();
   await page.locator('#player-rotate').click();
   await page.locator('#player-mirror').click();
   await studio.locator('[data-zoom="1.25"]').click();
@@ -8597,6 +8598,7 @@ test('WebAssembly Blu-ray PGS bitmap subtitles, 360° VR pan, Ambilight, Spatial
 
   // 3. Studio: Ambilight, 360° VR drag-pan + reset, and Spatial Sound + 5-band Equalizer
   await page.locator('#player-studio-toggle').click();
+  await page.locator('#player-advanced-picture summary').click();
   await page.locator('#player-ambilight-toggle').click();
   await expect(page.locator('#player-ambilight-toggle')).toHaveAttribute('aria-pressed', 'true');
 
@@ -8618,6 +8620,7 @@ test('WebAssembly Blu-ray PGS bitmap subtitles, 360° VR pan, Ambilight, Spatial
   await page.locator('#player-studio-tab-audio').click();
   await page.locator('#player-spatial-audio').click();
   await expect(page.locator('#player-spatial-audio')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#player-advanced-audio summary').click();
   await page.locator('#player-eq-0').fill('6');
   await page.locator('#player-eq-0').dispatchEvent('input');
   await expect(page.locator('#player-eq-value-0')).toHaveText('+6 dB');
@@ -10189,9 +10192,9 @@ test('web commercial features: mini-resume pill, global shortcuts, nerd stats, s
   await expect(page.locator('#search-results .row')).toHaveCount(1);
   await expect(page.locator('#search-results .row').first()).toContainText('2160p');
 
-  // 4. Settings: Mobile App Pairing link never exposes credentials
+  // 4. Settings: Mobile App Pairing link lives solely under Ecosystem and never exposes credentials (#45)
   await page.locator('#settings-button').click();
-  await page.locator('#mobile-pairing-details summary').click();
+  await page.locator('#settings-tab-ecosystem').click();
   const pairingVal = await page.locator('#mobile-pairing-uri').inputValue();
   expect(pairingVal).toMatch(/^cloudtorrent:\/\/connect\?url=http/);
   expect(pairingVal).not.toContain('pass=');
@@ -10297,24 +10300,33 @@ test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+
   await expect(page.locator('#settings-overview-strip')).toBeVisible();
   await expect(page.locator('#settings-tab-storage')).toHaveAttribute('aria-selected', 'true');
 
-  // 4. Settings live search filters sidebar tabs & dirty-state pill highlights unsaved edits (#30, #35)
+  // 4. Settings live search filters sidebar tabs & single dirty-state indicator highlights unsaved edits (#30, #35, #45)
   await page.locator('#settings-search').fill('audit');
   await expect(page.locator('#settings-tab-security')).toBeVisible();
   await expect(page.locator('#settings-tab-general')).toBeHidden();
   await page.locator('#settings-search').fill('');
   await page.locator('#settings-tab-general').click();
   await page.locator('#config-directory').fill('/tmp/custom-downloads');
-  await expect(page.locator('#settings-dirty-pill')).toBeVisible();
+  await expect(page.locator('#settings-save-status')).toHaveAttribute('data-dirty', 'true');
+  await expect(page.locator('#settings-save-status')).toHaveText('Unsaved changes');
   await page.locator('#settings-dialog [data-close]').first().click();
 
-  // 5. Downloads Workbench opens right-side slide-over sheet drawer (#31, #36)
+  // 5. Downloads Workbench opens right-side slide-over sheet drawer with single consolidated trigger (#31, #36, #41, #46)
   await page.locator('.main-nav [data-view="library"]').click();
-  await expect(page.locator('.downloads-workbench-bar')).toBeVisible();
-  await page.locator('.downloads-workbench-bar button', { hasText: 'Transfer history' }).click();
+  await expect(page.locator('#downloads-workbench-trigger')).toBeVisible();
+  await page.locator('#downloads-workbench-trigger').click();
   await expect(page.locator('.workbench-sheet')).toBeVisible();
+  await page.locator('.workbench-sheet-tabs button', { hasText: 'Transfer history' }).click();
   await expect(page.locator('.workbench-drawer')).toContainText('Alpha.2024.1080p.mkv');
   await page.keyboard.press('Escape');
   await expect(page.locator('.workbench-sheet')).toHaveCount(0);
+
+  // 6. Mobile bottom navigation bar sits flush against viewport bottom with zero floating gap
+  await page.setViewportSize({ width: 390, height: 844 });
+  const navBox = await page.locator('.main-nav').boundingBox();
+  expect(navBox.x).toBe(0);
+  expect(Math.round(navBox.width)).toBe(390);
+  expect(Math.round(navBox.y + navBox.height)).toBe(844);
   expect(f.errors).toEqual([]);
 });
 
