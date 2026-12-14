@@ -3,12 +3,13 @@ module github.com/jpillora/cloud-torrent
 go 1.27.5
 
 require (
+	github.com/anacrolix/dht/v2 v2.25.0
 	github.com/anacrolix/generics v0.3.0
 	github.com/anacrolix/torrent v1.64.1-0.20261204003500-a8a1940010b1
 	github.com/jpillora/opts v1.9.0
 	github.com/shirou/gopsutil/v4 v4.26.11
 	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
@@ -18,7 +19,6 @@ require (
 	github.com/RoaringBitmap/roaring/v2 v2.16.0 // indirect
 	github.com/anacrolix/btree v0.1.1 // indirect
 	github.com/anacrolix/chansync v0.8.0 // indirect
-	github.com/anacrolix/dht/v2 v2.25.0 // indirect
 	github.com/anacrolix/envpprof v1.6.0 // indirect
 	github.com/anacrolix/go-libutp v1.5.2-0.20260908013213-836dd42cdde6 // indirect
 	github.com/anacrolix/go-utp v0.0.0-20260908033909-9f1664acf866 // indirect
