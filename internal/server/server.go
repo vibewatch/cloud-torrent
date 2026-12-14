@@ -3,8 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,6 +140,16 @@ type Server struct {
 	syncMu                   sync.Mutex
 	syncConfigLoaded         bool
 	syncConfig               syncProvidersConfig
+	fleetMu                  sync.Mutex
+	fleetLoaded              bool
+	fleetNodes               map[string]fleetNode
+	authSecMu                sync.Mutex
+	sessionKey               []byte
+	authFailures             map[string][]time.Time
+	auditMu                  sync.Mutex
+	auditLog                 []auditEvent
+	diskWarnMu               sync.Mutex
+	diskAutoPausedWarning    string
 	notifyOnce               sync.Once
 	notifyCh                 chan notificationEvent
 	notifyMu                 sync.Mutex
@@ -218,6 +226,7 @@ func (s *Server) Run(version string) error {
 	workers.Go(func() { s.runNotificationWorker(ctx) })
 	workers.Go(func() { s.runRateScheduleWorker(ctx) })
 	workers.Go(func() { s.runSubscriptionsWorker(ctx) })
+	workers.Go(func() { s.runDiskWatchdog(ctx) })
 	defer func() {
 		stop()
 		workers.Wait()
@@ -432,16 +441,34 @@ func (s *Server) routes() http.Handler {
 			s.servePublicShareAPI(w, r)
 			return
 		}
-		if s.Auth != "" {
-			user, password, _ := strings.Cut(s.Auth, ":")
-			gotUser, gotPassword, ok := r.BasicAuth()
-			a, b := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(gotUser))
-			c, d := sha256.Sum256([]byte(password)), sha256.Sum256([]byte(gotPassword))
-			valid := subtle.ConstantTimeCompare(a[:], b[:]) & subtle.ConstantTimeCompare(c[:], d[:])
-			if !ok || valid != 1 {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Cloud Torrent", charset="UTF-8"`)
-				http.Error(w, "Authentication required", http.StatusUnauthorized)
+		if strings.HasPrefix(r.URL.Path, "/api/auth/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
+				http.Error(w, "Cross-origin changes are not allowed", http.StatusForbidden)
 				return
+			}
+			s.serveAuthAPI(w, r, strings.TrimPrefix(r.URL.Path, "/api/auth/"))
+			return
+		}
+		if s.Auth != "" {
+			if !s.verifySessionCookie(r) {
+				ip := clientIP(r)
+				if blocked, retryAfter := s.isAuthRateLimited(ip, time.Now()); blocked {
+					w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+					http.Error(w, "Too many failed authentication attempts; try again later", http.StatusTooManyRequests)
+					return
+				}
+				gotUser, gotPassword, ok := r.BasicAuth()
+				if !ok || !s.checkCredentials(gotUser, gotPassword) {
+					if ok {
+						s.recordAuthFailure(ip, time.Now())
+						s.recordAudit(r, "auth_basic_failed", map[string]any{"username": gotUser})
+					}
+					w.Header().Set("WWW-Authenticate", `Basic realm="Cloud Torrent", charset="UTF-8"`)
+					http.Error(w, "Authentication required", http.StatusUnauthorized)
+					return
+				}
+				s.clearAuthFailures(ip)
 			}
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {

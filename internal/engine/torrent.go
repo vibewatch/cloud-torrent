@@ -36,6 +36,7 @@ type Torrent struct {
 	Ready              bool
 	SelectedReady      bool
 	Status             string
+	StallCount         int    `json:",omitempty"`
 	ArchiveState       string `json:",omitempty"`
 	ArchiveError       string `json:",omitempty"`
 	Error              string
@@ -54,18 +55,21 @@ type Torrent struct {
 	metadataReady      bool
 	sizeUnknown        bool
 	metadataErr        error
+	metadataStartedAt  time.Time
 	activeSince        time.Time
 	lastProgressAt     time.Time
 	lastProgressBytes  int64
-	stallCount         int
+	slowSince          time.Time
 	cooldownUntil      time.Time
 }
 
 func (t *Torrent) resetStallState() {
+	t.metadataStartedAt = time.Time{}
 	t.activeSince = time.Time{}
 	t.lastProgressAt = time.Time{}
 	t.lastProgressBytes = 0
-	t.stallCount = 0
+	t.slowSince = time.Time{}
+	t.StallCount = 0
 	t.cooldownUntil = time.Time{}
 }
 

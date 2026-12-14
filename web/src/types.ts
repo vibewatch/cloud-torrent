@@ -59,6 +59,7 @@ export interface Torrent {
   SelectedSize?: number;
   SelectedDownloaded?: number;
   Status?: string;
+  StallCount?: number;
   Error?: string;
   ArchiveState?: 'pending' | 'error';
   ArchiveError?: string;
@@ -90,7 +91,9 @@ export interface Configuration {
   MediaDirectories?: { Name: string; Path: string }[] | null;
   AutoImportCompleted?: boolean;
   AutoFetchSubtitles?: boolean;
+  AutoReplaceStalled?: boolean;
   DiskLowWarningGiB?: number;
+  DiskAutoPauseGiB?: number;
   DefaultMediaDirectory?: string;
   DownloadRateLimit?: number;
   UploadRateLimit?: number;

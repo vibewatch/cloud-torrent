@@ -440,5 +440,47 @@ void main() {
       expect(audio.sleepRemaining, isNull);
       audio.dispose();
     });
+
+    test('API client covers v0.1.94 batch import, film list, swap source, fleet & audit endpoints (#16-#21)', () async {
+      final hitPaths = <String>[];
+      final mock = MockClient((req) async {
+        hitPaths.add('${req.method} ${req.url.path}');
+        if (req.url.path == '/api/media-library/batch-import/preview') {
+          return http.Response(jsonEncode({'ready': [{'itemId': 'm1', 'token': 't1'}], 'skipped': <dynamic>[]}), 200);
+        }
+        if (req.url.path == '/api/batch-list/search') {
+          return http.Response(jsonEncode({'results': [{'title': 'Anora', 'year': 2024, 'match': {'magnet': 'magnet:?xt=urn:btih:123', 'size': 2000}}]}), 200);
+        }
+        if (req.url.path == '/api/fleet/overview') {
+          return http.Response(jsonEncode({'nodes': [{'id': 'n1', 'name': 'HKPXY', 'online': true}]}), 200);
+        }
+        if (req.url.path == '/api/audit-log') {
+          return http.Response(jsonEncode({'items': [{'action': 'auth_login_success'}]}), 200);
+        }
+        return http.Response(jsonEncode({'ok': true, 'imported': ['m1']}), 200);
+      });
+      const srv = ServerProfile(id: 's1', name: 'NAS', baseUrl: 'https://nas.example.com');
+      final api = CloudTorrentApiClient(profile: srv, httpClient: mock);
+
+      final prev = await api.previewBatchImport();
+      expect((prev['ready'] as List).length, 1);
+      await api.confirmBatchImport(const [{'itemId': 'm1', 'token': 't1'}]);
+      await api.replaceTorrentSource('deadbeef');
+      final listRes = await api.searchBatchFilmList('Anora (2024)');
+      expect(listRes.first['title'], 'Anora');
+      final fleet = await api.getFleetOverview();
+      expect(fleet.first['name'], 'HKPXY');
+      final audit = await api.getAuditLog();
+      expect(audit.first['action'], 'auth_login_success');
+      expect(hitPaths, containsAll([
+        'GET /api/media-library/batch-import/preview',
+        'POST /api/media-library/batch-import/confirm',
+        'POST /api/torrents/deadbeef/replace-source',
+        'POST /api/batch-list/search',
+        'GET /api/fleet/overview',
+        'GET /api/audit-log',
+      ]));
+      api.close();
+    });
   });
 }

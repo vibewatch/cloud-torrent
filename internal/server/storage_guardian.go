@@ -158,15 +158,96 @@ func (s *Server) serveStorageOverview(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(unimported, func(i, j int) bool { return unimported[i].Size > unimported[j].Size })
 
 	writeJSON(w, map[string]any{
-		"roots":               roots,
-		"lowSpace":            anyLow,
-		"warningThresholdGiB": warnGiB,
-		"autoImportCompleted": cfg.AutoImportCompleted,
-		"autoFetchSubtitles":  cfg.AutoFetchSubtitles,
-		"watchedDays":         days,
-		"watchedOld":          watchedOld,
-		"unimportedDownloads": unimported,
+		"roots":                 roots,
+		"lowSpace":              anyLow,
+		"warningThresholdGiB":   warnGiB,
+		"autoPauseThresholdGiB": cfg.DiskAutoPauseGiB,
+		"autoPausedWarning":     s.diskAutoPauseWarning(),
+		"autoImportCompleted":   cfg.AutoImportCompleted,
+		"autoFetchSubtitles":    cfg.AutoFetchSubtitles,
+		"autoReplaceStalled":    cfg.AutoReplaceStalled,
+		"watchedDays":           days,
+		"watchedOld":            watchedOld,
+		"unimportedDownloads":   unimported,
 	})
+}
+
+func (s *Server) diskAutoPauseWarning() string {
+	s.diskWarnMu.Lock()
+	defer s.diskWarnMu.Unlock()
+	return s.diskAutoPausedWarning
+}
+
+func (s *Server) evaluateDiskCircuitBreaker(freeBytes uint64, thresholdGiB int) bool {
+	if thresholdGiB <= 0 {
+		s.diskWarnMu.Lock()
+		s.diskAutoPausedWarning = ""
+		s.diskWarnMu.Unlock()
+		return false
+	}
+	thresholdBytes := uint64(thresholdGiB) << 30
+	if freeBytes < thresholdBytes {
+		paused := 0
+		if s.engine != nil {
+			paused = s.engine.PauseActiveDownloads()
+		}
+		freeGiB := float64(freeBytes) / float64(1<<30)
+		msg := "Downloads auto-paused: free disk space (" + strconv.FormatFloat(freeGiB, 'f', 1, 64) +
+			" GiB) dropped below " + strconv.Itoa(thresholdGiB) + " GiB safety threshold."
+		s.diskWarnMu.Lock()
+		prev := s.diskAutoPausedWarning
+		s.diskAutoPausedWarning = msg
+		s.diskWarnMu.Unlock()
+		if paused > 0 || prev == "" {
+			log.Printf("[disk-guardian] %s (paused=%d)", msg, paused)
+		}
+		return true
+	}
+	// Clear warning once space recovers with 2 GiB hysteresis.
+	recoverBytes := uint64(thresholdGiB+2) << 30
+	if freeBytes >= recoverBytes {
+		s.diskWarnMu.Lock()
+		s.diskAutoPausedWarning = ""
+		s.diskWarnMu.Unlock()
+	}
+	return false
+}
+
+func (s *Server) runDiskWatchdog(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	check := func() {
+		if s.engine == nil || !s.engine.Ready() {
+			return
+		}
+		cfg := s.engine.Config()
+		if cfg.DiskAutoPauseGiB <= 0 {
+			s.evaluateDiskCircuitBreaker(0, 0)
+			return
+		}
+		minFree := ^uint64(0)
+		found := false
+		for _, dir := range append([]string{cfg.DownloadDirectory}, cfg.MediaRoots()...) {
+			if _, free, _, ok := statFilesystem(dir); ok {
+				if free < minFree {
+					minFree = free
+				}
+				found = true
+			}
+		}
+		if found {
+			s.evaluateDiskCircuitBreaker(minFree, cfg.DiskAutoPauseGiB)
+		}
+	}
+	check()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			check()
+		}
+	}
 }
 
 func (s *Server) serveStorageCleanup(w http.ResponseWriter, r *http.Request) {

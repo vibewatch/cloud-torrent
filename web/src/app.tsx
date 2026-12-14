@@ -1260,6 +1260,17 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
+  if (action === 'torrent-replace-source') {
+    try {
+      const res = await request(`/api/torrents/${encodeURIComponent(hash)}/replace-source`, { method: 'POST' });
+      const data = await res.json() as { replacement?: { name?: string } };
+      notice(t`Swapped to healthier source: ${data.replacement?.name || hash}`);
+      await poll();
+    } catch (err) {
+      report(err);
+    }
+    return;
+  }
   if (action === 'torrent-stream') {
     const torrent = state.Torrents?.[hash];
     if (torrent && !transferFiles.get(hash)?.loaded) {
@@ -2075,7 +2086,8 @@ $('settings-form').addEventListener('invalid', event => {
 type SettingsField = HTMLInputElement & { name: keyof Configuration };
 function settingsFields(): SettingsField[] {
   const keys = new Set<keyof Configuration>(['DownloadDirectory', 'DownloadRateLimit', 'UploadRateLimit',
-    'AutoStart', 'AutoImportCompleted', 'AutoFetchSubtitles', 'DiskLowWarningGiB',
+    'AutoStart', 'AutoImportCompleted', 'AutoFetchSubtitles', 'AutoReplaceStalled',
+    'DiskLowWarningGiB', 'DiskAutoPauseGiB',
     'EnableUpload', 'EnableSeeding', 'DisableEncryption', 'IncomingPort',
     'MaxActiveDownloads', 'CompletedRetentionHours']);
   return [...$('settings-form').querySelectorAll('input')].filter((field): field is SettingsField =>

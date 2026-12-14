@@ -194,7 +194,7 @@ func TestHeuristicSchedulerRotatesStalledTorrents(t *testing.T) {
 
 	// After 65s at 0 B/s with a queued candidate waiting: first rotates to tail & second is promoted.
 	requireOK(t, e.maintainLocked(base.Add(65*time.Second)))
-	if e.ts[firstHash].Active || !e.ts[firstHash].Queued || e.ts[firstHash].stallCount != 1 {
+	if e.ts[firstHash].Active || !e.ts[firstHash].Queued || e.ts[firstHash].StallCount != 1 {
 		e.mut.Unlock()
 		t.Fatalf("stalled first torrent did not rotate out: %+v", e.ts[firstHash])
 	}
@@ -203,13 +203,55 @@ func TestHeuristicSchedulerRotatesStalledTorrents(t *testing.T) {
 		t.Fatalf("queued second torrent was not promoted: %+v", e.ts[secondHash])
 	}
 
-	// Second torrent making active progress (>= 1 KiB/s) must NOT be rotated out even after 120s.
+	// Second torrent making active progress (>= 50 KiB/s) must NOT be rotated out even after 180s.
 	e.ts[secondHash].DownloadRate = 500_000
 	e.ts[secondHash].lastProgressAt = base.Add(65 * time.Second)
-	requireOK(t, e.maintainLocked(base.Add(190*time.Second)))
+	requireOK(t, e.maintainLocked(base.Add(245*time.Second)))
 	if !e.ts[secondHash].Active {
 		e.mut.Unlock()
 		t.Fatalf("healthy downloading torrent was wrongly rotated out: %+v", e.ts[secondHash])
+	}
+
+	// Slow-leech (< 50 KiB/s) for > 2m at < 85% completion MUST rotate out!
+	e.ts[secondHash].DownloadRate = 15_000
+	e.ts[secondHash].Percent = 12.0
+	e.ts[secondHash].slowSince = base.Add(250 * time.Second)
+	e.ts[secondHash].lastProgressAt = base.Add(375 * time.Second)
+	e.ts[firstHash].cooldownUntil = time.Time{} // ready candidate waiting
+	requireOK(t, e.maintainLocked(base.Add(380*time.Second)))
+	if e.ts[secondHash].Active || !e.ts[firstHash].Active {
+		e.mut.Unlock()
+		t.Fatalf("slow-leech (<50 KiB/s) torrent was not rotated out: first=%+v second=%+v", e.ts[firstHash], e.ts[secondHash])
+	}
+
+	// Almost-done (>= 85%) torrent running slow (< 50 KiB/s) MUST be protected!
+	e.ts[firstHash].DownloadRate = 15_000
+	e.ts[firstHash].Percent = 92.0
+	e.ts[firstHash].slowSince = base.Add(380 * time.Second)
+	e.ts[firstHash].lastProgressAt = base.Add(520 * time.Second)
+	e.heuristicRotateStalledLocked(base.Add(530 * time.Second))
+	e.scheduleAtLocked(base.Add(530*time.Second), false)
+	if !e.ts[firstHash].Active {
+		e.mut.Unlock()
+		t.Fatalf("almost-done (>=85%%) torrent was wrongly evicted for slow speed: %+v", e.ts[firstHash])
+	}
+
+	// Metadata timeout pauses unresolved magnet cleanly after 10 minutes.
+	e.ts[secondHash].metadataReady = false
+	e.ts[secondHash].Started = true
+	e.ts[secondHash].Error = ""
+	e.ts[secondHash].metadataStartedAt = base.Add(530 * time.Second)
+	requireOK(t, e.maintainLocked(base.Add(530*time.Second + 11*time.Minute)))
+	if e.ts[secondHash].Started || e.ts[secondHash].Error == "" {
+		e.mut.Unlock()
+		t.Fatalf("metadata-stuck magnet was not paused on timeout: %+v", e.ts[secondHash])
+	}
+
+	// Verify default memory caps in clientConfig (#14).
+	cc := config.clientConfig()
+	if cc.EstablishedConnsPerTorrent > defaultEstablishedConnsPerTorrent || cc.MaxUnverifiedBytes > defaultMaxUnverifiedBytes {
+		e.mut.Unlock()
+		t.Fatalf("clientConfig caps not applied: conns=%d unverified=%d", cc.EstablishedConnsPerTorrent, cc.MaxUnverifiedBytes)
 	}
 
 	// Verify progressive cooldown backoff caps at stallMaxCooldown.

@@ -106,12 +106,14 @@ export function AppShell() {
               <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
               <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
               <label htmlFor="config-disk-warn"><span>{t("Low disk space warning (GiB)")}</span><small aria-hidden="true">{t(" · default 10 GiB")}</small><input id="config-disk-warn" name="DiskLowWarningGiB" type="number" min="0" max="100000" step="1" /></label>
+              <label htmlFor="config-disk-pause"><span>{t("Auto-pause downloads below free space (GiB)")}</span><small aria-hidden="true">{t(" · 0 disables")}</small><input id="config-disk-pause" name="DiskAutoPauseGiB" type="number" min="0" max="100000" step="1" /></label>
             </div>
             <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
             <div className="settings-checks">
               <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
               <SwitchField name="AutoImportCompleted">{t("Auto-import completed downloads with high-confidence names")}</SwitchField>
               <SwitchField name="AutoFetchSubtitles">{t("Auto-fetch Chinese subtitles after auto-import")}</SwitchField>
+              <SwitchField name="AutoReplaceStalled">{t("Auto-swap dead or stalled torrents with healthier sources")}</SwitchField>
               <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
               <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
             </div>

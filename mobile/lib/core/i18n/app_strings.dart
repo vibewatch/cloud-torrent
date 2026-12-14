@@ -258,4 +258,10 @@ class AppStrings {
   String get smartCleanupLabel => _t('Auto-delete watched offline episodes', '看完后自动清理本地离线缓存');
   String get tvFocusModeLabel => _t('Android TV / D-Pad high-contrast focus', '电视 / 遥控器高亮焦点模式');
   String get musicQueue => _t('Play queue', '播放队列');
+  String get swapSource => _t('Swap source', '一键换源');
+  String get batchImportAll => _t('Batch import all ready', '一键批量入库');
+  String get batchFilmList => _t('Batch film list', '片单批量找片');
+  String get fleetNodes => _t('Multi-node fleet', '多节点集群协同');
+  String get securityAuditLog => _t('Security audit log', '安全审计日志');
+  String get checkAppUpdates => _t('Check for app updates', '检查客户端更新');
 }

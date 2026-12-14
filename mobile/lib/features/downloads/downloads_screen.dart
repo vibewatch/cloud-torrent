@@ -170,6 +170,232 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     }
   }
 
+  Future<void> _swapTorrentSource(TorrentItem t) async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() => _busyHash = t.infoHash);
+    try {
+      final res = await api.replaceTorrentSource(t.infoHash);
+      final rep = res['replacement'];
+      final name = rep is Map ? (rep['name']?.toString() ?? '') : '';
+      unawaited(widget.controller.refreshState());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${AppStrings.of(context).swapSource}: $name')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _busyHash = null);
+    }
+  }
+
+  Future<void> _openBatchImportSheet() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final s = AppStrings.of(context);
+    Map<String, dynamic>? preview;
+    var loading = true;
+    var fetchSubs = true;
+    var busy = false;
+    String? msg;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          if (loading) {
+            loading = false;
+            unawaited(
+              api.previewBatchImport().then((p) {
+                if (ctx.mounted) setSheet(() => preview = p);
+              }).catchError((Object e) {
+                if (ctx.mounted) setSheet(() => msg = e.toString());
+              }),
+            );
+          }
+          final ready = (preview?['ready'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+          final skipped = (preview?['skipped'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('${s.batchImportAll} (${ready.length})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  if (preview == null && msg == null)
+                    const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+                  else ...[
+                    CheckboxListTile(
+                      dense: true,
+                      value: fetchSubs,
+                      onChanged: (v) => setSheet(() => fetchSubs = v == true),
+                      title: Text(s.isZh ? '入库后自动匹配中文字幕' : 'Auto-fetch Chinese subtitles'),
+                    ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final r in ready.take(30))
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.check_circle_outline_rounded, color: CinemaColors.success, size: 18),
+                              title: Text(r['title']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(r['target']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            ),
+                          for (final sk in skipped.take(8))
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.skip_next_rounded, size: 18),
+                              title: Text(sk['fileName']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(sk['reason']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: busy || ready.isEmpty
+                          ? null
+                          : () async {
+                              setSheet(() => busy = true);
+                              try {
+                                final payload = ready
+                                    .map((r) => {'itemId': r['itemId'].toString(), 'token': r['token'].toString()})
+                                    .toList();
+                                final resp = await api.confirmBatchImport(payload, fetchSubtitles: fetchSubs);
+                                final count = (resp['imported'] as List?)?.length ?? 0;
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                unawaited(_loadStaged());
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('${s.batchImportAll}: $count')),
+                                  );
+                                }
+                              } catch (e) {
+                                setSheet(() { busy = false; msg = e.toString(); });
+                              }
+                            },
+                      child: Text('${s.confirm} (${ready.length})'),
+                    ),
+                  ],
+                  if (msg != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(msg!)),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openBatchFilmListSheet() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final s = AppStrings.of(context);
+    final textCtrl = TextEditingController();
+    var results = <Map<String, dynamic>>[];
+    var busy = false;
+    String? msg;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final matched = results.where((r) => r['owned'] != true && r['match'] is Map).toList();
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.viewInsetsOf(ctx).bottom + 18),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(s.batchFilmList, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: textCtrl,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        hintText: 'Minari (2020)\nDrive My Car (2021)\nAnora (2024)',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    if (textCtrl.text.trim().isEmpty) return;
+                                    setSheet(() { busy = true; msg = null; });
+                                    try {
+                                      final rows = await api.searchBatchFilmList(textCtrl.text);
+                                      setSheet(() {
+                                        results = rows;
+                                        busy = false;
+                                        msg = '${rows.where((r) => r['match'] != null).length}/${rows.length} matched (1080p x265 <3GB)';
+                                      });
+                                    } catch (e) {
+                                      setSheet(() { busy = false; msg = e.toString(); });
+                                    }
+                                  },
+                            child: Text(s.tabSearch),
+                          ),
+                        ),
+                        if (matched.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: busy
+                                  ? null
+                                  : () async {
+                                      setSheet(() => busy = true);
+                                      try {
+                                        final items = matched
+                                            .map((r) => {
+                                                  'magnet': (r['match'] as Map)['magnet'],
+                                                  'size': (r['match'] as Map)['size'],
+                                                })
+                                            .toList();
+                                        final resp = await api.enqueueBatchFilmList(items);
+                                        unawaited(widget.controller.refreshState());
+                                        if (ctx.mounted) Navigator.pop(ctx);
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(content: Text(resp['message']?.toString() ?? s.downloadStarted)),
+                                          );
+                                        }
+                                      } catch (e) {
+                                        setSheet(() { busy = false; msg = e.toString(); });
+                                      }
+                                    },
+                              child: Text('${s.download} (${matched.length})'),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (msg != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(msg!)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    textCtrl.dispose();
+  }
+
   void _streamActiveTorrent(TorrentItem t) {
     final api = widget.controller.client;
     if (api == null) return;
@@ -261,6 +487,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton(
+                      tooltip: s.batchFilmList,
+                      onPressed: _openBatchFilmListSheet,
+                      icon: const Icon(Icons.playlist_add_check_rounded),
+                    ),
+                    IconButton(
                       tooltip: s.uploadTorrentFile,
                       onPressed: _uploadLocalTorrent,
                       icon: const Icon(Icons.upload_file_rounded),
@@ -284,10 +515,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         ? Center(child: Text(s.noDownloads))
                         : ListView.separated(
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                            itemCount: _stagedItems.length,
+                            itemCount: _stagedItems.length + 1,
                             separatorBuilder: (_, _) => const SizedBox(height: 8),
                             itemBuilder: (_, idx) {
-                              final item = _stagedItems[idx];
+                              if (idx == 0) {
+                                return FilledButton.icon(
+                                  onPressed: _openBatchImportSheet,
+                                  icon: const Icon(Icons.library_add_check_rounded),
+                                  label: Text('${s.batchImportAll} (${_stagedItems.length})'),
+                                );
+                              }
+                              final item = _stagedItems[idx - 1];
                               return Card(
                                 child: ListTile(
                                   onTap: () {
@@ -409,6 +647,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                         unawaited(_showFilesSheet(t));
                                       } else if (action == 'stream') {
                                         _streamActiveTorrent(t);
+                                      } else if (action == 'swap') {
+                                        unawaited(_swapTorrentSource(t));
                                       } else {
                                         unawaited(_control(action, t));
                                       }
@@ -416,6 +656,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                     itemBuilder: (_) => [
                                       if (!t.review && t.loaded)
                                         PopupMenuItem(value: 'stream', child: Text(s.streamNow)),
+                                      if (!t.isCompleted)
+                                        PopupMenuItem(value: 'swap', child: Text(s.swapSource)),
                                       PopupMenuItem(value: 'files', child: Text(s.torrentFiles)),
                                       PopupMenuItem(
                                         value: t.started ? 'stop' : 'start',

@@ -374,3 +374,172 @@ class _WatchSyncSheetState extends State<WatchSyncSheet> {
     );
   }
 }
+
+class FleetNodesSheet extends StatefulWidget {
+  const FleetNodesSheet({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<FleetNodesSheet> createState() => _FleetNodesSheetState();
+}
+
+class _FleetNodesSheetState extends State<FleetNodesSheet> {
+  List<Map<String, dynamic>> _nodes = const [];
+  bool _loading = true;
+  final _nameCtrl = TextEditingController();
+  final _urlCtrl = TextEditingController();
+  String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await widget.controller.client!.getFleetOverview();
+      if (mounted) setState(() { _nodes = list; _loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { _status = e.toString(); _loading = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.viewInsetsOf(context).bottom + 18),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(s.fleetNodes, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              if (_loading)
+                const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+              else
+                for (final n in _nodes)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(Icons.circle, size: 10, color: n['online'] == true ? CinemaColors.success : Colors.redAccent),
+                    title: Text('${n['name']} ${n['version'] != null ? '· v${n['version']}' : ''}'),
+                    subtitle: Text(
+                      n['online'] == true
+                          ? '${n['torrents']} transfers · ${formatBytes((n['freeBytes'] as num?)?.toInt() ?? 0)} free'
+                          : (n['error']?.toString() ?? 'Offline'),
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      onPressed: () async {
+                        await widget.controller.client!.deleteFleetNode(n['id'].toString());
+                        await _load();
+                      },
+                    ),
+                  ),
+              const Divider(),
+              TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Node name (e.g. HKPXY)')),
+              const SizedBox(height: 8),
+              TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: 'Node URL (https://...)')),
+              const SizedBox(height: 10),
+              FilledButton(
+                onPressed: () async {
+                  if (_urlCtrl.text.trim().isEmpty) return;
+                  try {
+                    await widget.controller.client!.saveFleetNode(
+                      name: _nameCtrl.text.trim(),
+                      baseUrl: _urlCtrl.text.trim(),
+                    );
+                    _nameCtrl.clear();
+                    _urlCtrl.clear();
+                    await _load();
+                  } catch (e) {
+                    setState(() => _status = e.toString());
+                  }
+                },
+                child: Text(s.add),
+              ),
+              if (_status != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_status!)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SecurityAuditSheet extends StatefulWidget {
+  const SecurityAuditSheet({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<SecurityAuditSheet> createState() => _SecurityAuditSheetState();
+}
+
+class _SecurityAuditSheetState extends State<SecurityAuditSheet> {
+  List<Map<String, dynamic>> _events = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await widget.controller.client!.getAuditLog();
+      if (mounted) setState(() { _events = list; _loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(s.securityAuditLog, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            if (_loading)
+              const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+            else if (_events.isEmpty)
+              Padding(padding: const EdgeInsets.all(12), child: Text(s.isZh ? '暂无安全审计记录' : 'No audit events recorded yet'))
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _events.length > 30 ? 30 : _events.length,
+                  itemBuilder: (_, idx) {
+                    final ev = _events[idx];
+                    return ListTile(
+                      dense: true,
+                      title: Text(ev['action']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text('${ev['time']} · ${ev['ip']} · ${ev['profile']}'),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

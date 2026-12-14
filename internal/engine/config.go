@@ -15,7 +15,14 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const DefaultMaxActiveDownloads = 10
+const (
+	DefaultMaxActiveDownloads         = 10
+	DefaultDiskAutoPauseGiB           = 20
+	defaultEstablishedConnsPerTorrent = 40
+	defaultHalfOpenConnsPerTorrent    = 16
+	defaultTotalHalfOpenConns         = 64
+	defaultMaxUnverifiedBytes         = 48 << 20
+)
 
 type Config struct {
 	AutoStart               bool
@@ -33,7 +40,9 @@ type Config struct {
 	CompletedRetentionHours int
 	AutoImportCompleted     bool
 	AutoFetchSubtitles      bool
+	AutoReplaceStalled      bool
 	DiskLowWarningGiB       int
+	DiskAutoPauseGiB        int
 }
 
 type MediaDirectory struct {
@@ -74,6 +83,9 @@ func (c Config) Validate() error {
 	if c.DiskLowWarningGiB < 0 || c.DiskLowWarningGiB > 100000 {
 		return fmt.Errorf("invalid disk low warning threshold %d GiB (must be 0–100000)", c.DiskLowWarningGiB)
 	}
+	if c.DiskAutoPauseGiB < 0 || c.DiskAutoPauseGiB > 100000 {
+		return fmt.Errorf("invalid disk auto-pause threshold %d GiB (must be 0–100000)", c.DiskAutoPauseGiB)
+	}
 	if strings.TrimSpace(c.DownloadDirectory) == "" {
 		return fmt.Errorf("download directory must not be empty")
 	}
@@ -101,6 +113,13 @@ func (c Config) clientConfig() *torrent.ClientConfig {
 		config.HeaderObfuscationPolicy = torrent.HeaderObfuscationPolicy{RequirePreferred: true}
 		config.CryptoProvides = mse.CryptoMethodPlaintext
 	}
+	// Apply bounded production peer/buffer caps by default so large queues
+	// (100-300+ torrents) stay memory-efficient even without a low GOMEMLIMIT.
+	config.EstablishedConnsPerTorrent = min(config.EstablishedConnsPerTorrent, defaultEstablishedConnsPerTorrent)
+	config.HalfOpenConnsPerTorrent = min(config.HalfOpenConnsPerTorrent, defaultHalfOpenConnsPerTorrent)
+	config.TotalHalfOpenConns = min(config.TotalHalfOpenConns, defaultTotalHalfOpenConns)
+	config.MaxUnverifiedBytes = min(config.MaxUnverifiedBytes, defaultMaxUnverifiedBytes)
+	config.PieceHashersPerTorrent = min(config.PieceHashersPerTorrent, 2)
 	applyMemoryLimit(config, debug.SetMemoryLimit(-1))
 	return config
 }

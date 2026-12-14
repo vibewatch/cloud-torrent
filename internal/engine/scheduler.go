@@ -12,12 +12,17 @@ import (
 )
 
 const (
-	maintenanceInterval     = time.Second
-	stallGracePeriod        = 60 * time.Second
-	stallMinRateBytesPerSec = 1024
-	stallResetProgressBytes = 64 << 10
-	stallBaseCooldown       = 2 * time.Minute
-	stallMaxCooldown        = 16 * time.Minute
+	maintenanceInterval      = time.Second
+	stallGracePeriod         = 60 * time.Second
+	stallAlmostDoneGrace     = 3 * time.Minute
+	stallSlowGracePeriod     = 2 * time.Minute
+	stallMinRateBytesPerSec  = 1024
+	stallSlowRateBytesPerSec = 50 << 10 // 50 KiB/s slow-leech floor
+	almostDoneProtectPct     = 85.0
+	metadataTimeoutPeriod    = 10 * time.Minute
+	stallResetProgressBytes  = 64 << 10
+	stallBaseCooldown        = 2 * time.Minute
+	stallMaxCooldown         = 16 * time.Minute
 )
 
 func (e *Engine) watchWriteErrorsLocked(t *Torrent) {
@@ -132,8 +137,8 @@ func (e *Engine) scheduleAtLocked(now time.Time, force bool) {
 			return !ci
 		}
 		if ci && cj {
-			if entries[i].stallCount != entries[j].stallCount {
-				return entries[i].stallCount < entries[j].stallCount
+			if entries[i].StallCount != entries[j].StallCount {
+				return entries[i].StallCount < entries[j].StallCount
 			}
 			if !entries[i].cooldownUntil.Equal(entries[j].cooldownUntil) {
 				return entries[i].cooldownUntil.Before(entries[j].cooldownUntil)
@@ -200,8 +205,29 @@ func stallCooldownFor(stalls int) time.Duration {
 }
 
 // heuristicRotateStalledLocked yields active download slots held by zero-speed
-// stalled transfers whenever queued candidates are waiting for a turn.
+// or chronically slow (<50 KiB/s) transfers whenever queued candidates are
+// waiting, protects almost-done (>=85%) transfers, and pauses magnets stuck in
+// metadata resolution beyond metadataTimeoutPeriod.
 func (e *Engine) heuristicRotateStalledLocked(now time.Time) {
+	// 1. Timeout magnets stuck resolving metadata with no reachable peers.
+	for _, t := range e.ts {
+		if t.isExternal() || !t.Started || t.Review || t.Error != "" || t.metadataReady {
+			t.metadataStartedAt = time.Time{}
+			continue
+		}
+		if t.metadataStartedAt.IsZero() {
+			t.metadataStartedAt = now
+			continue
+		}
+		if now.Sub(t.metadataStartedAt) >= metadataTimeoutPeriod {
+			t.Started = false
+			t.Error = "Metadata timeout (no active peers found)"
+			t.StallCount++
+			t.metadataStartedAt = time.Time{}
+			log.Printf("[scheduler] paused metadata-stuck magnet %q after %s", t.Name, metadataTimeoutPeriod)
+		}
+	}
+
 	if e.config.MaxActiveDownloads <= 0 {
 		return
 	}
@@ -231,40 +257,77 @@ func (e *Engine) heuristicRotateStalledLocked(now time.Time) {
 			t.activeSince = now
 			t.lastProgressAt = now
 			t.lastProgressBytes = curBytes
+			t.slowSince = time.Time{}
 			continue
 		}
+		almostDone := t.Percent >= almostDoneProtectPct
+		rate := float64(t.DownloadRate)
+
+		// Track healthy throughput (>= 50 KiB/s): reset slow/stall markers.
+		if rate >= stallSlowRateBytesPerSec {
+			t.slowSince = time.Time{}
+			t.lastProgressAt = now
+			if curBytes > t.lastProgressBytes {
+				if curBytes-t.lastProgressBytes >= stallResetProgressBytes {
+					t.StallCount = 0
+					t.cooldownUntil = time.Time{}
+				}
+				t.lastProgressBytes = curBytes
+			}
+			continue
+		}
+
+		// Track slow-leech (< 50 KiB/s) for non-almost-done transfers.
+		if !almostDone {
+			if t.slowSince.IsZero() {
+				t.slowSince = now
+			}
+		} else {
+			t.slowSince = time.Time{}
+		}
+
 		if curBytes > t.lastProgressBytes {
 			delta := curBytes - t.lastProgressBytes
 			t.lastProgressBytes = curBytes
 			t.lastProgressAt = now
-			if delta >= stallResetProgressBytes {
-				t.stallCount = 0
+			if delta >= stallResetProgressBytes && rate >= stallSlowRateBytesPerSec {
+				t.StallCount = 0
 				t.cooldownUntil = time.Time{}
 			}
-			continue
-		}
-		if t.DownloadRate >= stallMinRateBytesPerSec {
+		} else if rate >= stallMinRateBytesPerSec {
 			t.lastProgressAt = now
+		}
+
+		zeroGrace := stallGracePeriod
+		if almostDone {
+			zeroGrace = stallAlmostDoneGrace
+		}
+		zeroStalled := now.Sub(t.lastProgressAt) >= zeroGrace
+		slowStalled := !almostDone && !t.slowSince.IsZero() && now.Sub(t.slowSince) >= stallSlowGracePeriod
+		if !zeroStalled && !slowStalled {
 			continue
 		}
-		if now.Sub(t.lastProgressAt) < stallGracePeriod {
-			continue
-		}
-		// Only rotate out if a queued candidate can take this slot.
 		if queuedReady == 0 && queuedTotal == 0 {
 			continue
 		}
-		t.stallCount++
-		cooldown := stallCooldownFor(t.stallCount)
+		reason := "0 B/s"
+		stalledFor := now.Sub(t.lastProgressAt).Round(time.Second)
+		if !zeroStalled && slowStalled {
+			reason = fmt.Sprintf("%.1f KiB/s slow", rate/1024.0)
+			stalledFor = now.Sub(t.slowSince).Round(time.Second)
+		}
+		t.StallCount++
+		cooldown := stallCooldownFor(t.StallCount)
 		t.cooldownUntil = now.Add(cooldown)
 		t.queueOrder = e.allocateQueueOrderLocked()
 		t.activeSince = time.Time{}
+		t.slowSince = time.Time{}
 		if queuedReady > 0 {
 			queuedReady--
 		}
 		queuedTotal--
-		log.Printf("[scheduler] rotated stalled transfer %q (0 B/s for %s, stalls=%d, cooldown=%s)",
-			t.Name, now.Sub(t.lastProgressAt).Round(time.Second), t.stallCount, cooldown)
+		log.Printf("[scheduler] rotated stalled transfer %q (%s for %s, stalls=%d, cooldown=%s)",
+			t.Name, reason, stalledFor, t.StallCount, cooldown)
 	}
 }
 

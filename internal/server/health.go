@@ -130,6 +130,9 @@ func (s *Server) health() healthReport {
 	if system.Set && system.DiskTotal > 0 && (system.DiskFree < 1<<30 || float64(system.DiskFree)/float64(system.DiskTotal) < 0.05) {
 		report.Warnings = append(report.Warnings, "Low disk space: less than 1 GiB or 5% is available. Free space before adding large downloads.")
 	}
+	if warn := s.diskAutoPauseWarning(); warn != "" {
+		report.Warnings = append(report.Warnings, warn)
+	}
 	report.Status = "ok"
 	if len(report.Warnings) > 0 {
 		report.Status = "degraded"

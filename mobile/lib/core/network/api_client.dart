@@ -229,6 +229,100 @@ class CloudTorrentApiClient {
     return utf8.decode(resp.bodyBytes);
   }
 
+  Future<Map<String, dynamic>> replaceTorrentSource(String infoHash) {
+    return _postJson('/api/torrents/${Uri.encodeComponent(infoHash)}/replace-source', const {});
+  }
+
+  Future<Map<String, dynamic>> previewBatchImport() {
+    return _getJson('/api/media-library/batch-import/preview');
+  }
+
+  Future<Map<String, dynamic>> confirmBatchImport(
+    List<Map<String, String>> items, {
+    bool fetchSubtitles = true,
+  }) {
+    return _postJson('/api/media-library/batch-import/confirm', {
+      'items': items,
+      'fetchSubtitles': fetchSubtitles,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> searchBatchFilmList(
+    String text, {
+    String quality = '1080p',
+    String codec = 'x265',
+    double maxSizeGiB = 3.0,
+    bool preferYts = true,
+  }) async {
+    final json = await _postJson('/api/batch-list/search', {
+      'text': text,
+      'rules': {
+        'quality': quality,
+        'codec': codec,
+        'maxSizeGiB': maxSizeGiB,
+        'preferYts': preferYts,
+        'excludeForeignDubs': true,
+      },
+    });
+    final raw = json['results'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> enqueueBatchFilmList(List<Map<String, dynamic>> items) {
+    return _postJson('/api/batch-list/enqueue', {'items': items});
+  }
+
+  Future<List<Map<String, dynamic>>> getFleetOverview() async {
+    final json = await _getJson('/api/fleet/overview');
+    final raw = json['nodes'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> saveFleetNode({
+    required String name,
+    required String baseUrl,
+    String? username,
+    String? password,
+  }) {
+    return _postJson('/api/fleet/nodes', {
+      'name': name,
+      'baseUrl': baseUrl,
+      if (username != null && username.isNotEmpty) 'username': username,
+      if (password != null && password.isNotEmpty) 'password': password,
+    });
+  }
+
+  Future<void> deleteFleetNode(String id) async {
+    final uri = _uri('/api/fleet/nodes/${Uri.encodeComponent(id)}');
+    await _send(() => _client.delete(uri, headers: _headers()));
+  }
+
+  Future<List<Map<String, dynamic>>> getAuditLog() async {
+    final json = await _getJson('/api/audit-log');
+    final raw = json['items'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>?> checkLatestAppRelease({
+    String repo = 'vibewatch/cloud-torrent',
+  }) async {
+    try {
+      final uri = Uri.parse('https://api.github.com/repos/$repo/releases/latest');
+      final resp = await _client
+          .get(uri, headers: const {'Accept': 'application/vnd.github+json', 'User-Agent': 'CloudTorrentMobile'})
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is Map<String, dynamic>) return decoded;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<String> downloadSidecarSubtitleVtt(String itemId, String sidecarId) async {
     final uri = profile.resolveUri('/api/media/sidecar', {
       'itemId': itemId,

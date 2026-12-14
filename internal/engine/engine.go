@@ -131,7 +131,9 @@ func (e *Engine) Configure(c Config) (err error) {
 	withoutLimits.DefaultMediaDirectory = e.config.DefaultMediaDirectory
 	withoutLimits.AutoImportCompleted = e.config.AutoImportCompleted
 	withoutLimits.AutoFetchSubtitles = e.config.AutoFetchSubtitles
+	withoutLimits.AutoReplaceStalled = e.config.AutoReplaceStalled
 	withoutLimits.DiskLowWarningGiB = e.config.DiskLowWarningGiB
+	withoutLimits.DiskAutoPauseGiB = e.config.DiskAutoPauseGiB
 	if e.client != nil && withoutLimits.Equal(e.config) {
 		previous := e.config
 		e.downloadLimiter.SetLimit(transferLimit(c.DownloadRateLimit))
@@ -634,20 +636,55 @@ func (e *Engine) applyLocked(t *Torrent) {
 	}
 	// Clear file priorities before disabling data to keep the pending-piece
 	// index consistent with paused selections.
+	seeding := e.config.EnableUpload && e.config.EnableSeeding && t.Started && t.SelectedReady && t.Error == ""
 	if !t.Active || !t.Loaded || !t.metadataReady || t.Error != "" {
 		t.t.DisallowDataDownload()
 		t.DownloadRate = 0
-		if e.config.EnableUpload && e.config.EnableSeeding && t.Started && t.SelectedReady {
+		if seeding {
+			t.t.AllowDataUpload()
+			t.t.SetMaxEstablishedConns(defaultEstablishedConnsPerTorrent)
+		} else {
+			t.t.DisallowDataUpload()
+			// Release live peer connections only for queued transfers waiting behind
+			// MaxActiveDownloads so large queues (100-300+ items) stay lean without
+			// disrupting paused metadata resolution or loopback peer tests.
+			if t.Queued && t.Loaded && t.metadataReady {
+				t.t.SetMaxEstablishedConns(0)
+			} else {
+				t.t.SetMaxEstablishedConns(defaultEstablishedConnsPerTorrent)
+			}
+		}
+	} else {
+		t.t.SetMaxEstablishedConns(defaultEstablishedConnsPerTorrent)
+		if e.config.EnableUpload {
 			t.t.AllowDataUpload()
 		} else {
 			t.t.DisallowDataUpload()
 		}
-	} else if e.config.EnableUpload {
-		t.t.AllowDataUpload()
-	} else {
-		t.t.DisallowDataUpload()
 	}
 	t.updateDiagnostics(e.config)
+}
+
+// PauseActiveDownloads pauses all started unfinished transfers (used by the
+// low-disk circuit breaker) and returns how many transfers were paused.
+func (e *Engine) PauseActiveDownloads() int {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	if e.client == nil || e.closed {
+		return 0
+	}
+	paused := 0
+	for _, t := range e.ts {
+		if t.Started && !t.SelectedReady && !t.Review {
+			t.setStarted(false)
+			paused++
+		}
+	}
+	if paused > 0 {
+		e.scheduleLocked(true)
+		_ = e.saveLocked()
+	}
+	return paused
 }
 
 func snapshotTorrent(t *Torrent, includeFiles bool) *Torrent {

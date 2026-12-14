@@ -4,6 +4,20 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.94] — Production Hardening, Batch Workflows & Fleet Federation (#14–#21)
+
+### Added & Improved
+- **Engine Memory Slimming & Auto `GOMEMLIMIT` (`#14`):** Applied bounded default peer/buffer/hasher caps in `clientConfig()`, explicitly released all live peer connections on queued/inactive loaded torrents via `SetMaxEstablishedConns(0)`, and added automatic soft `debug.SetMemoryLimit` in `cmd/cloud-torrent/main.go`.
+- **Heuristic Scheduler v2 (`#15`):** Added slow-leech rotation (`< 50 KiB/s` for `2m`), almost-done protection (`>= 85%` completion), `10m` metadata resolution timeout, and exported `StallCount`.
+- **Dead-Torrent Source Swap (`#16`):** Added `POST /api/torrents/{hash}/replace-source` + `AutoReplaceStalled` config flag and 1-click **Swap source** UI across Web & Mobile.
+- **One-Click Batch Canonical Media Import (`#17`):** Added `GET /api/media-library/batch-import/preview` and `POST /api/media-library/batch-import/confirm` with token-verified canonical naming, conflict skipping, optional auto-subtitles, and Web/Mobile UI.
+- **Active Disk Low-Water Auto-Pause Circuit Breaker (`#18`):** Added `DiskAutoPauseGiB` (default `20 GiB`) and a 15-second disk watchdog that automatically pauses all active downloads and raises a health warning before disk exhaustion.
+- **Built-In Batch Film List Importer (`#19`):** Added `/api/batch-list/{parse,search,enqueue}` with strict title+year+quality+codec+size & original-language verification plus Web/Mobile batch list import panels.
+- **Multi-Node Fleet Federation (`#20`):** Added `/api/fleet/{nodes,overview,media,pull}` and proxied cross-node streaming `/api/fleet/nodes/{nodeId}/stream/{itemId}` with Web & Mobile Fleet UIs.
+- **Public Security Hardening & Mobile Update Checker (`#21`):** Added per-IP brute-force auth rate limiting (`429` + `Retry-After`), HMAC-signed `HttpOnly` session cookie login/logout (`/api/auth/{login,logout,status}`), persistent audit log (`/api/audit-log`), and Mobile GitHub Releases update check.
+
+---
+
 ## [0.1.93] — Heuristic Stall-Rotation Scheduler & Default 10 Concurrent Downloads
 
 ### Added

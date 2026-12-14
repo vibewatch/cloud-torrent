@@ -396,6 +396,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const Divider(height: 1),
                 ListTile(
+                  leading: const Icon(Icons.hub_outlined, color: CinemaColors.info),
+                  title: Text(s.fleetNodes),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => FleetNodesSheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.security_rounded),
+                  title: Text(s.securityAuditLog),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => SecurityAuditSheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.system_update_outlined),
+                  title: Text(s.checkAppUpdates),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final rel = await widget.controller.client!.checkLatestAppRelease();
+                    if (!context.mounted) return;
+                    final tag = rel?['tag_name']?.toString();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          tag != null
+                              ? (s.isZh ? '最新 GitHub 发布版本：$tag' : 'Latest GitHub release: $tag')
+                              : (s.isZh ? '暂无法连接 GitHub Releases' : 'Could not reach GitHub Releases'),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.health_and_safety_outlined),
                   title: Text(s.isZh ? '查看脱敏诊断报告' : 'View sanitized diagnostics'),
                   trailing: const Icon(Icons.chevron_right_rounded),

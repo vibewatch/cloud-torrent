@@ -101,6 +101,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "media-library":
 		s.serveMediaLibrary(w, r, "")
 		return
+	case strings.HasPrefix(action, "media-library/batch-import/"):
+		s.serveMediaBatchImport(w, r, strings.TrimPrefix(action, "media-library/batch-import/"))
+		return
 	case strings.HasPrefix(action, "media-library/"):
 		s.serveMediaLibrary(w, r, strings.TrimPrefix(action, "media-library/"))
 		return
@@ -173,6 +176,19 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/stream"):
 		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/stream")
 		s.serveTorrentStream(w, r, hash)
+		return
+	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/replace-source"):
+		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/replace-source")
+		s.serveTorrentReplaceSource(w, r, hash)
+		return
+	case strings.HasPrefix(action, "batch-list/"):
+		s.serveBatchListAPI(w, r, strings.TrimPrefix(action, "batch-list/"))
+		return
+	case strings.HasPrefix(action, "fleet/"):
+		s.serveFleetAPI(w, r, strings.TrimPrefix(action, "fleet/"))
+		return
+	case action == "audit-log":
+		s.serveAuditLog(w, r)
 		return
 	case strings.HasPrefix(action, "stream/"):
 		s.serveStreamDownload(w, r, strings.TrimPrefix(action, "stream/"))

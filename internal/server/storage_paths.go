@@ -59,6 +59,7 @@ func (s *Server) initialConfiguration() (engine.Config, error) {
 		AutoStart:          true,
 		IncomingPort:       50007,
 		MaxActiveDownloads: engine.DefaultMaxActiveDownloads,
+		DiskAutoPauseGiB:   engine.DefaultDiskAutoPauseGiB,
 	}
 	if len(data) != 0 {
 		config.MediaDirectories = nil
