@@ -27,6 +27,11 @@ export function AppShell() {
         <button className="nav" data-view="media" aria-label={t("Media library")}><span className="nav-icon">{actionIcon('library')}</span><span className="nav-label">{t("Media library")}</span><span className="nav-label-compact" aria-hidden="true">{t("Library")}</span></button>
       </nav>
       <div className="header-actions">
+        <button id="cmdk-trigger" type="button" className="icon-button cmdk-trigger-desktop" aria-label={t("Quick command palette")} title={t("Quick command palette (Ctrl+K)")}>{actionIcon('search')}</button>
+        <button id="profile-switcher-btn" type="button" className="icon-button profile-trigger" popoverTarget="profile-switcher-menu"
+          aria-label={t("Switch family profile")} title={t("Switch family profile")} aria-haspopup="menu">
+          <span id="profile-switcher-avatar" aria-hidden="true">🎬</span>
+        </button>
         <button id="instance-status-toggle" type="button" className="icon-button status-trigger" popoverTarget="instance-status"
           aria-label={t("Server status")} title={t("Server status")} aria-expanded="false" aria-controls="instance-status">
           <span id="instance-status-dot" className="status-dot" aria-hidden="true" />
@@ -37,6 +42,8 @@ export function AppShell() {
       </div>
     </div>
   </header>
+  <div id="profile-switcher-menu" className="profile-switcher-popover" popover="auto" role="menu" aria-label={t("Switch family profile")} />
+  <div id="command-palette-root" />
   <section id="instance-status" className="instance-status-panel" popover="auto" aria-labelledby="instance-status-title">
     <div className="instance-status-heading">
       <h2 id="instance-status-title">{t("Server status")}</h2>
@@ -77,12 +84,25 @@ export function AppShell() {
 
     <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
       <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
-      <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
-        <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" aria-selected="true" tabIndex={0} aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
-        <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
-        <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
-        <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
-      </div>
+      <div className="settings-layout">
+        <aside className="settings-sidebar" aria-label={t("Settings navigation")}>
+          <label className="settings-search-box">
+            <span className="sr-only">{t("Search settings")}</span>
+            <input id="settings-search" type="search" placeholder={t("Search settings…")} />
+          </label>
+          <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
+            <div className="settings-nav-group-label">{t("Core operations")}</div>
+            <button id="settings-tab-general" type="button" role="tab" className="small active" data-settings-tab="general" data-keywords="storage downloads folder limit speed concurrency port encryption seeding" aria-selected="true" tabIndex={0} aria-controls="settings-panel-general">{t("Storage & downloads")}</button>
+            <button id="settings-tab-storage" type="button" role="tab" className="small" data-settings-tab="storage" data-keywords="disk guardian cleanup space junk sample empty folder subtitle enrich" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Disk guardian & cleanup")}</button>
+            <button id="settings-tab-playback" type="button" role="tab" className="small" data-settings-tab="playback" data-keywords="playback transcode gpu hardware hdr automation subscriptions notifications telegram" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Playback & automation")}</button>
+            <div className="settings-nav-group-label">{t("Ecosystem & security")}</div>
+            <button id="settings-tab-providers" type="button" role="tab" className="small" data-settings-tab="providers" data-keywords="api key tmdb omdb opensubtitles metadata proxy socks5" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("API keys & metadata")}</button>
+            <button id="settings-tab-indexers" type="button" role="tab" className="small" data-settings-tab="indexers" data-keywords="torrent indexer mirror rss torznab ed2k tracker" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Torrent indexers")}</button>
+            <button id="settings-tab-ecosystem" type="button" role="tab" className="small" data-settings-tab="ecosystem" data-keywords="mobile qr pairing lan bookmarklet telegram trakt douban csv sync fleet node" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Devices, sync & fleet")}</button>
+            <button id="settings-tab-security" type="button" role="tab" className="small" data-settings-tab="security" data-keywords="family profile pin admin viewer kid audit log logout session" aria-selected="false" tabIndex={-1} aria-controls="settings-integrations-root">{t("Profiles, security & system")}</button>
+          </div>
+        </aside>
+        <div className="settings-content">
       <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general">
         <form id="settings-form">
           <div className="settings-card">
@@ -127,6 +147,7 @@ export function AppShell() {
             <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
           </details>
           <div className="panel-actions settings-actions">
+            <span id="settings-dirty-pill" className="badge settings-dirty-pill" hidden>{t("Unsaved changes")}</span>
             <p id="settings-save-status" role="status" aria-live="polite"></p>
             <button type="button" data-close>{t("Discard changes")}</button><button className="primary" type="submit">{t("Save settings")}</button>
           </div>
@@ -152,7 +173,6 @@ export function AppShell() {
             </div>
           </div>
         </details>
-        <div id="settings-advanced-panels-root" />
         <details className="metadata-credits">
           <summary>{t("Metadata credits")}</summary>
           <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>
@@ -161,6 +181,8 @@ export function AppShell() {
         </details>
       </div>
       <div id="settings-integrations-root" role="tabpanel" hidden />
+        </div>
+      </div>
     </section>
 
     <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
@@ -171,6 +193,7 @@ export function AppShell() {
         <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
         <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
       </form>
+      <div id="downloads-workbench-root" />
     </section>
 
     <section id="status-strip" className="status-strip" aria-label={t("Server statistics")} hidden>
@@ -629,6 +652,7 @@ export function AppShell() {
           <button id="media-filter-continue" type="button" className="small secondary media-filter-continue" aria-label={t("Continue watching")} title={t("Continue watching")} aria-pressed="false" hidden>{actionIcon('play')}<span className="media-filter-continue-label">{t("Continue watching")}</span><span id="media-filter-continue-count" className="media-filter-continue-count"></span></button>
           <button id="media-filter-favorites" type="button" className="icon-button small secondary" aria-label={t("Favorites")} title={t("Favorites")} aria-pressed="false">{actionIcon('star')}</button>
           <button id="media-filter-unwatched" type="button" className="icon-button small secondary" aria-label={t("Unwatched")} title={t("Unwatched")} aria-pressed="false">{actionIcon('eye')}</button>
+          <button id="media-filter-missing-sub" type="button" className="icon-button small secondary media-filter-desktop" aria-label={t("Missing Chinese subtitles")} title={t("Missing Chinese subtitles")} aria-pressed="false">{actionIcon('captions')}</button>
           <button id="media-random-pick" type="button" className="icon-button small secondary" aria-label={t("Surprise me")} title={t("Pick a random title")}>{actionIcon('sparkles')}</button>
         </div>
         <p id="media-filter-help" className="sr-only">{t("Searches names in the current view and storage location.")}</p>
@@ -657,8 +681,10 @@ export function AppShell() {
       </div>
       <div id="media-feedback" className="media-feedback">
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>
+        <button id="media-batch-sub-btn" type="button" className="small secondary" hidden>{t("Batch fill missing Chinese subtitles")}</button>
         <button id="media-retry" type="button" className="small secondary" hidden>{t("Retry")}</button>
       </div>
+      <section id="media-continue-rail" className="media-continue-rail" aria-label={t("Continue watching")} hidden></section>
       <div className="media-review-layout">
         <div id="media-list" className="media-list" tabIndex={0} aria-label={t("Media library")}></div>
         <article id="media-detail" className="media-detail" tabIndex={0} aria-label={t("Details")} hidden>

@@ -1,0 +1,434 @@
+import { useCallback, useEffect, useState } from 'react';
+import { t } from './i18n.js';
+import { qrCodeToSvg } from './qrcode.js';
+import { activeProfileId, bytes, errorMessage, request, setActiveProfileId } from './utils.js';
+
+export type AdvancedSettingsDomain = 'storage' | 'ecosystem' | 'security';
+
+interface StorageRootStats {
+  name: string; path: string; kind: 'downloads' | 'media';
+  totalBytes: number; freeBytes: number; usedBytes: number; usedPct: number; lowSpace: boolean;
+}
+interface CleanupCandidate {
+  itemId: string; title: string; fileName: string; size: number; category: string; reason: string; updatedAt: number;
+}
+interface StorageOverview {
+  roots: StorageRootStats[]; lowSpace: boolean; warningThresholdGiB: number;
+  watchedOld: CleanupCandidate[]; unimportedDownloads: CleanupCandidate[];
+}
+interface UserProfile {
+  id: string; name: string; avatar: string; role: 'admin' | 'viewer' | 'kid'; hasPin: boolean;
+}
+interface SyncConfig {
+  traktClientId: string; traktConnected: boolean; doubanUserId: string; lastSyncAt: number;
+}
+
+export function SettingsDomainPanels({
+  domain,
+  instanceTitle = 'Cloud Torrent',
+  onProfileChanged,
+}: {
+  domain: AdvancedSettingsDomain;
+  instanceTitle?: string;
+  onProfileChanged?: () => void;
+}) {
+  const [storage, setStorage] = useState<StorageOverview | null>(null);
+  const [selectedCleanup, setSelectedCleanup] = useState<Set<string>>(new Set());
+  const [storageMsg, setStorageMsg] = useState('');
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [junkItems, setJunkItems] = useState<{ path: string; kind: string; size: number; reason: string }[]>([]);
+  const [junkMsg, setJunkMsg] = useState('');
+  const [junkBusy, setJunkBusy] = useState(false);
+  const [enrichStatus, setEnrichStatus] = useState<{ running: boolean; total: number; processed: number; succeeded: number; lastItem?: string } | null>(null);
+
+  const [lanUrl, setLanUrl] = useState(() => {
+    try { return localStorage.getItem('ct.pairingLanUrl') || ''; } catch { return ''; }
+  });
+  const [pairMsg, setPairMsg] = useState('');
+  const [bookmarkletMsg, setBookmarkletMsg] = useState('');
+  const [syncCfg, setSyncCfg] = useState<SyncConfig | null>(null);
+  const [traktId, setTraktId] = useState('');
+  const [traktToken, setTraktToken] = useState('');
+  const [doubanId, setDoubanId] = useState('');
+  const [csvText, setCsvText] = useState('');
+  const [syncMsg, setSyncMsg] = useState('');
+  const [fleetNodes, setFleetNodes] = useState<{ id: string; name: string; baseUrl: string; online: boolean; version?: string; torrents: number; libraryCount?: number; freeBytes: number; error?: string }[]>([]);
+  const [fleetName, setFleetName] = useState('');
+  const [fleetUrl, setFleetUrl] = useState('');
+  const [fleetUser, setFleetUser] = useState('');
+  const [fleetPass, setFleetPass] = useState('');
+  const [fleetMsg, setFleetMsg] = useState('');
+
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [currentProfile, setCurrentProfile] = useState<string>(activeProfileId());
+  const [newProfileName, setNewProfileName] = useState('');
+  const [newProfileRole, setNewProfileRole] = useState<'admin' | 'viewer' | 'kid'>('viewer');
+  const [newProfilePin, setNewProfilePin] = useState('');
+  const [profileMsg, setProfileMsg] = useState('');
+  const [auditEvents, setAuditEvents] = useState<{ time: string; ip: string; profile: string; action: string }[]>([]);
+  const [auditMsg, setAuditMsg] = useState('');
+
+  const loadStorage = useCallback(async () => {
+    try {
+      const res = await request('/api/storage/overview?days=30');
+      setStorage(await res.json() as StorageOverview);
+    } catch { /* ignore */ }
+  }, []);
+
+  const loadEcosystem = useCallback(async () => {
+    try {
+      const [sRes, fRes] = await Promise.all([
+        request('/api/sync/config'),
+        request('/api/fleet/overview'),
+      ]);
+      const sData = await sRes.json() as SyncConfig;
+      setSyncCfg(sData);
+      setTraktId(sData.traktClientId || '');
+      setDoubanId(sData.doubanUserId || '');
+      const fData = await fRes.json() as { nodes: typeof fleetNodes };
+      setFleetNodes(fData.nodes || []);
+    } catch { /* ignore */ }
+  }, []);
+
+  const loadSecurity = useCallback(async () => {
+    try {
+      const [pRes, aRes] = await Promise.all([
+        request('/api/profiles'),
+        request('/api/audit-log'),
+      ]);
+      const pData = await pRes.json() as { profiles: UserProfile[] };
+      setProfiles(pData.profiles || []);
+      setCurrentProfile(activeProfileId());
+      const aData = await aRes.json() as { items: typeof auditEvents };
+      setAuditEvents(aData.items || []);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    if (domain === 'storage') void loadStorage();
+    else if (domain === 'ecosystem') void loadEcosystem();
+    else if (domain === 'security') void loadSecurity();
+  }, [domain, loadStorage, loadEcosystem, loadSecurity]);
+
+  if (domain === 'storage') {
+    const candidates = [...(storage?.watchedOld || []), ...(storage?.unimportedDownloads || [])];
+    const toggleId = (id: string) => setSelectedCleanup(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+    const runCleanup = async () => {
+      if (selectedCleanup.size === 0) return;
+      setStorageBusy(true); setStorageMsg('');
+      try {
+        const res = await request('/api/storage/cleanup', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true, itemIds: [...selectedCleanup] }),
+        });
+        const data = await res.json() as { deleted: string[]; freedBytes: number };
+        setSelectedCleanup(new Set());
+        setStorageMsg(t`Deleted ${data.deleted.length} item(s), freed ${bytes(data.freedBytes)}.`);
+        await loadStorage();
+      } catch (err) { setStorageMsg(errorMessage(err)); }
+      finally { setStorageBusy(false); }
+    };
+
+    const scanJunk = async () => {
+      setJunkBusy(true); setJunkMsg('');
+      try {
+        const res = await request('/api/storage/junk-preview');
+        const data = await res.json() as { items: typeof junkItems };
+        setJunkItems(data.items || []);
+        if (!(data.items || []).length) setJunkMsg(t('No leftover samples, NFOs, or empty folders found.'));
+      } catch (err) { setJunkMsg(errorMessage(err)); }
+      finally { setJunkBusy(false); }
+    };
+
+    const sweepJunk = async () => {
+      if (junkItems.length === 0) return;
+      setJunkBusy(true); setJunkMsg('');
+      try {
+        const res = await request('/api/storage/junk-clean', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true, paths: junkItems.map(j => j.path) }),
+        });
+        const data = await res.json() as { deleted: string[]; freedBytes: number };
+        setJunkItems([]);
+        setJunkMsg(t`Swept ${data.deleted.length} junk item(s), freed ${bytes(data.freedBytes)}.`);
+        await loadStorage();
+      } catch (err) { setJunkMsg(errorMessage(err)); }
+      finally { setJunkBusy(false); }
+    };
+
+    return <>
+      <div className="settings-card">
+        <div className="settings-card-header">
+          <div>
+            <h3>{t('Storage Guardian & cleanup')}</h3>
+            <p className="muted">{t('Monitor real filesystem capacity across Downloads and Media roots, reclaim space from old watched files, and sweep post-import leftovers.')}</p>
+          </div>
+          {storage && <span className="status-pill" data-status={storage.lowSpace ? 'error' : 'complete'}>
+            {storage.lowSpace ? t('Low disk space') : t('Healthy')}
+          </span>}
+        </div>
+        {storage && <div className="storage-roots">
+          {storage.roots.map(root => <div key={root.path} className={`storage-root-card${root.lowSpace ? ' low-space' : ''}`}>
+            <div className="storage-root-head">
+              <strong>{root.name}</strong>
+              <span className="muted">{bytes(root.freeBytes)} {t('free')} / {bytes(root.totalBytes)}</span>
+            </div>
+            <progress max={100} value={Math.min(100, Math.round(root.usedPct))} />
+            <div className="muted">{root.path} · {root.usedPct.toFixed(1)}%</div>
+          </div>)}
+        </div>}
+        {candidates.length > 0 ? <div className="storage-cleanup-list">
+          <p className="muted">{t('Cleanup candidates (watched over 30 days or unimported staged files):')}</p>
+          {candidates.slice(0, 20).map(item => <label key={item.itemId} className="cleanup-row">
+            <input type="checkbox" checked={selectedCleanup.has(item.itemId)} onChange={() => toggleId(item.itemId)} />
+            <span>{item.title} <span className="muted">({item.reason === 'watched_old' ? t('Watched') : t('Unimported')} · {bytes(item.size)})</span></span>
+          </label>)}
+          <div className="settings-inline-actions">
+            <button type="button" className="small danger" disabled={storageBusy || selectedCleanup.size === 0} onClick={() => void runCleanup()}>
+              {t`Delete selected (${selectedCleanup.size})`}
+            </button>
+            <button type="button" className="small secondary" disabled={storageBusy} onClick={() => void loadStorage()}>{t('Refresh')}</button>
+          </div>
+        </div> : <p className="muted">{t('No old watched or unimported cleanup candidates found.')}</p>}
+        {storageMsg && <p className="muted" role="status">{storageMsg}</p>}
+      </div>
+
+      <div className="settings-card">
+        <h3>{t('Post-import junk & subtitle enrichment')}</h3>
+        <div className="settings-inline-actions">
+          <button type="button" className="small secondary" disabled={junkBusy} onClick={() => void scanJunk()}>{t('Scan post-import junk & empty folders')}</button>
+          {junkItems.length > 0 && <button type="button" className="small danger" disabled={junkBusy} onClick={() => void sweepJunk()}>{t`Sweep junk (${junkItems.length})`}</button>}
+          <button type="button" className="small secondary" onClick={async () => {
+            try {
+              const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
+              setEnrichStatus(await res.json() as typeof enrichStatus);
+            } catch (err) { setJunkMsg(errorMessage(err)); }
+          }}>{t('Batch fill missing Chinese subtitles')}</button>
+          {enrichStatus && <button type="button" className="small secondary" onClick={async () => {
+            try { const res = await request('/api/media-library/batch-enrich'); setEnrichStatus(await res.json() as typeof enrichStatus); } catch { /* ignore */ }
+          }}>{t('Refresh')}</button>}
+        </div>
+        {enrichStatus && <p className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</p>}
+        {junkItems.length > 0 && <div className="storage-cleanup-list">
+          {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
+        </div>}
+        {junkMsg && <p className="muted" role="status">{junkMsg}</p>}
+      </div>
+    </>;
+  }
+
+  if (domain === 'ecosystem') {
+    const params = new URLSearchParams({ url: location.origin, name: instanceTitle });
+    if (lanUrl.trim()) params.set('lan', lanUrl.trim());
+    const pairingUri = `cloudtorrent://connect?${params.toString()}`;
+    let qrSvg = '';
+    try { qrSvg = qrCodeToSvg(pairingUri); } catch { qrSvg = ''; }
+    const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;window.open('${location.origin}/?add='+encodeURIComponent(pick),'_blank');})();`;
+
+    const saveSync = async () => {
+      setSyncMsg('');
+      try {
+        await request('/api/sync/config', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ traktClientId: traktId.trim(), ...(traktToken.trim() ? { traktAccessToken: traktToken.trim() } : {}), doubanUserId: doubanId.trim() }),
+        });
+        setTraktToken(''); await loadEcosystem(); setSyncMsg(t('Sync settings saved.'));
+      } catch (err) { setSyncMsg(errorMessage(err)); }
+    };
+    const pushTrakt = async () => {
+      setSyncMsg('');
+      try { await request('/api/sync/trakt/push', { method: 'POST' }); setSyncMsg(t('Watch history pushed to Trakt.')); }
+      catch (err) { setSyncMsg(errorMessage(err)); }
+    };
+    const importCsv = async () => {
+      if (!csvText.trim()) return;
+      setSyncMsg('');
+      try {
+        const res = await request('/api/sync/import/csv', { method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: csvText });
+        const data = await res.json() as { importedHistory: number; importedWatchlist: number };
+        setCsvText(''); setSyncMsg(t`Imported ${data.importedHistory} watched and ${data.importedWatchlist} watchlist item(s).`);
+      } catch (err) { setSyncMsg(errorMessage(err)); }
+    };
+    const addFleetNode = async () => {
+      if (!fleetUrl.trim()) return;
+      setFleetMsg('');
+      try {
+        await request('/api/fleet/nodes', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: fleetName.trim(), baseUrl: fleetUrl.trim(), username: fleetUser.trim(), password: fleetPass }),
+        });
+        setFleetName(''); setFleetUrl(''); setFleetUser(''); setFleetPass('');
+        await loadEcosystem(); setFleetMsg(t('Fleet node saved.'));
+      } catch (err) { setFleetMsg(errorMessage(err)); }
+    };
+
+    return <>
+      <div className="settings-card">
+        <h3>{t('Mobile app pairing (Android & iOS)')}</h3>
+        <p className="muted">{t('Scan the QR code or copy the link in the Cloud Torrent Flutter client. Passwords are never embedded.')}</p>
+        <div className="pairing-qr-layout">
+          <div className="pairing-qr-box" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+          <div className="pairing-qr-fields">
+            <label>{t('Optional local LAN address (auto-fast path on home Wi-Fi)')}
+              <input value={lanUrl} placeholder="http://192.168.1.10:3000" onChange={e => {
+                const v = e.currentTarget.value;
+                setLanUrl(v);
+                try { localStorage.setItem('ct.pairingLanUrl', v.trim()); } catch { /* ignore */ }
+              }} />
+            </label>
+            <div className="pairing-link-row">
+              <input className="readonly-input" readOnly value={pairingUri} onFocus={e => e.currentTarget.select()} />
+              <button type="button" className="small secondary" onClick={async () => {
+                try { await navigator.clipboard.writeText(pairingUri); setPairMsg(t('Mobile pairing link copied')); }
+                catch { setPairMsg(t('Could not copy to clipboard')); }
+              }}>{t('Copy pairing link')}</button>
+            </div>
+            {pairMsg && <span className="muted" role="status">{pairMsg}</span>}
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <h3>{t('Browser Bookmarklet & Telegram Bot commands')}</h3>
+        <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
+        <div className="pairing-link-row">
+          <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
+          <button type="button" className="small secondary" onClick={async () => {
+            try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
+            catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
+          }}>{t('Copy Bookmarklet')}</button>
+        </div>
+        {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
+      </div>
+
+      <div className="settings-card">
+        <h3>{t('Trakt & Douban watch sync')}</h3>
+        <div className="settings-grid">
+          <label>{t('Trakt Client ID')}<input value={traktId} onChange={e => setTraktId(e.currentTarget.value)} placeholder="Trakt API Client ID" /></label>
+          <label>{t('Trakt Access Token')}<input type="password" value={traktToken} onChange={e => setTraktToken(e.currentTarget.value)} placeholder={syncCfg?.traktConnected ? '••••••••' : 'OAuth Bearer Token'} /></label>
+          <label>{t('Douban User ID (optional)')}<input value={doubanId} onChange={e => setDoubanId(e.currentTarget.value)} placeholder="12345678" /></label>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="button" className="small primary" onClick={() => void saveSync()}>{t('Save sync config')}</button>
+          <button type="button" className="small secondary" disabled={!syncCfg?.traktConnected} onClick={() => void pushTrakt()}>{t('Push history to Trakt')}</button>
+          <a className="button small secondary" href="/api/sync/export/csv" download="cloud-torrent-watch-history.csv">{t('Export CSV')}</a>
+        </div>
+        <label className="csv-import-label">{t('Import Douban / Trakt CSV (Title, Year, Kind, Status)')}
+          <textarea rows={3} value={csvText} onChange={e => setCsvText(e.currentTarget.value)} placeholder="Title,Year,Kind,Status&#10;Dune: Part Two,2024,movie,watched" />
+        </label>
+        <div className="settings-inline-actions">
+          <button type="button" className="small secondary" disabled={!csvText.trim()} onClick={() => void importCsv()}>{t('Import CSV')}</button>
+          {syncMsg && <span className="muted" role="status">{syncMsg}</span>}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <h3>{t('Multi-node fleet federation')}</h3>
+        <p className="muted">{t('Connect peer Cloud Torrent servers (e.g. overseas download node + home NAS) for unified status, cross-node streaming, and remote pulls.')}</p>
+        {fleetNodes.length > 0 && <div className="storage-roots">
+          {fleetNodes.map(n => <div key={n.id} className="storage-root-card">
+            <div className="storage-root-head">
+              <strong>{n.online ? '🟢' : '🔴'} {n.name}</strong>
+              <button type="button" className="small secondary" onClick={async () => {
+                await request(`/api/fleet/nodes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
+                await loadEcosystem();
+              }}>×</button>
+            </div>
+            <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
+            <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
+          </div>)}
+        </div>}
+        <div className="settings-grid">
+          <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
+          <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
+          <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
+          <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={() => void addFleetNode()}>{t('Add peer node')}</button>
+          <button type="button" className="small secondary" onClick={() => void loadEcosystem()}>{t('Refresh')}</button>
+          {fleetMsg && <span className="muted" role="status">{fleetMsg}</span>}
+        </div>
+      </div>
+    </>;
+  }
+
+  const switchProfile = async (p: UserProfile) => {
+    setProfileMsg('');
+    if (p.hasPin && p.id !== currentProfile) {
+      const pin = window.prompt(t('Enter profile PIN')) || '';
+      if (!pin.trim()) return;
+      try {
+        await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: pin.trim() }),
+        });
+      } catch (err) { setProfileMsg(errorMessage(err)); return; }
+    }
+    setActiveProfileId(p.id);
+    setCurrentProfile(p.id);
+    setProfileMsg(t`Switched profile to ${p.name}.`);
+    onProfileChanged?.();
+  };
+  const createProfile = async () => {
+    if (!newProfileName.trim()) return;
+    setProfileMsg('');
+    try {
+      await request('/api/profiles', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newProfileName.trim(), role: newProfileRole, avatar: newProfileRole === 'kid' ? '🧸' : newProfileRole === 'admin' ? '🎬' : '🍿', pin: newProfilePin.trim() || undefined }),
+      });
+      setNewProfileName(''); setNewProfilePin('');
+      await loadSecurity(); setProfileMsg(t('Profile saved.'));
+    } catch (err) { setProfileMsg(errorMessage(err)); }
+  };
+
+  return <>
+    <div className="settings-card">
+      <h3>{t('Family profiles')}</h3>
+      <p className="muted">{t('Each profile keeps its own Continue Watching, watch history and favorites. Viewer and Kid profiles cannot delete NAS files or edit settings.')}</p>
+      <div className="profile-pills">
+        {profiles.map(p => <div key={p.id} className={`profile-pill${p.id === currentProfile ? ' active' : ''}`}>
+          <button type="button" className={`small ${p.id === currentProfile ? 'primary' : 'secondary'}`} onClick={() => void switchProfile(p)}>
+            {p.avatar} {p.name} ({p.role}){p.hasPin ? ' 🔒' : ''}
+          </button>
+          {p.id !== 'default' && <button type="button" className="small secondary" aria-label={t('Delete')} onClick={async () => {
+            await request(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+            if (currentProfile === p.id) { setActiveProfileId('default'); setCurrentProfile('default'); onProfileChanged?.(); }
+            await loadSecurity();
+          }}>×</button>}
+        </div>)}
+      </div>
+      <div className="settings-grid">
+        <label>{t('New profile name')}<input value={newProfileName} onChange={e => setNewProfileName(e.currentTarget.value)} placeholder={t('e.g. Kids, Guest')} /></label>
+        <label>{t('Role')}
+          <select value={newProfileRole} onChange={e => setNewProfileRole(e.currentTarget.value as 'admin' | 'viewer' | 'kid')}>
+            <option value="viewer">{t('Viewer (watch only)')}</option>
+            <option value="kid">{t('Kid (watch only)')}</option>
+            <option value="admin">{t('Admin (full access)')}</option>
+          </select>
+        </label>
+        <label>{t('Optional PIN')}<input type="password" inputMode="numeric" value={newProfilePin} onChange={e => setNewProfilePin(e.currentTarget.value)} placeholder="1234" /></label>
+      </div>
+      <div className="settings-inline-actions">
+        <button type="button" className="small primary" disabled={!newProfileName.trim()} onClick={() => void createProfile()}>{t('Add profile')}</button>
+        {profileMsg && <span className="muted" role="status">{profileMsg}</span>}
+      </div>
+    </div>
+
+    <div className="settings-card">
+      <h3>{t('Security audit log & session')}</h3>
+      <div className="settings-inline-actions">
+        <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
+        <button type="button" className="small secondary" onClick={async () => {
+          try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); location.assign('/login'); }
+          catch (err) { setAuditMsg(errorMessage(err)); }
+        }}>{t('Sign out session')}</button>
+        {auditMsg && <span className="muted" role="status">{auditMsg}</span>}
+      </div>
+      {auditEvents.length > 0 && <div className="storage-cleanup-list">
+        {auditEvents.slice(0, 25).map((ev, i) => <div key={`${ev.time}-${i}`} className="muted">{ev.time} · {ev.ip} · {ev.profile} · <strong>{ev.action}</strong></div>)}
+      </div>}
+    </div>
+  </>;
+}

@@ -11,7 +11,7 @@ import type {
 } from './types';
 import { errorMessage, request } from './utils';
 
-export type SettingsTab = 'general' | 'providers' | 'indexers' | 'playback';
+export type SettingsTab = 'general' | 'storage' | 'providers' | 'indexers' | 'playback' | 'ecosystem' | 'security';
 
 interface Props {
   tab: Exclude<SettingsTab, 'general'>;

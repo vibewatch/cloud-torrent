@@ -9021,22 +9021,22 @@ test('Settings tablist roving keyboard navigation, .met.gz serverlist import, Do
   await expect.poll(() => f.calls.some(c => c.path === '/api/url' && c.body === metGzUrl)).toBe(true);
   await expect(page.locator('#notice')).toContainText('电驴服务器列表已更新。');
 
-  // 2. Settings WAI-ARIA tablist supports roving tabIndex + ArrowRight / End / Home keyboard navigation
+  // 2. Settings WAI-ARIA tablist supports roving tabIndex + ArrowRight / ArrowDown / End / Home keyboard navigation
   await page.locator('#settings-button').click();
   const generalTab = page.locator('#settings-tab-general');
-  const providersTab = page.locator('#settings-tab-providers');
-  const playbackTab = page.locator('#settings-tab-playback');
+  const storageTab = page.locator('#settings-tab-storage');
+  const securityTab = page.locator('#settings-tab-security');
   await expect(generalTab).toHaveAttribute('tabindex', '0');
-  await expect(providersTab).toHaveAttribute('tabindex', '-1');
+  await expect(storageTab).toHaveAttribute('tabindex', '-1');
   await generalTab.focus();
   await page.keyboard.press('ArrowRight');
-  await expect(providersTab).toBeFocused();
-  await expect(providersTab).toHaveAttribute('aria-selected', 'true');
-  await expect(providersTab).toHaveAttribute('tabindex', '0');
+  await expect(storageTab).toBeFocused();
+  await expect(storageTab).toHaveAttribute('aria-selected', 'true');
+  await expect(storageTab).toHaveAttribute('tabindex', '0');
   await expect(generalTab).toHaveAttribute('tabindex', '-1');
   await page.keyboard.press('End');
-  await expect(playbackTab).toBeFocused();
-  await expect(playbackTab).toHaveAttribute('aria-selected', 'true');
+  await expect(securityTab).toBeFocused();
+  await expect(securityTab).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Home');
   await expect(generalTab).toBeFocused();
   await expect(generalTab).toHaveAttribute('aria-selected', 'true');
@@ -10218,6 +10218,96 @@ test('web commercial features: mini-resume pill, global shortcuts, nerd stats, s
   await page.locator('#video').dispatchEvent('pointermove', { bubbles: true, clientX: 200, clientY: 200 });
   await expect(page.locator('#player-dialog')).not.toHaveClass(/controls-idle/);
   await expect(page.locator('#video')).not.toHaveCSS('cursor', 'none');
+  expect(f.errors).toEqual([]);
+});
+
+test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+K palette, profile switcher & continue rail', async ({ page }) => {
+  const f = await fixture(page, {
+    url: '/?view=media',
+    media: true,
+    watchHistory: route => route.fulfill({
+      json: {
+        items: [{ key: 'm-alpha', itemId: 'm-alpha', path: 'Movies/Alpha.2024.1080p.mkv', title: 'Alpha Cinema', position: 600, duration: 1200, completed: false, updatedAt: Date.now() }],
+      },
+    }),
+    mediaLibrary: (route, url) => route.fulfill({
+      json: url.pathname === '/api/media-library' ? {
+        items: [{
+          id: 'm-alpha',
+          fileName: 'Alpha.2024.1080p.mkv',
+          relativePath: 'Movies/Alpha.2024.1080p.mkv',
+          contentURL: '/api/media-library/m-alpha/file',
+          fileSize: 1_500_000_000,
+          modifiedAt: new Date().toISOString(),
+          libraryTitle: 'Alpha Cinema',
+          libraryCategory: 'movie',
+          storageState: 'stored',
+          contentState: 'ready',
+          mediaType: 'video',
+          decision: 'keep',
+          deleteState: 'active',
+          previewState: 'ready',
+          catalog: { name: 'Alpha Cinema', year: 2024, kind: 'movie', poster: '/cloud-favicon.png' },
+        }],
+        locations: [{ id: 'media-1', name: 'Movies', path: '/srv/media' }],
+      } : { status: 'ready', images: [] },
+    }),
+  });
+  await page.route('**/api/profiles', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      profiles: [
+        { id: 'default', name: 'Admin', avatar: '🎬', role: 'admin', hasPin: false },
+        { id: 'kids', name: 'Kids', avatar: '🧸', role: 'kid', hasPin: false },
+      ],
+    }),
+  }));
+  await page.route('**/api/media-library/batch-import/preview', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ready: [], skipped: [] }),
+  }));
+  await page.route('**/api/transfer-history*', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ items: [{ id: 'h1', name: 'Alpha.2024.1080p.mkv', size: 1_500_000_000, outcome: 'completed', finishedAt: Date.now() }] }),
+  }));
+
+  // 1. Media Library Continue Watching rail + Missing Chinese Subtitles filter (#33)
+  await expect(page.locator('#media-continue-rail')).toBeVisible();
+  await expect(page.locator('#media-continue-rail')).toContainText('Alpha Cinema');
+  await expect(page.locator('#media-filter-missing-sub')).toBeVisible();
+
+  // 2. Topbar Profile Switcher (#32)
+  await page.locator('#profile-switcher-btn').click();
+  await expect(page.locator('#profile-switcher-menu')).toBeVisible();
+  await page.locator('#profile-switcher-menu button', { hasText: 'Kids' }).click();
+  await expect(page.locator('#profile-switcher-avatar')).toHaveText('🧸');
+
+  // 3. Global Ctrl+K Command Palette navigates directly to Settings section (#32)
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('.cmdk-panel')).toBeVisible();
+  await page.locator('.cmdk-input').fill('Disk guardian');
+  await page.locator('.cmdk-item', { hasText: 'Disk guardian & cleanup' }).click();
+  await expect(page.locator('#settings-dialog')).toBeVisible();
+  await expect(page.locator('#settings-tab-storage')).toHaveAttribute('aria-selected', 'true');
+
+  // 4. Settings live search filters sidebar tabs & dirty-state pill highlights unsaved edits (#30)
+  await page.locator('#settings-search').fill('audit');
+  await expect(page.locator('#settings-tab-security')).toBeVisible();
+  await expect(page.locator('#settings-tab-general')).toBeHidden();
+  await page.locator('#settings-search').fill('');
+  await page.locator('#settings-tab-general').click();
+  await page.locator('#config-directory').fill('/tmp/custom-downloads');
+  await expect(page.locator('#settings-dirty-pill')).toBeVisible();
+  await page.locator('#settings-dialog [data-close]').first().click();
+
+  // 5. Downloads Workbench toolbar opens inline Transfer History drawer (#31)
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('.downloads-workbench-bar')).toBeVisible();
+  await page.locator('.downloads-workbench-bar button', { hasText: 'Transfer history' }).click();
+  await expect(page.locator('.workbench-drawer')).toContainText('Alpha.2024.1080p.mkv');
   expect(f.errors).toEqual([]);
 });
 

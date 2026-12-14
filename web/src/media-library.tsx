@@ -300,7 +300,10 @@ function MediaDetailHero({ showPoster, poster, children }: { showPoster: boolean
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const visiblePoster = showPoster && poster && failed !== poster ? poster : undefined;
-  return <div className={visiblePoster ? 'media-detail-hero' : undefined}>
+  return <div className={visiblePoster ? 'media-detail-hero has-backdrop' : undefined}>
+    {visiblePoster && <span className="media-detail-backdrop" aria-hidden="true">
+      <img key={`bg-${visiblePoster}`} src={visiblePoster} alt="" loading="eager" decoding="async" />
+    </span>}
     {visiblePoster && <span className={`movie-poster media-detail-poster${loaded === visiblePoster ? ' is-loaded' : ' is-loading'}`} aria-hidden="true">
       <img key={visiblePoster} src={visiblePoster} alt="" loading="eager" decoding="async"
         onLoad={() => setLoaded(visiblePoster)} onError={() => setFailed(visiblePoster)} />
@@ -573,6 +576,7 @@ export class MediaLibraryView {
   continueOnly = false;
   favoritesOnly = false;
   unwatchedOnly = false;
+  missingSubOnly = false;
   query = '';
   searchInput = requiredElement<HTMLInputElement>('media-filter');
   filter = 'all';
@@ -681,6 +685,50 @@ export class MediaLibraryView {
       this.unwatchedOnly = !this.unwatchedOnly;
       this.localFiltersChanged();
     });
+    document.getElementById('media-filter-missing-sub')?.addEventListener('click', () => {
+      if (this.working) return;
+      this.missingSubOnly = !this.missingSubOnly;
+      this.actionMenus.close();
+      this.closePlayer();
+      this.detailOpen = false;
+      void this.load();
+    });
+    document.getElementById('media-batch-sub-btn')?.addEventListener('click', () => {
+      if (this.working) return;
+      void (async () => {
+        try {
+          const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
+          const data = await res.json() as { total?: number; processed?: number };
+          this.notice(t`Batch subtitle fill started (${data.total ?? 0} queued).`);
+        } catch (err) {
+          this.report(err);
+        }
+      })();
+    });
+    document.getElementById('media-continue-rail')?.addEventListener('click', event => {
+      if (this.working) return;
+      const playBtn = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-continue-play]') : null;
+      if (playBtn?.dataset.continuePlay) {
+        const targetItem = this.items.find(i => i.id === playBtn.dataset.continuePlay);
+        if (targetItem) {
+          this.selected = targetItem.id;
+          this.detailOpen = true;
+          this.render();
+          void this.playMember(targetItem, true, playBtn);
+          void this.loadPreviews();
+        }
+        return;
+      }
+      const card = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-continue-open]') : null;
+      if (card?.dataset.continueOpen) {
+        this.actionMenus.close();
+        if (card.dataset.continueOpen !== this.selected) this.closePlayer();
+        this.selected = card.dataset.continueOpen;
+        this.detailOpen = true;
+        this.render();
+        void this.loadPreviews();
+      }
+    });
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-media-filter]')) {
       button.addEventListener('click', () => {
         if (this.filter === button.dataset.mediaFilter && !this.loadError && !this.catalogSelection) {
@@ -751,13 +799,14 @@ export class MediaLibraryView {
     }
     try {
       const storageScope = this.inspection ? 'all' : 'stored';
-      const response = await request(`/api/media-library?grouped=1&storage=${storageScope}`, {
+      const subParam = !this.inspection && this.missingSubOnly ? '&missingChineseSub=1' : '';
+      const response = await request(`/api/media-library?grouped=1&storage=${storageScope}${subParam}`, {
         cache: 'no-store',
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
       const rawText = await response.text();
       if (controller.signal.aborted) return;
-      const payloadKey = `${storageScope}\0${rawText}`;
+      const payloadKey = `${storageScope}\0${subParam}\0${rawText}`;
       const data: unknown = JSON.parse(rawText);
       if (!isRecord(data) || !Array.isArray(data.items) || !data.items.every(validItem) ||
         data.locations != null && !validMediaLocations(data.locations) ||
@@ -1175,6 +1224,66 @@ export class MediaLibraryView {
     unwatchedButton.disabled = this.working || switching;
     unwatchedButton.classList.toggle('active', this.unwatchedOnly);
     unwatchedButton.setAttribute('aria-pressed', String(this.unwatchedOnly));
+    const missingSubBtn = document.getElementById('media-filter-missing-sub') as HTMLButtonElement | null;
+    if (missingSubBtn) {
+      missingSubBtn.disabled = this.working || switching;
+      missingSubBtn.classList.toggle('active', this.missingSubOnly);
+      missingSubBtn.setAttribute('aria-pressed', String(this.missingSubOnly));
+    }
+    const batchSubBtn = document.getElementById('media-batch-sub-btn') as HTMLButtonElement | null;
+    if (batchSubBtn) {
+      batchSubBtn.hidden = this.inspection || !this.missingSubOnly || storedForFacets.length === 0;
+      batchSubBtn.disabled = this.working || switching;
+    }
+    const continueRail = document.getElementById('media-continue-rail');
+    if (continueRail) {
+      const groupContinueTs = (g: { id: string; members: LibraryItem[] }) => {
+        let best = continueRecency.get(g.id) ?? -1;
+        for (const m of g.members) {
+          const ts1 = continueRecency.get(m.groupId || m.id);
+          if (ts1 !== undefined && ts1 > best) best = ts1;
+          const ts2 = continueRecency.get(m.id);
+          if (ts2 !== undefined && ts2 > best) best = ts2;
+        }
+        return best;
+      };
+      const railGroups = (!this.inspection && !this.detailOpen && !this.continueOnly && !this.query && continueCount > 0)
+        ? mediaGroups(storedForFacets)
+            .filter(g => groupContinueTs(g) >= 0)
+            .sort((a, b) => groupContinueTs(b) - groupContinueTs(a))
+            .slice(0, 10)
+        : [];
+      const showRail = railGroups.length > 0;
+      continueRail.hidden = !showRail;
+      if (showRail) {
+        renderInto(continueRail, <>
+          <div className="media-continue-rail-head">
+            <h3>{t('Continue watching')}</h3>
+            <span className="muted">{railGroups.length}</span>
+          </div>
+          <div className="media-continue-rail-track">
+            {railGroups.map(group => {
+              const summary = mediaWatchSummary(group.members, this.watchHistory);
+              const activeMember = group.members.find(m => this.watchHistory.some(w => w.itemId === m.id && !w.completed && w.position >= 5)) || group.members[0];
+              const localized = localizedRelease(activeMember.catalog);
+              const poster = localized?.poster || activeMember.previewThumbnail;
+              const label = title(activeMember);
+              return <div key={group.id} className="media-continue-card" data-continue-open={activeMember.id}>
+                <div className="media-continue-thumb">
+                  {poster ? <img src={poster} alt="" loading="lazy" /> : <span className="media-continue-placeholder">{label}</span>}
+                  <button type="button" className="media-continue-play-btn" data-continue-play={activeMember.id} aria-label={t`Resume ${label}`}>▶</button>
+                  <span className="media-continue-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(4, summary.progressPct))}%` }} /></span>
+                </div>
+                <div className="media-continue-copy">
+                  <strong>{label}</strong>
+                  <small>{summary.progressPct > 0 ? `${summary.progressPct}%` : t('In progress')}</small>
+                </div>
+              </div>;
+            })}
+          </div>
+        </>);
+      }
+    }
     const genreField = requiredElement('media-genre-field');
     genreField.hidden = allGenres.length <= 1;
     const gSig = JSON.stringify([language(), allGenres]);

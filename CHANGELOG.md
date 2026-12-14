@@ -4,6 +4,17 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.97] — Commercial Settings Center, Downloads Workbench, Cmd+K Palette & Cinema UI Refactor (#30–#34)
+
+### Added & Improved
+- **Web Settings Center Refactor (`#30`):** Replaced the flat 4-tab + 11-accordion Settings layout with a responsive 2-column grouped Settings Center (`Core operations`: Storage & downloads, Disk guardian & cleanup, Playback & automation; `Ecosystem & security`: API keys & metadata, Torrent indexers, Devices, sync & fleet, Profiles, security & system) featuring live keyword search (`#settings-search`), vertical+horizontal WAI-ARIA keyboard navigation, flat domain cards (`web/src/SettingsDomainPanels.tsx`), and an explicit unsaved-changes dirty pill on the sticky save bar.
+- **Downloads Workbench (`#31`):** Promoted everyday batch operations out of Settings into an inline `DownloadsWorkbench` toolbar (`web/src/DownloadsWorkbench.tsx`) right inside `Downloads`, providing one-click collapsible drawers for Batch Film List (`FILMS.txt`), One-Click Batch Import Ready (with live staged count), and the filterable Transfer History Ledger.
+- **Topbar Family Profile Switcher & Global `Cmd+K` Command Palette (`#32`):** Added a 1-click Family Profile Switcher popover (`#profile-switcher-btn` / `#profile-switcher-menu` with PIN verification and quick Sign Out) and a global `Cmd+K` / `Ctrl+K` Command Palette (`web/src/CommandPalette.tsx`) to jump straight to Media Library titles, main views, Settings sections, or global BT/eD2K searches.
+- **Web Media Library Cinema Upgrade (`#33`):** Added a horizontal **Continue Watching** rail (`#media-continue-rail`) with instant 1-click resume (hidden cleanly when empty), an ambient blurred Cinema Backdrop wash behind `MediaDetailHero`, and a quick **Missing Chinese Subtitles** filter toggle (`?missingChineseSub=1`) with inline batch-fill CTA.
+- **Flutter Mobile Grouped 2-Level Settings Hub (`#34`):** Refactored `mobile/lib/features/settings/settings_screen.dart` from a 22-row monolithic card into a clean Server + Profile hero card and 6 grouped navigation cards with live summaries (`Playback & Offline`, `Storage, Bandwidth & History`, `Subscriptions, Sync & Fleet`, `Network Health & Integrations`, `Appearance`, `Security & Diagnostics`) drilling into dedicated sub-pages.
+
+---
+
 ## [0.1.96] — Deep Security, Concurrency & UX Review Fixes
 
 ### Fixed

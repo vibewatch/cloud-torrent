@@ -173,6 +173,17 @@ void main() {
     expect(find.text('Sample BT Release'), findsOneWidget);
     expect(find.text('Sample eD2K Release'), findsOneWidget);
 
+    // Open grouped 2-level Settings Hub and drill into Playback & Offline sub-page
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Playback & Offline'), findsOneWidget);
+    expect(find.text('Storage, Bandwidth & History'), findsOneWidget);
+    expect(find.text('Network Health & Integrations'), findsOneWidget);
+
+    await tester.tap(find.text('Playback & Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('1080p'), findsOneWidget);
+
     controller.dispose();
   });
 }

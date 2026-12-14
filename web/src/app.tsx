@@ -5,7 +5,9 @@ import { Fragment, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
 import { renderInto } from './render';
 import { qrCodeToSvg } from './qrcode.js';
-import { SettingsAdvancedPanels } from './SettingsAdvancedPanels';
+import { SettingsDomainPanels, type AdvancedSettingsDomain } from './SettingsDomainPanels';
+import { DownloadsWorkbench } from './DownloadsWorkbench';
+import { CommandPalette, ProfileSwitcherPopover } from './CommandPalette';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
 import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration, NetworkStatusResponse } from './types';
@@ -1844,10 +1846,64 @@ if (mobilePairingLanInput) {
     syncMobilePairingField();
   });
 }
-const advPanelsHost = document.getElementById('settings-advanced-panels-root');
-if (advPanelsHost) {
-  renderInto(advPanelsHost, <SettingsAdvancedPanels onProfileChanged={() => { void mediaLibraryView.load(true); }} />);
+const downloadsWorkbenchHost = document.getElementById('downloads-workbench-root');
+if (downloadsWorkbenchHost) {
+  renderInto(downloadsWorkbenchHost, <DownloadsWorkbench onImported={() => { void poll(true); libraryNeedsRefresh = true; if (activeView === 'library') void reloadLibrary(); }} />);
 }
+const profileMenu = document.getElementById('profile-switcher-menu');
+const profileBtn = document.getElementById('profile-switcher-btn');
+let cmdPaletteOpen = false;
+function renderCommandPalette() {
+  const host = document.getElementById('command-palette-root');
+  if (!host) return;
+  renderInto(host, <CommandPalette
+    open={cmdPaletteOpen}
+    onClose={() => { cmdPaletteOpen = false; renderCommandPalette(); }}
+    getLibraryEntries={() => mediaLibraryView.items.map(it => ({
+      id: it.id,
+      title: it.libraryTitle || it.catalog?.name || it.organization?.title || it.fileName,
+      year: it.organization?.year || it.catalog?.year,
+      category: it.libraryCategory,
+    }))}
+    onOpenLibraryItem={id => {
+      mediaLibraryView.selectItem(id);
+      navigate('media');
+    }}
+    onNavigateView={view => {
+      navigate(view);
+    }}
+    onOpenSettingsSection={tab => {
+      setSettingsTab(tab as SettingsTab);
+      navigate('settings');
+    }}
+    onRunGlobalSearch={q => {
+      navigate('discover');
+      const input = document.getElementById('search-query') as HTMLInputElement | null;
+      if (input) { input.value = q; input.focus(); }
+      void searchView.searchFor(q, '');
+    }}
+  />);
+}
+if (profileMenu && profileBtn) {
+  const positionProfileMenu = () => {
+    if (profileMenu.matches(':popover-open')) {
+      positionPopover(profileMenu, profileBtn, { align: 'end', prefer: 'below', maxWidth: 280 });
+    }
+  };
+  profileMenu.addEventListener('toggle', event => {
+    if ((event as ToggleEvent).newState === 'open') positionProfileMenu();
+  });
+  window.addEventListener('resize', positionProfileMenu);
+  renderInto(profileMenu, <ProfileSwitcherPopover
+    onProfileChanged={() => {
+      void mediaLibraryView.load(true);
+    }}
+  />);
+}
+document.getElementById('cmdk-trigger')?.addEventListener('click', () => {
+  cmdPaletteOpen = true;
+  renderCommandPalette();
+});
 syncMobilePairingField();
 $('mobile-pairing-copy').addEventListener('click', async () => {
   syncMobilePairingField();
@@ -1884,6 +1940,12 @@ if (browserNotifyToggle) {
 }
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing) return;
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    cmdPaletteOpen = !cmdPaletteOpen;
+    renderCommandPalette();
+    return;
+  }
   const active = document.activeElement;
   const inField = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
     (active instanceof HTMLElement && active.isContentEditable);
@@ -1970,10 +2032,14 @@ function renderSettingsStatus() {
   const dirty = settingsDirty();
   status.textContent = settingsSaving ? t('Saving…') : dirty ? t('Unsaved changes') : settingsSaved ? t('Saved') : '';
   status.dataset.dirty = String(dirty);
+  const pill = document.getElementById('settings-dirty-pill');
+  if (pill) pill.hidden = !dirty || settingsSaving;
+  document.querySelector('.settings-actions')?.classList.toggle('is-dirty', dirty && !settingsSaving);
   $('settings-form').setAttribute('aria-busy', String(settingsSaving));
 }
 let activeSettingsTab: SettingsTab = 'general';
 let settingsRefreshSeq = 0;
+const DOMAIN_SETTINGS_TABS = new Set<AdvancedSettingsDomain>(['storage', 'ecosystem', 'security']);
 function setSettingsTab(tab: SettingsTab) {
   if (tab !== activeSettingsTab) clearPanelError($('settings-dialog'));
   activeSettingsTab = tab;
@@ -1990,15 +2056,42 @@ function setSettingsTab(tab: SettingsTab) {
   if (!general) {
     settingsRefreshSeq++;
     integrationsRoot.setAttribute('aria-labelledby', `settings-tab-${tab}`);
-    renderInto(integrationsRoot, <SettingsIntegrations
-      tab={tab}
-      refreshSeq={settingsRefreshSeq}
-      mediaAvailable={!!state.Media?.Available}
-      onNotice={notice}
-      onIndexersChanged={() => searchView.invalidateOptions()}
-      onSubscriptionsChanged={() => searchView.refreshSubscriptions()}
-    />);
+    if (DOMAIN_SETTINGS_TABS.has(tab as AdvancedSettingsDomain)) {
+      renderInto(integrationsRoot, <SettingsDomainPanels
+        domain={tab as AdvancedSettingsDomain}
+        instanceTitle={state.Stats?.Title || 'Cloud Torrent'}
+        onProfileChanged={() => { void mediaLibraryView.load(true); }}
+      />);
+    } else {
+      renderInto(integrationsRoot, <SettingsIntegrations
+        tab={tab}
+        refreshSeq={settingsRefreshSeq}
+        mediaAvailable={!!state.Media?.Available}
+        onNotice={notice}
+        onIndexersChanged={() => searchView.invalidateOptions()}
+        onSubscriptionsChanged={() => searchView.refreshSubscriptions()}
+      />);
+    }
   }
+}
+const settingsSearchInput = document.getElementById('settings-search') as HTMLInputElement | null;
+if (settingsSearchInput) {
+  settingsSearchInput.addEventListener('input', () => {
+    const q = settingsSearchInput.value.trim().toLowerCase();
+    const buttons = [...$('settings-tabs').querySelectorAll<HTMLButtonElement>('[data-settings-tab]')];
+    let firstMatch: SettingsTab | null = null;
+    let activeMatches = false;
+    for (const btn of buttons) {
+      const hay = `${btn.textContent || ''} ${btn.dataset.keywords || ''}`.toLowerCase();
+      const matched = !q || hay.includes(q);
+      btn.hidden = !matched;
+      if (matched) {
+        if (!firstMatch) firstMatch = btn.dataset.settingsTab as SettingsTab;
+        if (btn.dataset.settingsTab === activeSettingsTab) activeMatches = true;
+      }
+    }
+    if (q && !activeMatches && firstMatch) setSettingsTab(firstMatch);
+  });
 }
 $('settings-tabs').addEventListener('click', event => {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-settings-tab]') : null;
@@ -2006,12 +2099,12 @@ $('settings-tabs').addEventListener('click', event => {
   setSettingsTab(button.dataset.settingsTab as SettingsTab);
 });
 $('settings-tabs').addEventListener('keydown', event => {
-  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   const tabs = [...$('settings-tabs').querySelectorAll<HTMLButtonElement>('[data-settings-tab]:not(:disabled):not([hidden])')];
   if (!tabs.length) return;
   const currentIdx = Math.max(0, tabs.findIndex(btn => btn.dataset.settingsTab === activeSettingsTab));
   const nextIdx = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
-    (currentIdx + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    (currentIdx + (event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
   event.preventDefault();
   const next = tabs[nextIdx];
   if (next?.dataset.settingsTab) {
