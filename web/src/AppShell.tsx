@@ -88,7 +88,7 @@ export function AppShell() {
           <h2 id="settings-title">{t("Settings")}</h2>
           <p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p>
         </div>
-        <button type="button" className="secondary" data-close aria-label={t("Back from settings")}>{t("Back")}</button>
+        <button type="button" className="text-button" data-close aria-label={t("Back from settings")}><span aria-hidden="true">←</span>{t("Back")}</button>
       </div>
       <div id="settings-overview-strip" className="settings-overview-strip" aria-label={t("Server overview")}>
         <div><span>{t("Status")}</span><strong id="settings-kpi-status">—</strong></div>

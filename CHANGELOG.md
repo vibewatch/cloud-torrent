@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.99] — True Full-Canvas Settings Page Layout
+
+### Improved
+- **True Full-Width Settings Page (`web/src/app.css`, `web/src/AppShell.tsx`):** Removed the legacy centered `max-width: 900px` bordered dialog container from `.settings-panel` so Settings now renders edge-to-edge on the full 1440px `--page` canvas exactly like `Movies & TV` and `Media library`, with flat first-level `.settings-card` / `.settings-disclosure-card` sections, a framed sticky left navigation rail, a full-width 4-KPI Server Overview bar, and a subtle page-style `← Back` action.
+
+---
+
 ## [0.1.98] — Visual Hierarchy, Progressive Disclosure & Full-Page Layout Consistency (#35–#38)
 
 ### Added & Improved

@@ -721,7 +721,7 @@ body:has(#media-view:not([hidden])) .notice { top: calc(var(--app-header-height,
 #confirm-message, #player-title { overflow-wrap: anywhere; word-break: break-word; }
 .confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-7); }
 
-.settings-panel { background: var(--surface); max-width: 900px; margin: var(--space-7) auto; overflow: visible; }
+.settings-panel { background: transparent; border: 0; border-radius: 0; max-width: none; width: 100%; margin: 0; padding: 0; overflow: visible; min-height: 70vh; }
 .settings-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-5); padding-bottom: var(--space-4); border-bottom: var(--border-width) solid var(--line); }
 .settings-tabs button.active { border-color: var(--line-strong); color: var(--ink-inverse); background: var(--surface-selected); }
 .settings-card-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: var(--space-4); }
@@ -769,12 +769,16 @@ input.readonly-input:hover { border-color: var(--control-border); }
 .switch-control input:focus-visible + .switch-track { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
 .switch-control input:disabled { cursor: not-allowed; }
 .switch-control input:disabled + .switch-track { opacity: var(--control-disabled-opacity); }
-.settings-advanced { margin-top: var(--space-6); border-top: var(--border-width) solid var(--line); padding-top: var(--space-5); }
-.settings-advanced summary { cursor: pointer; color: var(--muted); font-size: var(--text-body); padding: var(--space-2) 0; }
-.settings-advanced .settings-grid { margin-top: var(--space-5); grid-template-columns: minmax(0, 240px); }
+.settings-advanced:not(.settings-disclosure-card) { margin-top: var(--space-4); border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); padding: var(--space-4) var(--space-5); }
+.settings-advanced:not(.settings-disclosure-card) summary { cursor: pointer; color: var(--ink); font-size: var(--text-title); font-weight: var(--weight-title); padding: var(--space-1) 0; }
+.settings-advanced .settings-grid { margin-top: var(--space-4); grid-template-columns: minmax(0, 260px); }
 .settings-advanced p { font-size: var(--text-meta); }
+#settings-panel-general, #settings-form, #settings-integrations-root { display: flex; flex-direction: column; gap: var(--space-5); }
+#settings-panel-general[hidden], #settings-integrations-root[hidden] { display: none; }
+.metadata-credits { border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); padding: var(--space-4) var(--space-5); }
+.metadata-credits > summary { cursor: pointer; color: var(--muted); }
 .panel-actions { display: flex; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-6); }
-.settings-actions { position: sticky; bottom: var(--bottom-clearance); z-index: var(--layer-sticky); align-items: center; flex-wrap: wrap; padding: var(--space-5) 0; border-top: var(--border-width) solid var(--line); background: var(--surface); }
+.settings-actions { position: sticky; bottom: var(--bottom-clearance); z-index: var(--layer-sticky); align-items: center; flex-wrap: wrap; padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--line); border-radius: var(--radius-panel); background: var(--surface); }
 .settings-actions p { flex: 1 1 120px; font-size: var(--text-meta); }
 .settings-actions p[data-dirty="true"] { color: var(--orange); }
 .settings-actions p:empty { display: none; }
@@ -2267,9 +2271,9 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .media-directory-default { grid-column: 1; grid-row: 3; }
   .media-directory-row > button { grid-column: 2; grid-row: 3; }
   .settings-checks { display: grid; }
-  .settings-advanced > summary, .metadata-credits > summary { padding: var(--space-5) 0; }
-  .settings-actions { align-items: stretch; padding: var(--space-3) 0; }
-  .settings-actions::after { content: ""; position: absolute; top: 100%; right: calc(-1 * var(--space-6)); left: calc(-1 * var(--space-6)); height: var(--space-6); background: var(--page); pointer-events: none; }
+  .settings-advanced > summary, .metadata-credits > summary { padding: var(--space-4) 0; }
+  .settings-actions { align-items: stretch; padding: var(--space-3) var(--space-4); }
+  .settings-actions::after { content: ""; position: absolute; top: 100%; right: 0; left: 0; height: var(--space-6); background: var(--page); pointer-events: none; }
   .settings-actions p { flex-basis: 100%; }
   .settings-actions button { flex: 1; min-width: 0; white-space: normal; }
   .confirm-dialog { padding: var(--space-6); }
@@ -2551,10 +2555,10 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 /* Settings Center 2-column grouped sidebar layout (#30) */
 .settings-layout {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
-  gap: var(--space-6);
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: var(--space-7);
   align-items: start;
-  margin-top: var(--space-5);
+  margin-top: var(--space-6);
 }
 .settings-sidebar {
   position: sticky;
@@ -2562,6 +2566,10 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
 }
 .settings-search-box { display: block; width: 100%; }
 .settings-search-box input { width: 100%; }
@@ -2603,10 +2611,10 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 }
 .settings-content { min-width: 0; display: flex; flex-direction: column; gap: var(--space-5); }
 .settings-card {
-  padding: var(--space-5);
+  padding: var(--space-6);
   border: var(--border-width) solid var(--line);
   border-radius: var(--radius-panel);
-  background: var(--surface-raised);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -2851,23 +2859,27 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 
 /* Full-Page Settings Workspace & Progressive Disclosure Cards (#35) */
 .settings-page {
-  padding: var(--space-6);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .settings-page-heading {
-  padding-bottom: var(--space-5);
+  margin-bottom: var(--space-4);
+  padding: 0 0 var(--space-4);
   border-bottom: var(--border-width) solid var(--line);
 }
 .settings-overview-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
-  margin-top: var(--space-5);
+  gap: var(--space-4);
+  margin-top: 0;
 }
 .settings-overview-strip > div {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
   border: var(--border-width) solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface-soft);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -2909,7 +2921,7 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 .settings-disclosure-card {
   border: var(--border-width) solid var(--line);
   border-radius: var(--radius-panel);
-  background: var(--surface-raised);
+  background: var(--surface);
   overflow: hidden;
 }
 .settings-disclosure-card > summary {
@@ -2958,8 +2970,10 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   gap: var(--space-3);
 }
 @media (max-width: 720px) {
-  .settings-page { padding: var(--space-4); }
-  .settings-overview-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-page { padding: 0; }
+  .settings-sidebar { padding: var(--space-3); }
+  .settings-card { padding: var(--space-4); }
+  .settings-overview-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 }
 
 /* Downloads Slide-Over Workbench Sheet (#36) */
