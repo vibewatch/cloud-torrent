@@ -96,7 +96,7 @@ func (s *Server) runBatchEnrichSubtitles(targets []mediaLibraryItem) {
 	for _, it := range targets {
 		hadBefore := itemHasChineseSidecar(it)
 		if !hadBefore {
-			s.autoFetchChineseSubtitle(ctx, it.ID)
+			s.autoFetchChineseSubtitle(ctx, it.ID, 0)
 		}
 		hasAfter := itemHasChineseSidecar(it)
 		s.enrichMu.Lock()

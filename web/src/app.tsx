@@ -2095,4 +2095,18 @@ function settingsFields(): SettingsField[] {
 }
 enhanceUIControls();
 restoreNavigation();
+{
+  const initialAdd = new URLSearchParams(location.search).get('add')?.trim() || '';
+  if (initialAdd && /^(magnet:|ed2k:\/\/|https?:\/\/)/i.test(initialAdd)) {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete('add');
+    history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    navigate('library');
+    const sourceInput = document.getElementById('torrent-source') as HTMLInputElement | null;
+    if (sourceInput) {
+      sourceInput.value = initialAdd;
+      sourceInput.focus();
+    }
+  }
+}
 poll();

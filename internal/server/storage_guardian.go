@@ -342,30 +342,29 @@ func (s *Server) runAutoPipelineForNewDownloads(ctx context.Context) int {
 		imported++
 		if cfg.AutoFetchSubtitles {
 			itemID := id
-			go s.autoFetchChineseSubtitle(ctx, itemID)
+			go s.autoFetchChineseSubtitle(ctx, itemID, 2*time.Second)
 		}
 	}
 	if imported > 0 {
-		go func() {
-			if err := s.mediaLibrary.archiveCompleted(context.Background()); err != nil {
-				log.Printf("[auto-pipeline] archive error: %v", err)
-			}
-		}()
+		if err := s.mediaLibrary.archiveCompleted(ctx); err != nil {
+			log.Printf("[auto-pipeline] archive error: %v", err)
+		}
 	}
 	return imported
 }
 
-func (s *Server) autoFetchChineseSubtitle(ctx context.Context, itemID string) {
+func (s *Server) autoFetchChineseSubtitle(ctx context.Context, itemID string, settleDelay time.Duration) {
 	if s.mediaLibrary == nil {
 		return
 	}
-	// Give archive goroutine a brief moment to settle the file in the library root.
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
+	if settleDelay > 0 {
+		timer := time.NewTimer(settleDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 	}
 
 	item, ok := s.mediaLibrary.playbackItem(itemID)

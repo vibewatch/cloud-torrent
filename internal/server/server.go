@@ -147,6 +147,7 @@ type Server struct {
 	sessionKey               []byte
 	authFailures             map[string][]time.Time
 	auditMu                  sync.Mutex
+	auditLoaded              bool
 	auditLog                 []auditEvent
 	diskWarnMu               sync.Mutex
 	diskAutoPausedWarning    string

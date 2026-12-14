@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ const (
 	authFailWindow        = 5 * time.Minute
 	authFailMaxPerIP      = 10
 	auditRingMax          = 200
+	auditLogMaxBytes      = 512 << 10
 )
 
 type auditEvent struct {
@@ -235,6 +237,31 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 	}
 }
 
+func (s *Server) ensureAuditLoadedLocked() {
+	if s.auditLoaded {
+		return
+	}
+	s.auditLoaded = true
+	dir := stateDirectory(s.ConfigPath)
+	if dir == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > auditRingMax {
+		lines = lines[len(lines)-auditRingMax:]
+	}
+	for _, line := range lines {
+		var ev auditEvent
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Action != "" {
+			s.auditLog = append(s.auditLog, ev)
+		}
+	}
+}
+
 func (s *Server) recordAudit(r *http.Request, action string, detail map[string]any) {
 	ev := auditEvent{
 		Time:    time.Now().UTC().Format(time.RFC3339),
@@ -244,6 +271,7 @@ func (s *Server) recordAudit(r *http.Request, action string, detail map[string]a
 		Detail:  detail,
 	}
 	s.auditMu.Lock()
+	s.ensureAuditLoadedLocked()
 	s.auditLog = append(s.auditLog, ev)
 	if len(s.auditLog) > auditRingMax {
 		s.auditLog = s.auditLog[len(s.auditLog)-auditRingMax:]
@@ -252,8 +280,23 @@ func (s *Server) recordAudit(r *http.Request, action string, detail map[string]a
 	s.auditMu.Unlock()
 	if dir != "" {
 		_ = os.MkdirAll(dir, 0o700)
+		logPath := filepath.Join(dir, "audit.log")
+		if st, err := os.Stat(logPath); err == nil && st.Size() > auditLogMaxBytes {
+			// Compact audit.log to the bounded in-memory ring so disk usage stays capped.
+			s.auditMu.Lock()
+			var buf strings.Builder
+			for _, item := range s.auditLog {
+				if raw, err := json.Marshal(item); err == nil {
+					buf.Write(raw)
+					buf.WriteByte('\n')
+				}
+			}
+			s.auditMu.Unlock()
+			_ = writeAtomicStateFile(logPath, []byte(buf.String()))
+			return
+		}
 		if line, err := json.Marshal(ev); err == nil {
-			if f, err := os.OpenFile(filepath.Join(dir, "audit.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 				_, _ = f.Write(append(line, '\n'))
 				_ = f.Close()
 			}
@@ -270,6 +313,7 @@ func (s *Server) serveAuditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditMu.Lock()
+	s.ensureAuditLoadedLocked()
 	items := make([]auditEvent, len(s.auditLog))
 	copy(items, s.auditLog)
 	s.auditMu.Unlock()
@@ -294,16 +338,17 @@ func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	title := s.Title
-	if strings.TrimSpace(title) == "" {
+	title := strings.TrimSpace(s.Title)
+	if title == "" {
 		title = "Cloud Torrent"
 	}
+	safeTitle := html.EscapeString(title)
 	_, _ = io.WriteString(w, `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · `+title+`</title>
+<title>Sign in · `+safeTitle+`</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#1c1f2e,#090a0f 65%);color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
@@ -321,7 +366,7 @@ func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 </head>
 <body>
   <form class="card" id="login-form">
-    <h1><span class="dot"></span>`+title+`</h1>
+    <h1><span class="dot"></span>`+safeTitle+`</h1>
     <p class="sub">Sign in to access your private cinema &amp; downloads.</p>
     <label>Username<input name="username" autocomplete="username" required autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>

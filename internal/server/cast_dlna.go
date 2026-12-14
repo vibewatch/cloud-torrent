@@ -232,6 +232,9 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 			s.castMu.Unlock()
 			writeJSON(w, map[string]any{"devices": all})
 		case http.MethodPost:
+			if !s.enforceAdminProfile(w, r) {
+				return
+			}
 			var req struct {
 				Location string `json:"location"`
 			}
@@ -246,7 +249,12 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 				return
 			}
 			client := &http.Client{Timeout: 3 * time.Second}
-			resp, err := client.Get(loc)
+			descReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, loc, nil)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			resp, err := client.Do(descReq)
 			if err != nil {
 				http.Error(w, "Failed to reach DLNA device: "+err.Error(), http.StatusBadGateway)
 				return
@@ -297,7 +305,12 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 			return
 		}
 		base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
-		if base == "" {
+		if base != "" {
+			if bu, err := url.Parse(base); err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
+				http.Error(w, "Invalid baseUrl", http.StatusBadRequest)
+				return
+			}
+		} else {
 			scheme := "http"
 			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 				scheme = "https"

@@ -4,6 +4,18 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.96] — Deep Security, Concurrency & UX Review Fixes
+
+### Fixed
+- **Branded `/login` HTML Escaping & Audit Log Compaction (`internal/server/auth_security.go`):** Escaped `Server.Title` with `html.EscapeString` on `/login`, loaded persisted audit history on startup, and compacted `audit.log` automatically above 512 KiB.
+- **Offline Pack Data Race (`internal/server/media_offline_pack.go`):** Copied `offlinePackJob` snapshot inside `offlinePackMu` before encoding JSON.
+- **Auto-Import & Batch-Import Lifecycle (`internal/server/storage_guardian.go`, `internal/server/media_batch_import.go`, `internal/server/media_batch_enrich.go`):** Passed cancellable request/worker `ctx` to `archiveCompleted` (eliminating background teardown races under `-race`) and removed unnecessary 2-second per-item sleep during stored-library batch subtitle enrichment.
+- **DLNA Cast & Fleet Federation Hardening (`internal/server/cast_dlna.go`, `internal/server/federation.go`):** Enforced admin profile role on `POST /api/cast/devices`, bound outbound HTTP calls to `r.Context()`, validated `baseUrl` scheme/host on `cast/play`, rejected path separators in proxied fleet stream `itemId`, closed idle transport connections after proxied streams, and populated `libraryCount` in `/api/fleet/overview`.
+- **Bookmarklet CSRF Compatibility (`web/src/SettingsAdvancedPanels.tsx`, `web/src/app.tsx`):** Updated the browser Bookmarklet to open a safe same-origin `/?add=<link>` navigation that prefills Quick Add instead of issuing a cross-origin POST blocked by `sameOrigin` CSRF defenses.
+- **Mobile Native Brightness Double-Dimming & Bluetooth Previous Track (`mobile/lib/features/player/cinema_player_screen.dart`):** Disabled the software black dimming veil whenever native OS screen brightness is active (preventing dark double-dimmed video), and wired Bluetooth `'previous'` command handling.
+
+---
+
 ## [0.1.95] — Zero-mmap RSS Cap, Auto-Swap Worker, Junk Sweeper, Transfer Ledger & Branded Login (#22–#29)
 
 ### Added & Improved

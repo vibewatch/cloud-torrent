@@ -168,7 +168,7 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 		}
 		rest := strings.TrimPrefix(sub, "nodes/")
 		nodeID, itemID, ok := strings.Cut(rest, "/stream/")
-		if !ok || nodeID == "" || itemID == "" {
+		if !ok || nodeID == "" || itemID == "" || strings.ContainsAny(itemID, `/\.`) {
 			http.NotFound(w, r)
 			return
 		}
@@ -188,7 +188,9 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 		if rng := r.Header.Get("Range"); rng != "" {
 			req.Header.Set("Range", rng)
 		}
-		client := &http.Client{}
+		transport := &http.Transport{DisableKeepAlives: true}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport}
 		resp, err := client.Do(req)
 		if err != nil {
 			http.Error(w, "Peer stream unreachable: "+err.Error(), http.StatusBadGateway)
@@ -298,6 +300,18 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 						}
 						if json.Unmarshal(sb, &so) == nil && len(so.Roots) > 0 {
 							st.FreeBytes = so.Roots[0].FreeBytes
+						}
+					}
+				}
+				if lReq, err := node.newRequest(r.Context(), http.MethodGet, "/api/media-library?storage=stored&limit=1", nil); err == nil {
+					if lResp, err := client.Do(lReq); err == nil {
+						lb, _ := io.ReadAll(io.LimitReader(lResp.Body, 64<<10))
+						lResp.Body.Close()
+						var lr struct {
+							Total int `json:"total"`
+						}
+						if json.Unmarshal(lb, &lr) == nil {
+							st.LibrarySize = lr.Total
 						}
 					}
 				}

@@ -88,6 +88,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   String _activeSubtitleLabel = '';
   bool _pipSupported = false;
   bool _inPip = false;
+  bool _hasNativeBrightness = false;
   String? _playbackError;
   StreamSubscription<bool>? _pipSub;
   StreamSubscription<String>? _mediaCmdSub;
@@ -206,7 +207,10 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     setState(() {
       _pipSupported = supported;
       _inPip = bridge.isInPip;
-      if (sysBright != null) _brightness = sysBright.clamp(0.1, 1.0);
+      if (sysBright != null) {
+        _hasNativeBrightness = true;
+        _brightness = sysBright.clamp(0.1, 1.0);
+      }
       if (sysVol != null) _volumePercent = (sysVol * 100).clamp(0.0, 100.0);
     });
     _pipSub = bridge.pipModeStream.listen((active) {
@@ -226,6 +230,13 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         case 'next':
           final n = _nextEpisode;
           if (n != null) unawaited(_openItem(n, resumeSeconds: 0));
+        case 'previous':
+          if (_contentPositionSec > 5) {
+            unawaited(_seekToContentSec(0));
+          } else {
+            final idx = widget.playlist.indexWhere((e) => e.id == _currentItem.id);
+            if (idx > 0) unawaited(_openItem(widget.playlist[idx - 1], resumeSeconds: 0));
+          }
         case 'stop':
           unawaited(_player.pause());
       }
@@ -1223,8 +1234,8 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
               ),
             ),
 
-            // Software brightness veil (left-side vertical swipe)
-            if (_brightness < 0.99)
+            // Software brightness veil fallback only when native OS brightness is unavailable
+            if (!_hasNativeBrightness && _brightness < 0.99)
               IgnorePointer(
                 child: Container(
                   color: Colors.black.withValues(alpha: (1.0 - _brightness).clamp(0.0, 0.78)),

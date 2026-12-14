@@ -167,7 +167,8 @@ func TestOfflinePackDownloadAndTelegramCommandsAndBrandedLogin(t *testing.T) {
 		t.Fatalf("autoReplaceSweep returned %d when disabled", got)
 	}
 
-	// 4. Branded /login page & redirect for browser HTML requests, while /api/* still returns 401 Basic Auth.
+	// 4. Branded /login page escapes HTML in s.Title, redirects browser HTML requests, while /api/* still returns 401 Basic Auth.
+	srv.Title = `<script>alert("xss")</script>`
 	reqBrowser := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqBrowser.Header.Set("Accept", "text/html,application/xhtml+xml")
 	recBrowser := httptest.NewRecorder()
@@ -177,8 +178,16 @@ func TestOfflinePackDownloadAndTelegramCommandsAndBrandedLogin(t *testing.T) {
 	}
 	recLoginPage := httptest.NewRecorder()
 	handler.ServeHTTP(recLoginPage, httptest.NewRequest(http.MethodGet, "/login", nil))
-	if recLoginPage.Code != http.StatusOK || !strings.Contains(recLoginPage.Body.String(), "/login.js") {
-		t.Fatalf("GET /login = %d", recLoginPage.Code)
+	if recLoginPage.Code != http.StatusOK || !strings.Contains(recLoginPage.Body.String(), "/login.js") || strings.Contains(recLoginPage.Body.String(), "<script>alert") {
+		t.Fatalf("GET /login failed or unescaped title: status=%d body=%s", recLoginPage.Code, recLoginPage.Body.String())
+	}
+	// Verify fleet stream rejects itemId with path separators.
+	reqBadFleet := httptest.NewRequest(http.MethodGet, "/api/fleet/nodes/n1/stream/a/b", nil)
+	reqBadFleet.SetBasicAuth("admin", "pass123")
+	recBadFleet := httptest.NewRecorder()
+	handler.ServeHTTP(recBadFleet, reqBadFleet)
+	if recBadFleet.Code != http.StatusNotFound {
+		t.Fatalf("fleet stream traversal = %d, want 404", recBadFleet.Code)
 	}
 	recLoginJS := httptest.NewRecorder()
 	handler.ServeHTTP(recLoginJS, httptest.NewRequest(http.MethodGet, "/login.js", nil))

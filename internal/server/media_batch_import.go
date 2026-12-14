@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 type batchImportReadyEntry struct {
@@ -160,16 +161,14 @@ func (s *Server) serveMediaBatchImport(w http.ResponseWriter, r *http.Request, a
 			imported = append(imported, id)
 			if req.FetchSubtitles {
 				itemID := id
-				go s.autoFetchChineseSubtitle(context.Background(), itemID)
+				go s.autoFetchChineseSubtitle(context.Background(), itemID, 2*time.Second)
 			}
 		}
 		if len(imported) > 0 {
 			s.recordAudit(r, "batch_import", map[string]any{"count": len(imported)})
-			go func() {
-				if err := s.mediaLibrary.archiveCompleted(context.Background()); err != nil {
-					log.Printf("[batch-import] archive error: %v", err)
-				}
-			}()
+			if err := s.mediaLibrary.archiveCompleted(r.Context()); err != nil {
+				log.Printf("[batch-import] archive error: %v", err)
+			}
 		}
 		writeJSON(w, map[string]any{
 			"imported": imported,

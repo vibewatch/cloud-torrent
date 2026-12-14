@@ -448,7 +448,7 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
     } catch { /* ignore */ }
   };
 
-  const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;fetch('${location.origin}/api/url',{method:'POST',credentials:'include',body:pick}).then(r=>alert(r.ok?'Queued in Cloud Torrent!':'Failed: HTTP '+r.status)).catch(e=>alert(e));})();`;
+  const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;window.open('${location.origin}/?add='+encodeURIComponent(pick),'_blank');})();`;
 
   const candidates = [...(storage?.watchedOld || []), ...(storage?.unimportedDownloads || [])];
 

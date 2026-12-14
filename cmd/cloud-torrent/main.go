@@ -13,7 +13,7 @@ import (
 	"github.com/jpillora/opts"
 )
 
-var version = "0.1.95" // Overridden by ldflags for tagged releases.
+var version = "0.1.96" // Overridden by ldflags for tagged releases.
 
 func configureDefaultFileIO() {
 	// Default to classic pread/pwrite file I/O instead of mmap so sustained

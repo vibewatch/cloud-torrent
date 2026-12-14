@@ -170,18 +170,23 @@ func (s *Server) serveMediaOfflinePack(w http.ResponseWriter, r *http.Request, r
 	}
 	key := fmt.Sprintf("%s:%d", itemID, maxH)
 	s.offlinePackMu.Lock()
-	job := s.offlinePacks[key]
+	var snap offlinePackJob
+	hasJob := false
+	if job := s.offlinePacks[key]; job != nil {
+		snap = *job
+		hasJob = true
+	}
 	s.offlinePackMu.Unlock()
-	if job == nil {
+	if !hasJob {
 		http.NotFound(w, r)
 		return
 	}
 	writeJSON(w, map[string]any{
-		"itemId":      job.ItemID,
-		"maxHeight":   job.MaxHeight,
-		"status":      job.Status,
-		"error":       job.Error,
-		"size":        job.Size,
+		"itemId":      snap.ItemID,
+		"maxHeight":   snap.MaxHeight,
+		"status":      snap.Status,
+		"error":       snap.Error,
+		"size":        snap.Size,
 		"downloadUrl": downloadURL,
 	})
 }
