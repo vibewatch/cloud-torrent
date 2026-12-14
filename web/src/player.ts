@@ -4274,6 +4274,7 @@ export class Player {
     void this.release(this.job?.id); this.job = null; this.jobPollFailures = 0;
     this.path = null; this.preparing = false; this.compatible = false; this.hlsStartOffset = 0; this.transcodeEscalated = false;
     this.media.setVirtualTimeline(null);
+    this.media.setTrickplayUrl(null);
     this.itemId = null; this.itemNavigator = null; this.autoplayRequested = false;
     this.rawSourceURL = ''; this.sourceType = undefined; this.probedFormat = ''; this.activeNativeAudioParam = '';
     this.streamMode = false; this.upNextDismissed = false;
@@ -4469,6 +4470,11 @@ export class Player {
       contentURL: `/api/media-library/${encodeURIComponent(itemId)}/content`,
       onNavigate: groupPlaylist && keys.length > 1 ? groupPlaylist.onSelect : undefined,
     });
+    if (mediaType !== 'audio') {
+      this.media.setTrickplayUrl(`/api/media/trickplay/${encodeURIComponent(itemId)}/vtt`);
+    } else {
+      this.media.setTrickplayUrl(null);
+    }
   }
 
   navigate(direction: number, autoplay = !this.media.paused()): void {

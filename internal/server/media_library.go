@@ -576,6 +576,7 @@ acquisitionsLoop:
 		opLocked = false
 		m.server.opMu.Unlock()
 		m.autoImportVerifiedCatalogItems(ctx)
+		m.server.runAutoPipelineForNewDownloads(ctx)
 		m.server.opMu.Lock()
 		opLocked = true
 		m.completeFinishedTorrents(m.server.engine.Config().DownloadDirectory, m.server.engine.GetTorrentSummaries())

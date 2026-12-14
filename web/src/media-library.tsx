@@ -35,18 +35,43 @@ interface PreviewResponse { status: string; error?: string; images: PreviewImage
 interface PreviewState extends PreviewResponse { frames: PreviewImage[]; signature: string }
 interface LibraryItem extends Omit<MediaItem, 'catalog'> { catalog?: Partial<Release> }
 
-export function mediaGroups(items: LibraryItem[]): { id: string; name: string; folder: boolean; members: LibraryItem[] }[] {
-  const groups = new Map<string, { id: string; name: string; folder: boolean; members: LibraryItem[] }>();
+function movieVersionKey(item: LibraryItem): string | null {
+  if (item.storageState !== 'stored' || item.groupFolder) return null;
+  const cat = item.libraryCategory || item.catalog?.kind;
+  if (cat !== 'movie') return null;
+  if (item.catalog?.id) return `mv:cat:${item.catalog.id}`;
+  const baseTitle = (item.libraryTitle || item.organization?.title || '').trim().toLowerCase();
+  const year = item.organization?.year || item.catalog?.year || 0;
+  if (baseTitle && year > 1900) return `mv:ty:${baseTitle}:${year}`;
+  return null;
+}
+
+export function mediaGroups(items: LibraryItem[]): { id: string; name: string; folder: boolean; multiVersion?: boolean; members: LibraryItem[] }[] {
+  const groups = new Map<string, { id: string; name: string; folder: boolean; multiVersion?: boolean; members: LibraryItem[] }>();
   for (const item of items) {
-    const id = item.groupId || item.id;
+    const mvKey = movieVersionKey(item);
+    const id = mvKey || item.groupId || item.id;
     let group = groups.get(id);
     if (!group) {
-      group = { id, name: item.groupFolder ? item.groupName || item.fileName : title(item), folder: !!item.groupFolder, members: [] };
+      group = {
+        id,
+        name: item.groupFolder ? item.groupName || item.fileName : title(item),
+        folder: !!item.groupFolder,
+        multiVersion: !!mvKey,
+        members: [],
+      };
       groups.set(id, group);
     }
     group.members.push(item);
   }
   for (const group of groups.values()) {
+    if (group.multiVersion) {
+      group.multiVersion = group.members.length > 1;
+      if (group.multiVersion) {
+        group.members.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+      }
+      continue;
+    }
     if (!group.folder) continue;
     group.members.sort((a, b) => {
       const aDepth = (a.groupMemberName || a.fileName).split('/').length;
@@ -70,6 +95,127 @@ export function mediaGroups(items: LibraryItem[]): { id: string; name: string; f
     });
   }
   return [...groups.values()];
+}
+
+function MediaShareCastTools({ itemId }: { itemId: string }) {
+  const [mode, setMode] = useState<'none' | 'share' | 'cast'>('none');
+  const [ttl, setTtl] = useState(86400);
+  const [shareUrl, setShareUrl] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [devices, setDevices] = useState<{ id: string; name: string; manufacturer?: string }[]>([]);
+  const [activeCastId, setActiveCastId] = useState('');
+  const [manualUrl, setManualUrl] = useState('');
+
+  const createShare = async () => {
+    setBusy(true); setStatus('');
+    try {
+      const res = await request('/api/media/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itemId, ttlSeconds: ttl }),
+      });
+      const data = await res.json() as { sharePath: string };
+      const full = `${location.origin}${data.sharePath}`;
+      setShareUrl(full);
+      try { await navigator.clipboard.writeText(full); setStatus(t('Share link copied to clipboard.')); } catch { setStatus(t('Share link created.')); }
+    } catch (err) { setStatus(errorMessage(err)); }
+    finally { setBusy(false); }
+  };
+
+  const scanCast = async () => {
+    setBusy(true); setStatus('');
+    try {
+      const res = await request('/api/cast/devices');
+      const data = await res.json() as { devices: { id: string; name: string; manufacturer?: string }[] };
+      setDevices(data.devices || []);
+      if (!(data.devices || []).length) setStatus(t('No DLNA TVs discovered on local network. You can add a device URL manually.'));
+    } catch (err) { setStatus(errorMessage(err)); }
+    finally { setBusy(false); }
+  };
+
+  const addManualCast = async () => {
+    if (!manualUrl.trim()) return;
+    setBusy(true); setStatus('');
+    try {
+      await request('/api/cast/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location: manualUrl.trim() }),
+      });
+      setManualUrl('');
+      await scanCast();
+    } catch (err) { setStatus(errorMessage(err)); }
+    finally { setBusy(false); }
+  };
+
+  const playOnDevice = async (deviceId: string) => {
+    setBusy(true); setStatus('');
+    try {
+      await request('/api/cast/play', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId, itemId, baseUrl: location.origin }),
+      });
+      setActiveCastId(deviceId);
+      setStatus(t('Casting started on TV.'));
+    } catch (err) { setStatus(errorMessage(err)); }
+    finally { setBusy(false); }
+  };
+
+  const controlCast = async (action: 'play' | 'pause' | 'stop') => {
+    if (!activeCastId) return;
+    try {
+      await request('/api/cast/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: activeCastId, action }),
+      });
+      if (action === 'stop') setActiveCastId('');
+    } catch (err) { setStatus(errorMessage(err)); }
+  };
+
+  return <div className="media-share-cast-wrap">
+    <div className="media-share-cast-triggers">
+      <button type="button" className="small secondary" onClick={() => setMode(mode === 'share' ? 'none' : 'share')}>{t('Share link')}</button>
+      <button type="button" className="small secondary" onClick={() => {
+        const next = mode === 'cast' ? 'none' : 'cast';
+        setMode(next);
+        if (next === 'cast') void scanCast();
+      }}>{t('Cast to TV')}</button>
+    </div>
+    {mode === 'share' && <div className="media-share-cast-panel">
+      <div className="settings-inline-actions">
+        <select aria-label={t('Link expiry')} value={ttl} onChange={e => setTtl(Number(e.currentTarget.value))}>
+          <option value={3600}>{t('1 hour')}</option>
+          <option value={86400}>{t('24 hours')}</option>
+          <option value={604800}>{t('7 days')}</option>
+        </select>
+        <button type="button" className="small primary" disabled={busy} onClick={() => void createShare()}>{t('Create guest link')}</button>
+      </div>
+      {shareUrl && <input className="readonly-input" readOnly value={shareUrl} onFocus={e => e.currentTarget.select()} />}
+      {status && <p className="muted" role="status">{status}</p>}
+    </div>}
+    {mode === 'cast' && <div className="media-share-cast-panel">
+      <div className="settings-inline-actions">
+        <button type="button" className="small secondary" disabled={busy} onClick={() => void scanCast()}>{t('Scan DLNA TVs')}</button>
+        {activeCastId && <>
+          <button type="button" className="small secondary" onClick={() => void controlCast('play')}>{t('Play')}</button>
+          <button type="button" className="small secondary" onClick={() => void controlCast('pause')}>{t('Pause')}</button>
+          <button type="button" className="small danger" onClick={() => void controlCast('stop')}>{t('Stop')}</button>
+        </>}
+      </div>
+      {devices.length > 0 && <div className="media-version-pills">
+        {devices.map(d => <button key={d.id} type="button" className={`small ${d.id === activeCastId ? 'primary' : 'secondary'}`} disabled={busy}
+          onClick={() => void playOnDevice(d.id)}>{d.name}{d.manufacturer ? ` (${d.manufacturer})` : ''}</button>)}
+      </div>}
+      <div className="settings-inline-actions">
+        <input value={manualUrl} onChange={e => setManualUrl(e.currentTarget.value)} placeholder="http://192.168.1.x:49152/desc.xml" />
+        <button type="button" className="small secondary" disabled={busy || !manualUrl.trim()} onClick={() => void addManualCast()}>{t('Add TV URL')}</button>
+      </div>
+      {status && <p className="muted" role="status">{status}</p>}
+    </div>}
+  </div>;
 }
 
 function MediaMembers({ group, selected, disabled, watchHistory }: {
@@ -1293,7 +1439,15 @@ export class MediaLibraryView {
               </div>
             </div>
           </header>
-          {multiMember && <p className="media-selected-file"><span>{t('Selected file')}</span>
+          {multiMember && group?.multiVersion && <div className="media-version-pills" role="group" aria-label={t('Versions')}>
+            <span className="muted">{t('Version')}:</span>
+            {group.members.map(ver => <button key={ver.id} type="button" className={`small${ver.id === item.id ? ' primary' : ' secondary'}`}
+              data-media-action="select-member" data-media-target={ver.id} aria-pressed={ver.id === item.id} disabled={this.working}>
+              {ver.organization?.resolution || ver.fileName} · {bytes(ver.size)}
+            </button>)}
+          </div>}
+          {!this.inspection && item.storageState === 'stored' && <MediaShareCastTools itemId={item.id} />}
+          {multiMember && !group?.multiVersion && <p className="media-selected-file"><span>{t('Selected file')}</span>
             <strong title={item.groupMemberName || item.fileName}>{item.groupMemberName || item.fileName}</strong></p>}
           {(groupDeleteArmed || this.armedDelete === item.id) && <section className="media-delete-confirmation" aria-label={t('Confirm deletion')}>
             <p className="inline-alert warning">

@@ -4,6 +4,8 @@ import { Player } from './player.js';
 import { Fragment, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { LibraryTree, type ActiveFileInfo, type UnifiedEntry } from './LibraryTree';
 import { renderInto } from './render';
+import { qrCodeToSvg } from './qrcode.js';
+import { SettingsAdvancedPanels } from './SettingsAdvancedPanels';
 import { $ } from './elements';
 import { element as nativeElement } from './dom';
 import type { AcquisitionTitleStatus, AppState, Torrent, TorrentFile, LibraryFile, Configuration, NetworkStatusResponse } from './types';
@@ -1258,6 +1260,27 @@ document.addEventListener('click', async event => {
   }
   if (action === 'open-library') { navigate('library'); return; }
   if (action === 'open-media-library') { navigate('media'); return; }
+  if (action === 'torrent-stream') {
+    const torrent = state.Torrents?.[hash];
+    if (torrent && !transferFiles.get(hash)?.loaded) {
+      try { await loadTorrentFiles(hash); } catch { /* fall back */ }
+    }
+    const files = torrent ? torrentFiles(hash, torrent) : [];
+    const playable = files
+      .filter(f => isMedia(f.Path))
+      .sort((a, b) => (Number(b.Size) || 0) - (Number(a.Size) || 0))[0];
+    if (playable) {
+      await player.open(playable.Path, [playable.Path], true, target, {
+        title: playable.Path.split('/').pop() || torrent?.Name || hash,
+        contentURL: `/api/stream/${playable.Path.split('/').map(encodeURIComponent).join('/')}`,
+        fileName: playable.Path,
+        streamMode: true,
+      });
+    } else {
+      notice(t('No playable audio or video files in this torrent'), true);
+    }
+    return;
+  }
   if (action === 'torrent-open-files') {
     const torrent = state.Torrents?.[hash];
     if (torrent && !transferFiles.get(hash)?.loaded) {
@@ -1782,11 +1805,35 @@ $('stat-speed-cap').addEventListener('click', () => navigate('settings'));
 function syncMobilePairingField() {
   const input = document.getElementById('mobile-pairing-uri') as HTMLInputElement | null;
   if (!input) return;
+  const lanInput = document.getElementById('mobile-pairing-lan') as HTMLInputElement | null;
   const params = new URLSearchParams({
     url: location.origin,
     name: state.Stats?.Title || 'Cloud Torrent',
   });
-  input.value = `cloudtorrent://connect?${params.toString()}`;
+  const lan = lanInput?.value.trim() || '';
+  if (lan) params.set('lan', lan);
+  const uri = `cloudtorrent://connect?${params.toString()}`;
+  input.value = uri;
+  const qrBox = document.getElementById('mobile-pairing-qr');
+  if (qrBox) {
+    try {
+      qrBox.innerHTML = qrCodeToSvg(uri);
+    } catch {
+      qrBox.textContent = '';
+    }
+  }
+}
+const mobilePairingLanInput = document.getElementById('mobile-pairing-lan') as HTMLInputElement | null;
+if (mobilePairingLanInput) {
+  try { mobilePairingLanInput.value = localStorage.getItem('ct.pairingLanUrl') || ''; } catch { /* ignore */ }
+  mobilePairingLanInput.addEventListener('input', () => {
+    try { localStorage.setItem('ct.pairingLanUrl', mobilePairingLanInput.value.trim()); } catch { /* ignore */ }
+    syncMobilePairingField();
+  });
+}
+const advPanelsHost = document.getElementById('settings-advanced-panels-root');
+if (advPanelsHost) {
+  renderInto(advPanelsHost, <SettingsAdvancedPanels onProfileChanged={() => { void mediaLibraryView.load(true); }} />);
 }
 syncMobilePairingField();
 $('mobile-pairing-copy').addEventListener('click', async () => {
@@ -2028,7 +2075,8 @@ $('settings-form').addEventListener('invalid', event => {
 type SettingsField = HTMLInputElement & { name: keyof Configuration };
 function settingsFields(): SettingsField[] {
   const keys = new Set<keyof Configuration>(['DownloadDirectory', 'DownloadRateLimit', 'UploadRateLimit',
-    'AutoStart', 'EnableUpload', 'EnableSeeding', 'DisableEncryption', 'IncomingPort',
+    'AutoStart', 'AutoImportCompleted', 'AutoFetchSubtitles', 'DiskLowWarningGiB',
+    'EnableUpload', 'EnableSeeding', 'DisableEncryption', 'IncomingPort',
     'MaxActiveDownloads', 'CompletedRetentionHours']);
   return [...$('settings-form').querySelectorAll('input')].filter((field): field is SettingsField =>
     keys.has(field.name as keyof Configuration));

@@ -4,6 +4,24 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.92] — Strong-Scenario Full-Stack Upgrade (#2–#13)
+
+### Added
+- **Sequential Stream-While-Downloading (`#2`):** Added `GET /api/torrents/{infohash}/stream` (auto-selecting primary video or `?file=...`) plus 1-tap **Stream now** buttons on active torrents across Web (`Transfers.tsx`) and Flutter Mobile (`DownloadsScreen` + `CinemaPlayerScreen`).
+- **Expiring Signed Guest Share Links (`#3`):** Added `internal/server/share_links.go` (`POST /api/media/share`, `GET/DELETE /api/media/shares`, public single-item `/share/{token}` cinema player page and `/api/share/{token}/{info,stream,sidecar}`) plus Web & Mobile Share Link UIs.
+- **Zero-Touch Post-Download Pipeline & NAS Storage Guardian (`#4`):** Added opt-in `AutoImportCompleted`, `AutoFetchSubtitles`, and `DiskLowWarningGiB`, `GET /api/storage/overview` (`statfs` root capacity + watched-old/unimported cleanup candidates), and `POST /api/storage/cleanup` across Go, Web, and Mobile.
+- **Seek Thumbnail Storyboards / Trickplay (`#5`):** Added cached on-demand FFmpeg sprite + WebVTT generation (`GET /api/media/trickplay/{id}/{vtt,sprite.jpg}`) with floating scrub thumbnail previews in Web (`videojs.ts`) and Mobile (`CinemaPlayerScreen`).
+- **Multi-Version Movie Merging & Cross-Library Cast/Director Links (`#6`):** Grouped multi-version copies of the same movie into a single poster card with a **Version Picker** and clickable cast/director library filtering across Web & Mobile.
+- **Multi-User Family Profiles & Mobile Biometric Lock (`#7`):** Added `internal/server/profiles.go` with `X-Profile-Id`-isolated watch history/favorites, optional PIN verification, and non-admin destructive guards, plus native Android/iOS biometric/device-credential lock on Mobile.
+- **Mobile Player Pro (`#8`):** Added libmpv dual subtitles (`secondary-sid`), native Android/iOS OS brightness & volume gestures, smart Skip Intro button, and Sleep Timer across `CinemaPlayerScreen` & `AudioPlayerController`.
+- **Mobile `.torrent` Upload, Clipboard Smart Detection & External Player Handoff (`#9`):** Added native `.torrent` picker + `ACTION_VIEW` intent upload, foreground clipboard magnet/eD2K/pairing link detection, and signed-URL external player handoff (VLC/Infuse/MX Player).
+- **Web SVG QR Pairing, Mobile QR Scanner & Dual LAN/WAN Auto-Switch (`#10`):** Added zero-dependency ISO QR SVG generator in Web Settings (`qrcode.ts`), native iOS/Android QR scan entry, optional `lanUrl` in `ServerProfile`, and automatic 650ms LAN/WAN probing with live `LAN`/`WAN` badge.
+- **Background-Resilient Offline Downloads & Data Guards (`#11`):** Added Android `OfflineDownloadService` foreground service + iOS `beginBackgroundTask`, native Wi-Fi/Cellular connectivity guards, 1-tap **Download Season** batch caching, cellular original-quality warning, and Smart Downloads auto-cleanup.
+- **Native OS MediaSession, Completion Notifications & Music Queue (`#12`):** Added Android `MediaSession` & iOS `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter`, local download-completion notifications, full Music Play Queue sheet (shuffle/repeat/sleep timer), and iOS PiP hooks.
+- **DLNA/UPnP TV Casting (+ AirPlay), Trakt/Douban Sync & Android TV Focus UI (`#13`):** Added pure-Go SSDP + SOAP AVTransport DLNA casting (`internal/server/cast_dlna.go`) with Web/Mobile Cast controls + iOS `AVRoutePickerView`, Trakt API push & Douban/Trakt UTF-8 CSV import/export (`internal/server/sync_providers.go`), and Android TV high-contrast D-Pad focus mode.
+
+---
+
 ## [0.1.91] — Fullscreen Mouse Cursor Auto-Hide
 
 ### Fixed

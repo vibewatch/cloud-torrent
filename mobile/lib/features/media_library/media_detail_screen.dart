@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/media.dart';
+import '../../core/platform/native_bridge.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/poster_image.dart';
 import '../player/cinema_player_screen.dart';
@@ -99,6 +101,220 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openShareSheet() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final s = AppStrings.of(context);
+    var ttl = 86400;
+    String? createdUrl;
+    var busy = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(s.createGuestLink, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final opt in const [(3600, '1h'), (86400, '24h'), (604800, '7d')])
+                      ChoiceChip(
+                        label: Text(opt.$2),
+                        selected: ttl == opt.$1,
+                        onSelected: (_) => setSheet(() => ttl = opt.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setSheet(() => busy = true);
+                          try {
+                            final resp = await api.createShareLink(_selected.id, ttlSeconds: ttl);
+                            final path = resp['sharePath']?.toString() ?? '';
+                            if (path.isNotEmpty) {
+                              setSheet(() => createdUrl = api.resolveAssetUrl(path));
+                            }
+                          } finally {
+                            setSheet(() => busy = false);
+                          }
+                        },
+                  icon: const Icon(Icons.link_rounded),
+                  label: Text(s.shareGuestLink),
+                ),
+                if (createdUrl != null) ...[
+                  const SizedBox(height: 12),
+                  SelectableText(createdUrl!, style: const TextStyle(fontSize: 12.5)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            unawaited(Clipboard.setData(ClipboardData(text: createdUrl!)));
+                            Navigator.pop(ctx);
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: Text(s.copy),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            unawaited(
+                              NativePlatformBridge.instance.shareText(
+                                '${_primary.displayTitle}\n$createdUrl',
+                                subject: _primary.displayTitle,
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.share_rounded, size: 18),
+                          label: Text(s.shareGuestLink),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCastSheet() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final s = AppStrings.of(context);
+    var devices = <Map<String, dynamic>>[];
+    var loading = true;
+    String? activeDevId;
+    String? msg;
+    final manualCtrl = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          if (loading) {
+            loading = false;
+            unawaited(
+              api.listCastDevices().then((list) {
+                if (ctx.mounted) setSheet(() => devices = list);
+              }).catchError((Object e) {
+                if (ctx.mounted) setSheet(() => msg = e.toString());
+              }),
+            );
+          }
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.viewInsetsOf(ctx).bottom + 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: Text(s.castToTv, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+                      TextButton.icon(
+                        onPressed: () => unawaited(NativePlatformBridge.instance.showAirPlayPicker()),
+                        icon: const Icon(Icons.airplay_rounded, size: 18),
+                        label: Text(s.airPlay),
+                      ),
+                    ],
+                  ),
+                  if (devices.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(s.isZh ? '暂未发现局域网 DLNA 电视，可手动填写设备 XML 地址。' : 'No DLNA TVs found yet. You can add a device URL below.'),
+                    ),
+                  for (final dev in devices)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.tv_rounded, color: CinemaColors.accent),
+                      title: Text(dev['name']?.toString() ?? 'TV'),
+                      subtitle: Text(dev['manufacturer']?.toString() ?? ''),
+                      trailing: FilledButton(
+                        onPressed: () async {
+                          final devId = dev['id']?.toString() ?? '';
+                          try {
+                            await api.castPlay(deviceId: devId, itemId: _selected.id);
+                            setSheet(() {
+                              activeDevId = devId;
+                              msg = s.isZh ? '已开始投屏播放' : 'Casting started';
+                            });
+                          } catch (e) {
+                            setSheet(() => msg = e.toString());
+                          }
+                        },
+                        child: Text(s.play),
+                      ),
+                    ),
+                  if (activeDevId != null)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(onPressed: () => unawaited(api.castControl(deviceId: activeDevId!, action: 'play')), icon: const Icon(Icons.play_arrow_rounded)),
+                        IconButton(onPressed: () => unawaited(api.castControl(deviceId: activeDevId!, action: 'pause')), icon: const Icon(Icons.pause_rounded)),
+                        IconButton(onPressed: () => unawaited(api.castControl(deviceId: activeDevId!, action: 'stop')), icon: const Icon(Icons.stop_rounded)),
+                      ],
+                    ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: manualCtrl,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            hintText: 'http://192.168.1.50:49152/desc.xml',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: () async {
+                          if (manualCtrl.text.trim().isEmpty) return;
+                          try {
+                            await api.addCastDevice(manualCtrl.text.trim());
+                            manualCtrl.clear();
+                            final list = await api.listCastDevices();
+                            setSheet(() => devices = list);
+                          } catch (e) {
+                            setSheet(() => msg = e.toString());
+                          }
+                        },
+                        child: Text(s.add),
+                      ),
+                    ],
+                  ),
+                  if (msg != null) ...[
+                    const SizedBox(height: 8),
+                    Text(msg!, style: const TextStyle(fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    manualCtrl.dispose();
   }
 
   Future<void> _openMetadataMatcher() async {
@@ -269,17 +485,64 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                           );
                         }
                         return OutlinedButton.icon(
-                          onPressed: () => unawaited(widget.controller.offline.enqueueDownload(api, _selected)),
+                          onPressed: () async {
+                            final ok = await widget.controller.offline.enqueueDownload(
+                              api,
+                              _selected,
+                              wifiOnly: widget.controller.playerPrefs.wifiOnlyOffline,
+                            );
+                            if (!ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.wifiOnlyBlocked)));
+                            }
+                          },
                           icon: const Icon(Icons.download_for_offline_outlined, size: 18),
                           label: Text(s.downloadOffline),
                         );
                       },
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _openShareSheet,
+                          icon: const Icon(Icons.share_outlined, size: 17),
+                          label: Text(s.shareGuestLink),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _openCastSheet,
+                          icon: const Icon(Icons.cast_rounded, size: 17),
+                          label: Text(s.castToTv),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ],
           ),
+
+          if (widget.episodes.length > 1 && _primary.effectiveCategory == 'movie') ...[
+            const SizedBox(height: 16),
+            Text(s.versions, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final ver in widget.episodes)
+                  ChoiceChip(
+                    label: Text('${ver.organization?.resolution ?? ver.fileName} · ${formatBytes(ver.size)}'),
+                    selected: ver.id == _selected.id,
+                    onSelected: (_) {
+                      setState(() => _selected = ver);
+                      unawaited(_loadMediaInfo(ver.id));
+                    },
+                  ),
+              ],
+            ),
+          ],
 
           if (hasResume) ...[
             const SizedBox(height: 12),
@@ -310,26 +573,53 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
           if (catalog != null && (catalog.director.isNotEmpty || catalog.stars.isNotEmpty)) ...[
             const SizedBox(height: 16),
             Text(s.castAndCrew, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 6),
-            if (catalog.director.isNotEmpty)
-              Text(
-                '${s.director}: ${catalog.director.join(', ')}',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.78)),
-              ),
-            if (catalog.stars.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                '${s.stars}: ${catalog.stars.take(8).join(', ')}',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.78)),
-              ),
-            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final d in catalog.director)
+                  ActionChip(
+                    avatar: const Icon(Icons.movie_filter_outlined, size: 15),
+                    label: Text(d, style: const TextStyle(fontSize: 12)),
+                    onPressed: () => Navigator.of(context).pop(d),
+                  ),
+                for (final st in catalog.stars.take(8))
+                  ActionChip(
+                    avatar: const Icon(Icons.person_outline_rounded, size: 15),
+                    label: Text(st, style: const TextStyle(fontSize: 12)),
+                    onPressed: () => Navigator.of(context).pop(st),
+                  ),
+              ],
+            ),
           ],
 
-          if (widget.episodes.length > 1) ...[
+          if (widget.episodes.length > 1 && _primary.effectiveCategory != 'movie') ...[
             const SizedBox(height: 22),
-            Text(
-              '${s.episodes} (${widget.episodes.length})',
-              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${s.episodes} (${widget.episodes.length})',
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final queued = await widget.controller.offline.enqueueSeason(
+                      api,
+                      widget.episodes,
+                      wifiOnly: widget.controller.playerPrefs.wifiOnlyOffline,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(queued > 0 ? '${s.seasonQueued} ($queued)' : s.wifiOnlyBlocked)),
+                    );
+                  },
+                  icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                  label: Text(s.downloadSeason),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             for (final ep in widget.episodes) ...[

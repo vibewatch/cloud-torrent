@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/media.dart';
 import '../network/api_client.dart';
+import '../platform/native_bridge.dart';
 
 class OfflineSubtitleRecord {
   const OfflineSubtitleRecord({
@@ -263,12 +264,40 @@ class OfflineDownloadManager extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> enqueueDownload(CloudTorrentApiClient api, MediaItem item) async {
+  Future<bool> enqueueDownload(
+    CloudTorrentApiClient api,
+    MediaItem item, {
+    bool wifiOnly = false,
+    Future<String> Function()? networkTypeProvider,
+  }) async {
     final existing = _items[item.id];
-    if (existing != null && existing.isDownloading) return;
+    if (existing != null && existing.isDownloading) return true;
+    if (wifiOnly) {
+      final net = await (networkTypeProvider?.call() ?? NativePlatformBridge.instance.getNetworkType());
+      if (net == 'cellular') {
+        _items[item.id] = OfflineItem(
+          itemId: item.id,
+          title: item.displayTitle,
+          fileName: item.fileName,
+          filePath: existing?.filePath ?? '',
+          totalBytes: item.size,
+          downloadedBytes: existing?.downloadedBytes ?? 0,
+          status: 'paused',
+          error: 'Wi-Fi only offline guard blocked cellular download',
+          season: item.season,
+          episode: item.episode,
+          category: item.effectiveCategory,
+          subtitles: existing?.subtitles ?? const [],
+        );
+        notifyListeners();
+        return false;
+      }
+    }
     final dir = await _ensureDir();
     final safeExt = item.fileName.contains('.') ? '.${item.fileName.split('.').last}' : '.mkv';
-    final filePath = existing?.filePath ?? '${dir.path}${Platform.pathSeparator}${item.id}$safeExt';
+    final filePath = (existing != null && existing.filePath.isNotEmpty)
+        ? existing.filePath
+        : '${dir.path}${Platform.pathSeparator}${item.id}$safeExt';
     final file = File(filePath);
     final existingLen = await file.exists() ? await file.length() : 0;
 
@@ -291,6 +320,54 @@ class OfflineDownloadManager extends ChangeNotifier {
     await _persist();
 
     unawaited(_runDownload(api, item, record));
+    return true;
+  }
+
+  Future<int> enqueueSeason(
+    CloudTorrentApiClient api,
+    List<MediaItem> episodes, {
+    bool wifiOnly = false,
+    Future<String> Function()? networkTypeProvider,
+  }) async {
+    var queued = 0;
+    for (final ep in episodes) {
+      final cur = _items[ep.id];
+      if (cur != null && (cur.isCompleted || cur.isDownloading)) continue;
+      final ok = await enqueueDownload(
+        api,
+        ep,
+        wifiOnly: wifiOnly,
+        networkTypeProvider: networkTypeProvider,
+      );
+      if (!ok) break;
+      queued++;
+    }
+    return queued;
+  }
+
+  Future<bool> smartCleanupIfWatched(String itemId, {required bool enabledFlag}) async {
+    if (!enabledFlag) return false;
+    final cur = _items[itemId];
+    if (cur == null || !cur.isCompleted) return false;
+    await removeOfflineItem(itemId);
+    return true;
+  }
+
+  void _syncNativeOfflineProgress() {
+    final active = _items.values.where((e) => e.isDownloading).toList();
+    if (active.isEmpty) {
+      unawaited(NativePlatformBridge.instance.updateOfflineDownloadNotification(active: false));
+      return;
+    }
+    final first = active.first;
+    final pct = (first.progress * 100).round();
+    unawaited(
+      NativePlatformBridge.instance.updateOfflineDownloadNotification(
+        active: true,
+        title: active.length > 1 ? '${first.title} (+${active.length - 1})' : first.title,
+        progress: pct,
+      ),
+    );
   }
 
   Future<void> _runDownload(CloudTorrentApiClient api, MediaItem mediaItem, OfflineItem startRecord) async {
@@ -340,6 +417,7 @@ class OfflineDownloadManager extends ChangeNotifier {
           final cur = _items[mediaItem.id];
           if (cur != null) {
             _items[mediaItem.id] = cur.copyWith(downloadedBytes: received, totalBytes: total, status: 'downloading');
+            _syncNativeOfflineProgress();
             notifyListeners();
           }
         }
@@ -383,6 +461,7 @@ class OfflineDownloadManager extends ChangeNotifier {
         notifyListeners();
       }
     } finally {
+      _syncNativeOfflineProgress();
       if (ownsClient) client.close();
     }
   }

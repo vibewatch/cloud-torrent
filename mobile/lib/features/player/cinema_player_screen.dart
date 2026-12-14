@@ -36,6 +36,7 @@ class CinemaPlayerScreen extends StatefulWidget {
     this.initialPositionSeconds,
     this.localFilePath,
     this.localSubtitles = const [],
+    this.directStreamUrl,
   });
 
   final AppController controller;
@@ -44,6 +45,7 @@ class CinemaPlayerScreen extends StatefulWidget {
   final double? initialPositionSeconds;
   final String? localFilePath;
   final List<LocalSubtitleSource> localSubtitles;
+  final String? directStreamUrl;
 
   @override
   State<CinemaPlayerScreen> createState() => _CinemaPlayerScreenState();
@@ -88,6 +90,13 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   bool _inPip = false;
   String? _playbackError;
   StreamSubscription<bool>? _pipSub;
+  StreamSubscription<String>? _mediaCmdSub;
+  Timer? _sleepTimer;
+  bool _sleepAtEndOfVideo = false;
+  DateTime? _sleepDeadline;
+  String _secondarySubId = 'no';
+  bool _warnedCellular = false;
+  List<({double start, double end, String url, int x, int y, int w, int h})> _trickplayCues = const [];
 
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _playing = false;
@@ -191,10 +200,14 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
   Future<void> _initPip() async {
     final bridge = NativePlatformBridge.instance;
     final supported = await bridge.isPipSupported();
+    final sysBright = await bridge.getBrightness();
+    final sysVol = await bridge.getVolume();
     if (!mounted) return;
     setState(() {
       _pipSupported = supported;
       _inPip = bridge.isInPip;
+      if (sysBright != null) _brightness = sysBright.clamp(0.1, 1.0);
+      if (sysVol != null) _volumePercent = (sysVol * 100).clamp(0.0, 100.0);
     });
     _pipSub = bridge.pipModeStream.listen((active) {
       if (!mounted) return;
@@ -203,6 +216,186 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
         if (active) _showOverlay = false;
       });
     });
+    _mediaCmdSub = bridge.mediaCommandStream.listen((cmd) {
+      if (!mounted) return;
+      switch (cmd) {
+        case 'play':
+          unawaited(_player.play());
+        case 'pause':
+          unawaited(_player.pause());
+        case 'next':
+          final n = _nextEpisode;
+          if (n != null) unawaited(_openItem(n, resumeSeconds: 0));
+        case 'stop':
+          unawaited(_player.pause());
+      }
+    });
+  }
+
+  void _syncMediaSession() {
+    unawaited(
+      NativePlatformBridge.instance.updateMediaSession(
+        active: true,
+        title: _currentItem.displayTitle,
+        artist: 'Cloud Torrent',
+        playing: _playing,
+        positionMs: (_contentPositionSec * 1000).round(),
+        durationMs: (_contentDurationSec * 1000).round(),
+      ),
+    );
+  }
+
+  void _setSleepTimer({Duration? duration, bool atEnd = false}) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepDeadline = null;
+    _sleepAtEndOfVideo = atEnd;
+    if (duration != null && duration > Duration.zero) {
+      _sleepDeadline = DateTime.now().add(duration);
+      _sleepTimer = Timer(duration, () {
+        if (!mounted) return;
+        setState(() => _sleepDeadline = null);
+        unawaited(_player.pause());
+        _flashHud(AppStrings.of(context).sleepTimer);
+      });
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openSleepTimerSheet() async {
+    final s = AppStrings.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CinemaColors.darkSurface,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(s.sleepTimer, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: Text(s.sleepTimerOff),
+                    selected: _sleepDeadline == null && !_sleepAtEndOfVideo,
+                    onSelected: (_) {
+                      _setSleepTimer();
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                  for (final min in const [15, 30, 45, 60])
+                    ChoiceChip(
+                      label: Text('${min}m'),
+                      selected: _sleepDeadline != null &&
+                          (_sleepDeadline!.difference(DateTime.now()).inMinutes - min).abs() <= 1,
+                      onSelected: (_) {
+                        _setSleepTimer(duration: Duration(minutes: min));
+                        _flashHud('${s.sleepTimer}: ${min}m');
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ChoiceChip(
+                    label: Text(s.isZh ? '本集播完后' : 'End of episode'),
+                    selected: _sleepAtEndOfVideo,
+                    onSelected: (_) {
+                      _setSleepTimer(atEnd: true);
+                      _flashHud(s.isZh ? '本集播完自动暂停' : 'Pause at end of episode');
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openInExternalPlayer() async {
+    final api = _api;
+    final s = AppStrings.of(context);
+    if (_isOffline && widget.localFilePath != null) {
+      await NativePlatformBridge.instance.openExternalVideo(widget.localFilePath!, _currentItem.displayTitle);
+      return;
+    }
+    if (widget.directStreamUrl != null) {
+      await NativePlatformBridge.instance.openExternalVideo(widget.directStreamUrl!, _currentItem.displayTitle);
+      return;
+    }
+    if (api == null) return;
+    try {
+      final resp = await api.createShareLink(_currentItem.id, ttlSeconds: 3600);
+      final streamPath = resp['streamPath']?.toString() ?? '';
+      if (streamPath.isEmpty) return;
+      final fullUrl = api.resolveAssetUrl(streamPath);
+      await _player.pause();
+      final ok = await NativePlatformBridge.instance.openExternalVideo(fullUrl, _currentItem.displayTitle);
+      if (!ok && mounted) _flashHud(s.externalPlayer);
+    } catch (e) {
+      if (mounted) _flashHud(e.toString());
+    }
+  }
+
+  Future<void> _loadTrickplay(MediaItem item) async {
+    final api = _api;
+    if (api == null || _isOffline || widget.directStreamUrl != null) return;
+    try {
+      final raw = await api.downloadTrickplayVtt(item.id);
+      if (!mounted || _currentItem.id != item.id) return;
+      final cues = <({double start, double end, String url, int x, int y, int w, int h})>[];
+      final lines = raw.replaceAll('\r\n', '\n').split('\n');
+      double parseTs(String s) {
+        final p = s.trim().split(':').map(double.tryParse).toList();
+        if (p.any((e) => e == null)) return -1;
+        return p.length == 3 ? p[0]! * 3600 + p[1]! * 60 + p[2]! : p.length == 2 ? p[0]! * 60 + p[1]! : -1;
+      }
+      final re = RegExp(r'^(.+)#xywh=(\d+),(\d+),(\d+),(\d+)$');
+      for (var i = 0; i < lines.length - 1; i++) {
+        final line = lines[i].trim();
+        if (!line.contains('-->')) continue;
+        final parts = line.split('-->');
+        final start = parseTs(parts[0]);
+        final end = parseTs(parts[1]);
+        final m = re.firstMatch(lines[i + 1].trim());
+        if (m != null && start >= 0 && end >= 0) {
+          cues.add((
+            start: start,
+            end: end,
+            url: api.resolveAssetUrl(m.group(1)!),
+            x: int.parse(m.group(2)!),
+            y: int.parse(m.group(3)!),
+            w: int.parse(m.group(4)!),
+            h: int.parse(m.group(5)!),
+          ));
+        }
+      }
+      setState(() => _trickplayCues = cues);
+    } catch (_) {}
+  }
+
+  Future<void> _checkCellularWarning() async {
+    if (_isOffline || _warnedCellular || _activeMaxHeight > 0) return;
+    if (!_prefs.warnCellularOriginal) return;
+    final net = await NativePlatformBridge.instance.getNetworkType();
+    if (!mounted || net != 'cellular') return;
+    _warnedCellular = true;
+    final s = AppStrings.of(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 5),
+        content: Text(s.cellularOriginalWarn),
+        action: SnackBarAction(
+          label: s.switch720p,
+          onPressed: () => unawaited(_switchQuality(720)),
+        ),
+      ),
+    );
   }
 
   void _syncAutoPip() {
@@ -226,6 +419,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
           if (v) _playbackError = null;
         });
         _syncAutoPip();
+        _syncMediaSession();
         if (!v) unawaited(_syncProgress());
       }),
     );
@@ -302,6 +496,16 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       _player.stream.completed.listen((done) {
         if (!mounted || !done) return;
         unawaited(_syncProgress(forceCompleted: true));
+        unawaited(
+          widget.controller.offline.smartCleanupIfWatched(
+            _currentItem.id,
+            enabledFlag: _prefs.smartDeleteWatchedOffline,
+          ),
+        );
+        if (_sleepAtEndOfVideo) {
+          setState(() => _sleepAtEndOfVideo = false);
+          return;
+        }
         final next = _nextEpisode;
         if (next != null && _prefs.autoPlayNext) {
           unawaited(_openItem(next, resumeSeconds: 0));
@@ -365,12 +569,20 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     final api = _api;
     if (api == null) return;
 
+    if (widget.directStreamUrl != null && widget.directStreamUrl!.isNotEmpty) {
+      await _player.open(Media(widget.directStreamUrl!, httpHeaders: api.authHeaders), play: true);
+      unawaited(_checkCellularWarning());
+      return;
+    }
+
     if (_activeMaxHeight > 0) {
       unawaited(_openTranscodedStream(item, _activeMaxHeight, _pendingResumeSeconds ?? 0));
     } else {
       final streamUrl = api.mediaContentUrl(item.id);
       await _player.open(Media(streamUrl, httpHeaders: api.authHeaders), play: true);
+      unawaited(_checkCellularWarning());
     }
+    unawaited(_loadTrickplay(item));
 
     try {
       final info = await api.getMediaInfo(item.id);
@@ -793,6 +1005,41 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                   unawaited(_setMpvProperty('sub-delay', effective.toStringAsFixed(2)));
                 },
               ),
+              if (embedded.length >= 2) ...[
+                const Divider(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Text(s.dualSubtitle, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: Text(s.subtitleOff),
+                        selected: _secondarySubId == 'no',
+                        onSelected: (_) {
+                          setState(() => _secondarySubId = 'no');
+                          unawaited(_setMpvProperty('secondary-sid', 'no'));
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                      for (final sub in embedded)
+                        ChoiceChip(
+                          label: Text(sub.title ?? sub.language ?? sub.id),
+                          selected: _secondarySubId == sub.id,
+                          onSelected: (_) {
+                            setState(() => _secondarySubId = sub.id);
+                            unawaited(_setMpvProperty('secondary-sid', sub.id));
+                            Navigator.pop(ctx);
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -931,7 +1178,10 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     _overlayTimer?.cancel();
     _syncTimer?.cancel();
     _hudTimer?.cancel();
+    _sleepTimer?.cancel();
     unawaited(_pipSub?.cancel());
+    unawaited(_mediaCmdSub?.cancel());
+    unawaited(NativePlatformBridge.instance.updateMediaSession(active: false));
     if (_pipSupported) {
       unawaited(NativePlatformBridge.instance.setAutoPip(enabled: false));
     }
@@ -1005,10 +1255,12 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                       onVerticalDragUpdate: (details) {
                         final delta = -details.delta.dy / (constraints.maxHeight * 0.65);
                         if (details.localPosition.dx < halfW) {
-                          setState(() => _brightness = (_brightness + delta).clamp(0.22, 1.0));
+                          setState(() => _brightness = (_brightness + delta).clamp(0.10, 1.0));
+                          unawaited(NativePlatformBridge.instance.setBrightness(_brightness));
                           _flashHud('${s.brightness} ${(_brightness * 100).round()}%');
                         } else {
                           _volumePercent = (_volumePercent + delta * 100).clamp(0.0, 100.0);
+                          unawaited(NativePlatformBridge.instance.setVolume(_volumePercent / 100.0));
                           unawaited(_player.setVolume(_volumePercent * (_audioBoostPercent / 100)));
                           _flashHud('${s.volume} ${_volumePercent.round()}%');
                         }
@@ -1152,14 +1404,79 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                 ),
               ),
 
-            if (!_screenLocked && intro != null)
+            if (!_screenLocked && !_inPip && _dragSeekSeconds != null && _trickplayCues.isNotEmpty)
+              Positioned(
+                bottom: 112,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Builder(
+                    builder: (_) {
+                      final target = _dragSeekSeconds!;
+                      final cue = _trickplayCues.firstWhere(
+                        (c) => target >= c.start && target < c.end,
+                        orElse: () => _trickplayCues.last,
+                      );
+                      return Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(5),
+                              child: SizedBox(
+                                width: cue.w.toDouble(),
+                                height: cue.h.toDouble(),
+                                child: Stack(
+                                  children: [
+                                    Positioned(
+                                      left: -cue.x.toDouble(),
+                                      top: -cue.y.toDouble(),
+                                      child: Image.network(
+                                        cue.url,
+                                        headers: _api?.authHeaders,
+                                        fit: BoxFit.none,
+                                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              formatDuration(target),
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+
+            if (!_screenLocked && !_inPip &&
+                (intro != null ||
+                    (_currentItem.effectiveCategory == 'series' &&
+                        _contentPositionSec >= 5 &&
+                        _contentPositionSec <= 180)))
               Positioned(
                 right: 24,
                 bottom: _showOverlay ? 108 : 28,
                 child: FilledButton.icon(
-                  onPressed: () => unawaited(_seekToContentSec(intro.end)),
+                  onPressed: () => unawaited(
+                    _seekToContentSec(intro?.end ?? (_contentPositionSec + _prefs.skipIntroSeconds)),
+                  ),
                   icon: const Icon(Icons.skip_next_rounded),
-                  label: Text(s.skipIntro),
+                  label: Text(
+                    intro != null ? s.skipIntro : '${s.skipIntro} +${_prefs.skipIntroSeconds}s',
+                  ),
                 ),
               ),
 
@@ -1264,6 +1581,21 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                                       ),
                                     ],
                                   ),
+                                ),
+                                IconButton(
+                                  tooltip: s.sleepTimer,
+                                  onPressed: _openSleepTimerSheet,
+                                  icon: Icon(
+                                    Icons.bedtime_outlined,
+                                    color: (_sleepDeadline != null || _sleepAtEndOfVideo)
+                                        ? CinemaColors.accent
+                                        : Colors.white,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: s.externalPlayer,
+                                  onPressed: _openInExternalPlayer,
+                                  icon: const Icon(Icons.open_in_new_rounded, color: Colors.white),
                                 ),
                                 IconButton(
                                   tooltip: s.chapters,

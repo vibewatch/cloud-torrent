@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -27,13 +28,37 @@ class CloudTorrentApiClient {
     required this.profile,
     http.Client? httpClient,
     this.timeout = const Duration(seconds: 20),
+    String? activeBaseUrlOverride,
+    String activeProfileId = 'default',
   }) : _client = httpClient ?? http.Client(),
-       _ownsClient = httpClient == null;
+       _ownsClient = httpClient == null,
+       _activeBaseUrl = activeBaseUrlOverride {
+    _activeProfileId = activeProfileId;
+  }
 
   final ServerProfile profile;
   final http.Client _client;
   final bool _ownsClient;
   final Duration timeout;
+  String? _activeBaseUrl;
+  String _activeProfileId = 'default';
+
+  String get effectiveBaseUrl =>
+      (_activeBaseUrl != null && _activeBaseUrl!.isNotEmpty) ? _activeBaseUrl! : profile.baseUrl;
+  bool get isUsingLan =>
+      _activeBaseUrl != null && _activeBaseUrl!.isNotEmpty && _activeBaseUrl == profile.lanUrl;
+  String get activeProfileId => _activeProfileId;
+
+  set activeProfileId(String value) {
+    _activeProfileId = value.trim().isEmpty ? 'default' : value.trim();
+  }
+
+  void setEffectiveBaseUrl(String? url) {
+    _activeBaseUrl = (url != null && url.trim().isNotEmpty) ? url.trim() : null;
+  }
+
+  Uri _uri(String path, [Map<String, String>? query]) =>
+      profile.resolveUri(path, query, _activeBaseUrl);
 
   void close() {
     if (_ownsClient) {
@@ -41,26 +66,167 @@ class CloudTorrentApiClient {
     }
   }
 
-  Map<String, String> get authHeaders => profile.authHeaders;
+  Map<String, String> get authHeaders => {
+    ...profile.authHeaders,
+    if (_activeProfileId.isNotEmpty && _activeProfileId != 'default') 'X-Profile-Id': _activeProfileId,
+  };
 
   String resolveAssetUrl(String rawPath) {
     if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) {
       return rawPath;
     }
-    return profile.resolveUri(rawPath).toString();
+    return _uri(rawPath).toString();
   }
 
   String mediaContentUrl(String itemId) {
-    return profile.resolveUri('/api/media-library/${Uri.encodeComponent(itemId)}/content').toString();
+    return _uri('/api/media-library/${Uri.encodeComponent(itemId)}/content').toString();
+  }
+
+  String torrentStreamUrl(String infoHash, {String? file}) {
+    return _uri(
+      '/api/torrents/${Uri.encodeComponent(infoHash)}/stream',
+      file != null && file.isNotEmpty ? {'file': file} : null,
+    ).toString();
+  }
+
+  String trickplayVttUrl(String itemId) {
+    return _uri('/api/media/trickplay/${Uri.encodeComponent(itemId)}/vtt').toString();
   }
 
   String sidecarSubtitleUrl(String itemId, String sidecarId) {
-    return profile
-        .resolveUri('/api/media/sidecar', {
-          'itemId': itemId,
-          'id': sidecarId,
-        })
-        .toString();
+    return _uri('/api/media/sidecar', {
+      'itemId': itemId,
+      'id': sidecarId,
+    }).toString();
+  }
+
+  Future<bool> probeHealthUrl(String candidateBaseUrl, {Duration probeTimeout = const Duration(milliseconds: 650)}) async {
+    try {
+      final uri = profile.resolveUri('/healthz', null, candidateBaseUrl);
+      final resp = await _client.get(uri, headers: authHeaders).timeout(probeTimeout);
+      return resp.statusCode >= 200 && resp.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> uploadTorrentBytes(Uint8List torrentBytes, {bool review = false}) async {
+    final uri = _uri('/api/torrentfile', review ? const {'review': '1'} : null);
+    await _send(
+      () => _client.post(
+        uri,
+        headers: _headers({'Content-Type': 'application/x-bittorrent'}),
+        body: torrentBytes,
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>> createShareLink(String itemId, {int ttlSeconds = 86400, int maxViews = 0}) async {
+    return _postJson('/api/media/share', {
+      'itemId': itemId,
+      'ttlSeconds': ttlSeconds,
+      if (maxViews > 0) 'maxViews': maxViews,
+    });
+  }
+
+  Future<Map<String, dynamic>> getStorageOverview({int days = 30}) {
+    return _getJson('/api/storage/overview', {'days': days.toString()});
+  }
+
+  Future<Map<String, dynamic>> runStorageCleanup(List<String> itemIds) {
+    return _postJson('/api/storage/cleanup', {
+      'confirm': true,
+      'itemIds': itemIds,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> listProfiles() async {
+    final json = await _getJson('/api/profiles');
+    final raw = json['profiles'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> saveProfile({
+    String? id,
+    required String name,
+    String role = 'viewer',
+    String avatar = '🍿',
+    String? pin,
+  }) {
+    return _postJson('/api/profiles', {
+      if (id != null && id.isNotEmpty) 'id': id,
+      'name': name,
+      'role': role,
+      'avatar': avatar,
+      if (pin != null && pin.isNotEmpty) 'pin': pin,
+    });
+  }
+
+  Future<bool> verifyProfilePin(String profileId, String pin) async {
+    try {
+      await _postJson('/api/profiles/${Uri.encodeComponent(profileId)}/verify', {'pin': pin});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> deleteProfile(String profileId) async {
+    final uri = _uri('/api/profiles/${Uri.encodeComponent(profileId)}');
+    await _send(() => _client.delete(uri, headers: _headers()));
+  }
+
+  Future<List<Map<String, dynamic>>> listCastDevices() async {
+    final json = await _getJson('/api/cast/devices');
+    final raw = json['devices'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> addCastDevice(String location) {
+    return _postJson('/api/cast/devices', {'location': location});
+  }
+
+  Future<Map<String, dynamic>> castPlay({
+    required String deviceId,
+    required String itemId,
+    int startSeconds = 0,
+  }) {
+    return _postJson('/api/cast/play', {
+      'deviceId': deviceId,
+      'itemId': itemId,
+      'baseUrl': effectiveBaseUrl,
+      if (startSeconds > 0) 'startSeconds': startSeconds,
+    });
+  }
+
+  Future<void> castControl({required String deviceId, required String action, int seconds = 0}) async {
+    await _postJson('/api/cast/control', {
+      'deviceId': deviceId,
+      'action': action,
+      if (seconds > 0) 'seconds': seconds,
+    });
+  }
+
+  Future<Map<String, dynamic>> getSyncConfig() => _getJson('/api/sync/config');
+
+  Future<void> saveSyncConfig({String? traktClientId, String? traktAccessToken, String? doubanUserId}) async {
+    await _postJson('/api/sync/config', {
+      'traktClientId': ?traktClientId,
+      if (traktAccessToken != null && traktAccessToken.isNotEmpty) 'traktAccessToken': traktAccessToken,
+      'doubanUserId': ?doubanUserId,
+    });
+  }
+
+  Future<void> pushTraktHistory() async {
+    await _postJson('/api/sync/trakt/push', const {});
+  }
+
+  Future<String> downloadTrickplayVtt(String itemId) async {
+    final uri = _uri('/api/media/trickplay/${Uri.encodeComponent(itemId)}/vtt');
+    final resp = await _send(() => _client.get(uri, headers: _headers()));
+    return utf8.decode(resp.bodyBytes);
   }
 
   Future<String> downloadSidecarSubtitleVtt(String itemId, String sidecarId) async {
@@ -562,19 +728,19 @@ class CloudTorrentApiClient {
   Map<String, String> _headers([Map<String, String>? extra]) {
     return {
       'Accept': 'application/json',
-      ...profile.authHeaders,
+      ...authHeaders,
       ...?extra,
     };
   }
 
   Future<Map<String, dynamic>> _getJson(String path, [Map<String, String>? query]) async {
-    final uri = profile.resolveUri(path, query);
+    final uri = _uri(path, query);
     final resp = await _send(() => _client.get(uri, headers: _headers()));
     return _decodeObject(resp);
   }
 
   Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> payload) async {
-    final uri = profile.resolveUri(path);
+    final uri = _uri(path);
     final resp = await _send(
       () => _client.post(
         uri,

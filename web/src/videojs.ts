@@ -195,7 +195,10 @@ export class VideoJS10Player {
   private readonly sliderFillEl: HTMLElement;
   private readonly sliderThumbEl: HTMLElement;
   private readonly sliderPreviewEl: HTMLElement;
+  private readonly sliderThumbPreviewEl: HTMLElement;
   private readonly sliderTooltipEl: HTMLElement;
+  private trickplayCues: { start: number; end: number; url: string; x: number; y: number; w: number; h: number }[] = [];
+  private trickplayLoadId = 0;
   private readonly virtualTimeGroupEl: HTMLElement;
   private readonly virtualCurrentTimeEl: HTMLElement;
   private readonly virtualDurationEl: HTMLElement;
@@ -313,9 +316,11 @@ export class VideoJS10Player {
     const sliderValue = document.createElement('media-slider-value');
     sliderValue.setAttribute('type', 'pointer');
     sliderValue.className = 'vjs-time-tooltip';
+    const thumbPreview = element('div', { class: 'vjs-trickplay-thumb', hidden: true });
     const virtualTooltip = element('span', { class: 'vjs-time-tooltip vjs-virtual-tooltip', hidden: true }, '0:00');
-    sliderPreview.append(sliderValue, virtualTooltip);
+    sliderPreview.append(thumbPreview, sliderValue, virtualTooltip);
     this.sliderPreviewEl = sliderPreview;
+    this.sliderThumbPreviewEl = thumbPreview;
     this.sliderTooltipEl = virtualTooltip;
 
     this.timeSliderEl.append(sliderTrack, sliderThumb, sliderPreview);
@@ -375,12 +380,13 @@ export class VideoJS10Player {
       }
     }, true);
     this.timeSliderEl.addEventListener('pointermove', event => {
+      const fraction = fractionForClientX(event.clientX);
       if (this.virtualTimeline) {
-        const fraction = fractionForClientX(event.clientX);
         if (fraction !== null) {
           const previewSec = fraction * this.virtualTimeline.duration;
           this.sliderPreviewEl.style.left = `${(fraction * 100).toFixed(3)}%`;
           this.sliderTooltipEl.textContent = timeLabel(previewSec);
+          this.paintTrickplayAt(previewSec);
           this.timeSliderEl.setAttribute('data-pointing', '');
           if (this.virtualDraggingPointerId === event.pointerId) {
             event.preventDefault();
@@ -390,6 +396,12 @@ export class VideoJS10Player {
           }
         }
         return;
+      }
+      if (fraction !== null) {
+        const dur = this.duration();
+        if (Number.isFinite(dur) && dur > 0) {
+          this.paintTrickplayAt(fraction * dur);
+        }
       }
       if (growingPointerId !== event.pointerId) return;
       if (seekGrowingWindow(event.clientX)) {
@@ -981,6 +993,57 @@ export class VideoJS10Player {
 
   duration(): number {
     return this.videoEl.duration;
+  }
+
+  setTrickplayUrl(vttUrl: string | null): void {
+    this.trickplayLoadId++;
+    const loadId = this.trickplayLoadId;
+    this.trickplayCues = [];
+    this.sliderThumbPreviewEl.hidden = true;
+    this.sliderThumbPreviewEl.style.backgroundImage = '';
+    if (!vttUrl) return;
+    void fetch(vttUrl, { credentials: 'same-origin' })
+      .then(res => (res.ok ? res.text() : ''))
+      .then(text => {
+        if (!text || loadId !== this.trickplayLoadId) return;
+        const cues: typeof this.trickplayCues = [];
+        const lines = text.replace(/\r\n?/g, '\n').split('\n');
+        const parseTs = (s: string) => {
+          const p = s.trim().split(':').map(Number);
+          return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p.length === 2 ? p[0] * 60 + p[1] : NaN;
+        };
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line.includes('-->')) continue;
+          const [a, b] = line.split('-->');
+          const start = parseTs(a);
+          const end = parseTs(b);
+          const next = (lines[i + 1] || '').trim();
+          const m = next.match(/^(.+)#xywh=(\d+),(\d+),(\d+),(\d+)$/);
+          if (m && Number.isFinite(start) && Number.isFinite(end)) {
+            cues.push({ start, end, url: m[1], x: Number(m[2]), y: Number(m[3]), w: Number(m[4]), h: Number(m[5]) });
+          }
+        }
+        this.trickplayCues = cues;
+      })
+      .catch(() => { /* optional thumbnail storyboard */ });
+  }
+
+  private paintTrickplayAt(seconds: number): void {
+    if (this.trickplayCues.length === 0 || !Number.isFinite(seconds)) {
+      this.sliderThumbPreviewEl.hidden = true;
+      return;
+    }
+    const cue = this.trickplayCues.find(c => seconds >= c.start && seconds < c.end) ?? this.trickplayCues[this.trickplayCues.length - 1];
+    if (!cue) {
+      this.sliderThumbPreviewEl.hidden = true;
+      return;
+    }
+    this.sliderThumbPreviewEl.hidden = false;
+    this.sliderThumbPreviewEl.style.width = `${cue.w}px`;
+    this.sliderThumbPreviewEl.style.height = `${cue.h}px`;
+    this.sliderThumbPreviewEl.style.backgroundImage = `url("${cue.url}")`;
+    this.sliderThumbPreviewEl.style.backgroundPosition = `-${cue.x}px -${cue.y}px`;
   }
 
   setVirtualTimeline(config: VirtualTimelineConfig | null): void {

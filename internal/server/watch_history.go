@@ -44,11 +44,18 @@ type watchHistoryFile struct {
 }
 
 func (s *Server) watchHistoryFilePath() string {
+	return s.watchHistoryFilePathFor(defaultProfileID)
+}
+
+func (s *Server) watchHistoryFilePathFor(profileID string) string {
 	dir := stateDirectory(s.ConfigPath)
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "watch-history.json")
+	if profileID == "" || profileID == defaultProfileID {
+		return filepath.Join(dir, "watch-history.json")
+	}
+	return filepath.Join(dir, "watch-history-"+profileID+".json")
 }
 
 func (s *Server) ensureWatchHistoryLoadedLocked() {
@@ -76,16 +83,49 @@ func (s *Server) ensureWatchHistoryLoadedLocked() {
 	}
 }
 
+func (s *Server) watchHistoryMapLocked(profileID string) map[string]watchHistoryItem {
+	if profileID == "" || profileID == defaultProfileID {
+		s.ensureWatchHistoryLoadedLocked()
+		return s.watchHistory
+	}
+	if s.profileWatchHistories == nil {
+		s.profileWatchHistories = make(map[string]map[string]watchHistoryItem)
+	}
+	if existing, ok := s.profileWatchHistories[profileID]; ok {
+		return existing
+	}
+	m := make(map[string]watchHistoryItem)
+	if fp := s.watchHistoryFilePathFor(profileID); fp != "" {
+		if data, err := os.ReadFile(fp); err == nil {
+			var parsed watchHistoryFile
+			if json.Unmarshal(data, &parsed) == nil {
+				for _, item := range parsed.Items {
+					if strings.TrimSpace(item.Key) != "" {
+						m[item.Key] = item
+					}
+				}
+			}
+		}
+	}
+	s.profileWatchHistories[profileID] = m
+	return m
+}
+
 func (s *Server) saveWatchHistoryLocked() error {
-	filePath := s.watchHistoryFilePath()
+	return s.saveWatchHistoryForLocked(defaultProfileID)
+}
+
+func (s *Server) saveWatchHistoryForLocked(profileID string) error {
+	filePath := s.watchHistoryFilePathFor(profileID)
 	if filePath == "" {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(filePath), 0700); err != nil {
 		return err
 	}
-	items := make([]watchHistoryItem, 0, len(s.watchHistory))
-	for _, it := range s.watchHistory {
+	store := s.watchHistoryMapLocked(profileID)
+	items := make([]watchHistoryItem, 0, len(store))
+	for _, it := range store {
 		items = append(items, it)
 	}
 	slices.SortFunc(items, func(a, b watchHistoryItem) int {
@@ -101,11 +141,26 @@ func (s *Server) saveWatchHistoryLocked() error {
 	return writeAtomicStateFile(filePath, data)
 }
 
-func (s *Server) listWatchHistory() []watchHistoryItem {
+func (s *Server) snapshotWatchHistory(profileID string) map[string]watchHistoryItem {
 	s.watchHistoryMu.Lock()
-	s.ensureWatchHistoryLoadedLocked()
-	items := make([]watchHistoryItem, 0, len(s.watchHistory))
-	for _, it := range s.watchHistory {
+	defer s.watchHistoryMu.Unlock()
+	src := s.watchHistoryMapLocked(profileID)
+	out := make(map[string]watchHistoryItem, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) listWatchHistory() []watchHistoryItem {
+	return s.listWatchHistoryFor(defaultProfileID)
+}
+
+func (s *Server) listWatchHistoryFor(profileID string) []watchHistoryItem {
+	s.watchHistoryMu.Lock()
+	store := s.watchHistoryMapLocked(profileID)
+	items := make([]watchHistoryItem, 0, len(store))
+	for _, it := range store {
 		items = append(items, it)
 	}
 	s.watchHistoryMu.Unlock()
@@ -169,9 +224,10 @@ func (s *Server) removeWatchHistoryDeleted(itemIDs []string, deletedPaths []stri
 }
 
 func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
+	pid := profileIDFromRequest(r)
 	switch r.Method {
 	case http.MethodGet:
-		writeJSONResponse(w, http.StatusOK, map[string]any{"items": s.listWatchHistory()})
+		writeJSONResponse(w, http.StatusOK, map[string]any{"items": s.listWatchHistoryFor(pid)})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		defer r.Body.Close()
@@ -213,8 +269,8 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.watchHistoryMu.Lock()
-		s.ensureWatchHistoryLoadedLocked()
-		prev := s.watchHistory[key]
+		store := s.watchHistoryMapLocked(pid)
+		prev := store[key]
 
 		pos := prev.Position
 		if req.Position != nil {
@@ -271,21 +327,21 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:         time.Now().Unix(),
 		}
 
-		s.watchHistory[key] = entry
-		if len(s.watchHistory) > maxWatchHistoryEntries+20 {
+		store[key] = entry
+		if len(store) > maxWatchHistoryEntries+20 {
 			var all []watchHistoryItem
-			for _, it := range s.watchHistory {
+			for _, it := range store {
 				all = append(all, it)
 			}
 			slices.SortFunc(all, func(a, b watchHistoryItem) int {
 				return cmp.Compare(b.UpdatedAt, a.UpdatedAt)
 			})
-			clear(s.watchHistory)
+			clear(store)
 			for _, it := range all[:maxWatchHistoryEntries] {
-				s.watchHistory[it.Key] = it
+				store[it.Key] = it
 			}
 		}
-		if err := s.saveWatchHistoryLocked(); err != nil {
+		if err := s.saveWatchHistoryForLocked(pid); err != nil {
 			log.Printf("Save watch history: %v", err)
 		}
 		s.watchHistoryMu.Unlock()
@@ -305,13 +361,13 @@ func (s *Server) serveWatchHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.watchHistoryMu.Lock()
-		s.ensureWatchHistoryLoadedLocked()
+		store := s.watchHistoryMapLocked(pid)
 		if clearAll {
-			clear(s.watchHistory)
+			clear(store)
 		} else {
-			delete(s.watchHistory, key)
+			delete(store, key)
 		}
-		if err := s.saveWatchHistoryLocked(); err != nil {
+		if err := s.saveWatchHistoryForLocked(pid); err != nil {
 			log.Printf("Save watch history after delete: %v", err)
 		}
 		s.watchHistoryMu.Unlock()

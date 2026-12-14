@@ -29,6 +29,9 @@ type Config struct {
 	UploadRateLimit         int64
 	MaxActiveDownloads      int
 	CompletedRetentionHours int
+	AutoImportCompleted     bool
+	AutoFetchSubtitles      bool
+	DiskLowWarningGiB       int
 }
 
 type MediaDirectory struct {
@@ -65,6 +68,9 @@ func (c Config) Validate() error {
 	}
 	if c.CompletedRetentionHours < 0 || c.CompletedRetentionHours > 87600 {
 		return fmt.Errorf("invalid completed retention %d hours (must be 0–87600)", c.CompletedRetentionHours)
+	}
+	if c.DiskLowWarningGiB < 0 || c.DiskLowWarningGiB > 100000 {
+		return fmt.Errorf("invalid disk low warning threshold %d GiB (must be 0–100000)", c.DiskLowWarningGiB)
 	}
 	if strings.TrimSpace(c.DownloadDirectory) == "" {
 		return fmt.Errorf("download directory must not be empty")

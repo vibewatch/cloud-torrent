@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/i18n/app_strings.dart';
@@ -30,6 +31,8 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<Uri>? _linkSub;
   StreamSubscription<String>? _sharedSub;
+  StreamSubscription<PickedTorrentFile>? _torrentSub;
+  String? _lastPromptedClipboard;
 
   @override
   void initState() {
@@ -38,6 +41,7 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
     if (widget.enableDeepLinks) {
       unawaited(_initDeepLinks());
       unawaited(_initSharedText());
+      unawaited(_checkClipboardLink());
     }
   }
 
@@ -45,6 +49,44 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final active = state == AppLifecycleState.resumed;
     widget.controller.setAppForeground(active);
+    if (state == AppLifecycleState.paused) {
+      widget.controller.lockAppIfEnabled();
+    } else if (active && widget.enableDeepLinks) {
+      unawaited(_checkClipboardLink());
+    }
+  }
+
+  Future<void> _checkClipboardLink() async {
+    if (widget.controller.activeServer == null || widget.controller.isLocked) return;
+    try {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = clip?.text?.trim() ?? '';
+      if (raw.isEmpty || raw == _lastPromptedClipboard) return;
+      final paired = ServerProfile.tryParsePairingUri(raw);
+      final transfer = paired == null ? extractTransferLinkFromText(raw) : null;
+      if (paired == null && transfer == null) return;
+      _lastPromptedClipboard = raw;
+      if (!mounted) return;
+      final s = AppStrings.forLocale(widget.controller.locale);
+      _messengerKey.currentState?.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(
+            paired != null
+                ? '${s.clipboardPairingFound}: ${paired.name}'
+                : s.clipboardLinkFound,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          action: SnackBarAction(
+            label: paired != null ? s.connect : s.download,
+            onPressed: () {
+              unawaited(_handleSharedText(paired != null ? raw : transfer!));
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   Future<void> _initSharedText() async {
@@ -53,9 +95,29 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
     _sharedSub = bridge.sharedTextStream.listen((text) {
       unawaited(_handleSharedText(text));
     });
+    _torrentSub = bridge.incomingTorrentFileStream.listen((file) {
+      unawaited(_handleIncomingTorrentFile(file));
+    });
     final pending = await bridge.consumePendingSharedText();
     if (pending != null && pending.isNotEmpty) {
       unawaited(_handleSharedText(pending));
+    }
+    final pendingTorrent = await bridge.consumePendingTorrentFile();
+    if (pendingTorrent != null) {
+      unawaited(_handleIncomingTorrentFile(pendingTorrent));
+    }
+  }
+
+  Future<void> _handleIncomingTorrentFile(PickedTorrentFile file) async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    try {
+      await api.uploadTorrentBytes(file.bytes);
+      unawaited(widget.controller.refreshState());
+      final s = AppStrings.forLocale(widget.controller.locale);
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.torrentUploaded}: ${file.name}')));
+    } catch (e) {
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
     }
   }
 
@@ -126,6 +188,7 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_linkSub?.cancel());
     unawaited(_sharedSub?.cancel());
+    unawaited(_torrentSub?.cancel());
     super.dispose();
   }
 
@@ -135,6 +198,7 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
       animation: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
+        final s = AppStrings.forLocale(ctrl.locale);
         return MaterialApp(
           title: 'Cloud Torrent',
           debugShowCheckedModeBanner: false,
@@ -149,9 +213,31 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
               ? const Scaffold(
                   body: Center(child: CircularProgressIndicator(color: CinemaColors.accent)),
                 )
-              : ctrl.activeServer == null
-                  ? ServerConnectScreen(controller: ctrl)
-                  : AppShell(controller: ctrl),
+              : ctrl.isLocked
+                  ? Scaffold(
+                      body: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.lock_outline_rounded, size: 56, color: CinemaColors.accent),
+                              const SizedBox(height: 16),
+                              Text(s.appLockedTitle, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 16),
+                              FilledButton.icon(
+                                onPressed: () => unawaited(ctrl.unlockWithBiometrics(s.appLockedTitle)),
+                                icon: const Icon(Icons.fingerprint_rounded),
+                                label: Text(s.unlockNow),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : ctrl.activeServer == null
+                      ? ServerConnectScreen(controller: ctrl)
+                      : AppShell(controller: ctrl),
         );
       },
     );

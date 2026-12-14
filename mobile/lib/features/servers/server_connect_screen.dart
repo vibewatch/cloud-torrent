@@ -8,6 +8,7 @@ import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/server_profile.dart';
 import '../../core/network/api_client.dart';
+import '../../core/platform/native_bridge.dart';
 import '../../core/utils/formatters.dart';
 import '../offline/offline_screen.dart';
 
@@ -28,6 +29,7 @@ class ServerConnectScreen extends StatefulWidget {
 class _ServerConnectScreenState extends State<ServerConnectScreen> {
   final _nameCtrl = TextEditingController();
   final _urlCtrl = TextEditingController();
+  final _lanUrlCtrl = TextEditingController();
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   bool _obscurePass = true;
@@ -39,9 +41,32 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
   void dispose() {
     _nameCtrl.dispose();
     _urlCtrl.dispose();
+    _lanUrlCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _scanQrPairing() async {
+    final s = AppStrings.of(context);
+    final raw = await NativePlatformBridge.instance.scanQrCode();
+    if (!mounted) return;
+    if (raw == null || raw.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.qrUnavailableHint)));
+      return;
+    }
+    final parsed = ServerProfile.tryParsePairingUri(raw);
+    if (parsed != null) {
+      _populateForEdit(parsed);
+      _editingId = null;
+      return;
+    }
+    final normalized = normalizeServerUrl(raw);
+    if (normalized != null) {
+      setState(() => _urlCtrl.text = normalized);
+    } else {
+      setState(() => _errorText = s.invalidServerUrl);
+    }
   }
 
   Future<void> _importPairingLink() async {
@@ -91,6 +116,7 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
       _editingId = profile.id;
       _nameCtrl.text = profile.name;
       _urlCtrl.text = profile.baseUrl;
+      _lanUrlCtrl.text = profile.lanUrl;
       _userCtrl.text = profile.username;
       _passCtrl.text = profile.password;
       _errorText = null;
@@ -104,6 +130,8 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
       setState(() => _errorText = s.invalidServerUrl);
       return;
     }
+    final rawLan = _lanUrlCtrl.text.trim();
+    final normalizedLan = rawLan.isEmpty ? '' : (normalizeServerUrl(rawLan) ?? '');
     setState(() {
       _testing = true;
       _errorText = null;
@@ -114,6 +142,7 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
       id: id,
       name: _nameCtrl.text.trim().isEmpty ? Uri.parse(normalized).host : _nameCtrl.text.trim(),
       baseUrl: normalized,
+      lanUrl: normalizedLan,
       username: _userCtrl.text.trim(),
       password: _passCtrl.text,
     );
@@ -299,6 +328,11 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                               ),
                             ),
                             TextButton.icon(
+                              onPressed: _scanQrPairing,
+                              icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                              label: Text(s.scanQrCode),
+                            ),
+                            TextButton.icon(
                               onPressed: _importPairingLink,
                               icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                               label: Text(s.pairViaUri),
@@ -318,6 +352,18 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                             labelText: s.serverUrl,
                             hintText: s.serverUrlHint,
                             prefixIcon: const Icon(Icons.link_rounded),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _lanUrlCtrl,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          textInputAction: TextInputAction.next,
+                          decoration: InputDecoration(
+                            labelText: s.lanUrlOptional,
+                            hintText: 'http://192.168.1.10:3000',
+                            prefixIcon: const Icon(Icons.wifi_rounded),
                           ),
                         ),
                         const SizedBox(height: 12),

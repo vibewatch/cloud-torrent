@@ -105,10 +105,13 @@ export function AppShell() {
               <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
               <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
               <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
+              <label htmlFor="config-disk-warn"><span>{t("Low disk space warning (GiB)")}</span><small aria-hidden="true">{t(" · default 10 GiB")}</small><input id="config-disk-warn" name="DiskLowWarningGiB" type="number" min="0" max="100000" step="1" /></label>
             </div>
             <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
             <div className="settings-checks">
               <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+              <SwitchField name="AutoImportCompleted">{t("Auto-import completed downloads with high-confidence names")}</SwitchField>
+              <SwitchField name="AutoFetchSubtitles">{t("Auto-fetch Chinese subtitles after auto-import")}</SwitchField>
               <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
               <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
             </div>
@@ -129,15 +132,25 @@ export function AppShell() {
         <Diagnostics />
         <details className="settings-advanced" id="mobile-pairing-details">
           <summary>{t("Mobile app pairing (Android & iOS)")}</summary>
-          <p className="muted">{t("Connect the Cloud Torrent Flutter client without typing your server URL. Passwords are never embedded in the link.")}</p>
-          <div className="pairing-link-row">
-            <input id="mobile-pairing-uri" className="readonly-input" readOnly aria-label={t("Mobile pairing link")} />
-            <button id="mobile-pairing-copy" type="button" className="small secondary">{actionIcon('copy')}{t("Copy pairing link")}</button>
-          </div>
-          <div className="settings-checks">
-            <SwitchField name="BrowserDesktopNotify">{t("Browser desktop notification when background downloads complete")}</SwitchField>
+          <p className="muted">{t("Scan the QR code or copy the link in the Cloud Torrent Flutter client. Passwords are never embedded.")}</p>
+          <div className="pairing-qr-layout">
+            <div id="mobile-pairing-qr" className="pairing-qr-box" aria-label={t("Mobile pairing QR code")} />
+            <div className="pairing-qr-fields">
+              <label htmlFor="mobile-pairing-lan">
+                {t("Optional local LAN address (auto-fast path on home Wi-Fi)")}
+                <input id="mobile-pairing-lan" placeholder="http://192.168.1.10:3000" />
+              </label>
+              <div className="pairing-link-row">
+                <input id="mobile-pairing-uri" className="readonly-input" readOnly aria-label={t("Mobile pairing link")} />
+                <button id="mobile-pairing-copy" type="button" className="small secondary">{actionIcon('copy')}{t("Copy pairing link")}</button>
+              </div>
+              <div className="settings-checks">
+                <SwitchField name="BrowserDesktopNotify">{t("Browser desktop notification when background downloads complete")}</SwitchField>
+              </div>
+            </div>
           </div>
         </details>
+        <div id="settings-advanced-panels-root" />
         <details className="metadata-credits">
           <summary>{t("Metadata credits")}</summary>
           <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="/tmdb-logo.svg" width={74} height={53} alt="TMDB" /></a>

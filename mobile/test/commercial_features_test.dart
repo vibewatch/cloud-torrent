@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cloud_torrent_mobile/app/app_controller.dart';
+import 'package:cloud_torrent_mobile/features/audio/audio_controller.dart';
 import 'package:cloud_torrent_mobile/core/models/management.dart';
 import 'package:cloud_torrent_mobile/core/models/media.dart';
 import 'package:cloud_torrent_mobile/core/models/player_prefs.dart';
@@ -292,6 +294,151 @@ void main() {
       expect(stateCalls, greaterThan(beforeResume));
 
       ctrl.dispose();
+    });
+  });
+
+  group('Strong-Scenario Mobile Features (#2-#13)', () {
+    test('ServerProfile preserves lanUrl in JSON and cloudtorrent:// pairing URI (#10)', () {
+      const srv = ServerProfile(
+        id: 's_lan',
+        name: 'Home NAS',
+        baseUrl: 'https://nas.example.com',
+        lanUrl: 'http://192.168.1.10:3000',
+      );
+      final uri = srv.toPairingUri();
+      expect(uri.queryParameters['lan'], 'http://192.168.1.10:3000');
+      final parsed = ServerProfile.tryParsePairingUri(uri.toString());
+      expect(parsed, isNotNull);
+      expect(parsed!.lanUrl, 'http://192.168.1.10:3000');
+      final roundTrip = ServerProfile.fromJson(parsed.toJson());
+      expect(roundTrip.lanUrl, 'http://192.168.1.10:3000');
+    });
+
+    test('AppController probes LAN endpoint automatically and sends X-Profile-Id header (#7, #10)', () async {
+      const srv = ServerProfile(
+        id: 's_dual',
+        name: 'Dual',
+        baseUrl: 'https://wan.example.com',
+        lanUrl: 'http://192.168.1.50:3000',
+      );
+      String? lastProfileHeader;
+      String? lastStateHost;
+      final mock = MockClient((req) async {
+        lastProfileHeader = req.headers['X-Profile-Id'];
+        if (req.url.path == '/healthz' && req.url.host == '192.168.1.50') {
+          return http.Response('{"status":"ok"}', 200);
+        }
+        if (req.url.path == '/api/state') {
+          lastStateHost = req.url.host;
+          return http.Response(jsonEncode({'Stats': {'Title': 'Dual'}, 'Torrents': <String, dynamic>{}}), 200);
+        }
+        return http.Response(jsonEncode({'items': <dynamic>[]}), 200);
+      });
+      final ctrl = AppController(
+        store: InMemoryServerStore(initialServers: const [srv], initialActiveId: 's_dual'),
+        clientFactory: (p) => CloudTorrentApiClient(profile: p, httpClient: mock),
+        offlineManager: OfflineDownloadManager(enabled: false),
+        enablePolling: false,
+      );
+      await ctrl.init();
+      final lanHit = await ctrl.resolveBestEndpoint();
+      expect(lanHit, isTrue);
+      expect(ctrl.isUsingLan, isTrue);
+
+      await ctrl.setActiveProfile('p_kids');
+      await ctrl.refreshState();
+      expect(lastStateHost, '192.168.1.50');
+      expect(lastProfileHeader, 'p_kids');
+      ctrl.dispose();
+    });
+
+    test('API client supports .torrent upload, share links, storage overview, profiles and DLNA cast (#3, #4, #7, #9, #13)', () async {
+      final hitPaths = <String>[];
+      final mock = MockClient((req) async {
+        hitPaths.add('${req.method} ${req.url.path}');
+        if (req.url.path == '/api/torrentfile') {
+          expect(req.bodyBytes, [100, 56, 58, 101]);
+          return http.Response('OK', 200);
+        }
+        if (req.url.path == '/api/media/share') {
+          return http.Response(jsonEncode({'sharePath': '/share/tok123', 'streamPath': '/api/share/tok123/stream'}), 200);
+        }
+        if (req.url.path == '/api/storage/overview') {
+          return http.Response(jsonEncode({'roots': <dynamic>[], 'lowSpace': false}), 200);
+        }
+        if (req.url.path == '/api/cast/devices') {
+          return http.Response(jsonEncode({'devices': [{'id': 'tv1', 'name': 'OLED TV'}]}), 200);
+        }
+        return http.Response(jsonEncode({'ok': true}), 200);
+      });
+      const srv = ServerProfile(id: 's1', name: 'NAS', baseUrl: 'https://nas.example.com');
+      final api = CloudTorrentApiClient(profile: srv, httpClient: mock);
+
+      await api.uploadTorrentBytes(Uint8List.fromList([100, 56, 58, 101]));
+      final share = await api.createShareLink('m1', ttlSeconds: 3600);
+      expect(share['sharePath'], '/share/tok123');
+      final storage = await api.getStorageOverview();
+      expect(storage['lowSpace'], isFalse);
+      final devices = await api.listCastDevices();
+      expect(devices.first['name'], 'OLED TV');
+      expect(api.torrentStreamUrl('abc123'), 'https://nas.example.com/api/torrents/abc123/stream');
+      expect(hitPaths, containsAll(['POST /api/torrentfile', 'POST /api/media/share', 'GET /api/storage/overview', 'GET /api/cast/devices']));
+      api.close();
+    });
+
+    test('OfflineDownloadManager enforces Wi-Fi guard, batch-queues season and smart-cleans watched copy (#11)', () async {
+      final tmp = await Directory.systemTemp.createTemp('ct_wifi_test_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+      final mock = MockClient((req) async {
+        if (req.url.path.endsWith('/content')) {
+          return http.Response.bytes([1, 2, 3, 4], 200);
+        }
+        return http.Response(jsonEncode({'streams': <dynamic>[], 'sidecars': <dynamic>[]}), 200);
+      });
+      const srv = ServerProfile(id: 's1', name: 'NAS', baseUrl: 'https://nas.example.com');
+      final api = CloudTorrentApiClient(profile: srv, httpClient: mock);
+      final mgr = OfflineDownloadManager(rootOverride: tmp, httpClient: mock);
+      await mgr.init();
+
+      const ep1 = MediaItem(id: 'ep1', fileName: 'Show.S01E01.mkv', size: 4, libraryTitle: 'Show');
+      const ep2 = MediaItem(id: 'ep2', fileName: 'Show.S01E02.mkv', size: 4, libraryTitle: 'Show');
+
+      // Cellular must be blocked when wifiOnly is true.
+      final blocked = await mgr.enqueueDownload(api, ep1, wifiOnly: true, networkTypeProvider: () async => 'cellular');
+      expect(blocked, isFalse);
+
+      // Wi-Fi succeeds for whole season batch.
+      final queued = await mgr.enqueueSeason(api, const [ep1, ep2], wifiOnly: true, networkTypeProvider: () async => 'wifi');
+      expect(queued, 2);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(mgr.itemFor('ep1')?.isCompleted, isTrue);
+
+      // Smart cleanup removes completed copy when enabled.
+      final removed = await mgr.smartCleanupIfWatched('ep1', enabledFlag: true);
+      expect(removed, isTrue);
+      expect(mgr.itemFor('ep1'), isNull);
+
+      mgr.dispose();
+      api.close();
+    });
+
+    test('AudioPlayerController manages queue transitions, shuffle and sleep timer (#8, #12)', () async {
+      final audio = AudioPlayerController();
+      const tracks = [
+        MediaItem(id: 't1', fileName: '01.flac', size: 100, libraryTitle: 'Track 1'),
+        MediaItem(id: 't2', fileName: '02.flac', size: 100, libraryTitle: 'Track 2'),
+      ];
+      audio.setQueueForTest(tracks, 0);
+      expect(audio.currentTrack?.id, 't1');
+      await audio.next();
+      expect(audio.currentTrack?.id, 't2');
+      audio.setSleepTimer(const Duration(minutes: 30));
+      expect(audio.sleepRemaining, isNotNull);
+      audio.setSleepTimer(null);
+      expect(audio.sleepRemaining, isNull);
+      audio.dispose();
     });
   });
 }

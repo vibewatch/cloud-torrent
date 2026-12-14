@@ -8,6 +8,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/models/app_state.dart';
 import '../../core/models/media.dart';
 import '../../core/network/api_client.dart';
+import '../../core/platform/native_bridge.dart';
 import '../../core/utils/formatters.dart';
 import '../media_library/media_import_sheet.dart';
 import '../player/cinema_player_screen.dart';
@@ -150,6 +151,47 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     textCtrl.dispose();
   }
 
+  Future<void> _uploadLocalTorrent() async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final picked = await NativePlatformBridge.instance.pickTorrentFile();
+    if (picked == null || !mounted) return;
+    final s = AppStrings.of(context);
+    try {
+      await api.uploadTorrentBytes(picked.bytes);
+      unawaited(widget.controller.refreshState());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${s.torrentUploaded}: ${picked.name}')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  void _streamActiveTorrent(TorrentItem t) {
+    final api = widget.controller.client;
+    if (api == null) return;
+    final placeholder = MediaItem(
+      id: 'stream_${t.infoHash}',
+      fileName: t.name.isNotEmpty ? t.name : t.infoHash,
+      size: t.size,
+      libraryTitle: t.name.isNotEmpty ? t.name : t.infoHash,
+    );
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => CinemaPlayerScreen(
+            controller: widget.controller,
+            item: placeholder,
+            directStreamUrl: api.torrentStreamUrl(t.infoHash),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
@@ -218,6 +260,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: s.uploadTorrentFile,
+                      onPressed: _uploadLocalTorrent,
+                      icon: const Icon(Icons.upload_file_rounded),
+                    ),
                     FilledButton.icon(
                       onPressed: _showQuickAddDialog,
                       icon: const Icon(Icons.add_rounded, size: 18),
@@ -348,16 +395,27 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                                     ),
                                   ),
+                                  if (!t.isCompleted && !t.review && t.loaded && t.started)
+                                    IconButton(
+                                      tooltip: s.streamNow,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _streamActiveTorrent(t),
+                                      icon: const Icon(Icons.play_circle_fill_rounded, color: CinemaColors.accent),
+                                    ),
                                   PopupMenuButton<String>(
                                     enabled: !busy,
                                     onSelected: (action) {
                                       if (action == 'files') {
                                         unawaited(_showFilesSheet(t));
+                                      } else if (action == 'stream') {
+                                        _streamActiveTorrent(t);
                                       } else {
                                         unawaited(_control(action, t));
                                       }
                                     },
                                     itemBuilder: (_) => [
+                                      if (!t.review && t.loaded)
+                                        PopupMenuItem(value: 'stream', child: Text(s.streamNow)),
                                       PopupMenuItem(value: 'files', child: Text(s.torrentFiles)),
                                       PopupMenuItem(
                                         value: t.started ? 'stop' : 'start',

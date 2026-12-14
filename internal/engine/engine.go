@@ -129,6 +129,9 @@ func (e *Engine) Configure(c Config) (err error) {
 	withoutLimits.CompletedRetentionHours = e.config.CompletedRetentionHours
 	withoutLimits.MediaDirectories = e.config.MediaDirectories
 	withoutLimits.DefaultMediaDirectory = e.config.DefaultMediaDirectory
+	withoutLimits.AutoImportCompleted = e.config.AutoImportCompleted
+	withoutLimits.AutoFetchSubtitles = e.config.AutoFetchSubtitles
+	withoutLimits.DiskLowWarningGiB = e.config.DiskLowWarningGiB
 	if e.client != nil && withoutLimits.Equal(e.config) {
 		previous := e.config
 		e.downloadLimiter.SetLimit(transferLimit(c.DownloadRateLimit))

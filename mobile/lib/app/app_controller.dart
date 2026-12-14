@@ -10,6 +10,7 @@ import '../core/models/player_prefs.dart';
 import '../core/models/server_profile.dart';
 import '../core/network/api_client.dart';
 import '../core/offline/offline_manager.dart';
+import '../core/platform/native_bridge.dart';
 import '../core/storage/server_store.dart';
 
 typedef ApiClientFactory = CloudTorrentApiClient Function(ServerProfile profile);
@@ -44,10 +45,16 @@ class AppController extends ChangeNotifier {
   String? _connectionError;
   Timer? _pollTimer;
   bool _inForeground = true;
+  bool _locked = false;
+  final Set<String> _knownIncompleteHashes = {};
+  final Set<String> _notifiedCompletedHashes = {};
 
   bool get initialized => _initialized;
   bool get inForeground => _inForeground;
   bool get isPollingActive => _pollTimer != null;
+  bool get isLocked => _locked;
+  bool get isUsingLan => _client?.isUsingLan == true;
+  String get activeProfileId => _playerPrefs.activeProfileId;
   List<ServerProfile> get servers => _servers;
   ServerProfile? get activeServer => _activeServer;
   CloudTorrentApiClient? get client => _client;
@@ -63,6 +70,7 @@ class AppController extends ChangeNotifier {
     _servers = await _store.loadServers();
     _themeMode = await _store.loadThemeMode();
     _playerPrefs = await _store.loadPlayerPrefs();
+    _locked = _playerPrefs.biometricLockEnabled;
     final localeCode = await _store.loadLocaleCode();
     _locale = localeCode != null && localeCode.isNotEmpty ? Locale(localeCode) : null;
     final activeId = await _store.loadActiveServerId();
@@ -70,11 +78,48 @@ class AppController extends ChangeNotifier {
       final matched = _servers.where((s) => s.id == activeId);
       final target = matched.isNotEmpty ? matched.first : _servers.first;
       _setActiveServerInternal(target);
+      unawaited(resolveBestEndpoint());
       unawaited(refreshState());
       unawaited(refreshWatchHistory());
     }
     _initialized = true;
     notifyListeners();
+  }
+
+  Future<bool> unlockWithBiometrics(String reason) async {
+    final ok = await NativePlatformBridge.instance.authenticateBiometric(reason);
+    if (ok) {
+      _locked = false;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  void lockAppIfEnabled() {
+    if (_playerPrefs.biometricLockEnabled && !_locked) {
+      _locked = true;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> resolveBestEndpoint() async {
+    final api = _client;
+    final srv = _activeServer;
+    if (api == null || srv == null || !srv.hasLanUrl) {
+      api?.setEffectiveBaseUrl(null);
+      return false;
+    }
+    final lanOk = await api.probeHealthUrl(srv.lanUrl);
+    api.setEffectiveBaseUrl(lanOk ? srv.lanUrl : null);
+    notifyListeners();
+    return lanOk;
+  }
+
+  Future<void> setActiveProfile(String profileId) async {
+    final clean = profileId.trim().isEmpty ? 'default' : profileId.trim();
+    _client?.activeProfileId = clean;
+    await updatePlayerPrefs(_playerPrefs.copyWith(activeProfileId: clean));
+    await refreshWatchHistory();
   }
 
   Future<AppStateModel> testServer(ServerProfile candidate, {http.Client? httpClient}) async {
@@ -160,6 +205,19 @@ class AppController extends ChangeNotifier {
     try {
       final state = await api.getState();
       if (_client != api) return;
+      for (final t in state.torrents) {
+        if (!t.isCompleted) {
+          _knownIncompleteHashes.add(t.infoHash);
+        } else if (_knownIncompleteHashes.remove(t.infoHash) &&
+            _notifiedCompletedHashes.add(t.infoHash)) {
+          unawaited(
+            NativePlatformBridge.instance.showNotification(
+              title: 'Download Complete',
+              body: t.name,
+            ),
+          );
+        }
+      }
       _appState = state;
       _connectionError = null;
       if (offline.pendingSyncCount > 0) {
@@ -275,7 +333,7 @@ class AppController extends ChangeNotifier {
     }
     if (_activeServer != null) {
       _startPollingIfAllowed();
-      unawaited(refreshState());
+      unawaited(resolveBestEndpoint().then((_) => refreshState()));
       unawaited(refreshWatchHistory());
     }
   }
@@ -293,7 +351,8 @@ class AppController extends ChangeNotifier {
     _pollTimer?.cancel();
     _client?.close();
     _activeServer = profile;
-    _client = _clientFactory(profile);
+    _knownIncompleteHashes.clear();
+    _client = _clientFactory(profile)..activeProfileId = _playerPrefs.activeProfileId;
     _startPollingIfAllowed();
   }
 

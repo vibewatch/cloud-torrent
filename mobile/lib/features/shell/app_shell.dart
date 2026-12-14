@@ -77,7 +77,12 @@ class _AppShellState extends State<AppShell> {
                     ? CinemaColors.success
                     : CinemaColors.warning,
               ),
-              label: Text(srv.name, style: const TextStyle(fontSize: 12)),
+              label: Text(
+                srv.hasLanUrl
+                    ? '${srv.name} · ${widget.controller.isUsingLan ? 'LAN' : 'WAN'}'
+                    : srv.name,
+                style: const TextStyle(fontSize: 12),
+              ),
             ),
           ),
       ],

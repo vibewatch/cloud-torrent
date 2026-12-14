@@ -88,6 +88,9 @@ export interface LibraryFile {
 export interface Configuration {
   DownloadDirectory?: string;
   MediaDirectories?: { Name: string; Path: string }[] | null;
+  AutoImportCompleted?: boolean;
+  AutoFetchSubtitles?: boolean;
+  DiskLowWarningGiB?: number;
   DefaultMediaDirectory?: string;
   DownloadRateLimit?: number;
   UploadRateLimit?: number;

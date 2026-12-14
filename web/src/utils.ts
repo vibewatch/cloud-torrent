@@ -642,8 +642,29 @@ export class RequestError extends Error {
   }
 }
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
-export async function request(url: string, { body, method = 'GET', ...options }: RequestInit = {}) {
-  const response = await fetch(url, { method, body, credentials: 'same-origin', ...options });
+const PROFILE_STORAGE_KEY = 'ct.profileId';
+export function activeProfileId(): string {
+  try {
+    const val = localStorage.getItem(PROFILE_STORAGE_KEY)?.trim() || 'default';
+    return /^[a-zA-Z0-9_-]{1,40}$/.test(val) ? val : 'default';
+  } catch {
+    return 'default';
+  }
+}
+export function setActiveProfileId(id: string): void {
+  try {
+    const clean = /^[a-zA-Z0-9_-]{1,40}$/.test(id.trim()) ? id.trim() : 'default';
+    localStorage.setItem(PROFILE_STORAGE_KEY, clean);
+  } catch { /* ignore storage errors */ }
+}
+
+export async function request(url: string, { body, method = 'GET', headers, ...options }: RequestInit = {}) {
+  const merged = new Headers(headers);
+  const pid = activeProfileId();
+  if (pid && pid !== 'default' && !merged.has('X-Profile-Id')) {
+    merged.set('X-Profile-Id', pid);
+  }
+  const response = await fetch(url, { method, body, headers: merged, credentials: 'same-origin', ...options });
   if (!response.ok) {
     const original = (await response.text()).trim().slice(0, 500);
     let data: unknown;

@@ -88,14 +88,29 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     final q = _searchCtrl.text.trim().toLowerCase();
     final grouped = <String, List<MediaItem>>{};
     for (final item in _items) {
-      if (q.isNotEmpty &&
-          !item.displayTitle.toLowerCase().contains(q) &&
-          !item.fileName.toLowerCase().contains(q)) {
-        continue;
+      if (q.isNotEmpty) {
+        final inTitle = item.displayTitle.toLowerCase().contains(q) || item.fileName.toLowerCase().contains(q);
+        final inCast = item.catalog?.stars.any((p) => p.toLowerCase().contains(q)) == true;
+        final inDir = item.catalog?.director.any((p) => p.toLowerCase().contains(q)) == true;
+        final inGenre = item.catalog?.genres.any((g) => g.toLowerCase().contains(q)) == true;
+        if (!inTitle && !inCast && !inDir && !inGenre) {
+          continue;
+        }
       }
-      final key = item.effectiveCategory == 'series'
-          ? 'series:${item.displayTitle.toLowerCase()}'
-          : 'single:${item.id}';
+      final String key;
+      if (item.effectiveCategory == 'series') {
+        key = 'series:${item.displayTitle.toLowerCase()}';
+      } else if (item.effectiveCategory == 'movie') {
+        if (item.catalog != null && item.catalog!.id.isNotEmpty) {
+          key = 'movie:cat:${item.catalog!.id}';
+        } else if (item.year > 1900) {
+          key = 'movie:ty:${item.displayTitle.toLowerCase()}:${item.year}';
+        } else {
+          key = 'single:${item.id}';
+        }
+      } else {
+        key = 'single:${item.id}';
+      }
       grouped.putIfAbsent(key, () => []).add(item);
     }
 
@@ -409,20 +424,41 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                     final item = entry.primary;
                     final progress = _bestProgress(entry.members);
                     final fav = entry.members.any((m) => widget.controller.historyForMediaItem(m.id)?.favorite == true);
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => MediaDetailScreen(
-                              controller: widget.controller,
-                              primaryItem: item,
-                              episodes: entry.members,
+                    return Focus(
+                      child: Builder(
+                        builder: (focusCtx) {
+                          final focused = Focus.of(focusCtx).hasFocus;
+                          final tvMode = widget.controller.playerPrefs.tvFocusMode;
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              border: focused
+                                  ? Border.all(
+                                      color: CinemaColors.accent,
+                                      width: tvMode ? 3.0 : 2.0,
+                                    )
+                                  : null,
                             ),
-                          ),
-                        );
-                        if (mounted) setState(() {});
-                      },
+                            padding: focused ? const EdgeInsets.all(2) : EdgeInsets.zero,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () async {
+                                final filterPerson = await Navigator.of(context).push<String?>(
+                                  MaterialPageRoute<String?>(
+                                    builder: (_) => MediaDetailScreen(
+                                      controller: widget.controller,
+                                      primaryItem: item,
+                                      episodes: entry.members,
+                                    ),
+                                  ),
+                                );
+                                if (!mounted) return;
+                                if (filterPerson != null && filterPerson.trim().isNotEmpty) {
+                                  _searchCtrl.text = filterPerson.trim();
+                                }
+                                setState(() {});
+                              },
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -496,6 +532,10 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                          );
+                        },
                       ),
                     );
                   },

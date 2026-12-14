@@ -92,6 +92,8 @@ export function Transfers({ torrents, config, expanded, selections, files, fileS
             <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
         </div>
         <div className="row-actions">
+          {!finished && !archiveOnly && !torrent.Review && torrent.Loaded && torrent.Started &&
+            <TransferAction label={t('Stream now')} icon="play" action="torrent-stream" hash={hash} primary disabled={busy({ hash })} />}
           {finished && !archiveOnly && <TransferAction label={t('Open in File manager')} icon="folder" action="torrent-open-files" hash={hash} primary disabled={busy({ hash })} />}
           {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
             showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished} disabled={busy({ hash })} />)}

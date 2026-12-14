@@ -128,6 +128,20 @@ type Server struct {
 	watchHistoryMu           sync.Mutex
 	watchHistoryLoaded       bool
 	watchHistory             map[string]watchHistoryItem
+	profileWatchHistories    map[string]map[string]watchHistoryItem
+	profilesMu               sync.Mutex
+	profilesLoaded           bool
+	profiles                 map[string]userProfile
+	shareLinksMu             sync.Mutex
+	shareLinksLoaded         bool
+	shareLinks               map[string]mediaShareLink
+	trickplayMu              sync.Mutex
+	trickplayFlights         map[string]*trickplayFlight
+	castMu                   sync.Mutex
+	castDevices              map[string]castDevice
+	syncMu                   sync.Mutex
+	syncConfigLoaded         bool
+	syncConfig               syncProvidersConfig
 	notifyOnce               sync.Once
 	notifyCh                 chan notificationEvent
 	notifyMu                 sync.Mutex
@@ -408,6 +422,14 @@ func (s *Server) routes() http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			s.serveHealth(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/share/") {
+			s.servePublicSharePage(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/share/") {
+			s.servePublicShareAPI(w, r)
 			return
 		}
 		if s.Auth != "" {

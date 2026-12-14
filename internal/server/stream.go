@@ -115,3 +115,62 @@ func (s *Server) serveStreamDownload(w http.ResponseWriter, r *http.Request, raw
 	}
 	http.ServeContent(w, r, path.Base(rel), time.Time{}, streamContent)
 }
+
+// serveTorrentStream resolves an active torrent by infohash and streams either
+// the explicitly requested file (?file=<relPath>) or the largest playable
+// video/audio file in that torrent sequentially while downloading.
+func (s *Server) serveTorrentStream(w http.ResponseWriter, r *http.Request, hash string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodError(w, "GET, HEAD")
+		return
+	}
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		http.NotFound(w, r)
+		return
+	}
+	files, err := s.engine.GetTorrentFiles(hash)
+	if err != nil || len(files) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	wantFile := strings.TrimSpace(r.URL.Query().Get("file"))
+	target := ""
+	if wantFile != "" {
+		cleanWant := strings.TrimPrefix(path.Clean("/"+wantFile), "/")
+		for _, f := range files {
+			if f.Path == cleanWant {
+				target = f.Path
+				break
+			}
+		}
+		if target == "" {
+			http.NotFound(w, r)
+			return
+		}
+	} else {
+		var bestSize int64 = -1
+		for _, f := range files {
+			ext := strings.ToLower(path.Ext(f.Path))
+			mime := mediaTypes[ext]
+			if strings.HasPrefix(mime, "video/") && f.Size > bestSize {
+				bestSize = f.Size
+				target = f.Path
+			}
+		}
+		if target == "" {
+			for _, f := range files {
+				ext := strings.ToLower(path.Ext(f.Path))
+				if mediaTypes[ext] != "" && f.Size > bestSize {
+					bestSize = f.Size
+					target = f.Path
+				}
+			}
+		}
+		if target == "" {
+			http.Error(w, "No playable audio or video files in this torrent", http.StatusBadRequest)
+			return
+		}
+	}
+	s.serveStreamDownload(w, r, target)
+}

@@ -220,4 +220,42 @@ class AppStrings {
   String get rateLimit => _t('Rate limit', '限速状态');
   String get unlimited => _t('Unlimited', '不限速');
   String get deepLinkAdded => _t('Received link and sent to server', '已拦截链接并发送至服务器下载');
+
+  // Strong-scenario additions (#2-#13)
+  String get streamNow => _t('Stream now', '边下边播');
+  String get uploadTorrentFile => _t('Upload .torrent', '上传 .torrent 种子');
+  String get torrentUploaded => _t('Torrent uploaded', '种子已上传并加入下载');
+  String get clipboardLinkFound => _t('Download link found in clipboard', '检测到剪贴板中有下载链接');
+  String get clipboardPairingFound => _t('Server pairing link in clipboard', '检测到剪贴板中有服务器配对链接');
+  String get scanQrCode => _t('Scan QR code', '扫码配对');
+  String get qrUnavailableHint => _t('QR scanner unavailable; paste pairing URI instead.', '未检测到相机扫码器，请直接粘贴配对链接。');
+  String get lanUrlOptional => _t('Local LAN URL (optional, auto-fast at home)', '局域网内网地址（可选，在家自动满速直连）');
+  String get shareGuestLink => _t('Share link', '限时分享');
+  String get createGuestLink => _t('Create expiring guest link', '生成免密限时分享链接');
+  String get castToTv => _t('Cast to TV', '投屏到电视');
+  String get airPlay => _t('AirPlay', '隔空播放 (AirPlay)');
+  String get externalPlayer => _t('Open in external player', '用外部播放器打开');
+  String get dualSubtitle => _t('Secondary subtitle (bilingual)', '副字幕（双语同屏）');
+  String get sleepTimer => _t('Sleep timer', '睡眠定时');
+  String get sleepTimerOff => _t('Off', '关闭');
+  String get connect => _t('Connect', '连接');
+  String get copy => _t('Copy', '复制');
+  String get add => _t('Add', '添加');
+  String get downloadSeason => _t('Download season', '整季缓存');
+  String get seasonQueued => _t('Season episodes queued for offline', '已将整季分集加入离线缓存');
+  String get wifiOnlyBlocked => _t('Blocked by Wi-Fi only offline setting', '已开启仅 Wi-Fi 缓存，蜂窝网络下已暂停');
+  String get cellularOriginalWarn => _t('Streaming original quality on cellular data', '当前正使用蜂窝网络播放原画，建议切换 720p 省流');
+  String get switch720p => _t('Switch 720p', '切至 720p');
+  String get versions => _t('Versions', '画质版本');
+  String get familyProfiles => _t('Family profiles', '家庭成员 Profile');
+  String get storageGuardian => _t('NAS Storage Guardian', 'NAS 磁盘管家与清理');
+  String get watchSync => _t('Trakt & Douban Sync', 'Trakt / 豆瓣观影同步');
+  String get appLockedTitle => _t('Cloud Torrent is locked', 'Cloud Torrent 已锁定');
+  String get unlockNow => _t('Unlock', '验证解锁');
+  String get biometricLock => _t('Biometric / Device Lock', '生物识别 / 设备锁屏保护');
+  String get wifiOnlyOfflineLabel => _t('Wi-Fi only offline downloads', '仅在 Wi-Fi 下进行离线缓存');
+  String get warnCellularLabel => _t('Warn on cellular original playback', '蜂窝网络播放原画时提醒');
+  String get smartCleanupLabel => _t('Auto-delete watched offline episodes', '看完后自动清理本地离线缓存');
+  String get tvFocusModeLabel => _t('Android TV / D-Pad high-contrast focus', '电视 / 遥控器高亮焦点模式');
+  String get musicQueue => _t('Play queue', '播放队列');
 }

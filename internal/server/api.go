@@ -143,6 +143,37 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "watch-history":
 		s.serveWatchHistory(w, r)
 		return
+	case action == "media/share" || action == "media/shares" || strings.HasPrefix(action, "media/shares/"):
+		s.serveMediaShareAPI(w, r, strings.TrimPrefix(action, "media/"))
+		return
+	case strings.HasPrefix(action, "media/trickplay/"):
+		s.serveMediaTrickplay(w, r, strings.TrimPrefix(action, "media/trickplay/"))
+		return
+	case action == "storage/overview":
+		s.serveStorageOverview(w, r)
+		return
+	case action == "storage/cleanup":
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
+		s.serveStorageCleanup(w, r)
+		return
+	case action == "profiles":
+		s.serveProfilesAPI(w, r, "")
+		return
+	case strings.HasPrefix(action, "profiles/"):
+		s.serveProfilesAPI(w, r, strings.TrimPrefix(action, "profiles/"))
+		return
+	case strings.HasPrefix(action, "cast/"):
+		s.serveCastAPI(w, r, strings.TrimPrefix(action, "cast/"))
+		return
+	case strings.HasPrefix(action, "sync/"):
+		s.serveSyncAPI(w, r, strings.TrimPrefix(action, "sync/"))
+		return
+	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/stream"):
+		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/stream")
+		s.serveTorrentStream(w, r, hash)
+		return
 	case strings.HasPrefix(action, "stream/"):
 		s.serveStreamDownload(w, r, strings.TrimPrefix(action, "stream/"))
 		return
@@ -162,6 +193,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodError(w, "POST")
 		return
+	}
+	switch action {
+	case "configure", "file", "torrent", "torrents":
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	defer r.Body.Close()

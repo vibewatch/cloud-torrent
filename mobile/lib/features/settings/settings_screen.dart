@@ -13,6 +13,7 @@ import '../../core/utils/formatters.dart';
 import '../offline/offline_screen.dart';
 import '../servers/server_connect_screen.dart';
 import '../subscriptions/subscriptions_screen.dart';
+import 'advanced_sheets.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -298,6 +299,100 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     );
                   },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.group_outlined, color: CinemaColors.accent),
+                  title: Text(s.familyProfiles),
+                  subtitle: Text(widget.controller.activeProfileId),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => FamilyProfilesSheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.storage_rounded, color: CinemaColors.info),
+                  title: Text(s.storageGuardian),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => StorageGuardianSheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.sync_rounded),
+                  title: Text(s.watchSync),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => WatchSyncSheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.wifi_lock_rounded),
+                  title: Text(s.wifiOnlyOfflineLabel),
+                  value: widget.controller.playerPrefs.wifiOnlyOffline,
+                  onChanged: (v) => unawaited(
+                    widget.controller.updatePlayerPrefs(widget.controller.playerPrefs.copyWith(wifiOnlyOffline: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.signal_cellular_alt_rounded),
+                  title: Text(s.warnCellularLabel),
+                  value: widget.controller.playerPrefs.warnCellularOriginal,
+                  onChanged: (v) => unawaited(
+                    widget.controller.updatePlayerPrefs(widget.controller.playerPrefs.copyWith(warnCellularOriginal: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.auto_delete_outlined),
+                  title: Text(s.smartCleanupLabel),
+                  value: widget.controller.playerPrefs.smartDeleteWatchedOffline,
+                  onChanged: (v) => unawaited(
+                    widget.controller.updatePlayerPrefs(widget.controller.playerPrefs.copyWith(smartDeleteWatchedOffline: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint_rounded),
+                  title: Text(s.biometricLock),
+                  value: widget.controller.playerPrefs.biometricLockEnabled,
+                  onChanged: (v) => unawaited(
+                    widget.controller.updatePlayerPrefs(widget.controller.playerPrefs.copyWith(biometricLockEnabled: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.tv_rounded),
+                  title: Text(s.tvFocusModeLabel),
+                  value: widget.controller.playerPrefs.tvFocusMode,
+                  onChanged: (v) => unawaited(
+                    widget.controller.updatePlayerPrefs(widget.controller.playerPrefs.copyWith(tvFocusMode: v)),
+                  ),
                 ),
                 const Divider(height: 1),
                 ListTile(
