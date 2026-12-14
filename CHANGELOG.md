@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.105] — Keep Core Download Switches Directly Accessible in Settings
+
+### Fixed
+- **Core Download Toggles Visibility (`web/src/AppShell.tsx`):** Kept core download behavior toggles (`Start new torrents automatically`, `Upload to peers`, `Keep seeding completed torrents`) directly visible in the `Downloads & queue` card while keeping optional automation & disk-protection settings in their collapsible disclosure, restoring 100% keyboard-focus and design-system E2E parity.
+
+---
+
 ## [0.1.104] — Accurate Task States, Reversible Source Swaps, Complete Batch Previews, Saved Views & Flush Mobile Nav (#39–#47)
 
 ### Added & Improved

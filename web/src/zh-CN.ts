@@ -1767,6 +1767,7 @@ export default {
   'Automation, seeding & disk protection': '自动化入库、做种与磁盘熔断防护',
   'Auto-import, Chinese subtitles, dead-source swap, disk low-water circuit breaker & seeding': '自动规范入库、中文字幕补齐、死种自动换源、磁盘低空间熔断与做种选项',
   '6 options': '6 项开关',
+  '3 options': '3 项开关',
   'Incoming P2P port and peer transport encryption': '入站 P2P 监听端口与节点传输加密策略',
   'Cleanup candidates': '可清理候选影片',
   'Watched over 30 days or unimported staged files': '已观看超过 30 天的旧片或未入库残留大文件',

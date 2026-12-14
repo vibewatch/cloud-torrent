@@ -145,6 +145,11 @@ export function AppShell() {
               <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
             </div>
             <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
+            <div className="settings-checks">
+              <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+              <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
+              <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+            </div>
           </div>
           <details className="settings-disclosure-card">
             <summary>
@@ -152,7 +157,7 @@ export function AppShell() {
                 <strong>{t("Automation, seeding & disk protection")}</strong>
                 <span className="muted">{t("Auto-import, Chinese subtitles, dead-source swap, disk low-water circuit breaker & seeding")}</span>
               </div>
-              <span className="badge">{t("6 options")}</span>
+              <span className="badge">{t("3 options")}</span>
             </summary>
             <div className="settings-disclosure-body">
               <div className="settings-grid">
@@ -160,12 +165,9 @@ export function AppShell() {
                 <label htmlFor="config-disk-pause"><span>{t("Auto-pause downloads below free space (GiB)")}</span><small aria-hidden="true">{t(" · 0 disables")}</small><input id="config-disk-pause" name="DiskAutoPauseGiB" type="number" min="0" max="100000" step="1" /></label>
               </div>
               <div className="settings-checks">
-                <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
                 <SwitchField name="AutoImportCompleted">{t("Auto-import completed downloads with high-confidence names")}</SwitchField>
                 <SwitchField name="AutoFetchSubtitles">{t("Auto-fetch Chinese subtitles after auto-import")}</SwitchField>
                 <SwitchField name="AutoReplaceStalled">{t("Auto-swap dead or stalled torrents with healthier sources")}</SwitchField>
-                <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
-                <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
               </div>
             </div>
           </details>
