@@ -252,6 +252,28 @@ class _StorageGuardianSheetState extends State<StorageGuardianSheet> {
                           },
                     child: Text('${s.delete} (${_selected.length})'),
                   ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    try {
+                      final prev = await widget.controller.client!.previewJunk();
+                      final items = (prev['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+                      if (items.isEmpty) {
+                        setState(() => _status = s.isZh ? '未发现残留垃圾或空目录' : 'No leftover junk or empty folders found');
+                        return;
+                      }
+                      final res = await widget.controller.client!.cleanJunk(
+                        items.map((e) => e['path'].toString()).toList(),
+                      );
+                      setState(() => _status = 'Swept ${(res['deleted'] as List?)?.length ?? 0} item(s), freed ${formatBytes((res['freedBytes'] as num?)?.toInt() ?? 0)}');
+                      await _load();
+                    } catch (e) {
+                      setState(() => _status = e.toString());
+                    }
+                  },
+                  icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+                  label: Text(s.sweepJunk),
+                ),
               ],
               if (_status != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_status!)),
             ],
@@ -533,6 +555,89 @@ class _SecurityAuditSheetState extends State<SecurityAuditSheet> {
                       dense: true,
                       title: Text(ev['action']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text('${ev['time']} · ${ev['ip']} · ${ev['profile']}'),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class TransferHistorySheet extends StatefulWidget {
+  const TransferHistorySheet({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<TransferHistorySheet> createState() => _TransferHistorySheetState();
+}
+
+class _TransferHistorySheetState extends State<TransferHistorySheet> {
+  List<Map<String, dynamic>> _items = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await widget.controller.client!.getTransferHistory();
+      if (mounted) setState(() { _items = list; _loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(s.transferHistory, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+                if (_items.isNotEmpty)
+                  TextButton(
+                    onPressed: () async {
+                      await widget.controller.client!.clearTransferHistory();
+                      await _load();
+                    },
+                    child: Text(s.delete),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_loading)
+              const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+            else if (_items.isEmpty)
+              Padding(padding: const EdgeInsets.all(12), child: Text(s.noDownloads))
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _items.length > 40 ? 40 : _items.length,
+                  itemBuilder: (_, idx) {
+                    final it = _items[idx];
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(
+                        it['outcome'] == 'completed' ? Icons.check_circle_outline_rounded : Icons.swap_horiz_rounded,
+                        color: it['outcome'] == 'completed' ? CinemaColors.success : CinemaColors.accent,
+                        size: 18,
+                      ),
+                      title: Text(it['name']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${it['outcome']} · ${formatBytes((it['size'] as num?)?.toInt() ?? 0)}'),
                     );
                   },
                 ),

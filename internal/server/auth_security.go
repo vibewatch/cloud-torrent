@@ -279,3 +279,81 @@ func (s *Server) serveAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"items": items})
 }
+
+func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodError(w, "GET, HEAD")
+		return
+	}
+	if s.Auth == "" || s.verifySessionCookie(r) {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		return
+	}
+	title := s.Title
+	if strings.TrimSpace(title) == "" {
+		title = "Cloud Torrent"
+	}
+	_, _ = io.WriteString(w, `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · `+title+`</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#1c1f2e,#090a0f 65%);color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
+  .card{width:100%;max-width:380px;background:#131520;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;box-shadow:0 24px 64px rgba(0,0,0,.6)}
+  h1{margin:0 0 6px;font-size:22px;display:flex;align-items:center;gap:10px}
+  .dot{width:12px;height:12px;border-radius:50%;background:#e50914;display:inline-block}
+  p.sub{margin:0 0 20px;color:#9ca3af;font-size:14px}
+  label{display:block;font-size:13px;font-weight:600;margin-bottom:14px;color:#d1d5db}
+  input{width:100%;margin-top:6px;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0c0e16;color:#fff;font-size:14px}
+  input:focus{outline:2px solid #e50914;border-color:transparent}
+  button{width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:#e50914;color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+  button:disabled{opacity:.6;cursor:wait}
+  #err{margin:12px 0 0;min-height:20px;color:#f87171;font-size:13px}
+</style>
+</head>
+<body>
+  <form class="card" id="login-form">
+    <h1><span class="dot"></span>`+title+`</h1>
+    <p class="sub">Sign in to access your private cinema &amp; downloads.</p>
+    <label>Username<input name="username" autocomplete="username" required autofocus></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button id="submit-btn" type="submit">Sign in</button>
+    <p id="err" role="alert"></p>
+  </form>
+  <script src="/login.js" defer></script>
+</body>
+</html>`)
+}
+
+func (s *Server) serveLoginScript(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodError(w, "GET, HEAD")
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.WriteString(w, `document.getElementById('login-form').addEventListener('submit',async function(e){
+  e.preventDefault();
+  var btn=document.getElementById('submit-btn');
+  var err=document.getElementById('err');
+  err.textContent='';
+  btn.disabled=true;
+  try{
+    var fd=new FormData(e.target);
+    var res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:String(fd.get('username')||''),password:String(fd.get('password')||'')})});
+    if(!res.ok){err.textContent=(await res.text()).trim()||'Sign in failed';btn.disabled=false;return;}
+    location.replace('/');
+  }catch(ex){err.textContent=String(ex);btn.disabled=false;}
+});`)
+}

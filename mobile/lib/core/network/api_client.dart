@@ -306,6 +306,43 @@ class CloudTorrentApiClient {
     return const [];
   }
 
+  Future<Map<String, dynamic>> previewJunk() => _getJson('/api/storage/junk-preview');
+
+  Future<Map<String, dynamic>> cleanJunk(List<String> paths) {
+    return _postJson('/api/storage/junk-clean', {'confirm': true, 'paths': paths});
+  }
+
+  Future<List<Map<String, dynamic>>> getTransferHistory({String? outcome}) async {
+    final json = await _getJson(
+      '/api/transfer-history',
+      outcome != null && outcome.isNotEmpty ? {'outcome': outcome} : null,
+    );
+    final raw = json['items'];
+    if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  Future<void> clearTransferHistory() async {
+    final uri = _uri('/api/transfer-history');
+    await _send(() => _client.delete(uri, headers: _headers()));
+  }
+
+  Future<Map<String, dynamic>> startBatchEnrichSubtitles() {
+    return _postJson('/api/media-library/batch-enrich', const {});
+  }
+
+  Future<Map<String, dynamic>> getBatchEnrichStatus() {
+    return _getJson('/api/media-library/batch-enrich');
+  }
+
+  Future<Map<String, dynamic>> requestOfflinePack(String itemId, {int maxHeight = 720}) {
+    return _postJson('/api/media/offline-pack', {'itemId': itemId, 'maxHeight': maxHeight});
+  }
+
+  Future<Map<String, dynamic>> getOfflinePackStatus(String itemId, {int maxHeight = 720}) {
+    return _getJson('/api/media/offline-pack/${Uri.encodeComponent(itemId)}', {'maxHeight': maxHeight.toString()});
+  }
+
   Future<Map<String, dynamic>?> checkLatestAppRelease({
     String repo = 'vibewatch/cloud-torrent',
   }) async {

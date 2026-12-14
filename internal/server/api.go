@@ -104,6 +104,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(action, "media-library/batch-import/"):
 		s.serveMediaBatchImport(w, r, strings.TrimPrefix(action, "media-library/batch-import/"))
 		return
+	case action == "media-library/batch-enrich":
+		s.serveMediaBatchEnrich(w, r)
+		return
 	case strings.HasPrefix(action, "media-library/"):
 		s.serveMediaLibrary(w, r, strings.TrimPrefix(action, "media-library/"))
 		return
@@ -152,6 +155,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(action, "media/trickplay/"):
 		s.serveMediaTrickplay(w, r, strings.TrimPrefix(action, "media/trickplay/"))
 		return
+	case action == "media/offline-pack" || strings.HasPrefix(action, "media/offline-pack/"):
+		s.serveMediaOfflinePack(w, r, strings.TrimPrefix(action, "media/offline-pack"))
+		return
 	case action == "storage/overview":
 		s.serveStorageOverview(w, r)
 		return
@@ -160,6 +166,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.serveStorageCleanup(w, r)
+		return
+	case action == "storage/junk-preview" || action == "storage/junk-clean":
+		s.serveStorageJunkAPI(w, r, strings.TrimPrefix(action, "storage/"))
+		return
+	case action == "transfer-history":
+		s.serveTransferHistoryAPI(w, r)
 		return
 	case action == "profiles":
 		s.serveProfilesAPI(w, r, "")

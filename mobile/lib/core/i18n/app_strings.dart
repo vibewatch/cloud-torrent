@@ -264,4 +264,8 @@ class AppStrings {
   String get fleetNodes => _t('Multi-node fleet', '多节点集群协同');
   String get securityAuditLog => _t('Security audit log', '安全审计日志');
   String get checkAppUpdates => _t('Check for app updates', '检查客户端更新');
+  String get transferHistory => _t('Transfer history', '下载历史账本');
+  String get sweepJunk => _t('Sweep post-import junk', '清理残留 Sample 与空目录');
+  String get batchFillSubtitles => _t('Batch fill missing Chinese subtitles', '批量补齐缺失中文字幕');
+  String get compact720pOffline => _t('720p Compact (~600 MB)', '720p 省流版（约 600 MB）');
 }

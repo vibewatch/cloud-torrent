@@ -13,7 +13,16 @@ import (
 	"github.com/jpillora/opts"
 )
 
-var version = "0.1.94" // Overridden by ldflags for tagged releases.
+var version = "0.1.95" // Overridden by ldflags for tagged releases.
+
+func configureDefaultFileIO() {
+	// Default to classic pread/pwrite file I/O instead of mmap so sustained
+	// multi-stream BitTorrent downloads do not bloat process RSS with multi-GiB
+	// kernel mmap page cache while preserving ReleaseCompletedFiles eviction.
+	if _, ok := os.LookupEnv("TORRENT_STORAGE_DEFAULT_FILE_IO"); !ok {
+		_ = os.Setenv("TORRENT_STORAGE_DEFAULT_FILE_IO", "classic")
+	}
+}
 
 func configureDefaultMemoryLimit() {
 	if os.Getenv("GOMEMLIMIT") != "" {
@@ -48,6 +57,7 @@ func configureDefaultMemoryLimit() {
 }
 
 func main() {
+	configureDefaultFileIO()
 	configureDefaultMemoryLimit()
 	s := server.Server{
 		Title:      "Cloud Torrent",

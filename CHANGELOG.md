@@ -4,6 +4,20 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.95] — Zero-mmap RSS Cap, Auto-Swap Worker, Junk Sweeper, Transfer Ledger & Branded Login (#22–#29)
+
+### Added & Improved
+- **Zero-mmap RSS Cap & `MADV_DONTNEED` (`#22`):** Defaulted `TORRENT_STORAGE_DEFAULT_FILE_IO=classic` (`pread`/`pwrite`) in `cmd/cloud-torrent/main.go` so sustained multi-stream downloads eliminate multi-GiB kernel mmap RSS bloat while keeping full `ReleaseCompletedFiles` eviction; added Linux `MADV_DONTNEED` reclamation in `third_party/torrent/storage/file-io-mmap.go` for explicit `mmap` users.
+- **Background `AutoReplaceStalled` Worker (`#23`):** Added a 2-minute background worker in `Server.Run()` that automatically replaces metadata-timed-out or chronically stalled (`StallCount >= 3`) transfers when `AutoReplaceStalled` is enabled, bounded by a per-title 2-attempt cap and 15-minute cooldown.
+- **Post-Import Junk & Empty-Folder Sweeper (`#24`):** Added `GET /api/storage/junk-preview` and TOCTOU-safe `POST /api/storage/junk-clean` (strictly protecting active transfers and any folder containing an unimported main video) across Backend, Web, and Mobile.
+- **Persistent Transfer History Ledger (`#25`):** Added bounded 500-entry `config/state/transfer-history.json` ledger (`GET/DELETE /api/transfer-history`) tracking completed and source-swapped transfers across Backend, Web, and Mobile.
+- **Paginated Media Library & Batch Chinese Subtitle Queue (`#26`):** Added optional `offset`/`limit`/`total` and `missingChineseSub=1` filtering on `GET /api/media-library`, plus `GET/POST /api/media-library/batch-enrich` with live progress across Backend, Web, and Mobile.
+- **Mobile 720p Compact Offline Cache (`#27`):** Added `POST /api/media/offline-pack` and seekable Range `GET /api/media/offline-pack/{id}?download=1` (`libx264` 720p AAC MP4) plus Original vs 720p Compact choice on Mobile `MediaDetailScreen`.
+- **Bidirectional Telegram Bot & Browser Bookmarklet (`#28`):** Added authorized-chat Telegram Bot long-polling (`/status`, `/find`, `/add`, `/import`) in `internal/server/telegram_bot.go` and a copyable zero-install browser Bookmarklet in Web Settings.
+- **Branded Dark-Cinema `/login` Page (`#29`):** Served strict-CSP `/login` + `/login.js` integrated with rate-limited `HttpOnly` session cookies for interactive browser visits while preserving `401 WWW-Authenticate: Basic` for API/CLI/Mobile clients.
+
+---
+
 ## [0.1.94] — Production Hardening, Batch Workflows & Fleet Federation (#14–#21)
 
 ### Added & Improved

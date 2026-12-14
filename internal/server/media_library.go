@@ -603,6 +603,14 @@ func (m *mediaLibraryManager) completeFinishedTorrents(directory string, torrent
 		if current != nil && !current.Review && current.Error == "" && current.Loaded &&
 			current.SelectedReady && current.CompletedAt != 0 {
 			m.server.notifyDownloadComplete(hash, current.Name)
+			m.server.recordTransferHistory(transferHistoryEntry{
+				InfoHash:   hash,
+				Name:       current.Name,
+				Protocol:   current.Protocol,
+				Size:       current.Size,
+				Outcome:    "completed",
+				FinishedAt: current.CompletedAt,
+			})
 		}
 	}
 	config := m.server.engine.Config()
@@ -1515,6 +1523,38 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			}
 			items = filtered
 		}
+		if r.URL.Query().Get("missingChineseSub") == "1" {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			for _, item := range items {
+				if item.MediaType == "video" && !itemHasChineseSidecar(item) {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		total := len(items)
+		offset, limit := 0, 0
+		if rawOff := strings.TrimSpace(r.URL.Query().Get("offset")); rawOff != "" {
+			if parsed, err := strconv.Atoi(rawOff); err == nil && parsed > 0 {
+				offset = parsed
+			}
+		}
+		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+			if parsed, err := strconv.Atoi(rawLim); err == nil && parsed > 0 {
+				limit = parsed
+			}
+		}
+		if offset > 0 || limit > 0 {
+			if offset >= len(items) {
+				items = []mediaLibraryItem{}
+			} else {
+				end := len(items)
+				if limit > 0 && offset+limit < end {
+					end = offset + limit
+				}
+				items = items[offset:end]
+			}
+		}
 		type locationInfo struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -1528,9 +1568,12 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 		}
 		writeJSON(w, struct {
 			Items     []mediaLibraryItem `json:"items"`
+			Total     int                `json:"total"`
+			Offset    int                `json:"offset,omitempty"`
+			Limit     int                `json:"limit,omitempty"`
 			Warning   string             `json:"warning,omitempty"`
 			Locations []locationInfo     `json:"locations"`
-		}{items, s.mediaLibrary.discoveryWarning(), locations})
+		}{items, total, offset, limit, s.mediaLibrary.discoveryWarning(), locations})
 		return
 	}
 	parts := strings.Split(action, "/")

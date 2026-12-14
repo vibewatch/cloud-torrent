@@ -412,6 +412,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const Divider(height: 1),
                 ListTile(
+                  leading: const Icon(Icons.history_rounded),
+                  title: Text(s.transferHistory),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Theme.of(context).colorScheme.surface,
+                        builder: (_) => TransferHistorySheet(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.subtitles_outlined, color: CinemaColors.accent),
+                  title: Text(s.batchFillSubtitles),
+                  trailing: const Icon(Icons.play_arrow_rounded),
+                  onTap: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    try {
+                      final st = await widget.controller.client!.startBatchEnrichSubtitles();
+                      if (!context.mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(content: Text('${s.batchFillSubtitles}: ${st['processed']}/${st['total']}')),
+                      );
+                    } catch (e) {
+                      if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+                    }
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.security_rounded),
                   title: Text(s.securityAuditLog),
                   trailing: const Icon(Icons.chevron_right_rounded),

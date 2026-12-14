@@ -80,6 +80,9 @@ func (me *mmapFileIo) setFileComplete(name string, complete bool) error {
 			return err
 		}
 	}
+	if v != nil {
+		madviseDontNeed(v.m)
+	}
 	g.MakeMapIfNil(&me.completed)
 	me.completed[name] = true
 	if v == nil {

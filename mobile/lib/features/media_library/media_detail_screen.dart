@@ -486,10 +486,57 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                         }
                         return OutlinedButton.icon(
                           onPressed: () async {
+                            final choice = await showModalBottomSheet<String>(
+                              context: context,
+                              backgroundColor: Theme.of(context).colorScheme.surface,
+                              builder: (ctx) => SafeArea(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ListTile(
+                                      leading: const Icon(Icons.high_quality_outlined),
+                                      title: Text('${s.originalQuality} (${formatBytes(_selected.size)})'),
+                                      onTap: () => Navigator.pop(ctx, 'original'),
+                                    ),
+                                    ListTile(
+                                      leading: const Icon(Icons.compress_rounded, color: CinemaColors.accent),
+                                      title: Text(s.compact720pOffline),
+                                      onTap: () => Navigator.pop(ctx, 'compact720'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                            if (choice == null || !context.mounted) return;
+                            String? overrideUrl;
+                            if (choice == 'compact720') {
+                              final messenger = ScaffoldMessenger.of(context);
+                              messenger.showSnackBar(SnackBar(content: Text(s.preparingStream)));
+                              try {
+                                var st = await api.requestOfflinePack(_selected.id, maxHeight: 720);
+                                var attempts = 0;
+                                while (st['status'] == 'building' && attempts < 120 && mounted) {
+                                  await Future<void>.delayed(const Duration(seconds: 2));
+                                  st = await api.getOfflinePackStatus(_selected.id, maxHeight: 720);
+                                  attempts++;
+                                }
+                                if (st['status'] != 'ready') {
+                                  if (context.mounted) {
+                                    messenger.showSnackBar(SnackBar(content: Text(st['error']?.toString() ?? 'Pack failed')));
+                                  }
+                                  return;
+                                }
+                                overrideUrl = api.resolveAssetUrl(st['downloadUrl'].toString());
+                              } catch (e) {
+                                if (context.mounted) messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+                                return;
+                              }
+                            }
                             final ok = await widget.controller.offline.enqueueDownload(
                               api,
                               _selected,
                               wifiOnly: widget.controller.playerPrefs.wifiOnlyOffline,
+                              overrideContentUrl: overrideUrl,
                             );
                             if (!ok && context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.wifiOnlyBlocked)));

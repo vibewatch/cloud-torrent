@@ -101,6 +101,16 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
   const [auditEvents, setAuditEvents] = useState<{ time: string; ip: string; profile: string; action: string }[]>([]);
   const [auditMsg, setAuditMsg] = useState('');
 
+  const [junkItems, setJunkItems] = useState<{ path: string; kind: string; size: number; reason: string }[]>([]);
+  const [junkMsg, setJunkMsg] = useState('');
+  const [junkBusy, setJunkBusy] = useState(false);
+
+  const [transferHistory, setTransferHistory] = useState<{ id: string; name: string; size: number; outcome: string; detail?: string; finishedAt: number }[]>([]);
+  const [historyFilter, setHistoryFilter] = useState('');
+
+  const [enrichStatus, setEnrichStatus] = useState<{ running: boolean; total: number; processed: number; succeeded: number; lastItem?: string } | null>(null);
+  const [bookmarkletMsg, setBookmarkletMsg] = useState('');
+
   const loadStorage = useCallback(async () => {
     try {
       const res = await request('/api/storage/overview?days=30');
@@ -385,6 +395,61 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
     } catch (err) { setAuditMsg(errorMessage(err)); }
   };
 
+  const scanJunk = async () => {
+    setJunkBusy(true); setJunkMsg('');
+    try {
+      const res = await request('/api/storage/junk-preview');
+      const data = await res.json() as { items: typeof junkItems; totalBytes: number };
+      setJunkItems(data.items || []);
+      if (!(data.items || []).length) setJunkMsg(t('No leftover samples, NFOs, or empty folders found.'));
+    } catch (err) { setJunkMsg(errorMessage(err)); }
+    finally { setJunkBusy(false); }
+  };
+
+  const sweepJunk = async () => {
+    if (junkItems.length === 0) return;
+    setJunkBusy(true); setJunkMsg('');
+    try {
+      const res = await request('/api/storage/junk-clean', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true, paths: junkItems.map(j => j.path) }),
+      });
+      const data = await res.json() as { deleted: string[]; freedBytes: number };
+      setJunkItems([]);
+      setJunkMsg(t`Swept ${data.deleted.length} junk item(s), freed ${bytes(data.freedBytes)}.`);
+      await loadStorage();
+    } catch (err) { setJunkMsg(errorMessage(err)); }
+    finally { setJunkBusy(false); }
+  };
+
+  const loadTransferHistory = async (outcome = historyFilter) => {
+    try {
+      const q = outcome ? `?outcome=${encodeURIComponent(outcome)}` : '';
+      const res = await request(`/api/transfer-history${q}`);
+      const data = await res.json() as { items: typeof transferHistory };
+      setTransferHistory(data.items || []);
+    } catch { /* ignore */ }
+  };
+
+  const triggerBatchEnrich = async () => {
+    try {
+      const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
+      const data = await res.json() as typeof enrichStatus;
+      setEnrichStatus(data);
+    } catch (err) { setBatchMsg(errorMessage(err)); }
+  };
+
+  const refreshBatchEnrich = async () => {
+    try {
+      const res = await request('/api/media-library/batch-enrich');
+      const data = await res.json() as typeof enrichStatus;
+      setEnrichStatus(data);
+    } catch { /* ignore */ }
+  };
+
+  const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;fetch('${location.origin}/api/url',{method:'POST',credentials:'include',body:pick}).then(r=>alert(r.ok?'Queued in Cloud Torrent!':'Failed: HTTP '+r.status)).catch(e=>alert(e));})();`;
+
   const candidates = [...(storage?.watchedOld || []), ...(storage?.unimportedDownloads || [])];
 
   return <>
@@ -415,6 +480,18 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
           </div>
         </div> : <p className="muted">{t('No old watched or unimported cleanup candidates found.')}</p>}
         {storageMsg && <p className="muted" role="status">{storageMsg}</p>}
+        <div className="settings-inline-actions">
+          <button type="button" className="small secondary" disabled={junkBusy} onClick={() => void scanJunk()}>{t('Scan post-import junk & empty folders')}</button>
+          {junkItems.length > 0 && (
+            <button type="button" className="small danger" disabled={junkBusy} onClick={() => void sweepJunk()}>
+              {t`Sweep junk (${junkItems.length})`}
+            </button>
+          )}
+        </div>
+        {junkItems.length > 0 && <div className="storage-cleanup-list">
+          {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
+        </div>}
+        {junkMsg && <p className="muted" role="status">{junkMsg}</p>}
       </div>}
     </details>
 
@@ -504,6 +581,46 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
         {batchPreview.skipped.slice(0, 10).map(sk => <div key={sk.itemId} className="muted">✗ {sk.fileName}: {sk.reason}</div>)}
       </div>}
       {batchMsg && <p className="muted" role="status">{batchMsg}</p>}
+      <div className="settings-inline-actions">
+        <button type="button" className="small secondary" onClick={() => void triggerBatchEnrich()}>{t('Batch fill missing Chinese subtitles')}</button>
+        {enrichStatus && <button type="button" className="small secondary" onClick={() => void refreshBatchEnrich()}>{t('Refresh')}</button>}
+        {enrichStatus && <span className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</span>}
+      </div>
+    </details>
+
+    <details className="settings-advanced" id="transfer-history-details" onToggle={e => { if (e.currentTarget.open) void loadTransferHistory(); }}>
+      <summary>{t('Transfer history ledger')}</summary>
+      <div className="settings-inline-actions">
+        <select aria-label={t('Filter outcome')} value={historyFilter} onChange={e => { const v = e.currentTarget.value; setHistoryFilter(v); void loadTransferHistory(v); }}>
+          <option value="">{t('All')}</option>
+          <option value="completed">{t('Completed')}</option>
+          <option value="replaced">{t('Source swapped')}</option>
+          <option value="failed">{t('Failed')}</option>
+        </select>
+        <button type="button" className="small secondary" onClick={() => void loadTransferHistory()}>{t('Refresh')}</button>
+        {transferHistory.length > 0 && <button type="button" className="small danger" onClick={async () => {
+          await request('/api/transfer-history', { method: 'DELETE' });
+          setTransferHistory([]);
+        }}>{t('Clear')}</button>}
+      </div>
+      {transferHistory.length > 0 ? <div className="storage-cleanup-list">
+        {transferHistory.slice(0, 30).map(h => <div key={h.id} className="muted">
+          [{h.outcome}] <strong>{h.name}</strong> · {bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}
+        </div>)}
+      </div> : <p className="muted">{t('No transfer history recorded yet.')}</p>}
+    </details>
+
+    <details className="settings-advanced" id="remote-tools-details">
+      <summary>{t('Browser Bookmarklet & Telegram Bot commands')}</summary>
+      <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
+      <div className="pairing-link-row">
+        <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
+        <button type="button" className="small secondary" onClick={async () => {
+          try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
+          catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
+        }}>{t('Copy Bookmarklet')}</button>
+      </div>
+      {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
     </details>
 
     <details className="settings-advanced" id="batch-list-importer-details">
@@ -594,7 +711,7 @@ export function SettingsAdvancedPanels({ onProfileChanged }: { onProfileChanged?
       <div className="settings-inline-actions">
         <button type="button" className="small secondary" onClick={() => void loadAudit()}>{t('Refresh audit log')}</button>
         <button type="button" className="small secondary" onClick={async () => {
-          try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); }
+          try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); location.assign('/login'); }
           catch (err) { setAuditMsg(errorMessage(err)); }
         }}>{t('Sign out session')}</button>
         {auditMsg && <span className="muted" role="status">{auditMsg}</span>}

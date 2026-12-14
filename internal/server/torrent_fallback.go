@@ -3,10 +3,22 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const (
+	autoReplaceMaxAttempts = 2
+	autoReplaceCooldown    = 15 * time.Minute
+)
+
+type autoReplaceRecord struct {
+	Attempts  int
+	LastTried time.Time
+}
 
 type releaseHint struct {
 	Title   string
@@ -88,7 +100,79 @@ func (s *Server) replaceTorrentSource(ctx context.Context, hash string) (*batchM
 		return nil, err
 	}
 	_ = s.engine.DeleteTorrent(hash)
+	s.recordTransferHistory(transferHistoryEntry{
+		InfoHash: hash,
+		Name:     cur.Name,
+		Protocol: cur.Protocol,
+		Size:     cur.Size,
+		Outcome:  "replaced",
+		Detail:   "Swapped to " + best.Name,
+	})
 	return best, nil
+}
+
+func (s *Server) autoReplaceSweep(ctx context.Context, now time.Time) int {
+	if s.engine == nil || !s.engine.Ready() {
+		return 0
+	}
+	cfg := s.engine.Config()
+	if !cfg.AutoReplaceStalled {
+		return 0
+	}
+	summaries := s.engine.GetTorrentSummaries()
+	swapped := 0
+	for hash, t := range summaries {
+		if t == nil || t.Review || t.SelectedReady {
+			continue
+		}
+		isDeadMeta := strings.Contains(strings.ToLower(t.Error), "metadata timeout")
+		isChronicStall := t.StallCount >= 3 && t.Started && !t.SelectedReady && t.Percent < 50
+		if !isDeadMeta && !isChronicStall {
+			continue
+		}
+		hint, ok := extractReleaseHint(t.Name)
+		if !ok {
+			continue
+		}
+		key := hint.Title + ":" + strconv.Itoa(hint.Year)
+		s.autoReplaceMu.Lock()
+		if s.autoReplaceState == nil {
+			s.autoReplaceState = make(map[string]autoReplaceRecord)
+		}
+		rec := s.autoReplaceState[key]
+		if rec.Attempts >= autoReplaceMaxAttempts || (!rec.LastTried.IsZero() && now.Sub(rec.LastTried) < autoReplaceCooldown) {
+			s.autoReplaceMu.Unlock()
+			continue
+		}
+		rec.Attempts++
+		rec.LastTried = now
+		s.autoReplaceState[key] = rec
+		s.autoReplaceMu.Unlock()
+
+		swapCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		best, err := s.replaceTorrentSource(swapCtx, hash)
+		cancel()
+		if err != nil {
+			log.Printf("[auto-replace] no replacement found for %q (attempt %d/%d): %v", t.Name, rec.Attempts, autoReplaceMaxAttempts, err)
+			continue
+		}
+		swapped++
+		log.Printf("[auto-replace] swapped %q -> %q (seeders=%d)", t.Name, best.Name, best.Seeders)
+	}
+	return swapped
+}
+
+func (s *Server) runAutoReplaceStalledWorker(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.autoReplaceSweep(ctx, now)
+		}
+	}
 }
 
 func (s *Server) serveTorrentReplaceSource(w http.ResponseWriter, r *http.Request, hash string) {

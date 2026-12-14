@@ -482,5 +482,41 @@ void main() {
       ]));
       api.close();
     });
+
+    test('API client covers v0.1.95 junk sweeper, transfer history, batch enrich & compact 720p offline pack (#24-#27)', () async {
+      final hitPaths = <String>[];
+      final mock = MockClient((req) async {
+        hitPaths.add('${req.method} ${req.url.path}');
+        if (req.url.path == '/api/storage/junk-preview') {
+          return http.Response(jsonEncode({'items': [{'path': 'SampleDir', 'size': 1024}], 'count': 1}), 200);
+        }
+        if (req.url.path == '/api/transfer-history') {
+          return http.Response(jsonEncode({'items': [{'id': 'th1', 'name': 'Anora', 'outcome': 'completed', 'size': 2000}]}), 200);
+        }
+        if (req.url.path == '/api/media/offline-pack') {
+          return http.Response(jsonEncode({'status': 'ready', 'downloadUrl': '/api/media/offline-pack/m1?maxHeight=720&download=1'}), 200);
+        }
+        return http.Response(jsonEncode({'running': false, 'total': 2, 'processed': 2, 'deleted': ['SampleDir'], 'freedBytes': 1024}), 200);
+      });
+      const srv = ServerProfile(id: 's1', name: 'NAS', baseUrl: 'https://nas.example.com');
+      final api = CloudTorrentApiClient(profile: srv, httpClient: mock);
+
+      final junk = await api.previewJunk();
+      expect(junk['count'], 1);
+      await api.cleanJunk(const ['SampleDir']);
+      final hist = await api.getTransferHistory();
+      expect(hist.first['name'], 'Anora');
+      await api.startBatchEnrichSubtitles();
+      final pack = await api.requestOfflinePack('m1', maxHeight: 720);
+      expect(pack['status'], 'ready');
+      expect(hitPaths, containsAll([
+        'GET /api/storage/junk-preview',
+        'POST /api/storage/junk-clean',
+        'GET /api/transfer-history',
+        'POST /api/media-library/batch-enrich',
+        'POST /api/media/offline-pack',
+      ]));
+      api.close();
+    });
   });
 }

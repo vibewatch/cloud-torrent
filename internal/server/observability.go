@@ -214,7 +214,7 @@ func requestRoute(value string) string {
 		"/api/media/info", "/api/media/prepare", "/api/media/subtitles", "/api/media/sidecar", "/api/media/diagnostic":
 		return value
 	}
-	for _, prefix := range []string{"/api/media-library/", "/api/media/jobs/", "/api/media/shares/", "/api/media/trickplay/", "/api/stream/", "/api/torrents/", "/api/share/", "/api/profiles/", "/api/fleet/", "/api/batch-list/", "/api/auth/", "/api/subtitles/", "/share/", "/download/", "/media/", "/app/", "/fonts/", "/licenses/"} {
+	for _, prefix := range []string{"/api/media-library/", "/api/media/jobs/", "/api/media/shares/", "/api/media/trickplay/", "/api/media/offline-pack/", "/api/stream/", "/api/torrents/", "/api/share/", "/api/profiles/", "/api/fleet/", "/api/batch-list/", "/api/auth/", "/api/subtitles/", "/share/", "/download/", "/media/", "/app/", "/fonts/", "/licenses/"} {
 		if strings.HasPrefix(value, prefix) {
 			return prefix + "{resource}"
 		}

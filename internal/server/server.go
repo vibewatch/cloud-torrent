@@ -150,6 +150,15 @@ type Server struct {
 	auditLog                 []auditEvent
 	diskWarnMu               sync.Mutex
 	diskAutoPausedWarning    string
+	autoReplaceMu            sync.Mutex
+	autoReplaceState         map[string]autoReplaceRecord
+	transferHistoryMu        sync.Mutex
+	transferHistoryLoaded    bool
+	transferHistory          []transferHistoryEntry
+	enrichMu                 sync.Mutex
+	enrichStatus             batchEnrichStatus
+	offlinePackMu            sync.Mutex
+	offlinePacks             map[string]*offlinePackJob
 	notifyOnce               sync.Once
 	notifyCh                 chan notificationEvent
 	notifyMu                 sync.Mutex
@@ -227,6 +236,8 @@ func (s *Server) Run(version string) error {
 	workers.Go(func() { s.runRateScheduleWorker(ctx) })
 	workers.Go(func() { s.runSubscriptionsWorker(ctx) })
 	workers.Go(func() { s.runDiskWatchdog(ctx) })
+	workers.Go(func() { s.runAutoReplaceStalledWorker(ctx) })
+	workers.Go(func() { s.runTelegramBotWorker(ctx) })
 	defer func() {
 		stop()
 		workers.Wait()
@@ -433,6 +444,14 @@ func (s *Server) routes() http.Handler {
 			s.serveHealth(w, r)
 			return
 		}
+		if r.URL.Path == "/login" {
+			s.serveLoginPage(w, r)
+			return
+		}
+		if r.URL.Path == "/login.js" {
+			s.serveLoginScript(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/share/") {
 			s.servePublicSharePage(w, r)
 			return
@@ -463,6 +482,13 @@ func (s *Server) routes() http.Handler {
 					if ok {
 						s.recordAuthFailure(ip, time.Now())
 						s.recordAudit(r, "auth_basic_failed", map[string]any{"username": gotUser})
+					} else if r.Method == http.MethodGet &&
+						!strings.HasPrefix(r.URL.Path, "/api/") &&
+						!strings.HasPrefix(r.URL.Path, "/download/") &&
+						!strings.HasPrefix(r.URL.Path, "/media/") &&
+						strings.Contains(r.Header.Get("Accept"), "text/html") {
+						http.Redirect(w, r, "/login", http.StatusFound)
+						return
 					}
 					w.Header().Set("WWW-Authenticate", `Basic realm="Cloud Torrent", charset="UTF-8"`)
 					http.Error(w, "Authentication required", http.StatusUnauthorized)

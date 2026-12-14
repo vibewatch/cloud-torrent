@@ -268,6 +268,7 @@ class OfflineDownloadManager extends ChangeNotifier {
     CloudTorrentApiClient api,
     MediaItem item, {
     bool wifiOnly = false,
+    String? overrideContentUrl,
     Future<String> Function()? networkTypeProvider,
   }) async {
     final existing = _items[item.id];
@@ -319,7 +320,7 @@ class OfflineDownloadManager extends ChangeNotifier {
     notifyListeners();
     await _persist();
 
-    unawaited(_runDownload(api, item, record));
+    unawaited(_runDownload(api, item, record, overrideContentUrl: overrideContentUrl));
     return true;
   }
 
@@ -370,14 +371,22 @@ class OfflineDownloadManager extends ChangeNotifier {
     );
   }
 
-  Future<void> _runDownload(CloudTorrentApiClient api, MediaItem mediaItem, OfflineItem startRecord) async {
+  Future<void> _runDownload(
+    CloudTorrentApiClient api,
+    MediaItem mediaItem,
+    OfflineItem startRecord, {
+    String? overrideContentUrl,
+  }) async {
     final client = _customHttpClient ?? http.Client();
     final ownsClient = _customHttpClient == null;
     IOSink? sink;
     try {
       final file = File(startRecord.filePath);
       final offset = await file.exists() ? await file.length() : 0;
-      final req = http.Request('GET', Uri.parse(api.mediaContentUrl(mediaItem.id)));
+      final sourceUrl = (overrideContentUrl != null && overrideContentUrl.isNotEmpty)
+          ? overrideContentUrl
+          : api.mediaContentUrl(mediaItem.id);
+      final req = http.Request('GET', Uri.parse(sourceUrl));
       req.headers.addAll(api.authHeaders);
       if (offset > 0) {
         req.headers['Range'] = 'bytes=$offset-';
