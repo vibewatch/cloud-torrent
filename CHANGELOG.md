@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.103] — Deduplicated Compact Downloads Header & Inline Telemetry Pills
+
+### Improved
+- **Deduplicated 2-Row Sticky Downloads Header (`web/src/AppShell.tsx`, `web/src/app.tsx`, `web/src/app.css`):** Consolidated `#status-strip` into compact inline pill badges (`↓ Speed`, `Active N`, `Free Space`) right alongside the Downloads heading on Row 1, paired scope filters with the search/sort toolbar on Row 2, and hid duplicate `"Download"` label, duplicate `"N unfinished downloads"` subtitle, and redundant root `#library-count` badge when scope tabs already display exact counts.
+
+---
+
 ## [0.1.102] — Unified Full-Bleed Cinema Poster Cards in Media Library
 
 ### Improved

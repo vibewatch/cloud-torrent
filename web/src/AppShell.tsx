@@ -574,12 +574,19 @@ export function AppShell() {
 
       <section id="library-view" className="panel">
         <div className="section-heading library-heading">
-          <div className="library-heading-copy">
+          <div className="library-heading-top">
             <div className="library-title-group">
               <h2 id="library-heading-title">{t("Downloads")}</h2>
               <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")} hidden></nav>
               <span id="library-count" className="badge">0</span>
             </div>
+            <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
+              <div><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
+              <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total" className="sr-only">{t("Waiting for server")}</small></div>
+              <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
+            </div>
+          </div>
+          <div className="library-heading-controls">
             <div id="library-scope-switch" className="transfer-scope-switch library-scope-switch" role="group" aria-label={t("Item status")}>
               <button type="button" className="small active" data-library-scope="all" aria-pressed="true">{t("All")}</button>
               <button type="button" className="small" data-library-scope="downloading" aria-pressed="false">{t("Downloading")}</button>
@@ -587,21 +594,16 @@ export function AppShell() {
               <button type="button" className="small" data-library-scope="seeding" aria-pressed="false" hidden>{t("Seeding")}</button>
               <button type="button" className="small" data-library-scope="incomplete" aria-pressed="false" hidden>{t("Incomplete")}</button>
             </div>
-          </div>
-          <div className="toolbar library-toolbar">
-            <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
-            <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
-            <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
-            <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
-            <button id="pause-all" type="button" className="icon-button small secondary" data-action="bulk-stop" aria-label={t("Pause all")} title={t("Pause all")} hidden disabled>{actionIcon('pause')}</button>
-            <button id="library-up" type="button" className="icon-button small secondary" aria-label={t("Up")} title={t("Up")} hidden>{actionIcon('up')}</button>
-            <button id="library-select" type="button" className="icon-button small secondary" aria-pressed="false" aria-label={t("Select")} title={t("Select")}><span data-select-icon="select">{actionIcon('checklist')}</span><span data-select-icon="done" hidden>{actionIcon('check')}</span></button>
-            <button id="library-refresh" type="button" className="icon-button small secondary" aria-label={t("Refresh")} title={t("Refresh")} hidden>{actionIcon('retry')}</button>
-          </div>
-          <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
-            <div><span>{t("Download")}</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
-            <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
-            <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
+            <div className="toolbar library-toolbar">
+              <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
+              <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
+              <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
+              <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
+              <button id="pause-all" type="button" className="icon-button small secondary" data-action="bulk-stop" aria-label={t("Pause all")} title={t("Pause all")} hidden disabled>{actionIcon('pause')}</button>
+              <button id="library-up" type="button" className="icon-button small secondary" aria-label={t("Up")} title={t("Up")} hidden>{actionIcon('up')}</button>
+              <button id="library-select" type="button" className="icon-button small secondary" aria-pressed="false" aria-label={t("Select")} title={t("Select")}><span data-select-icon="select">{actionIcon('checklist')}</span><span data-select-icon="done" hidden>{actionIcon('check')}</span></button>
+              <button id="library-refresh" type="button" className="icon-button small secondary" aria-label={t("Refresh")} title={t("Refresh")} hidden>{actionIcon('retry')}</button>
+            </div>
           </div>
           <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
         </div>

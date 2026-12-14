@@ -608,6 +608,7 @@ function renderLibrary() {
     }).length : 0);
     text('library-count', `${shown} / ${Math.max(shown, scopeDiskTotal)}`);
   }
+  $('library-count').classList.toggle('sr-only', atRoot && !query);
 
   const listLoading = usesDiskList && loading && shown === 0;
   const listError = usesDiskList && !!firstError && shown === 0;
