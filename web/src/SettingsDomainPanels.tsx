@@ -58,6 +58,7 @@ export function SettingsDomainPanels({
   const [fleetUser, setFleetUser] = useState('');
   const [fleetPass, setFleetPass] = useState('');
   const [fleetMsg, setFleetMsg] = useState('');
+  const [showAddFleet, setShowAddFleet] = useState(false);
 
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [currentProfile, setCurrentProfile] = useState<string>(activeProfileId());
@@ -65,7 +66,9 @@ export function SettingsDomainPanels({
   const [newProfileRole, setNewProfileRole] = useState<'admin' | 'viewer' | 'kid'>('viewer');
   const [newProfilePin, setNewProfilePin] = useState('');
   const [profileMsg, setProfileMsg] = useState('');
+  const [showAddProfile, setShowAddProfile] = useState(false);
   const [auditEvents, setAuditEvents] = useState<{ time: string; ip: string; profile: string; action: string }[]>([]);
+  const [auditFilter, setAuditFilter] = useState('');
   const [auditMsg, setAuditMsg] = useState('');
 
   const loadStorage = useCallback(async () => {
@@ -157,6 +160,8 @@ export function SettingsDomainPanels({
       finally { setJunkBusy(false); }
     };
 
+    const reclaimableBytes = candidates.reduce((sum, item) => sum + (item.size || 0), 0);
+
     return <>
       <div className="settings-card">
         <div className="settings-card-header">
@@ -164,9 +169,12 @@ export function SettingsDomainPanels({
             <h3>{t('Storage Guardian & cleanup')}</h3>
             <p className="muted">{t('Monitor real filesystem capacity across Downloads and Media roots, reclaim space from old watched files, and sweep post-import leftovers.')}</p>
           </div>
-          {storage && <span className="status-pill" data-status={storage.lowSpace ? 'error' : 'complete'}>
-            {storage.lowSpace ? t('Low disk space') : t('Healthy')}
-          </span>}
+          <div className="settings-card-badges">
+            {storage && <span className="status-pill" data-status={storage.lowSpace ? 'error' : 'complete'}>
+              {storage.lowSpace ? t('Low disk space') : t('Healthy')}
+            </span>}
+            <button type="button" className="small secondary" disabled={storageBusy} onClick={() => void loadStorage()}>{t('Refresh')}</button>
+          </div>
         </div>
         {storage && <div className="storage-roots">
           {storage.roots.map(root => <div key={root.path} className={`storage-root-card${root.lowSpace ? ' low-space' : ''}`}>
@@ -178,43 +186,65 @@ export function SettingsDomainPanels({
             <div className="muted">{root.path} · {root.usedPct.toFixed(1)}%</div>
           </div>)}
         </div>}
-        {candidates.length > 0 ? <div className="storage-cleanup-list">
-          <p className="muted">{t('Cleanup candidates (watched over 30 days or unimported staged files):')}</p>
-          {candidates.slice(0, 20).map(item => <label key={item.itemId} className="cleanup-row">
-            <input type="checkbox" checked={selectedCleanup.has(item.itemId)} onChange={() => toggleId(item.itemId)} />
-            <span>{item.title} <span className="muted">({item.reason === 'watched_old' ? t('Watched') : t('Unimported')} · {bytes(item.size)})</span></span>
-          </label>)}
-          <div className="settings-inline-actions">
-            <button type="button" className="small danger" disabled={storageBusy || selectedCleanup.size === 0} onClick={() => void runCleanup()}>
-              {t`Delete selected (${selectedCleanup.size})`}
-            </button>
-            <button type="button" className="small secondary" disabled={storageBusy} onClick={() => void loadStorage()}>{t('Refresh')}</button>
-          </div>
-        </div> : <p className="muted">{t('No old watched or unimported cleanup candidates found.')}</p>}
         {storageMsg && <p className="muted" role="status">{storageMsg}</p>}
       </div>
 
-      <div className="settings-card">
-        <h3>{t('Post-import junk & subtitle enrichment')}</h3>
-        <div className="settings-inline-actions">
-          <button type="button" className="small secondary" disabled={junkBusy} onClick={() => void scanJunk()}>{t('Scan post-import junk & empty folders')}</button>
-          {junkItems.length > 0 && <button type="button" className="small danger" disabled={junkBusy} onClick={() => void sweepJunk()}>{t`Sweep junk (${junkItems.length})`}</button>}
-          <button type="button" className="small secondary" onClick={async () => {
-            try {
-              const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
-              setEnrichStatus(await res.json() as typeof enrichStatus);
-            } catch (err) { setJunkMsg(errorMessage(err)); }
-          }}>{t('Batch fill missing Chinese subtitles')}</button>
-          {enrichStatus && <button type="button" className="small secondary" onClick={async () => {
-            try { const res = await request('/api/media-library/batch-enrich'); setEnrichStatus(await res.json() as typeof enrichStatus); } catch { /* ignore */ }
-          }}>{t('Refresh')}</button>}
+      <details className="settings-disclosure-card" open={candidates.length > 0 && storage?.lowSpace}>
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Cleanup candidates')}</strong>
+            <span className="muted">{t('Watched over 30 days or unimported staged files')}</span>
+          </div>
+          <span className="status-pill" data-status={candidates.length > 0 ? 'queued' : 'complete'}>
+            {candidates.length > 0 ? `${candidates.length} · ${bytes(reclaimableBytes)}` : t('Clean')}
+          </span>
+        </summary>
+        <div className="settings-disclosure-body">
+          {candidates.length > 0 ? <div className="storage-cleanup-list">
+            {candidates.slice(0, 20).map(item => <label key={item.itemId} className="cleanup-row">
+              <input type="checkbox" checked={selectedCleanup.has(item.itemId)} onChange={() => toggleId(item.itemId)} />
+              <span>{item.title} <span className="muted">({item.reason === 'watched_old' ? t('Watched') : t('Unimported')} · {bytes(item.size)})</span></span>
+            </label>)}
+            <div className="settings-inline-actions">
+              <button type="button" className="small danger" disabled={storageBusy || selectedCleanup.size === 0} onClick={() => void runCleanup()}>
+                {t`Delete selected (${selectedCleanup.size})`}
+              </button>
+            </div>
+          </div> : <p className="muted">{t('No old watched or unimported cleanup candidates found.')}</p>}
         </div>
-        {enrichStatus && <p className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</p>}
-        {junkItems.length > 0 && <div className="storage-cleanup-list">
-          {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
-        </div>}
-        {junkMsg && <p className="muted" role="status">{junkMsg}</p>}
-      </div>
+      </details>
+
+      <details className="settings-disclosure-card" open={junkItems.length > 0 || !!enrichStatus?.running}>
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Post-import junk & subtitle enrichment')}</strong>
+            <span className="muted">{t('Sweep leftover samples, NFO files, empty folders, or batch-fill Chinese subtitles')}</span>
+          </div>
+          <span className="status-pill" data-status={junkItems.length > 0 ? 'queued' : 'waiting'}>
+            {junkItems.length > 0 ? `${junkItems.length}` : t('On demand')}
+          </span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <div className="settings-inline-actions">
+            <button type="button" className="small secondary" disabled={junkBusy} onClick={() => void scanJunk()}>{t('Scan post-import junk & empty folders')}</button>
+            {junkItems.length > 0 && <button type="button" className="small danger" disabled={junkBusy} onClick={() => void sweepJunk()}>{t`Sweep junk (${junkItems.length})`}</button>}
+            <button type="button" className="small secondary" onClick={async () => {
+              try {
+                const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
+                setEnrichStatus(await res.json() as typeof enrichStatus);
+              } catch (err) { setJunkMsg(errorMessage(err)); }
+            }}>{t('Batch fill missing Chinese subtitles')}</button>
+            {enrichStatus && <button type="button" className="small secondary" onClick={async () => {
+              try { const res = await request('/api/media-library/batch-enrich'); setEnrichStatus(await res.json() as typeof enrichStatus); } catch { /* ignore */ }
+            }}>{t('Refresh')}</button>}
+          </div>
+          {enrichStatus && <p className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</p>}
+          {junkItems.length > 0 && <div className="storage-cleanup-list">
+            {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
+          </div>}
+          {junkMsg && <p className="muted" role="status">{junkMsg}</p>}
+        </div>
+      </details>
     </>;
   }
 
@@ -263,69 +293,110 @@ export function SettingsDomainPanels({
       } catch (err) { setFleetMsg(errorMessage(err)); }
     };
 
+    const onlineFleet = fleetNodes.filter(n => n.online).length;
+
     return <>
-      <div className="settings-card">
-        <h3>{t('Mobile app pairing (Android & iOS)')}</h3>
-        <p className="muted">{t('Scan the QR code or copy the link in the Cloud Torrent Flutter client. Passwords are never embedded.')}</p>
-        <div className="pairing-qr-layout">
-          <div className="pairing-qr-box" dangerouslySetInnerHTML={{ __html: qrSvg }} />
-          <div className="pairing-qr-fields">
-            <label>{t('Optional local LAN address (auto-fast path on home Wi-Fi)')}
-              <input value={lanUrl} placeholder="http://192.168.1.10:3000" onChange={e => {
-                const v = e.currentTarget.value;
-                setLanUrl(v);
-                try { localStorage.setItem('ct.pairingLanUrl', v.trim()); } catch { /* ignore */ }
-              }} />
-            </label>
-            <div className="pairing-link-row">
-              <input className="readonly-input" readOnly value={pairingUri} onFocus={e => e.currentTarget.select()} />
-              <button type="button" className="small secondary" onClick={async () => {
-                try { await navigator.clipboard.writeText(pairingUri); setPairMsg(t('Mobile pairing link copied')); }
-                catch { setPairMsg(t('Could not copy to clipboard')); }
-              }}>{t('Copy pairing link')}</button>
+      <details className="settings-disclosure-card" open>
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Mobile app pairing (Android & iOS)')}</strong>
+            <span className="muted">{t('QR code and zero-password pairing URI with optional home LAN fast path')}</span>
+          </div>
+          <span className="status-pill" data-status={lanUrl.trim() ? 'complete' : 'waiting'}>
+            {lanUrl.trim() ? t('LAN + WAN') : t('Ready')}
+          </span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <div className="pairing-qr-layout">
+            <div className="pairing-qr-box" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+            <div className="pairing-qr-fields">
+              <label>{t('Optional local LAN address (auto-fast path on home Wi-Fi)')}
+                <input value={lanUrl} placeholder="http://192.168.1.10:3000" onChange={e => {
+                  const v = e.currentTarget.value;
+                  setLanUrl(v);
+                  try { localStorage.setItem('ct.pairingLanUrl', v.trim()); } catch { /* ignore */ }
+                }} />
+              </label>
+              <div className="pairing-link-row">
+                <input className="readonly-input" readOnly value={pairingUri} onFocus={e => e.currentTarget.select()} />
+                <button type="button" className="small secondary" onClick={async () => {
+                  try { await navigator.clipboard.writeText(pairingUri); setPairMsg(t('Mobile pairing link copied')); }
+                  catch { setPairMsg(t('Could not copy to clipboard')); }
+                }}>{t('Copy pairing link')}</button>
+              </div>
+              {pairMsg && <span className="muted" role="status">{pairMsg}</span>}
             </div>
-            {pairMsg && <span className="muted" role="status">{pairMsg}</span>}
           </div>
         </div>
-      </div>
+      </details>
+
+      <details className="settings-disclosure-card">
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Browser Bookmarklet & Telegram Bot commands')}</strong>
+            <span className="muted">{t('One-click magnet capture from any webpage plus Telegram remote commands')}</span>
+          </div>
+          <span className="status-pill" data-status="complete">{t('Zero-install')}</span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
+          <div className="pairing-link-row">
+            <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
+            <button type="button" className="small secondary" onClick={async () => {
+              try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
+              catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
+            }}>{t('Copy Bookmarklet')}</button>
+          </div>
+          {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
+        </div>
+      </details>
+
+      <details className="settings-disclosure-card">
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{t('Trakt & Douban watch sync')}</strong>
+            <span className="muted">{t('Sync watch history with Trakt or import/export Douban CSV lists')}</span>
+          </div>
+          <span className="status-pill" data-status={syncCfg?.traktConnected ? 'complete' : 'waiting'}>
+            {syncCfg?.traktConnected ? t('Connected') : t('Optional')}
+          </span>
+        </summary>
+        <div className="settings-disclosure-body">
+          <div className="settings-grid">
+            <label>{t('Trakt Client ID')}<input value={traktId} onChange={e => setTraktId(e.currentTarget.value)} placeholder="Trakt API Client ID" /></label>
+            <label>{t('Trakt Access Token')}<input type="password" value={traktToken} onChange={e => setTraktToken(e.currentTarget.value)} placeholder={syncCfg?.traktConnected ? '••••••••' : 'OAuth Bearer Token'} /></label>
+            <label>{t('Douban User ID (optional)')}<input value={doubanId} onChange={e => setDoubanId(e.currentTarget.value)} placeholder="12345678" /></label>
+          </div>
+          <div className="settings-inline-actions">
+            <button type="button" className="small primary" onClick={() => void saveSync()}>{t('Save sync config')}</button>
+            <button type="button" className="small secondary" disabled={!syncCfg?.traktConnected} onClick={() => void pushTrakt()}>{t('Push history to Trakt')}</button>
+            <a className="button small secondary" href="/api/sync/export/csv" download="cloud-torrent-watch-history.csv">{t('Export CSV')}</a>
+          </div>
+          <label className="csv-import-label">{t('Import Douban / Trakt CSV (Title, Year, Kind, Status)')}
+            <textarea rows={3} value={csvText} onChange={e => setCsvText(e.currentTarget.value)} placeholder="Title,Year,Kind,Status&#10;Dune: Part Two,2024,movie,watched" />
+          </label>
+          <div className="settings-inline-actions">
+            <button type="button" className="small secondary" disabled={!csvText.trim()} onClick={() => void importCsv()}>{t('Import CSV')}</button>
+            {syncMsg && <span className="muted" role="status">{syncMsg}</span>}
+          </div>
+        </div>
+      </details>
 
       <div className="settings-card">
-        <h3>{t('Browser Bookmarklet & Telegram Bot commands')}</h3>
-        <p className="muted">{t('Copy the zero-install Bookmarklet below into a browser bookmark to send magnet/eD2K links from any webpage with one click. When Telegram notifications are enabled, your authorized chat also accepts /status, /find, /add and /import.')}</p>
-        <div className="pairing-link-row">
-          <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
-          <button type="button" className="small secondary" onClick={async () => {
-            try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
-            catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
-          }}>{t('Copy Bookmarklet')}</button>
+        <div className="settings-card-header">
+          <div>
+            <h3>{t('Multi-node fleet federation')}</h3>
+            <p className="muted">{t('Connect peer Cloud Torrent servers (e.g. overseas download node + home NAS) for unified status, cross-node streaming, and remote pulls.')}</p>
+          </div>
+          <div className="settings-card-badges">
+            <span className="status-pill" data-status={onlineFleet > 0 ? 'complete' : 'waiting'}>
+              {fleetNodes.length > 0 ? `${onlineFleet}/${fleetNodes.length} ${t('Healthy')}` : t('Single node')}
+            </span>
+            <button type="button" className="small secondary" onClick={() => setShowAddFleet(v => !v)}>
+              {showAddFleet ? t('Cancel') : `+ ${t('Add peer node')}`}
+            </button>
+          </div>
         </div>
-        {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
-      </div>
-
-      <div className="settings-card">
-        <h3>{t('Trakt & Douban watch sync')}</h3>
-        <div className="settings-grid">
-          <label>{t('Trakt Client ID')}<input value={traktId} onChange={e => setTraktId(e.currentTarget.value)} placeholder="Trakt API Client ID" /></label>
-          <label>{t('Trakt Access Token')}<input type="password" value={traktToken} onChange={e => setTraktToken(e.currentTarget.value)} placeholder={syncCfg?.traktConnected ? '••••••••' : 'OAuth Bearer Token'} /></label>
-          <label>{t('Douban User ID (optional)')}<input value={doubanId} onChange={e => setDoubanId(e.currentTarget.value)} placeholder="12345678" /></label>
-        </div>
-        <div className="settings-inline-actions">
-          <button type="button" className="small primary" onClick={() => void saveSync()}>{t('Save sync config')}</button>
-          <button type="button" className="small secondary" disabled={!syncCfg?.traktConnected} onClick={() => void pushTrakt()}>{t('Push history to Trakt')}</button>
-          <a className="button small secondary" href="/api/sync/export/csv" download="cloud-torrent-watch-history.csv">{t('Export CSV')}</a>
-        </div>
-        <label className="csv-import-label">{t('Import Douban / Trakt CSV (Title, Year, Kind, Status)')}
-          <textarea rows={3} value={csvText} onChange={e => setCsvText(e.currentTarget.value)} placeholder="Title,Year,Kind,Status&#10;Dune: Part Two,2024,movie,watched" />
-        </label>
-        <div className="settings-inline-actions">
-          <button type="button" className="small secondary" disabled={!csvText.trim()} onClick={() => void importCsv()}>{t('Import CSV')}</button>
-          {syncMsg && <span className="muted" role="status">{syncMsg}</span>}
-        </div>
-      </div>
-
-      <div className="settings-card">
-        <h3>{t('Multi-node fleet federation')}</h3>
-        <p className="muted">{t('Connect peer Cloud Torrent servers (e.g. overseas download node + home NAS) for unified status, cross-node streaming, and remote pulls.')}</p>
         {fleetNodes.length > 0 && <div className="storage-roots">
           {fleetNodes.map(n => <div key={n.id} className="storage-root-card">
             <div className="storage-root-head">
@@ -339,17 +410,19 @@ export function SettingsDomainPanels({
             <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
           </div>)}
         </div>}
-        <div className="settings-grid">
-          <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
-          <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
-          <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
-          <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
-        </div>
-        <div className="settings-inline-actions">
-          <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={() => void addFleetNode()}>{t('Add peer node')}</button>
-          <button type="button" className="small secondary" onClick={() => void loadEcosystem()}>{t('Refresh')}</button>
-          {fleetMsg && <span className="muted" role="status">{fleetMsg}</span>}
-        </div>
+        {showAddFleet && <div className="settings-inline-form">
+          <div className="settings-grid">
+            <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
+            <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
+            <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
+            <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
+          </div>
+          <div className="settings-inline-actions">
+            <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={async () => { await addFleetNode(); setShowAddFleet(false); }}>{t('Add peer node')}</button>
+            <button type="button" className="small secondary" onClick={() => void loadEcosystem()}>{t('Refresh')}</button>
+          </div>
+        </div>}
+        {fleetMsg && <p className="muted" role="status">{fleetMsg}</p>}
       </div>
     </>;
   }
@@ -383,10 +456,24 @@ export function SettingsDomainPanels({
     } catch (err) { setProfileMsg(errorMessage(err)); }
   };
 
+  const filteredAudit = auditFilter
+    ? auditEvents.filter(ev => ev.action.toLowerCase().includes(auditFilter.toLowerCase()) || ev.profile.toLowerCase().includes(auditFilter.toLowerCase()))
+    : auditEvents;
+
   return <>
     <div className="settings-card">
-      <h3>{t('Family profiles')}</h3>
-      <p className="muted">{t('Each profile keeps its own Continue Watching, watch history and favorites. Viewer and Kid profiles cannot delete NAS files or edit settings.')}</p>
+      <div className="settings-card-header">
+        <div>
+          <h3>{t('Family profiles')}</h3>
+          <p className="muted">{t('Each profile keeps its own Continue Watching, watch history and favorites. Viewer and Kid profiles cannot delete NAS files or edit settings.')}</p>
+        </div>
+        <div className="settings-card-badges">
+          <span className="badge">{profiles.length}</span>
+          <button type="button" className="small secondary" onClick={() => setShowAddProfile(v => !v)}>
+            {showAddProfile ? t('Cancel') : `+ ${t('Add profile')}`}
+          </button>
+        </div>
+      </div>
       <div className="profile-pills">
         {profiles.map(p => <div key={p.id} className={`profile-pill${p.id === currentProfile ? ' active' : ''}`}>
           <button type="button" className={`small ${p.id === currentProfile ? 'primary' : 'secondary'}`} onClick={() => void switchProfile(p)}>
@@ -399,36 +486,47 @@ export function SettingsDomainPanels({
           }}>×</button>}
         </div>)}
       </div>
-      <div className="settings-grid">
-        <label>{t('New profile name')}<input value={newProfileName} onChange={e => setNewProfileName(e.currentTarget.value)} placeholder={t('e.g. Kids, Guest')} /></label>
-        <label>{t('Role')}
-          <select value={newProfileRole} onChange={e => setNewProfileRole(e.currentTarget.value as 'admin' | 'viewer' | 'kid')}>
-            <option value="viewer">{t('Viewer (watch only)')}</option>
-            <option value="kid">{t('Kid (watch only)')}</option>
-            <option value="admin">{t('Admin (full access)')}</option>
-          </select>
-        </label>
-        <label>{t('Optional PIN')}<input type="password" inputMode="numeric" value={newProfilePin} onChange={e => setNewProfilePin(e.currentTarget.value)} placeholder="1234" /></label>
-      </div>
-      <div className="settings-inline-actions">
-        <button type="button" className="small primary" disabled={!newProfileName.trim()} onClick={() => void createProfile()}>{t('Add profile')}</button>
-        {profileMsg && <span className="muted" role="status">{profileMsg}</span>}
-      </div>
+      {showAddProfile && <div className="settings-inline-form">
+        <div className="settings-grid">
+          <label>{t('New profile name')}<input value={newProfileName} onChange={e => setNewProfileName(e.currentTarget.value)} placeholder={t('e.g. Kids, Guest')} /></label>
+          <label>{t('Role')}
+            <select value={newProfileRole} onChange={e => setNewProfileRole(e.currentTarget.value as 'admin' | 'viewer' | 'kid')}>
+              <option value="viewer">{t('Viewer (watch only)')}</option>
+              <option value="kid">{t('Kid (watch only)')}</option>
+              <option value="admin">{t('Admin (full access)')}</option>
+            </select>
+          </label>
+          <label>{t('Optional PIN')}<input type="password" inputMode="numeric" value={newProfilePin} onChange={e => setNewProfilePin(e.currentTarget.value)} placeholder="1234" /></label>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="button" className="small primary" disabled={!newProfileName.trim()} onClick={async () => { await createProfile(); setShowAddProfile(false); }}>{t('Add profile')}</button>
+        </div>
+      </div>}
+      {profileMsg && <p className="muted" role="status">{profileMsg}</p>}
     </div>
 
-    <div className="settings-card">
-      <h3>{t('Security audit log & session')}</h3>
-      <div className="settings-inline-actions">
-        <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
-        <button type="button" className="small secondary" onClick={async () => {
-          try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); location.assign('/login'); }
-          catch (err) { setAuditMsg(errorMessage(err)); }
-        }}>{t('Sign out session')}</button>
-        {auditMsg && <span className="muted" role="status">{auditMsg}</span>}
+    <details className="settings-disclosure-card">
+      <summary>
+        <div className="settings-disclosure-title">
+          <strong>{t('Security audit log & session')}</strong>
+          <span className="muted">{t('Inspect administrative actions, sign-in attempts, and manage browser sessions')}</span>
+        </div>
+        <span className="badge">{auditEvents.length}</span>
+      </summary>
+      <div className="settings-disclosure-body">
+        <div className="settings-inline-actions">
+          <input type="search" value={auditFilter} onChange={e => setAuditFilter(e.currentTarget.value)} placeholder={t('Filter audit events…')} aria-label={t('Filter audit events')} />
+          <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
+          <button type="button" className="small danger" onClick={async () => {
+            try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); location.assign('/login'); }
+            catch (err) { setAuditMsg(errorMessage(err)); }
+          }}>{t('Sign out session')}</button>
+          {auditMsg && <span className="muted" role="status">{auditMsg}</span>}
+        </div>
+        {filteredAudit.length > 0 && <div className="storage-cleanup-list">
+          {filteredAudit.slice(0, 25).map((ev, i) => <div key={`${ev.time}-${i}`} className="muted">{ev.time} · {ev.ip} · {ev.profile} · <strong>{ev.action}</strong></div>)}
+        </div>}
       </div>
-      {auditEvents.length > 0 && <div className="storage-cleanup-list">
-        {auditEvents.slice(0, 25).map((ev, i) => <div key={`${ev.time}-${i}`} className="muted">{ev.time} · {ev.ip} · {ev.profile} · <strong>{ev.action}</strong></div>)}
-      </div>}
-    </div>
+    </details>
   </>;
 }

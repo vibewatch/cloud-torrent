@@ -10274,10 +10274,18 @@ test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+
     body: JSON.stringify({ items: [{ id: 'h1', name: 'Alpha.2024.1080p.mkv', size: 1_500_000_000, outcome: 'completed', finishedAt: Date.now() }] }),
   }));
 
-  // 1. Media Library Continue Watching rail + Missing Chinese Subtitles filter (#33)
+  // 1. Media Library Continue Watching rail + collapsible Filter Drawer + Active Filter Chips (#33, #37)
   await expect(page.locator('#media-continue-rail')).toBeVisible();
   await expect(page.locator('#media-continue-rail')).toContainText('Alpha Cinema');
+  await expect(page.locator('#media-filter-options')).toBeHidden();
+  await page.locator('#media-more-filters').click();
+  await expect(page.locator('#media-filter-options')).toBeVisible();
   await expect(page.locator('#media-filter-missing-sub')).toBeVisible();
+  await page.locator('#media-filter-favorites').click();
+  await expect(page.locator('#media-active-chips')).toBeVisible();
+  await expect(page.locator('#media-filter-badge')).toHaveText('1');
+  await page.locator('#media-active-chips [data-clear-facet="all"]').click();
+  await expect(page.locator('#media-active-chips')).toBeHidden();
 
   // 2. Topbar Profile Switcher (#32)
   await page.locator('#profile-switcher-btn').click();
@@ -10285,15 +10293,16 @@ test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+
   await page.locator('#profile-switcher-menu button', { hasText: 'Kids' }).click();
   await expect(page.locator('#profile-switcher-avatar')).toHaveText('🧸');
 
-  // 3. Global Ctrl+K Command Palette navigates directly to Settings section (#32)
+  // 3. Global Ctrl+K Command Palette navigates directly to Settings section (#32, #35)
   await page.keyboard.press('Control+k');
   await expect(page.locator('.cmdk-panel')).toBeVisible();
   await page.locator('.cmdk-input').fill('Disk guardian');
   await page.locator('.cmdk-item', { hasText: 'Disk guardian & cleanup' }).click();
   await expect(page.locator('#settings-dialog')).toBeVisible();
+  await expect(page.locator('#settings-overview-strip')).toBeVisible();
   await expect(page.locator('#settings-tab-storage')).toHaveAttribute('aria-selected', 'true');
 
-  // 4. Settings live search filters sidebar tabs & dirty-state pill highlights unsaved edits (#30)
+  // 4. Settings live search filters sidebar tabs & dirty-state pill highlights unsaved edits (#30, #35)
   await page.locator('#settings-search').fill('audit');
   await expect(page.locator('#settings-tab-security')).toBeVisible();
   await expect(page.locator('#settings-tab-general')).toBeHidden();
@@ -10303,11 +10312,14 @@ test('commercial UI refactor: grouped settings search, downloads workbench, Cmd+
   await expect(page.locator('#settings-dirty-pill')).toBeVisible();
   await page.locator('#settings-dialog [data-close]').first().click();
 
-  // 5. Downloads Workbench toolbar opens inline Transfer History drawer (#31)
+  // 5. Downloads Workbench opens right-side slide-over sheet drawer (#31, #36)
   await page.locator('.main-nav [data-view="library"]').click();
   await expect(page.locator('.downloads-workbench-bar')).toBeVisible();
   await page.locator('.downloads-workbench-bar button', { hasText: 'Transfer history' }).click();
+  await expect(page.locator('.workbench-sheet')).toBeVisible();
   await expect(page.locator('.workbench-drawer')).toContainText('Alpha.2024.1080p.mkv');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.workbench-sheet')).toHaveCount(0);
   expect(f.errors).toEqual([]);
 });
 

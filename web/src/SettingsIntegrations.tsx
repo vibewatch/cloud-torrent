@@ -92,6 +92,7 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
   const [subPreferZh, setSubPreferZh] = useState(false);
 
   const [mirrorDrafts, setMirrorDrafts] = useState<Record<string, string>>({});
+  const [expandedBuiltin, setExpandedBuiltin] = useState<Record<string, boolean>>({});
   const [customName, setCustomName] = useState('');
   const [customKind, setCustomKind] = useState<'html' | 'rss' | 'torznab'>('html');
   const [customUrl, setCustomUrl] = useState('');
@@ -266,14 +267,15 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
     ) => {
       const msg = feedback[id];
       const busy = busyKey === id || busyKey === `test:${id}`;
-      return <div className="settings-card" key={id} data-provider-card={id}>
-        <div className="settings-card-header">
-          <div>
-            <h3>{title}</h3>
-            <p className="muted">{description}</p>
+      return <details className="settings-disclosure-card" key={id} data-provider-card={id} open={id === 'tmdb' || Boolean(msg?.text)}>
+        <summary>
+          <div className="settings-disclosure-title">
+            <strong>{title}</strong>
+            <span className="muted">{description}</span>
           </div>
           <span className="status-pill" data-status={status.configured ? 'complete' : 'waiting'}>{credentialBadge(status)}</span>
-        </div>
+        </summary>
+        <div className="settings-disclosure-body">
         <div className="settings-grid">
           <label htmlFor={`integration-key-${id}`}>
             {t('API key')}
@@ -323,7 +325,8 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
           </button>}
           {msg?.text && <span className={msg.error ? 'torrent-error' : 'muted'} role={msg.error ? 'alert' : 'status'}>{msg.text}</span>}
         </div>
-      </div>;
+        </div>
+      </details>;
     };
 
     return <>
@@ -380,16 +383,17 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         const proxyStatus = data.outboundProxy || { configured: false, source: 'none' };
         const busy = busyKey === 'proxy' || busyKey === 'test:proxy';
         const msg = feedback.proxy;
-        return <div className="settings-card" data-integration-provider="proxy">
-          <div className="settings-card-header">
-            <div>
-              <h3>{t('Outbound network proxy')}</h3>
-              <p className="muted">{t('Optional HTTP, HTTPS, or SOCKS5 proxy for TMDB, Wikidata, movie posters, online subtitles, RSS feeds, and search indexers.')}</p>
+        return <details className="settings-disclosure-card" data-integration-provider="proxy" open={proxyStatus.configured || Boolean(msg?.text)}>
+          <summary>
+            <div className="settings-disclosure-title">
+              <strong>{t('Outbound network proxy')}</strong>
+              <span className="muted">{t('Optional HTTP, HTTPS, or SOCKS5 proxy for TMDB, Wikidata, movie posters, online subtitles, RSS feeds, and search indexers.')}</span>
             </div>
             <span className="status-pill" data-status={proxyStatus.configured ? 'complete' : 'waiting'}>
               {proxyStatus.configured ? `${proxyStatus.source === 'env' ? t('Environment proxy') : t('Saved proxy')} · ${proxyStatus.preview || '••••'}` : t('Direct connection')}
             </span>
-          </div>
+          </summary>
+          <div className="settings-disclosure-body">
           <div className="settings-grid">
             <label htmlFor="integration-outbound-proxy">
               {t('Proxy URL')}
@@ -420,7 +424,8 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
             </button>}
             {msg?.text && <span className={msg.error ? 'torrent-error' : 'muted'} role={msg.error ? 'alert' : 'status'}>{msg.text}</span>}
           </div>
-        </div>;
+          </div>
+        </details>;
       })()}
     </>;
   }
@@ -487,16 +492,33 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
             const mirror = mirrorDrafts[item.id] ?? item.mirrorHost ?? '';
             const hasMirrors = (item.defaultMirrors?.length ?? 0) > 0 || !!item.mirrorHost;
             const msg = feedback[key];
+            const isOpen = !!expandedBuiltin[item.id];
             return <div className="settings-indexer-row" key={item.id} data-builtin-indexer={item.id}>
               <div className="settings-indexer-main">
-                <div className="settings-indexer-title">
-                  <strong>{t(item.name)}</strong>
-                  {(item.domains || []).map(domain => <span className="badge" key={domain}>{(DOMAIN_LABELS[domain] || (() => domain))()}</span>)}
-                  <span className="status-pill" data-status={!item.enabled ? 'paused' : (item.status === 'unavailable' || item.status === 'down') ? 'error' : item.status === 'degraded' ? 'queued' : item.status === 'untested' ? 'waiting' : 'complete'}>
-                    {!item.enabled ? t('Disabled') : `${t('Score')} ${item.effectiveScore ?? 100}${item.latencyMs ? ` · ${item.latencyMs}ms` : ''}`}
-                  </span>
+                <div className="settings-indexer-summary">
+                  <div className="settings-indexer-title">
+                    <strong>{t(item.name)}</strong>
+                    {(item.domains || []).map(domain => <span className="badge" key={domain}>{(DOMAIN_LABELS[domain] || (() => domain))()}</span>)}
+                    <span className="status-pill" data-status={!item.enabled ? 'paused' : (item.status === 'unavailable' || item.status === 'down') ? 'error' : item.status === 'degraded' ? 'queued' : item.status === 'untested' ? 'waiting' : 'complete'}>
+                      {!item.enabled ? t('Disabled') : `${t('Score')} ${item.effectiveScore ?? 100}${item.latencyMs ? ` · ${item.latencyMs}ms` : ''}`}
+                    </span>
+                  </div>
+                  <div className="settings-inline-actions">
+                    <button type="button" className="small secondary" disabled={busy}
+                      onClick={() => { void runTest(key, { provider: 'builtin-indexer', id: item.id }); }}>
+                      {t('Test')}
+                    </button>
+                    <button type="button" className="small secondary" disabled={busy}
+                      onClick={() => updateBuiltin(item, { enabled: !item.enabled })}>
+                      {item.enabled ? t('Disable') : t('Enable')}
+                    </button>
+                    <button type="button" className="small secondary" aria-expanded={isOpen}
+                      onClick={() => setExpandedBuiltin(prev => ({ ...prev, [item.id]: !prev[item.id] }))}>
+                      {isOpen ? t('Done') : t('Configure')}
+                    </button>
+                  </div>
                 </div>
-                <div className="settings-indexer-controls">
+                {isOpen && <div className="settings-indexer-controls settings-inline-form">
                   {hasMirrors && <label className="settings-inline-field">
                     <span>{t('Mirror host')}</span>
                     <input
@@ -522,26 +544,12 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
                   </label>
                   {hasMirrors && <button
                     type="button"
-                    className="small secondary"
+                    className="small primary"
                     disabled={busy || mirror.trim() === (item.mirrorHost || '')}
                     onClick={() => updateBuiltin(item, { mirrorHost: mirror })}>
                     {t('Save mirror')}
                   </button>}
-                  <button
-                    type="button"
-                    className="small secondary"
-                    disabled={busy}
-                    onClick={() => { void runTest(key, { provider: 'builtin-indexer', id: item.id }); }}>
-                    {t('Test')}
-                  </button>
-                  <button
-                    type="button"
-                    className="small secondary"
-                    disabled={busy}
-                    onClick={() => updateBuiltin(item, { enabled: !item.enabled })}>
-                    {item.enabled ? t('Disable') : t('Enable')}
-                  </button>
-                </div>
+                </div>}
                 {msg?.text && <p className={msg.error ? 'torrent-error' : 'muted'} role={msg.error ? 'alert' : 'status'}>{msg.text}</p>}
               </div>
             </div>;
@@ -913,127 +921,131 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         role={feedback.playback.error ? 'alert' : 'status'}>{feedback.playback.text}</p>}
     </div>
 
-    <form className="settings-card" data-settings-rate-schedule="true" onSubmit={saveRateSchedule} onInput={() => clearFeedback('rateSchedule')} onChange={() => clearFeedback('rateSchedule')}>
-      <div className="settings-card-header">
-        <div>
-          <h3>{t('Scheduled speed limits')}</h3>
-          <p className="muted">{t('Apply temporary download and upload speed limits during a daily or overnight time window without changing your base limits.')}</p>
+    <details className="settings-disclosure-card" data-settings-rate-schedule="true" open={schedEnabled || Boolean(feedback.rateSchedule?.text)}>
+      <summary>
+        <div className="settings-disclosure-title">
+          <strong>{t('Scheduled speed limits')}</strong>
+          <span className="muted">{t('Apply temporary download and upload speed limits during a daily or overnight time window without changing your base limits.')}</span>
         </div>
         <span className="status-pill" data-status={runtimeSchedule?.active ? 'complete' : runtimeSchedule?.scheduled ? 'queued' : 'waiting'}>
           {runtimeSchedule?.active ? `${t('Active')} (${runtimeSchedule.window})` : runtimeSchedule?.scheduled ? `${t('Scheduled')} (${runtimeSchedule.window})` : t('Off')}
         </span>
-      </div>
-      <div className="settings-checks">
-        <SwitchField name="rateScheduleEnabled" checked={schedEnabled} onChange={event => setSchedEnabled(event.currentTarget.checked)}>
-          {t('Enable scheduled speed window')}
-        </SwitchField>
-      </div>
-      <div className="settings-grid">
-        <label htmlFor="rate-schedule-start">
-          {t('Start time')}
-          <input id="rate-schedule-start" type="time" value={schedStart} onChange={event => setSchedStart(event.currentTarget.value)} required />
-        </label>
-        <label htmlFor="rate-schedule-end">
-          {t('End time')}
-          <input id="rate-schedule-end" type="time" value={schedEnd} onChange={event => setSchedEnd(event.currentTarget.value)} required />
-        </label>
-        <label htmlFor="rate-schedule-down">
-          {t('Scheduled download limit (KiB/s)')}
-          <input id="rate-schedule-down" type="number" min="0" max="1073741824" value={schedDownKiB} onChange={event => setSchedDownKiB(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="rate-schedule-up">
-          {t('Scheduled upload limit (KiB/s)')}
-          <input id="rate-schedule-up" type="number" min="0" max="1073741824" value={schedUpKiB} onChange={event => setSchedUpKiB(event.currentTarget.value)} />
-        </label>
-      </div>
-      <div className="settings-day-pills" role="group" aria-label={t('Active days')}>
-        {weekdayNames.map((label, dayIdx) => {
-          const active = schedDays.includes(dayIdx);
-          return <button key={dayIdx} type="button" className={`small${active ? ' active' : ' secondary'}`} aria-pressed={active} onClick={() => toggleSchedDay(dayIdx)}>{label}</button>;
-        })}
-        <span className="muted">{schedDays.length === 0 ? t('Every day') : ''}</span>
-      </div>
-      <div className="settings-inline-actions">
-        <button type="submit" className="small primary" disabled={busyKey === 'rateSchedule'}>{t('Save schedule')}</button>
-        {feedback.rateSchedule?.text && <span className={feedback.rateSchedule.error ? 'torrent-error' : 'muted'} role={feedback.rateSchedule.error ? 'alert' : 'status'}>{feedback.rateSchedule.text}</span>}
-      </div>
-    </form>
+      </summary>
+      <form className="settings-disclosure-body" onSubmit={saveRateSchedule} onInput={() => clearFeedback('rateSchedule')} onChange={() => clearFeedback('rateSchedule')}>
+        <div className="settings-checks">
+          <SwitchField name="rateScheduleEnabled" checked={schedEnabled} onChange={event => setSchedEnabled(event.currentTarget.checked)}>
+            {t('Enable scheduled speed window')}
+          </SwitchField>
+        </div>
+        <div className="settings-grid">
+          <label htmlFor="rate-schedule-start">
+            {t('Start time')}
+            <input id="rate-schedule-start" type="time" value={schedStart} onChange={event => setSchedStart(event.currentTarget.value)} required />
+          </label>
+          <label htmlFor="rate-schedule-end">
+            {t('End time')}
+            <input id="rate-schedule-end" type="time" value={schedEnd} onChange={event => setSchedEnd(event.currentTarget.value)} required />
+          </label>
+          <label htmlFor="rate-schedule-down">
+            {t('Scheduled download limit (KiB/s)')}
+            <input id="rate-schedule-down" type="number" min="0" max="1073741824" value={schedDownKiB} onChange={event => setSchedDownKiB(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="rate-schedule-up">
+            {t('Scheduled upload limit (KiB/s)')}
+            <input id="rate-schedule-up" type="number" min="0" max="1073741824" value={schedUpKiB} onChange={event => setSchedUpKiB(event.currentTarget.value)} />
+          </label>
+        </div>
+        <div className="settings-day-pills" role="group" aria-label={t('Active days')}>
+          {weekdayNames.map((label, dayIdx) => {
+            const active = schedDays.includes(dayIdx);
+            return <button key={dayIdx} type="button" className={`small${active ? ' active' : ' secondary'}`} aria-pressed={active} onClick={() => toggleSchedDay(dayIdx)}>{label}</button>;
+          })}
+          <span className="muted">{schedDays.length === 0 ? t('Every day') : ''}</span>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="submit" className="small primary" disabled={busyKey === 'rateSchedule'}>{t('Save schedule')}</button>
+          {feedback.rateSchedule?.text && <span className={feedback.rateSchedule.error ? 'torrent-error' : 'muted'} role={feedback.rateSchedule.error ? 'alert' : 'status'}>{feedback.rateSchedule.text}</span>}
+        </div>
+      </form>
+    </details>
 
-    <form className="settings-card" data-settings-notifications="true" onSubmit={saveNotifications} onInput={() => clearFeedback('notifications')} onChange={() => clearFeedback('notifications')}>
-      <div className="settings-card-header">
-        <div>
-          <h3>{t('Notifications')}</h3>
-          <p className="muted">{t('Push alerts to Webhook, Telegram, Bark, Feishu or WeCom when downloads finish, media imports, rules match, or disk space runs low.')}</p>
+    <details className="settings-disclosure-card" data-settings-notifications="true" open={notifEnabled || Boolean(feedback.notifications?.text)}>
+      <summary>
+        <div className="settings-disclosure-title">
+          <strong>{t('Notifications')}</strong>
+          <span className="muted">{t('Push alerts to Webhook, Telegram, Bark, Feishu or WeCom when downloads finish, media imports, rules match, or disk space runs low.')}</span>
         </div>
         <span className="status-pill" data-status={notifStatus?.enabled ? 'complete' : 'waiting'}>
           {notifStatus?.enabled ? t('Enabled') : t('Disabled')}
         </span>
-      </div>
-      <div className="settings-checks">
-        <SwitchField name="notificationsEnabled" checked={notifEnabled} onChange={event => setNotifEnabled(event.currentTarget.checked)}>
-          {t('Enable push notifications')}
-        </SwitchField>
-      </div>
-      <div className="settings-grid">
-        <label htmlFor="notif-webhook-url">
-          {t('Webhook URL')}
-          <input id="notif-webhook-url" type="password" autoComplete="off" value={notifWebhookUrl}
-            placeholder={notifStatus?.webhookUrl?.configured ? `${t('Saved')} (${notifStatus.webhookUrl.preview || '••••'})` : 'https://example.org/hook'}
-            onChange={event => setNotifWebhookUrl(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-webhook-secret">
-          {t('Webhook HMAC secret (optional)')}
-          <input id="notif-webhook-secret" type="password" autoComplete="off" value={notifWebhookSecret}
-            placeholder={notifStatus?.webhookSecret?.configured ? `${t('Saved')} (${notifStatus.webhookSecret.preview || '••••'})` : t('Optional signing secret')}
-            onChange={event => setNotifWebhookSecret(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-telegram-token">
-          {t('Telegram Bot Token')}
-          <input id="notif-telegram-token" type="password" autoComplete="off" value={notifTelegramToken}
-            placeholder={notifStatus?.telegramBotToken?.configured ? `${t('Saved')} (${notifStatus.telegramBotToken.preview || '••••'})` : '123456:ABC-DEF...'}
-            onChange={event => setNotifTelegramToken(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-telegram-chat">
-          {t('Telegram Chat ID')}
-          <input id="notif-telegram-chat" value={notifTelegramChat} placeholder="-1001234567890"
-            onChange={event => setNotifTelegramChat(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-bark-url">
-          {t('Bark Push URL')}
-          <input id="notif-bark-url" type="password" autoComplete="off" value={notifBarkUrl}
-            placeholder={notifStatus?.barkUrl?.configured ? `${t('Saved')} (${notifStatus.barkUrl.preview || '••••'})` : 'https://api.day.app/YOUR_KEY'}
-            onChange={event => setNotifBarkUrl(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-feishu-url">
-          {t('Feishu / Lark Webhook URL')}
-          <input id="notif-feishu-url" type="password" autoComplete="off" value={notifFeishuUrl}
-            placeholder={notifStatus?.feishuWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.feishuWebhookUrl.preview || '••••'})` : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'}
-            onChange={event => setNotifFeishuUrl(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-wecom-url">
-          {t('WeCom Webhook URL')}
-          <input id="notif-wecom-url" type="password" autoComplete="off" value={notifWecomUrl}
-            placeholder={notifStatus?.wecomWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.wecomWebhookUrl.preview || '••••'})` : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'}
-            onChange={event => setNotifWecomUrl(event.currentTarget.value)} />
-        </label>
-        <label htmlFor="notif-low-disk-gb">
-          {t('Low disk threshold (GB)')}
-          <input id="notif-low-disk-gb" type="number" min="1" max="10000" value={notifLowDiskGb}
-            onChange={event => setNotifLowDiskGb(event.currentTarget.value)} />
-        </label>
-      </div>
-      <div className="settings-checks">
-        <SwitchField name="notifOnDownload" checked={notifOnDownload} onChange={event => setNotifOnDownload(event.currentTarget.checked)}>{t('Download completed')}</SwitchField>
-        <SwitchField name="notifOnImport" checked={notifOnImport} onChange={event => setNotifOnImport(event.currentTarget.checked)}>{t('Media imported to library')}</SwitchField>
-        <SwitchField name="notifOnWatchlist" checked={notifOnWatchlist} onChange={event => setNotifOnWatchlist(event.currentTarget.checked)}>{t('Watchlist & subscription matches')}</SwitchField>
-        <SwitchField name="notifOnLowDisk" checked={notifOnLowDisk} onChange={event => setNotifOnLowDisk(event.currentTarget.checked)}>{t('Low disk space alert')}</SwitchField>
-      </div>
-      <div className="settings-inline-actions">
-        <button type="submit" className="small primary" disabled={busyKey === 'notifications'}>{t('Save notifications')}</button>
-        <button type="button" className="small secondary" disabled={busyKey === 'test:notifications'} onClick={() => { void sendTestNotification(); }}>{t('Send test')}</button>
-        {feedback.notifications?.text && <span className={feedback.notifications.error ? 'torrent-error' : 'muted'} role={feedback.notifications.error ? 'alert' : 'status'}>{feedback.notifications.text}</span>}
-      </div>
-    </form>
+      </summary>
+      <form className="settings-disclosure-body" onSubmit={saveNotifications} onInput={() => clearFeedback('notifications')} onChange={() => clearFeedback('notifications')}>
+        <div className="settings-checks">
+          <SwitchField name="notificationsEnabled" checked={notifEnabled} onChange={event => setNotifEnabled(event.currentTarget.checked)}>
+            {t('Enable push notifications')}
+          </SwitchField>
+        </div>
+        <div className="settings-grid">
+          <label htmlFor="notif-webhook-url">
+            {t('Webhook URL')}
+            <input id="notif-webhook-url" type="password" autoComplete="off" value={notifWebhookUrl}
+              placeholder={notifStatus?.webhookUrl?.configured ? `${t('Saved')} (${notifStatus.webhookUrl.preview || '••••'})` : 'https://example.org/hook'}
+              onChange={event => setNotifWebhookUrl(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-webhook-secret">
+            {t('Webhook HMAC secret (optional)')}
+            <input id="notif-webhook-secret" type="password" autoComplete="off" value={notifWebhookSecret}
+              placeholder={notifStatus?.webhookSecret?.configured ? `${t('Saved')} (${notifStatus.webhookSecret.preview || '••••'})` : t('Optional signing secret')}
+              onChange={event => setNotifWebhookSecret(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-telegram-token">
+            {t('Telegram Bot Token')}
+            <input id="notif-telegram-token" type="password" autoComplete="off" value={notifTelegramToken}
+              placeholder={notifStatus?.telegramBotToken?.configured ? `${t('Saved')} (${notifStatus.telegramBotToken.preview || '••••'})` : '123456:ABC-DEF...'}
+              onChange={event => setNotifTelegramToken(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-telegram-chat">
+            {t('Telegram Chat ID')}
+            <input id="notif-telegram-chat" value={notifTelegramChat} placeholder="-1001234567890"
+              onChange={event => setNotifTelegramChat(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-bark-url">
+            {t('Bark Push URL')}
+            <input id="notif-bark-url" type="password" autoComplete="off" value={notifBarkUrl}
+              placeholder={notifStatus?.barkUrl?.configured ? `${t('Saved')} (${notifStatus.barkUrl.preview || '••••'})` : 'https://api.day.app/YOUR_KEY'}
+              onChange={event => setNotifBarkUrl(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-feishu-url">
+            {t('Feishu / Lark Webhook URL')}
+            <input id="notif-feishu-url" type="password" autoComplete="off" value={notifFeishuUrl}
+              placeholder={notifStatus?.feishuWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.feishuWebhookUrl.preview || '••••'})` : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'}
+              onChange={event => setNotifFeishuUrl(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-wecom-url">
+            {t('WeCom Webhook URL')}
+            <input id="notif-wecom-url" type="password" autoComplete="off" value={notifWecomUrl}
+              placeholder={notifStatus?.wecomWebhookUrl?.configured ? `${t('Saved')} (${notifStatus.wecomWebhookUrl.preview || '••••'})` : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'}
+              onChange={event => setNotifWecomUrl(event.currentTarget.value)} />
+          </label>
+          <label htmlFor="notif-low-disk-gb">
+            {t('Low disk threshold (GB)')}
+            <input id="notif-low-disk-gb" type="number" min="1" max="10000" value={notifLowDiskGb}
+              onChange={event => setNotifLowDiskGb(event.currentTarget.value)} />
+          </label>
+        </div>
+        <div className="settings-checks">
+          <SwitchField name="notifOnDownload" checked={notifOnDownload} onChange={event => setNotifOnDownload(event.currentTarget.checked)}>{t('Download completed')}</SwitchField>
+          <SwitchField name="notifOnImport" checked={notifOnImport} onChange={event => setNotifOnImport(event.currentTarget.checked)}>{t('Media imported to library')}</SwitchField>
+          <SwitchField name="notifOnWatchlist" checked={notifOnWatchlist} onChange={event => setNotifOnWatchlist(event.currentTarget.checked)}>{t('Watchlist & subscription matches')}</SwitchField>
+          <SwitchField name="notifOnLowDisk" checked={notifOnLowDisk} onChange={event => setNotifOnLowDisk(event.currentTarget.checked)}>{t('Low disk space alert')}</SwitchField>
+        </div>
+        <div className="settings-inline-actions">
+          <button type="submit" className="small primary" disabled={busyKey === 'notifications'}>{t('Save notifications')}</button>
+          <button type="button" className="small secondary" disabled={busyKey === 'test:notifications'} onClick={() => { void sendTestNotification(); }}>{t('Send test')}</button>
+          {feedback.notifications?.text && <span className={feedback.notifications.error ? 'torrent-error' : 'muted'} role={feedback.notifications.error ? 'alert' : 'status'}>{feedback.notifications.text}</span>}
+        </div>
+      </form>
+    </details>
 
     <div className="settings-card" data-settings-subscriptions="true">
       <div className="settings-card-header">

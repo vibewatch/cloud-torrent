@@ -202,6 +202,189 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     return 0;
   }
 
+  int _activeAdvancedFilterCount() {
+    var count = 0;
+    if (_filter == _LibraryFilter.continueWatching ||
+        _filter == _LibraryFilter.unwatched ||
+        _filter == _LibraryFilter.favorites) {
+      count++;
+    }
+    if (_selectedGenre != null) count++;
+    if (_selectedYear != null) count++;
+    if (_selectedLocationId != null) count++;
+    if (_sort != _LibrarySort.recent) count++;
+    return count;
+  }
+
+  Future<void> _openFilterSheet() async {
+    final s = AppStrings.of(context);
+    final genres = _availableGenres();
+    final years = _availableYears();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          void apply(VoidCallback fn) {
+            setState(fn);
+            setSheetState(() {});
+          }
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.isZh ? '筛选与排序' : 'Filter & Sort',
+                            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            final locChanged = _selectedLocationId != null;
+                            apply(() {
+                              if (_filter == _LibraryFilter.continueWatching ||
+                                  _filter == _LibraryFilter.unwatched ||
+                                  _filter == _LibraryFilter.favorites) {
+                                _filter = _LibraryFilter.all;
+                              }
+                              _selectedGenre = null;
+                              _selectedYear = null;
+                              _selectedLocationId = null;
+                              _sort = _LibrarySort.recent;
+                            });
+                            if (locChanged) unawaited(_load());
+                          },
+                          child: Text(s.clear),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(s.isZh ? '观看状态' : 'Status', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _FilterChip(
+                          label: s.continueWatching,
+                          icon: Icons.play_circle_outline_rounded,
+                          selected: _filter == _LibraryFilter.continueWatching,
+                          onTap: () => apply(() => _filter = _filter == _LibraryFilter.continueWatching ? _LibraryFilter.all : _LibraryFilter.continueWatching),
+                        ),
+                        _FilterChip(
+                          label: s.unwatched,
+                          selected: _filter == _LibraryFilter.unwatched,
+                          onTap: () => apply(() => _filter = _filter == _LibraryFilter.unwatched ? _LibraryFilter.all : _LibraryFilter.unwatched),
+                        ),
+                        _FilterChip(
+                          label: s.favorites,
+                          icon: Icons.favorite_outline_rounded,
+                          selected: _filter == _LibraryFilter.favorites,
+                          onTap: () => apply(() => _filter = _filter == _LibraryFilter.favorites ? _LibraryFilter.all : _LibraryFilter.favorites),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Text(s.isZh ? '排序方式' : 'Sort by', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final entry in [
+                          (_LibrarySort.recent, s.isZh ? '最近入库' : 'Recently added'),
+                          (_LibrarySort.title, s.isZh ? '按标题' : 'Title'),
+                          (_LibrarySort.rating, s.isZh ? '按评分' : 'Rating'),
+                          (_LibrarySort.year, s.isZh ? '按年份' : 'Year'),
+                          (_LibrarySort.size, s.isZh ? '按体积' : 'Size'),
+                        ])
+                          _FilterChip(
+                            label: entry.$2,
+                            selected: _sort == entry.$1,
+                            onTap: () => apply(() => _sort = entry.$1),
+                          ),
+                      ],
+                    ),
+                    if (genres.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(s.isZh ? '类型' : 'Genre', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final g in genres.take(12))
+                            _FilterChip(
+                              label: g,
+                              selected: _selectedGenre == g,
+                              onTap: () => apply(() => _selectedGenre = _selectedGenre == g ? null : g),
+                            ),
+                        ],
+                      ),
+                    ],
+                    if (years.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(s.isZh ? '年份' : 'Year', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final y in years.take(10))
+                            _FilterChip(
+                              label: '$y',
+                              selected: _selectedYear == y,
+                              onTap: () => apply(() => _selectedYear = _selectedYear == y ? null : y),
+                            ),
+                        ],
+                      ),
+                    ],
+                    if (_locations.length > 1) ...[
+                      const SizedBox(height: 16),
+                      Text(s.isZh ? '存储位置' : 'Storage location', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _FilterChip(
+                            label: s.all,
+                            selected: _selectedLocationId == null,
+                            onTap: () {
+                              apply(() => _selectedLocationId = null);
+                              unawaited(_load());
+                            },
+                          ),
+                          for (final loc in _locations)
+                            _FilterChip(
+                              label: loc.name,
+                              selected: _selectedLocationId == loc.id,
+                              onTap: () {
+                                apply(() => _selectedLocationId = loc.id);
+                                unawaited(_load());
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
@@ -213,6 +396,7 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
         final api = widget.controller.client;
         if (api == null) return const SizedBox.shrink();
         final entries = _buildEntries();
+        final filterCount = _activeAdvancedFilterCount();
 
         return RefreshIndicator(
           color: CinemaColors.accent,
@@ -225,147 +409,120 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      TextField(
-                        controller: _searchCtrl,
-                        onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          hintText: s.searchLibraryHint,
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          suffixIcon: _searchCtrl.text.isNotEmpty
-                              ? IconButton(
-                                  onPressed: () {
-                                    _searchCtrl.clear();
-                                    setState(() {});
-                                  },
-                                  icon: const Icon(Icons.clear_rounded),
-                            )
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        _FilterChip(
-                          label: s.all,
-                          selected: _filter == _LibraryFilter.all,
-                          onTap: () => setState(() => _filter = _LibraryFilter.all),
-                        ),
-                        _FilterChip(
-                          label: s.continueWatching,
-                          icon: Icons.play_circle_outline_rounded,
-                          selected: _filter == _LibraryFilter.continueWatching,
-                          onTap: () => setState(() => _filter = _LibraryFilter.continueWatching),
-                        ),
-                        _FilterChip(
-                          label: s.unwatched,
-                          selected: _filter == _LibraryFilter.unwatched,
-                          onTap: () => setState(() => _filter = _LibraryFilter.unwatched),
-                        ),
-                        _FilterChip(
-                          label: s.favorites,
-                          icon: Icons.favorite_outline_rounded,
-                          selected: _filter == _LibraryFilter.favorites,
-                          onTap: () => setState(() => _filter = _LibraryFilter.favorites),
-                        ),
-                        _FilterChip(
-                          label: s.movies,
-                          selected: _filter == _LibraryFilter.movie,
-                          onTap: () => setState(() => _filter = _LibraryFilter.movie),
-                        ),
-                        _FilterChip(
-                          label: s.tvSeries,
-                          selected: _filter == _LibraryFilter.series,
-                          onTap: () => setState(() => _filter = _LibraryFilter.series),
-                        ),
-                        _FilterChip(
-                          label: s.music,
-                          selected: _filter == _LibraryFilter.music,
-                          onTap: () => setState(() => _filter = _LibraryFilter.music),
-                        ),
-                        PopupMenuButton<_LibrarySort>(
-                          tooltip: s.isZh ? '排序' : 'Sort',
-                          onSelected: (v) => setState(() => _sort = v),
-                          itemBuilder: (_) => [
-                            PopupMenuItem(value: _LibrarySort.recent, child: Text(s.isZh ? '最近入库' : 'Recently added')),
-                            PopupMenuItem(value: _LibrarySort.title, child: Text(s.isZh ? '按标题' : 'Title')),
-                            PopupMenuItem(value: _LibrarySort.rating, child: Text(s.isZh ? '按评分' : 'Rating')),
-                            PopupMenuItem(value: _LibrarySort.year, child: Text(s.isZh ? '按年份' : 'Year')),
-                            PopupMenuItem(value: _LibrarySort.size, child: Text(s.isZh ? '按体积' : 'Size')),
-                          ],
-                          child: Chip(
-                            avatar: const Icon(Icons.sort_rounded, size: 16),
-                            label: Text(s.isZh ? '排序' : 'Sort'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_availableGenres().isNotEmpty || _availableYears().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
+                      Row(
                         children: [
-                          if (_selectedGenre != null || _selectedYear != null)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ActionChip(
-                                label: Text(s.clear),
-                                onPressed: () => setState(() {
-                                  _selectedGenre = null;
-                                  _selectedYear = null;
-                                }),
+                          Expanded(
+                            child: TextField(
+                              controller: _searchCtrl,
+                              onChanged: (_) => setState(() {}),
+                              decoration: InputDecoration(
+                                hintText: s.searchLibraryHint,
+                                prefixIcon: const Icon(Icons.search_rounded),
+                                suffixIcon: _searchCtrl.text.isNotEmpty
+                                    ? IconButton(
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() {});
+                                        },
+                                        icon: const Icon(Icons.clear_rounded),
+                                      )
+                                    : null,
                               ),
                             ),
-                          for (final g in _availableGenres().take(8))
-                            _FilterChip(
-                              label: g,
-                              selected: _selectedGenre == g,
-                              onTap: () => setState(() => _selectedGenre = _selectedGenre == g ? null : g),
-                            ),
-                          for (final y in _availableYears().take(6))
-                            _FilterChip(
-                              label: '$y',
-                              selected: _selectedYear == y,
-                              onTap: () => setState(() => _selectedYear = _selectedYear == y ? null : y),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (_locations.length > 1) ...[
-                    const SizedBox(height: 8),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _FilterChip(
-                            label: s.all,
-                            selected: _selectedLocationId == null,
-                            onTap: () {
-                              setState(() => _selectedLocationId = null);
-                              unawaited(_load());
-                            },
                           ),
-                          for (final loc in _locations)
-                            _FilterChip(
-                              label: loc.name,
-                              selected: _selectedLocationId == loc.id,
-                              onTap: () {
-                                setState(() => _selectedLocationId = loc.id);
-                                unawaited(_load());
-                              },
+                          const SizedBox(width: 8),
+                          Badge(
+                            isLabelVisible: filterCount > 0,
+                            label: Text('$filterCount'),
+                            backgroundColor: CinemaColors.accent,
+                            child: IconButton.filledTonal(
+                              tooltip: s.isZh ? '筛选与排序' : 'Filter & Sort',
+                              onPressed: _openFilterSheet,
+                              icon: const Icon(Icons.tune_rounded),
                             ),
+                          ),
                         ],
                       ),
-                    ),
-                  ],
-                ],
+                      const SizedBox(height: 10),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _FilterChip(
+                              label: s.all,
+                              selected: _filter == _LibraryFilter.all,
+                              onTap: () => setState(() => _filter = _LibraryFilter.all),
+                            ),
+                            _FilterChip(
+                              label: s.movies,
+                              selected: _filter == _LibraryFilter.movie,
+                              onTap: () => setState(() => _filter = _LibraryFilter.movie),
+                            ),
+                            _FilterChip(
+                              label: s.tvSeries,
+                              selected: _filter == _LibraryFilter.series,
+                              onTap: () => setState(() => _filter = _LibraryFilter.series),
+                            ),
+                            _FilterChip(
+                              label: s.music,
+                              selected: _filter == _LibraryFilter.music,
+                              onTap: () => setState(() => _filter = _LibraryFilter.music),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (filterCount > 0) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            if (_filter == _LibraryFilter.continueWatching)
+                              InputChip(
+                                label: Text(s.continueWatching),
+                                onDeleted: () => setState(() => _filter = _LibraryFilter.all),
+                              ),
+                            if (_filter == _LibraryFilter.unwatched)
+                              InputChip(
+                                label: Text(s.unwatched),
+                                onDeleted: () => setState(() => _filter = _LibraryFilter.all),
+                              ),
+                            if (_filter == _LibraryFilter.favorites)
+                              InputChip(
+                                label: Text(s.favorites),
+                                onDeleted: () => setState(() => _filter = _LibraryFilter.all),
+                              ),
+                            if (_selectedGenre != null)
+                              InputChip(
+                                label: Text(_selectedGenre!),
+                                onDeleted: () => setState(() => _selectedGenre = null),
+                              ),
+                            if (_selectedYear != null)
+                              InputChip(
+                                label: Text('$_selectedYear'),
+                                onDeleted: () => setState(() => _selectedYear = null),
+                              ),
+                            if (_selectedLocationId != null)
+                              InputChip(
+                                label: Text(
+                                  _locations
+                                      .where((l) => l.id == _selectedLocationId)
+                                      .map((l) => l.name)
+                                      .firstOrNull ??
+                                      _selectedLocationId!,
+                                ),
+                                onDeleted: () {
+                                  setState(() => _selectedLocationId = null);
+                                  unawaited(_load());
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ),
           if (_loading)
             const SliverFillRemaining(
               child: Center(child: CircularProgressIndicator(color: CinemaColors.accent)),

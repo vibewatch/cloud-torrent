@@ -931,6 +931,14 @@ function render() {
   text('instance-title', stats.Title || 'Cloud Torrent');
   $('instance-title').title = stats.Title || 'Cloud Torrent';
   $('config-storage-directory').value = state.Storage?.ConfigDirectory || t('Set at startup with --config-path');
+  const kpiStatus = document.getElementById('settings-kpi-status');
+  const kpiDisk = document.getElementById('settings-kpi-disk');
+  const kpiActive = document.getElementById('settings-kpi-active');
+  const kpiLimit = document.getElementById('settings-kpi-limit');
+  if (kpiStatus) kpiStatus.textContent = degraded ? t('Degraded') : t('Healthy');
+  if (kpiDisk) kpiDisk.textContent = diskFree != null ? bytes(diskFree) : '—';
+  if (kpiActive) kpiActive.textContent = `${active} / ${unfinished}`;
+  if (kpiLimit) kpiLimit.textContent = dlCap > 0 ? `${bytes(dlCap)}/s` : t('Unlimited');
   positionInstanceStatus();
   if (activeView === 'library') {
     // Paginated rows are rendered by LibraryStore updates and navigation unless active torrent state changed.

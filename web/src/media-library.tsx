@@ -685,6 +685,36 @@ export class MediaLibraryView {
       this.unwatchedOnly = !this.unwatchedOnly;
       this.localFiltersChanged();
     });
+    document.getElementById('media-more-filters')?.addEventListener('click', () => {
+      const btn = document.getElementById('media-more-filters');
+      const drawer = document.getElementById('media-filter-options');
+      if (!btn || !drawer) return;
+      const next = Boolean(drawer.hidden);
+      drawer.hidden = !next;
+      btn.setAttribute('aria-expanded', String(next));
+      btn.classList.toggle('active', next);
+    });
+    document.getElementById('media-active-chips')?.addEventListener('click', event => {
+      if (this.working) return;
+      const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-clear-facet]') : null;
+      if (!chip?.dataset.clearFacet) return;
+      const facet = chip.dataset.clearFacet;
+      if (facet === 'favorites') { this.favoritesOnly = false; this.localFiltersChanged(); }
+      else if (facet === 'unwatched') { this.unwatchedOnly = false; this.localFiltersChanged(); }
+      else if (facet === 'missingSub') { this.missingSubOnly = false; void this.load(); }
+      else if (facet === 'genre') { this.genreFilter = ''; this.localFiltersChanged(); }
+      else if (facet === 'year') { this.yearFilter = ''; this.localFiltersChanged(); }
+      else if (facet === 'all') {
+        const hadMissingSub = this.missingSubOnly;
+        this.favoritesOnly = false;
+        this.unwatchedOnly = false;
+        this.missingSubOnly = false;
+        this.genreFilter = '';
+        this.yearFilter = '';
+        if (hadMissingSub) void this.load();
+        else this.localFiltersChanged();
+      }
+    });
     document.getElementById('media-filter-missing-sub')?.addEventListener('click', () => {
       if (this.working) return;
       this.missingSubOnly = !this.missingSubOnly;
@@ -1234,6 +1264,31 @@ export class MediaLibraryView {
     if (batchSubBtn) {
       batchSubBtn.hidden = this.inspection || !this.missingSubOnly || storedForFacets.length === 0;
       batchSubBtn.disabled = this.working || switching;
+    }
+    const activeFacetChips: { key: string; label: string }[] = [];
+    if (this.favoritesOnly) activeFacetChips.push({ key: 'favorites', label: `★ ${t('Favorites')}` });
+    if (this.unwatchedOnly) activeFacetChips.push({ key: 'unwatched', label: t('Unwatched') });
+    if (this.missingSubOnly) activeFacetChips.push({ key: 'missingSub', label: t('Missing Chinese subtitles') });
+    if (this.genreFilter) activeFacetChips.push({ key: 'genre', label: `${t('Genre')}: ${t(this.genreFilter)}` });
+    if (this.yearFilter) activeFacetChips.push({ key: 'year', label: `${t('Year')}: ${this.yearFilter}` });
+    const filterBadge = document.getElementById('media-filter-badge');
+    if (filterBadge) {
+      filterBadge.hidden = activeFacetChips.length === 0;
+      filterBadge.textContent = activeFacetChips.length > 0 ? String(activeFacetChips.length) : '';
+    }
+    const chipsHost = document.getElementById('media-active-chips');
+    if (chipsHost) {
+      const showChips = !this.inspection && !this.detailOpen && activeFacetChips.length > 0;
+      chipsHost.hidden = !showChips;
+      if (showChips) {
+        renderInto(chipsHost, <>
+          {activeFacetChips.map(chip => <button key={chip.key} type="button" className="small media-active-chip" data-clear-facet={chip.key}>
+            <span>{chip.label}</span>
+            <span aria-hidden="true">×</span>
+          </button>)}
+          <button type="button" className="text-button small" data-clear-facet="all">{t('Reset filters')}</button>
+        </>);
+      }
     }
     const continueRail = document.getElementById('media-continue-rail');
     if (continueRail) {

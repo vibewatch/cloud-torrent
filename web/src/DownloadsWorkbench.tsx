@@ -136,110 +136,143 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
     } catch { /* ignore */ }
   };
 
+  const openDrawer = (next: DrawerMode) => {
+    if (next === 'none' || mode === next) { setMode('none'); return; }
+    if (next === 'batch-import') { void openBatchImport(); return; }
+    setMode(next);
+    if (next === 'history') void loadHistory();
+  };
+
+  useEffect(() => {
+    if (mode === 'none') return;
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') setMode('none'); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode]);
+
   return <div className="downloads-workbench">
     <div className="downloads-workbench-bar" role="toolbar" aria-label={t('Download tools')}>
+      <span className="downloads-workbench-label">{t('Batch tools')}</span>
       <button type="button" className={`small ${mode === 'batch-list' ? 'primary' : 'secondary'}`}
-        onClick={() => setMode(mode === 'batch-list' ? 'none' : 'batch-list')}>
+        onClick={() => openDrawer('batch-list')}>
         {t('Batch film list')}
       </button>
       <button type="button" className={`small ${mode === 'batch-import' ? 'primary' : 'secondary'}`}
-        onClick={() => void openBatchImport()}>
-        {t('Batch import ready')}{stagedCount > 0 ? ` (${stagedCount})` : ''}
+        onClick={() => openDrawer('batch-import')}>
+        {t('Batch import ready')}{stagedCount > 0 ? <span className="downloads-workbench-badge">{stagedCount}</span> : null}
       </button>
       <button type="button" className={`small ${mode === 'history' ? 'primary' : 'secondary'}`}
-        onClick={() => {
-          const next = mode === 'history' ? 'none' : 'history';
-          setMode(next);
-          if (next === 'history') void loadHistory();
-        }}>
+        onClick={() => openDrawer('history')}>
         {t('Transfer history')}
       </button>
     </div>
 
-    {mode === 'batch-list' && <section className="workbench-drawer" aria-label={t('Batch film list importer (FILMS.txt)')}>
-      <div className="settings-grid">
-        <label>{t('Quality')}
-          <select value={filmQuality} onChange={e => setFilmQuality(e.currentTarget.value)}>
-            <option value="1080p">1080p</option>
-            <option value="2160p">2160p (4K)</option>
-            <option value="720p">720p</option>
-            <option value="any">{t('Any')}</option>
-          </select>
-        </label>
-        <label>{t('Video codec')}
-          <select value={filmCodec} onChange={e => setFilmCodec(e.currentTarget.value)}>
-            <option value="x265">x265 / HEVC</option>
-            <option value="x264">x264 / H.264</option>
-            <option value="any">{t('Any')}</option>
-          </select>
-        </label>
-        <label>{t('Max file size (GiB)')}
-          <input type="number" min="0.5" max="50" step="0.5" value={filmMaxGiB} onChange={e => setFilmMaxGiB(e.currentTarget.value)} />
-        </label>
-      </div>
-      <label className="cleanup-row">
-        <input type="checkbox" checked={filmPreferYts} onChange={e => setFilmPreferYts(e.currentTarget.checked)} />
-        <span>{t('Prefer YTS releases when available')}</span>
-      </label>
-      <label className="csv-import-label">
-        {t('Film list (Title (Year), up to 50 per batch)')}
-        <textarea rows={3} value={filmListText} onChange={e => setFilmListText(e.currentTarget.value)} placeholder="Minari (2020)&#10;Drive My Car (2021)&#10;Anora (2024)" />
-      </label>
-      <div className="settings-inline-actions">
-        <button type="button" className="small primary" disabled={filmBusy || !filmListText.trim()} onClick={() => void searchFilmList()}>{t('Search list')}</button>
-        {filmSelected.size > 0 && <button type="button" className="small secondary" disabled={filmBusy} onClick={() => void enqueueFilmList()}>{t`Queue selected (${filmSelected.size})`}</button>}
-        <button type="button" className="small secondary" onClick={() => setMode('none')}>{t('Close')}</button>
-        {filmMsg && <span className="muted" role="status">{filmMsg}</span>}
-      </div>
-      {filmResults.length > 0 && <div className="storage-cleanup-list">
-        {filmResults.map((row, idx) => <label key={`${row.title}:${row.year}`} className="cleanup-row">
-          <input type="checkbox" disabled={row.owned || !row.match} checked={filmSelected.has(idx)} onChange={() => {
-            setFilmSelected(prev => { const n = new Set(prev); if (n.has(idx)) n.delete(idx); else n.add(idx); return n; });
-          }} />
-          <span>{row.title} ({row.year}) — <span className="muted">{row.owned ? t('Already in library') : row.match ? `[${row.match.provider}] ${bytes(row.match.size)} · S:${row.match.seeders}` : t('No matching source found')}</span></span>
-        </label>)}
-      </div>}
-    </section>}
+    {mode !== 'none' && <div className="workbench-sheet-backdrop" role="dialog" aria-modal="true" aria-label={t('Downloads workbench')}
+      onClick={e => { if (e.target === e.currentTarget) setMode('none'); }}>
+      <section className="workbench-sheet workbench-drawer">
+        <div className="workbench-sheet-head">
+          <div>
+            <h3>{t('Downloads workbench')}</h3>
+            <p className="muted">{t('Batch film lists, canonical media imports, and transfer history without leaving your queue.')}</p>
+          </div>
+          <button type="button" className="icon-button small secondary" aria-label={t('Close')} onClick={() => setMode('none')}>×</button>
+        </div>
+        <div className="workbench-sheet-tabs" role="tablist" aria-label={t('Download tools')}>
+          <button type="button" role="tab" aria-selected={mode === 'batch-list'} className={`small ${mode === 'batch-list' ? 'primary' : 'secondary'}`} onClick={() => setMode('batch-list')}>{t('Batch film list')}</button>
+          <button type="button" role="tab" aria-selected={mode === 'batch-import'} className={`small ${mode === 'batch-import' ? 'primary' : 'secondary'}`} onClick={() => { setMode('none'); void openBatchImport(); }}>{t('Batch import ready')}{stagedCount > 0 ? ` (${stagedCount})` : ''}</button>
+          <button type="button" role="tab" aria-selected={mode === 'history'} className={`small ${mode === 'history' ? 'primary' : 'secondary'}`} onClick={() => { setMode('history'); void loadHistory(); }}>{t('Transfer history')}</button>
+        </div>
+        <div className="workbench-sheet-body">
+          {mode === 'batch-list' && <>
+            <div className="settings-grid">
+              <label>{t('Quality')}
+                <select value={filmQuality} onChange={e => setFilmQuality(e.currentTarget.value)}>
+                  <option value="1080p">1080p</option>
+                  <option value="2160p">2160p (4K)</option>
+                  <option value="720p">720p</option>
+                  <option value="any">{t('Any')}</option>
+                </select>
+              </label>
+              <label>{t('Video codec')}
+                <select value={filmCodec} onChange={e => setFilmCodec(e.currentTarget.value)}>
+                  <option value="x265">x265 / HEVC</option>
+                  <option value="x264">x264 / H.264</option>
+                  <option value="any">{t('Any')}</option>
+                </select>
+              </label>
+              <label>{t('Max file size (GiB)')}
+                <input type="number" min="0.5" max="50" step="0.5" value={filmMaxGiB} onChange={e => setFilmMaxGiB(e.currentTarget.value)} />
+              </label>
+            </div>
+            <label className="cleanup-row">
+              <input type="checkbox" checked={filmPreferYts} onChange={e => setFilmPreferYts(e.currentTarget.checked)} />
+              <span>{t('Prefer YTS releases when available')}</span>
+            </label>
+            <label className="csv-import-label">
+              {t('Film list (Title (Year), up to 50 per batch)')}
+              <textarea rows={5} value={filmListText} onChange={e => setFilmListText(e.currentTarget.value)} placeholder="Minari (2020)&#10;Drive My Car (2021)&#10;Anora (2024)" />
+            </label>
+            <div className="settings-inline-actions">
+              <button type="button" className="small primary" disabled={filmBusy || !filmListText.trim()} onClick={() => void searchFilmList()}>{t('Search list')}</button>
+              {filmSelected.size > 0 && <button type="button" className="small secondary" disabled={filmBusy} onClick={() => void enqueueFilmList()}>{t`Queue selected (${filmSelected.size})`}</button>}
+              {filmMsg && <span className="muted" role="status">{filmMsg}</span>}
+            </div>
+            {filmResults.length > 0 && <div className="storage-cleanup-list">
+              {filmResults.map((row, idx) => <label key={`${row.title}:${row.year}`} className="cleanup-row">
+                <input type="checkbox" disabled={row.owned || !row.match} checked={filmSelected.has(idx)} onChange={() => {
+                  setFilmSelected(prev => { const n = new Set(prev); if (n.has(idx)) n.delete(idx); else n.add(idx); return n; });
+                }} />
+                <span>{row.title} ({row.year}) — <span className="muted">{row.owned ? t('Already in library') : row.match ? `[${row.match.provider}] ${bytes(row.match.size)} · S:${row.match.seeders}` : t('No matching source found')}</span></span>
+              </label>)}
+            </div>}
+          </>}
 
-    {mode === 'batch-import' && <section className="workbench-drawer" aria-label={t('One-click batch canonical media import')}>
-      <div className="settings-inline-actions">
-        <label className="cleanup-row">
-          <input type="checkbox" checked={batchFetchSubs} onChange={e => setBatchFetchSubs(e.currentTarget.checked)} />
-          <span>{t('Auto-fetch Chinese subtitles')}</span>
-        </label>
-        {batchPreview && batchPreview.ready.length > 0 && (
-          <button type="button" className="small primary" disabled={batchBusy} onClick={() => void confirmBatchImport()}>
-            {t`Import all ready (${batchPreview.ready.length})`}
-          </button>
-        )}
-        <button type="button" className="small secondary" onClick={() => setMode('none')}>{t('Close')}</button>
-      </div>
-      {batchPreview && batchPreview.ready.length === 0 && <p className="muted">{t('No completed staged videos are waiting to import.')}</p>}
-      {batchPreview && batchPreview.ready.length > 0 && <div className="storage-cleanup-list">
-        {batchPreview.ready.slice(0, 25).map(r => <div key={r.itemId} className="muted">✓ {r.title} → {r.target} ({bytes(r.size)})</div>)}
-        {batchPreview.skipped.slice(0, 8).map(sk => <div key={sk.itemId} className="muted">✗ {sk.fileName}: {sk.reason}</div>)}
-      </div>}
-      {batchMsg && <p className="muted" role="status">{batchMsg}</p>}
-    </section>}
+          {mode === 'batch-import' && <>
+            <div className="settings-inline-actions">
+              <label className="cleanup-row">
+                <input type="checkbox" checked={batchFetchSubs} onChange={e => setBatchFetchSubs(e.currentTarget.checked)} />
+                <span>{t('Auto-fetch Chinese subtitles')}</span>
+              </label>
+              {batchPreview && batchPreview.ready.length > 0 && (
+                <button type="button" className="small primary" disabled={batchBusy} onClick={() => void confirmBatchImport()}>
+                  {t`Import all ready (${batchPreview.ready.length})`}
+                </button>
+              )}
+            </div>
+            {batchPreview && batchPreview.ready.length === 0 && <p className="muted">{t('No completed staged videos are waiting to import.')}</p>}
+            {batchPreview && batchPreview.ready.length > 0 && <div className="storage-cleanup-list">
+              {batchPreview.ready.slice(0, 30).map(r => <div key={r.itemId} className="workbench-row">
+                <span className="workbench-row-title">✓ {r.title}</span>
+                <span className="workbench-row-meta">{r.target} · {bytes(r.size)}</span>
+              </div>)}
+              {batchPreview.skipped.slice(0, 10).map(sk => <div key={sk.itemId} className="muted">✗ {sk.fileName}: {sk.reason}</div>)}
+            </div>}
+            {batchMsg && <p className="muted" role="status">{batchMsg}</p>}
+          </>}
 
-    {mode === 'history' && <section className="workbench-drawer" aria-label={t('Transfer history ledger')}>
-      <div className="settings-inline-actions">
-        <select aria-label={t('Filter outcome')} value={historyFilter} onChange={e => { const v = e.currentTarget.value; setHistoryFilter(v); void loadHistory(v); }}>
-          <option value="">{t('All')}</option>
-          <option value="completed">{t('Completed')}</option>
-          <option value="replaced">{t('Source swapped')}</option>
-          <option value="failed">{t('Failed')}</option>
-        </select>
-        <button type="button" className="small secondary" onClick={() => void loadHistory()}>{t('Refresh')}</button>
-        {history.length > 0 && <button type="button" className="small danger" onClick={async () => {
-          await request('/api/transfer-history', { method: 'DELETE' });
-          setHistory([]);
-        }}>{t('Clear')}</button>}
-        <button type="button" className="small secondary" onClick={() => setMode('none')}>{t('Close')}</button>
-      </div>
-      {history.length > 0 ? <div className="storage-cleanup-list">
-        {history.slice(0, 25).map(h => <div key={h.id} className="muted">[{h.outcome}] <strong>{h.name}</strong> · {bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}</div>)}
-      </div> : <p className="muted">{t('No transfer history recorded yet.')}</p>}
-    </section>}
+          {mode === 'history' && <>
+            <div className="settings-inline-actions">
+              <select aria-label={t('Filter outcome')} value={historyFilter} onChange={e => { const v = e.currentTarget.value; setHistoryFilter(v); void loadHistory(v); }}>
+                <option value="">{t('All')}</option>
+                <option value="completed">{t('Completed')}</option>
+                <option value="replaced">{t('Source swapped')}</option>
+                <option value="failed">{t('Failed')}</option>
+              </select>
+              <button type="button" className="small secondary" onClick={() => void loadHistory()}>{t('Refresh')}</button>
+              {history.length > 0 && <button type="button" className="small danger" onClick={async () => {
+                await request('/api/transfer-history', { method: 'DELETE' });
+                setHistory([]);
+              }}>{t('Clear')}</button>}
+            </div>
+            {history.length > 0 ? <div className="storage-cleanup-list">
+              {history.slice(0, 40).map(h => <div key={h.id} className="workbench-row">
+                <span className="workbench-row-title">[{h.outcome}] {h.name}</span>
+                <span className="workbench-row-meta">{bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}</span>
+              </div>)}
+            </div> : <p className="muted">{t('No transfer history recorded yet.')}</p>}
+          </>}
+        </div>
+      </section>
+    </div>}
   </div>;
 }

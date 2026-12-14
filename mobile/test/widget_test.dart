@@ -142,8 +142,13 @@ void main() {
     await tester.pumpWidget(CloudTorrentApp(controller: controller, enableDeepLinks: false));
     await tester.pumpAndSettle();
 
-    // Media Library tab is active initially
+    // Media Library tab is active initially and exposes the Filter & Sort bottom sheet
     expect(find.text('Media library'), findsWidgets);
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Filter & Sort'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Filter & Sort'))).pop();
+    await tester.pumpAndSettle();
 
     // Switch to Downloads tab and verify live transfer & P2P badge render
     await tester.tap(find.text('Downloads'));

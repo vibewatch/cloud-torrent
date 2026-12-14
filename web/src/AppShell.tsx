@@ -82,8 +82,20 @@ export function AppShell() {
       <div className="confirm-actions"><button id="confirm-cancel" type="button" autoFocus>{t("Cancel")}</button><button id="confirm-secondary" className="secondary" type="button" hidden>{t("Keep incomplete files")}</button><button id="confirm-delete" className="danger" type="button">{t("Delete")}</button></div>
     </dialog>
 
-    <section id="settings-dialog" className="inline-panel settings-panel" aria-labelledby="settings-title" hidden>
-      <div className="panel-heading"><div><h2 id="settings-title">{t("Settings")}</h2><p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p></div><button type="button" data-close aria-label={t("Back from settings")}>{t("Back")}</button></div>
+    <section id="settings-dialog" className="inline-panel panel settings-panel settings-page" aria-labelledby="settings-title" hidden>
+      <div className="panel-heading settings-page-heading">
+        <div>
+          <h2 id="settings-title">{t("Settings")}</h2>
+          <p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p>
+        </div>
+        <button type="button" className="secondary" data-close aria-label={t("Back from settings")}>{t("Back")}</button>
+      </div>
+      <div id="settings-overview-strip" className="settings-overview-strip" aria-label={t("Server overview")}>
+        <div><span>{t("Status")}</span><strong id="settings-kpi-status">—</strong></div>
+        <div><span>{t("Free space")}</span><strong id="settings-kpi-disk">—</strong></div>
+        <div><span>{t("Active downloads")}</span><strong id="settings-kpi-active">—</strong></div>
+        <div><span>{t("Speed cap")}</span><strong id="settings-kpi-limit">—</strong></div>
+      </div>
       <div className="settings-layout">
         <aside className="settings-sidebar" aria-label={t("Settings navigation")}>
           <label className="settings-search-box">
@@ -125,26 +137,46 @@ export function AppShell() {
               <label htmlFor="config-upload-limit"><span>{t("Upload limit (KiB/s)")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-upload-limit" name="UploadRateLimit" type="number" min="0" max="1073741824" step="any" required /></label>
               <label htmlFor="config-active-limit"><span>{t("Maximum simultaneous downloads")}</span><small aria-hidden="true">{t(" · 0 is unlimited")}</small><input id="config-active-limit" name="MaxActiveDownloads" type="number" min="0" max="10000" step="1" required /></label>
               <label htmlFor="config-retention"><span>{t("Retain completed torrent records (hours)")}</span><small aria-hidden="true">{t(" · 0 completes automatically unless seeding")}</small><input id="config-retention" name="CompletedRetentionHours" type="number" min="0" max="87600" step="1" required /></label>
-              <label htmlFor="config-disk-warn"><span>{t("Low disk space warning (GiB)")}</span><small aria-hidden="true">{t(" · default 10 GiB")}</small><input id="config-disk-warn" name="DiskLowWarningGiB" type="number" min="0" max="100000" step="1" /></label>
-              <label htmlFor="config-disk-pause"><span>{t("Auto-pause downloads below free space (GiB)")}</span><small aria-hidden="true">{t(" · 0 disables")}</small><input id="config-disk-pause" name="DiskAutoPauseGiB" type="number" min="0" max="100000" step="1" /></label>
             </div>
             <p id="rate-help" className="muted">{t("Limits affect BitTorrent traffic only. Completed download tasks finish automatically while keeping files unless retention or seeding is enabled.")}</p>
-            <div className="settings-checks">
-              <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
-              <SwitchField name="AutoImportCompleted">{t("Auto-import completed downloads with high-confidence names")}</SwitchField>
-              <SwitchField name="AutoFetchSubtitles">{t("Auto-fetch Chinese subtitles after auto-import")}</SwitchField>
-              <SwitchField name="AutoReplaceStalled">{t("Auto-swap dead or stalled torrents with healthier sources")}</SwitchField>
-              <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
-              <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
-            </div>
           </div>
-          <details className="settings-advanced">
-            <summary>{t("Advanced connection settings")}</summary>
-            <div className="settings-grid">
-              <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
+          <details className="settings-disclosure-card">
+            <summary>
+              <div className="settings-disclosure-title">
+                <strong>{t("Automation, seeding & disk protection")}</strong>
+                <span className="muted">{t("Auto-import, Chinese subtitles, dead-source swap, disk low-water circuit breaker & seeding")}</span>
+              </div>
+              <span className="badge">{t("6 options")}</span>
+            </summary>
+            <div className="settings-disclosure-body">
+              <div className="settings-grid">
+                <label htmlFor="config-disk-warn"><span>{t("Low disk space warning (GiB)")}</span><small aria-hidden="true">{t(" · default 10 GiB")}</small><input id="config-disk-warn" name="DiskLowWarningGiB" type="number" min="0" max="100000" step="1" /></label>
+                <label htmlFor="config-disk-pause"><span>{t("Auto-pause downloads below free space (GiB)")}</span><small aria-hidden="true">{t(" · 0 disables")}</small><input id="config-disk-pause" name="DiskAutoPauseGiB" type="number" min="0" max="100000" step="1" /></label>
+              </div>
+              <div className="settings-checks">
+                <SwitchField name="AutoStart">{t("Start new torrents automatically")}</SwitchField>
+                <SwitchField name="AutoImportCompleted">{t("Auto-import completed downloads with high-confidence names")}</SwitchField>
+                <SwitchField name="AutoFetchSubtitles">{t("Auto-fetch Chinese subtitles after auto-import")}</SwitchField>
+                <SwitchField name="AutoReplaceStalled">{t("Auto-swap dead or stalled torrents with healthier sources")}</SwitchField>
+                <SwitchField name="EnableUpload">{t("Upload to peers")}</SwitchField>
+                <SwitchField name="EnableSeeding">{t("Keep seeding completed torrents")}</SwitchField>
+              </div>
             </div>
-            <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
-            <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
+          </details>
+          <details className="settings-disclosure-card settings-advanced">
+            <summary>
+              <div className="settings-disclosure-title">
+                <strong>{t("Advanced connection settings")}</strong>
+                <span className="muted">{t("Incoming P2P port and peer transport encryption")}</span>
+              </div>
+            </summary>
+            <div className="settings-disclosure-body">
+              <div className="settings-grid">
+                <label htmlFor="config-port">{t("Incoming port")}<input id="config-port" name="IncomingPort" type="number" min="1" max="65535" required /></label>
+              </div>
+              <div className="settings-checks"><SwitchField name="DisableEncryption">{t("Disable peer encryption")}</SwitchField></div>
+              <p className="muted">{t("Keep the defaults unless your network requires a change. Disabling encryption reduces privacy.")}</p>
+            </div>
           </details>
           <div className="panel-actions settings-actions">
             <span id="settings-dirty-pill" className="badge settings-dirty-pill" hidden>{t("Unsaved changes")}</span>
@@ -650,10 +682,7 @@ export function AppShell() {
           <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" maxLength={200} placeholder={t("Title, actor, director or file")} aria-describedby="media-filter-help" /></label>
           <button id="media-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
           <button id="media-filter-continue" type="button" className="small secondary media-filter-continue" aria-label={t("Continue watching")} title={t("Continue watching")} aria-pressed="false" hidden>{actionIcon('play')}<span className="media-filter-continue-label">{t("Continue watching")}</span><span id="media-filter-continue-count" className="media-filter-continue-count"></span></button>
-          <button id="media-filter-favorites" type="button" className="icon-button small secondary" aria-label={t("Favorites")} title={t("Favorites")} aria-pressed="false">{actionIcon('star')}</button>
-          <button id="media-filter-unwatched" type="button" className="icon-button small secondary" aria-label={t("Unwatched")} title={t("Unwatched")} aria-pressed="false">{actionIcon('eye')}</button>
-          <button id="media-filter-missing-sub" type="button" className="icon-button small secondary media-filter-desktop" aria-label={t("Missing Chinese subtitles")} title={t("Missing Chinese subtitles")} aria-pressed="false">{actionIcon('captions')}</button>
-          <button id="media-random-pick" type="button" className="icon-button small secondary" aria-label={t("Surprise me")} title={t("Pick a random title")}>{actionIcon('sparkles')}</button>
+          <button id="media-more-filters" type="button" className="small secondary media-more-filters" aria-expanded="false" aria-controls="media-filter-options" title={t("Filters")}>{actionIcon('settings')}<span className="media-more-filters-label">{t("Filters")}</span><span id="media-filter-badge" className="filter-count-badge" aria-hidden="true" hidden></span></button>
         </div>
         <p id="media-filter-help" className="sr-only">{t("Searches names in the current view and storage location.")}</p>
         <label id="media-sort-field" className="media-location-field">
@@ -666,18 +695,29 @@ export function AppShell() {
             <option value="size">{t("Largest first")}</option>
           </Select>
         </label>
-        <label id="media-genre-field" className="media-location-field" hidden>
-          <span className="sr-only">{t("Genre")}</span>
-          <Select id="media-genre" aria-label={t("Genre")}><option value="">{t("All genres")}</option></Select>
-        </label>
-        <label id="media-year-field" className="media-location-field" hidden>
-          <span className="sr-only">{t("Year")}</span>
-          <Select id="media-year" aria-label={t("Year")}><option value="">{t("All years")}</option></Select>
-        </label>
         <label id="media-location-field" className="media-location-field" hidden>
           <span className="sr-only">{t("Storage location")}</span>
           <Select id="media-location" aria-label={t("Storage location")}><option value="">{t("All locations")}</option></Select>
         </label>
+      </div>
+      <div id="media-active-chips" className="media-active-chips" role="group" aria-label={t("Active filters")} hidden></div>
+      <div id="media-filter-options" className="media-filter-drawer" hidden>
+        <div className="media-filter-drawer-toggles" role="group" aria-label={t("Quick filters")}>
+          <button id="media-filter-favorites" type="button" className="small secondary" aria-pressed="false">{actionIcon('star')}{t("Favorites")}</button>
+          <button id="media-filter-unwatched" type="button" className="small secondary" aria-pressed="false">{actionIcon('eye')}{t("Unwatched")}</button>
+          <button id="media-filter-missing-sub" type="button" className="small secondary" aria-pressed="false">{actionIcon('captions')}{t("Missing Chinese subtitles")}</button>
+          <button id="media-random-pick" type="button" className="small secondary" title={t("Pick a random title")}>{actionIcon('sparkles')}{t("Surprise me")}</button>
+        </div>
+        <div className="media-filter-drawer-selects">
+          <label id="media-genre-field" className="media-drawer-field" hidden>
+            <span>{t("Genre")}</span>
+            <Select id="media-genre" aria-label={t("Genre")}><option value="">{t("All genres")}</option></Select>
+          </label>
+          <label id="media-year-field" className="media-drawer-field" hidden>
+            <span>{t("Year")}</span>
+            <Select id="media-year" aria-label={t("Year")}><option value="">{t("All years")}</option></Select>
+          </label>
+        </div>
       </div>
       <div id="media-feedback" className="media-feedback">
         <p id="media-status" className="movies-status" role="status">{t("Loading your library…")}</p>

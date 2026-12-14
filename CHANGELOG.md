@@ -4,6 +4,16 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.98] — Visual Hierarchy, Progressive Disclosure & Full-Page Layout Consistency (#35–#38)
+
+### Added & Improved
+- **Full-Page Settings Workspace & Progressive Disclosure (`#35`):** Elevated Settings into a consistent full-page `.panel` workspace with a live 4-KPI **Server Overview Strip** (`Status`, `Free space`, `Active downloads`, `Speed cap`). Replaced flat form walls across `AppShell.tsx`, `SettingsDomainPanels.tsx`, and `SettingsIntegrations.tsx` with **Summary-First Disclosure Cards** (`<details class="settings-disclosure-card">`) carrying live status pills on collapsed headers (Automation & Disk Protection, Secondary API providers, Outbound Proxy, Scheduled Speed Limits, 5-Channel Notifications, Cleanup Candidates, Junk Sweeper, Mobile QR Pairing, Bookmarklet, Trakt/Douban Sync, and Audit Log), on-demand `+ Add peer node` / `+ Add profile` drawers, and compact 1-line Built-in Indexer rows with expandable `Configure` panels.
+- **Downloads Slide-Over Workbench Sheet (`#36`):** Upgraded `DownloadsWorkbench.tsx` from inline vertical expansion into a sleek right-side **Slide-Over Drawer** (`.workbench-sheet`) with internal segmented tabs (`Batch film list`, `Batch import ready`, `Transfer history`) and `Escape` dismissal so active transfers stay front-and-center above the fold.
+- **Unified Media Library Filter Drawer & Active Filter Chips (`#37`):** Consolidated secondary Media Library controls (`Favorites`, `Unwatched`, `Missing Chinese subtitles`, `Genre`, `Year`, `Surprise me`) into a collapsible `#media-more-filters` panel with live active count badge and a removable `#media-active-chips` bar, achieving complete toolbar parity with `Movies & TV`.
+- **Flutter Mobile Filter & Sort Bottom-Sheet Parity (`#38`):** Replaced the 3 stacked horizontal chip rows in `mobile/lib/features/media_library/media_library_screen.dart` with a clean Search + `Filter & Sort` modal bottom sheet (with live badge count) + removable active `InputChip` bar, unifying progressive disclosure across Web and Mobile.
+
+---
+
 ## [0.1.97] — Commercial Settings Center, Downloads Workbench, Cmd+K Palette & Cinema UI Refactor (#30–#34)
 
 ### Added & Improved
