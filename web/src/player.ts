@@ -966,8 +966,11 @@ export class Player {
   private syncVirtualTimeline(): void {
     const fullDuration = this.sourceDuration ?? 0;
     const rawDur = this.media.duration();
+    // Preserve native growing-window seeking when HTML5 signals a live/growing stream
+    // with duration === Infinity; only fall back to sourceDuration when duration is
+    // truly missing (NaN / <= 0) or during compatible FFmpeg EVENT HLS playback.
     const nativeDurationMissing = !this.compatible && this.media.readyState() >= 1 && fullDuration > 0 &&
-      (rawDur == null || !Number.isFinite(rawDur) || rawDur <= 0);
+      (rawDur == null || Number.isNaN(rawDur) || rawDur <= 0);
     const compatibleVirtual = this.compatible && !this.streamMode && fullDuration > 0 &&
       (this.hlsStartOffset > 0 || this.job?.status !== 'complete');
     if (compatibleVirtual || nativeDurationMissing) {

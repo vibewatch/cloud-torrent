@@ -782,7 +782,7 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     viewScrolls.set(activeView, window.scrollY);
     if (playerHostView === activeView) player.suspendForTabSwitch();
   }
-  if (nextView === 'media' && mediaLibraryView.inspection) mediaLibraryView.leaveInspection();
+  if ((nextView === 'media' || nextView === 'library') && mediaLibraryView.inspection) mediaLibraryView.leaveInspection();
   mediaLibraryView.closePreview();
   mediaLibraryView.actionMenus.close();
   closeFileMenus();
@@ -836,7 +836,8 @@ function navigate(view: string, path = folder.join('/'), push = true) {
     library.cancel();
   }
   if (push) {
-    const restoredScroll = switching ? (viewScrolls.get(activeView) ?? 0) : 0;
+    const restoreForPlayer = switching && playerHostView === activeView && !!player.activePlaybackSummary();
+    const restoredScroll = restoreForPlayer ? (viewScrolls.get(activeView) ?? 0) : 0;
     window.scrollTo({ top: restoredScroll, behavior: 'instant' });
   }
 }
@@ -1794,6 +1795,7 @@ document.addEventListener('drop', event => {
     if (event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
     return;
   }
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
   const droppedText = (event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain') || '').trim();
   if (droppedText && isAutoPasteTransferPayload(droppedText)) {
     event.preventDefault();
