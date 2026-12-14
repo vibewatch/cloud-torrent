@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.102] — Unified Full-Bleed Cinema Poster Cards in Media Library
+
+### Improved
+- **Unified Media Library & Movies & TV Poster Cards (`web/src/app.css`):** Styled `.media-list-card` identically to `.movie-card` — full-bleed `2:3` poster cards with matching `190px` grid density, bottom gradient scrim overlaying title and metadata inside the poster (removing dangling text below cards), pinned progress bar at the card bottom, and matching hover lift + poster zoom transitions.
+
+---
+
 ## [0.1.101] — Cleaner Media Library Gallery Without Duplicate Continue-Watching Row
 
 ### Improved

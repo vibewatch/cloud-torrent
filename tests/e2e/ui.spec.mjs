@@ -3950,8 +3950,8 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
   })));
   expect(await cards.evaluateAll(nodes => nodes.every(card => {
     const bounds = card.getBoundingClientRect(), poster = card.querySelector('.media-list-poster').getBoundingClientRect();
-    return Math.abs(poster.height - poster.width * 1.5) <= 1 && poster.bottom < bounds.bottom &&
-      card.querySelector('.media-list-copy').getBoundingClientRect().bottom <= bounds.bottom;
+    return Math.abs(poster.height - poster.width * 1.5) <= 1 && poster.bottom <= bounds.bottom + 1 &&
+      card.querySelector('.media-list-copy').getBoundingClientRect().bottom <= bounds.bottom + 1;
   }))).toBe(true);
   const before = await rowSizes();
   releasePoster();
