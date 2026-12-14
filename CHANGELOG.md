@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.100] — Unified Document Scrolling & Integrated Downloads Telemetry Bar
+
+### Improved
+- **Unified Document Scroll Across All 5 Primary Pages (`web/src/app.css`):** Removed the desktop `100dvh; overflow: hidden` inner-scroll lock on `#media-view` so Movies & TV, Resource Search, Downloads, Media Library, and Settings all share one consistent native window scrollbar with sticky headers/sidebars; added a short-viewport overflow guard (`max-height` + `overflow-y: auto`) to `.settings-sidebar`.
+- **Integrated Downloads Sticky Telemetry Bar (`web/src/AppShell.tsx`, `web/src/app.tsx`, `web/src/app.css`):** Merged `#status-strip` (Download Speed, Active Count, Free Disk Space) directly into the sticky `#library-view > .library-heading` header so live metrics stay anchored above the transfer rows while scrolling instead of floating in a separate gap; clicking Active filters to Downloading, and clicking Free Space jumps directly to `Settings → Disk guardian & cleanup`.
+
+---
+
 ## [0.1.99] — True Full-Canvas Settings Page Layout
 
 ### Improved

@@ -291,7 +291,7 @@ test('gallery fills desktop height, cards do not overlap, and Back preserves scr
   await expect(list.locator('.media-list-card')).toHaveCount(60);
   const geometry = await list.evaluate(node => {
     const bounds = node.getBoundingClientRect(), cards = [...node.children].map(card => card.getBoundingClientRect());
-    return { width: bounds.width, bottom: bounds.bottom, overflow: node.scrollHeight - node.clientHeight,
+    return { width: bounds.width, bottom: bounds.bottom, overflow: document.documentElement.scrollHeight - window.innerHeight,
       overlaps: cards.some((a, i) => cards.some((b, j) => j > i && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)) };
   });
   expect(geometry.width).toBeGreaterThan(1000);
@@ -301,23 +301,21 @@ test('gallery fills desktop height, cards do not overlap, and Back preserves scr
   await list.evaluate(node => {
     const first = node.firstElementChild.getBoundingClientRect();
     const nextRow = [...node.children].find(card => card.getBoundingClientRect().top > first.top + 1);
-    node.scrollTop = Math.floor(nextRow.getBoundingClientRect().top - node.getBoundingClientRect().top);
+    window.scrollTo(0, Math.floor(nextRow.getBoundingClientRect().top - first.top));
   });
   const visibleIndex = await list.evaluate(node => {
-    const bounds = node.getBoundingClientRect();
     return [...node.children].findIndex(card => {
       const rect = card.getBoundingClientRect();
-      return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+      return rect.top >= 80 && rect.bottom <= window.innerHeight;
     });
   });
   expect(visibleIndex).toBeGreaterThanOrEqual(0);
-  const before = await list.evaluate(node => node.scrollTop);
+  const before = await page.evaluate(() => window.scrollY);
   expect(before).toBeGreaterThan(0);
   await list.locator('.media-list-card').nth(visibleIndex).click();
   await expect(list).toBeHidden();
   await page.locator('[data-media-action="back"]').click();
-  expect(await list.evaluate(node => node.scrollTop)).toBe(before);
-  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
   expect(f.errors).toEqual([]);
 });
 

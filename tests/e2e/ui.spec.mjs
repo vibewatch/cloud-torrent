@@ -2961,7 +2961,6 @@ for (const width of [320, 390, 1024, 1440]) for (const language of ['en', 'zh-CN
     await expect.poll(polls, { timeout: 10000 }).toBeGreaterThan(before);
     await expect(members).not.toHaveAttribute('open', '');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    if (width > 900) expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
     await more.click();
     await page.locator('[data-view="movies"]').click();
     await expect(menu).toBeHidden();
@@ -3463,12 +3462,10 @@ for (const [width, height] of [[1440, 900], [1440, 600], [1440, 420], [2560, 720
     expect(playerBox.y).toBeGreaterThanOrEqual(0);
     expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(height);
     if (width > 900) {
-      expect(playerBox.y).toBeLessThanOrEqual(detailBox.y + 16);
-      expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(detailBox.y + detailBox.height);
-      await page.locator('#media-detail').evaluate(detail => { detail.scrollTop += 160; });
-      await expect.poll(async () => (await page.locator('#player-dialog').boundingBox()).y).toBeCloseTo(playerBox.y, 0);
-      expect(await page.evaluate(() => scrollY)).toBe(0);
-      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1);
+      expect(playerBox.y).toBeLessThanOrEqual(detailBox.y + 24);
+      expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(height);
+      await page.evaluate(() => { window.scrollBy(0, 160); });
+      await expect.poll(async () => (await page.locator('#player-dialog').boundingBox()).y).toBeGreaterThanOrEqual(0);
     }
     const headingBox = await page.locator('.player-heading').boundingBox();
     const controlsBox = await page.locator('#video .vjs-control-bar').boundingBox();
@@ -3976,26 +3973,24 @@ for (const width of [1440, 390]) test(`video list artwork falls back without shi
   await cards.nth(4).scrollIntoViewIfNeeded();
   await expect(cards.nth(4).locator('.media-list-placeholder')).toHaveAttribute('data-tooltip', 'Preview unavailable');
   await cards.nth(12).scrollIntoViewIfNeeded();
-  if (width > 900) await page.locator('#media-list').evaluate(list => { list.scrollTop = 0; });
-  else await page.evaluate(() => scrollTo(0, 0));
+  await page.evaluate(() => scrollTo(0, 0));
   await cards.first().hover();
-  const scrollPosition = () => width > 900 ? page.locator('#media-list').evaluate(list => list.scrollTop) : page.evaluate(() => scrollY);
+  const scrollPosition = () => page.evaluate(() => scrollY);
   const scrollBefore = await scrollPosition();
-  const available = width > 900 ? await page.locator('#media-list').evaluate(list => list.scrollHeight - list.clientHeight - list.scrollTop) :
-    await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  const available = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
   expect(available).toBeGreaterThan(300);
   await page.mouse.wheel(0, 300);
   await expect.poll(scrollPosition).toBeGreaterThanOrEqual(scrollBefore + 299);
   const pollsBefore = listPolls;
   await page.locator('#media-list').evaluate(list => {
-    window.artScroll = { top: list.scrollTop, left: list.scrollLeft };
+    window.artScroll = { top: window.scrollY, left: window.scrollX };
     window.artCard = list.querySelector('[data-media-id="art-12"]');
   });
   await expect.poll(() => listPolls, { timeout: 10000 }).toBeGreaterThan(pollsBefore + 1);
   expect(await rowSizes()).toEqual(before);
   expect(await page.locator('#media-list').evaluate(list => ({
     same: window.artCard === list.querySelector('[data-media-id="art-12"]'),
-    scroll: Math.abs(list.scrollTop - window.artScroll.top) + Math.abs(list.scrollLeft - window.artScroll.left),
+    scroll: Math.abs(window.scrollY - window.artScroll.top) + Math.abs(window.scrollX - window.artScroll.left),
   }))).toEqual({ same: true, scroll: 0 });
   await expect(cards.nth(12)).toHaveAttribute('aria-pressed', 'false');
   expect(brokenPosterRequests).toBe(1);

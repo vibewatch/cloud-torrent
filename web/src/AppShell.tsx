@@ -228,12 +228,6 @@ export function AppShell() {
       <div id="downloads-workbench-root" />
     </section>
 
-    <section id="status-strip" className="status-strip" aria-label={t("Server statistics")} hidden>
-      <div><span>{t("Download")}</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
-      <div><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
-      <div><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
-    </section>
-
     <div id="library-workspace" className="library-workspace" hidden>
       <section id="player-dialog" className="inline-panel player-panel" aria-labelledby="player-title" hidden>
         <div className="panel-heading player-heading">
@@ -603,6 +597,11 @@ export function AppShell() {
             <button id="library-up" type="button" className="icon-button small secondary" aria-label={t("Up")} title={t("Up")} hidden>{actionIcon('up')}</button>
             <button id="library-select" type="button" className="icon-button small secondary" aria-pressed="false" aria-label={t("Select")} title={t("Select")}><span data-select-icon="select">{actionIcon('checklist')}</span><span data-select-icon="done" hidden>{actionIcon('check')}</span></button>
             <button id="library-refresh" type="button" className="icon-button small secondary" aria-label={t("Refresh")} title={t("Refresh")} hidden>{actionIcon('retry')}</button>
+          </div>
+          <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
+            <div><span>{t("Download")}</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
+            <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total">{t("Waiting for server")}</small></div>
+            <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk">{t("Waiting for server")}</small></div>
           </div>
           <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
         </div>

@@ -1824,7 +1824,23 @@ $('mini-resume-close').addEventListener('click', () => {
   player.close(false);
   syncMiniResumePill();
 });
-$('stat-speed-cap').addEventListener('click', () => navigate('settings'));
+$('stat-speed-cap').addEventListener('click', () => { setSettingsTab('general'); navigate('settings'); });
+const openActiveDownloadsScope = () => {
+  const btn = document.querySelector<HTMLButtonElement>('[data-library-scope="downloading"]');
+  btn?.click();
+};
+const openDiskGuardian = () => {
+  setSettingsTab('storage');
+  navigate('settings');
+};
+document.getElementById('stat-active-trigger')?.addEventListener('click', openActiveDownloadsScope);
+document.getElementById('stat-active-trigger')?.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openActiveDownloadsScope(); }
+});
+document.getElementById('stat-storage-trigger')?.addEventListener('click', openDiskGuardian);
+document.getElementById('stat-storage-trigger')?.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDiskGuardian(); }
+});
 function syncMobilePairingField() {
   const input = document.getElementById('mobile-pairing-uri') as HTMLInputElement | null;
   if (!input) return;
