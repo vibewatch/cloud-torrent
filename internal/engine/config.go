@@ -15,6 +15,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+const DefaultMaxActiveDownloads = 10
+
 type Config struct {
 	AutoStart               bool
 	DisableEncryption       bool

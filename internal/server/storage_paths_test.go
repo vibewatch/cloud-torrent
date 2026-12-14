@@ -19,7 +19,7 @@ func TestInitialStorageUsesSeparateAbsoluteDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	if config.DownloadDirectory != filepath.Join(base, "downloads") || config.MediaDirectories[0].Path != filepath.Join(base, "media") ||
-		config.StateDirectory != filepath.Join(base, "config", "state") {
+		config.StateDirectory != filepath.Join(base, "config", "state") || config.MaxActiveDownloads != engine.DefaultMaxActiveDownloads {
 		t.Fatalf("unexpected defaults: %+v", config)
 	}
 	if err := normalizeMediaDirectories(&config, filepath.Dir(s.ConfigPath)); err != nil {

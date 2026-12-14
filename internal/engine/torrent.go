@@ -54,6 +54,19 @@ type Torrent struct {
 	metadataReady      bool
 	sizeUnknown        bool
 	metadataErr        error
+	activeSince        time.Time
+	lastProgressAt     time.Time
+	lastProgressBytes  int64
+	stallCount         int
+	cooldownUntil      time.Time
+}
+
+func (t *Torrent) resetStallState() {
+	t.activeSince = time.Time{}
+	t.lastProgressAt = time.Time{}
+	t.lastProgressBytes = 0
+	t.stallCount = 0
+	t.cooldownUntil = time.Time{}
 }
 
 type File struct {

@@ -797,6 +797,7 @@ func (e *Engine) StartTorrent(hash string) error {
 		if !t.Started {
 			t.queueOrder = e.allocateQueueOrderLocked()
 		}
+		t.resetStallState()
 		t.setStarted(true)
 		return nil
 	})

@@ -11,7 +11,14 @@ import (
 	"github.com/anacrolix/torrent"
 )
 
-const maintenanceInterval = time.Second
+const (
+	maintenanceInterval     = time.Second
+	stallGracePeriod        = 60 * time.Second
+	stallMinRateBytesPerSec = 1024
+	stallResetProgressBytes = 64 << 10
+	stallBaseCooldown       = 2 * time.Minute
+	stallMaxCooldown        = 16 * time.Minute
+)
 
 func (e *Engine) watchWriteErrorsLocked(t *Torrent) {
 	cancel := e.cancel
@@ -102,6 +109,10 @@ func (e *Engine) startMaintenanceLocked() {
 }
 
 func (e *Engine) scheduleLocked(force bool) {
+	e.scheduleAtLocked(time.Now(), force)
+}
+
+func (e *Engine) scheduleAtLocked(now time.Time, force bool) {
 	entries := make([]*Torrent, 0, len(e.ts))
 	previous := make(map[*Torrent][2]bool, len(e.ts))
 	for _, t := range e.ts {
@@ -112,7 +123,22 @@ func (e *Engine) scheduleLocked(force bool) {
 		t.Queued = false
 		entries = append(entries, t)
 	}
+	inCooldown := func(t *Torrent) bool {
+		return !t.cooldownUntil.IsZero() && now.Before(t.cooldownUntil)
+	}
 	sort.Slice(entries, func(i, j int) bool {
+		ci, cj := inCooldown(entries[i]), inCooldown(entries[j])
+		if ci != cj {
+			return !ci
+		}
+		if ci && cj {
+			if entries[i].stallCount != entries[j].stallCount {
+				return entries[i].stallCount < entries[j].stallCount
+			}
+			if !entries[i].cooldownUntil.Equal(entries[j].cooldownUntil) {
+				return entries[i].cooldownUntil.Before(entries[j].cooldownUntil)
+			}
+		}
 		if entries[i].queueOrder == entries[j].queueOrder {
 			return entries[i].InfoHash < entries[j].InfoHash
 		}
@@ -128,13 +154,24 @@ func (e *Engine) scheduleLocked(force bool) {
 	for _, t := range entries {
 		eligible := t.Started && !t.Review && t.Error == "" && ((t.isExternal() && !t.SelectedReady) || (t.Loaded && t.metadataReady && !t.SelectedReady))
 		if !eligible {
+			t.activeSince = time.Time{}
 			continue
 		}
 		if e.config.MaxActiveDownloads == 0 || active < e.config.MaxActiveDownloads {
 			t.Active = true
 			active++
+			if t.activeSince.IsZero() {
+				curBytes := t.SelectedDownloaded
+				if curBytes == 0 {
+					curBytes = t.Downloaded
+				}
+				t.activeSince = now
+				t.lastProgressAt = now
+				t.lastProgressBytes = curBytes
+			}
 		} else {
 			t.Queued = true
+			t.activeSince = time.Time{}
 		}
 	}
 	for _, t := range entries {
@@ -144,6 +181,90 @@ func (e *Engine) scheduleLocked(force bool) {
 		} else {
 			t.updateDiagnostics(e.config)
 		}
+	}
+}
+
+func stallCooldownFor(stalls int) time.Duration {
+	if stalls <= 1 {
+		return stallBaseCooldown
+	}
+	shift := stalls - 1
+	if shift > 4 {
+		shift = 4
+	}
+	d := stallBaseCooldown << shift
+	if d > stallMaxCooldown {
+		return stallMaxCooldown
+	}
+	return d
+}
+
+// heuristicRotateStalledLocked yields active download slots held by zero-speed
+// stalled transfers whenever queued candidates are waiting for a turn.
+func (e *Engine) heuristicRotateStalledLocked(now time.Time) {
+	if e.config.MaxActiveDownloads <= 0 {
+		return
+	}
+	queuedReady := 0
+	queuedTotal := 0
+	for _, t := range e.ts {
+		if !t.Queued || !t.Started || t.Review || t.Error != "" || t.SelectedReady {
+			continue
+		}
+		queuedTotal++
+		if t.cooldownUntil.IsZero() || !now.Before(t.cooldownUntil) {
+			queuedReady++
+		}
+	}
+	if queuedTotal == 0 {
+		return
+	}
+	for _, t := range e.ts {
+		if !t.Active || !t.Started || t.Review || t.Error != "" || t.SelectedReady {
+			continue
+		}
+		curBytes := t.SelectedDownloaded
+		if curBytes == 0 {
+			curBytes = t.Downloaded
+		}
+		if t.activeSince.IsZero() {
+			t.activeSince = now
+			t.lastProgressAt = now
+			t.lastProgressBytes = curBytes
+			continue
+		}
+		if curBytes > t.lastProgressBytes {
+			delta := curBytes - t.lastProgressBytes
+			t.lastProgressBytes = curBytes
+			t.lastProgressAt = now
+			if delta >= stallResetProgressBytes {
+				t.stallCount = 0
+				t.cooldownUntil = time.Time{}
+			}
+			continue
+		}
+		if t.DownloadRate >= stallMinRateBytesPerSec {
+			t.lastProgressAt = now
+			continue
+		}
+		if now.Sub(t.lastProgressAt) < stallGracePeriod {
+			continue
+		}
+		// Only rotate out if a queued candidate can take this slot.
+		if queuedReady == 0 && queuedTotal == 0 {
+			continue
+		}
+		t.stallCount++
+		cooldown := stallCooldownFor(t.stallCount)
+		t.cooldownUntil = now.Add(cooldown)
+		t.queueOrder = e.allocateQueueOrderLocked()
+		t.activeSince = time.Time{}
+		if queuedReady > 0 {
+			queuedReady--
+		}
+		queuedTotal--
+		log.Printf("[scheduler] rotated stalled transfer %q (0 B/s for %s, stalls=%d, cooldown=%s)",
+			t.Name, now.Sub(t.lastProgressAt).Round(time.Second), t.stallCount, cooldown)
 	}
 }
 
@@ -204,7 +325,8 @@ func (e *Engine) maintainLocked(now time.Time) error {
 			t.t.Drop()
 		}
 	}
-	e.scheduleLocked(false)
+	e.heuristicRotateStalledLocked(now)
+	e.scheduleAtLocked(now, false)
 	return nil
 }
 

@@ -168,6 +168,66 @@ func TestActiveDownloadQueuePromotesInOrder(t *testing.T) {
 	}
 }
 
+func TestHeuristicSchedulerRotatesStalledTorrents(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	config.MaxActiveDownloads = 1
+	e := testEngine(t, config)
+
+	first, second := singleFileSpec(t, "stalled-first", 11), singleFileSpec(t, "waiting-second", 12)
+	requireOK(t, e.NewTorrent(first))
+	requireOK(t, e.NewTorrent(second))
+	firstHash, secondHash := first.InfoHash.HexString(), second.InfoHash.HexString()
+
+	e.mut.Lock()
+	base := time.Now()
+	e.ts[firstHash].activeSince = base
+	e.ts[firstHash].lastProgressAt = base
+	e.ts[firstHash].lastProgressBytes = 0
+
+	// Inside the 60s grace period: first keeps its active slot.
+	requireOK(t, e.maintainLocked(base.Add(30*time.Second)))
+	if !e.ts[firstHash].Active || !e.ts[secondHash].Queued {
+		e.mut.Unlock()
+		t.Fatalf("rotated too early during grace period: first=%+v second=%+v", e.ts[firstHash], e.ts[secondHash])
+	}
+
+	// After 65s at 0 B/s with a queued candidate waiting: first rotates to tail & second is promoted.
+	requireOK(t, e.maintainLocked(base.Add(65*time.Second)))
+	if e.ts[firstHash].Active || !e.ts[firstHash].Queued || e.ts[firstHash].stallCount != 1 {
+		e.mut.Unlock()
+		t.Fatalf("stalled first torrent did not rotate out: %+v", e.ts[firstHash])
+	}
+	if !e.ts[secondHash].Active || e.ts[secondHash].Queued {
+		e.mut.Unlock()
+		t.Fatalf("queued second torrent was not promoted: %+v", e.ts[secondHash])
+	}
+
+	// Second torrent making active progress (>= 1 KiB/s) must NOT be rotated out even after 120s.
+	e.ts[secondHash].DownloadRate = 500_000
+	e.ts[secondHash].lastProgressAt = base.Add(65 * time.Second)
+	requireOK(t, e.maintainLocked(base.Add(190*time.Second)))
+	if !e.ts[secondHash].Active {
+		e.mut.Unlock()
+		t.Fatalf("healthy downloading torrent was wrongly rotated out: %+v", e.ts[secondHash])
+	}
+
+	// Verify progressive cooldown backoff caps at stallMaxCooldown.
+	if got := stallCooldownFor(1); got != 2*time.Minute {
+		e.mut.Unlock()
+		t.Fatalf("stallCooldownFor(1) = %v, want 2m", got)
+	}
+	if got := stallCooldownFor(2); got != 4*time.Minute {
+		e.mut.Unlock()
+		t.Fatalf("stallCooldownFor(2) = %v, want 4m", got)
+	}
+	if got := stallCooldownFor(10); got != stallMaxCooldown {
+		e.mut.Unlock()
+		t.Fatalf("stallCooldownFor(10) = %v, want %v", got, stallMaxCooldown)
+	}
+	e.mut.Unlock()
+}
+
 func TestWriteFailureReleasesQueueSlot(t *testing.T) {
 	config := testConfig(t)
 	config.AutoStart = true

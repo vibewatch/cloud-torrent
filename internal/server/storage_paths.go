@@ -54,8 +54,11 @@ func (s *Server) initialConfiguration() (engine.Config, error) {
 	}
 	config := engine.Config{
 		DownloadDirectory: download, MediaDirectories: []engine.MediaDirectory{{Name: "Media", Path: media}},
-		StateDirectory: filepath.Join(filepath.Dir(s.ConfigPath), "state"),
-		EnableUpload:   true, AutoStart: true, IncomingPort: 50007,
+		StateDirectory:     filepath.Join(filepath.Dir(s.ConfigPath), "state"),
+		EnableUpload:       true,
+		AutoStart:          true,
+		IncomingPort:       50007,
+		MaxActiveDownloads: engine.DefaultMaxActiveDownloads,
 	}
 	if len(data) != 0 {
 		config.MediaDirectories = nil

@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.93] — Heuristic Stall-Rotation Scheduler & Default 10 Concurrent Downloads
+
+### Added
+- **Heuristic Zero-Speed Stall-Rotation (`internal/engine/scheduler.go`, `internal/engine/torrent.go`):** Active download slots that stay at `< 1 KiB/s` with zero byte growth for `60s` while other queued transfers are waiting now automatically yield their slot, rotate to the tail of the queue with progressive cooldown (`2m → 4m → 8m → 16m`), and promote queued transfers immediately. Actively downloading transfers are never rotated out, and stall counters reset automatically once real progress resumes or on manual restart.
+- **Default 10 Concurrent Downloads (`internal/engine/config.go`, `internal/server/storage_paths.go`):** Raised the default `MaxActiveDownloads` for new configurations to `10` (`engine.DefaultMaxActiveDownloads`, still fully configurable including `0` for unlimited).
+
+---
+
 ## [0.1.92] — Strong-Scenario Full-Stack Upgrade (#2–#13)
 
 ### Added
