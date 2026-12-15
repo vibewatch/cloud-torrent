@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,8 @@ type Server struct {
 	KeyPath           string `help:"TLS key file path"`
 	CertPath          string `help:"TLS certificate file path" opts:"short=r"`
 	Log               bool   `help:"Enable request logging"`
+	LogLevel          string `help:"Log level (debug, info, warn, error)" opts:"env=LOG_LEVEL"`
+	LogFormat         string `help:"Log format (json or text)" opts:"env=LOG_FORMAT"`
 	Open              bool   `help:"Open now with your default browser"`
 
 	engine                   *engine.Engine
@@ -176,6 +179,8 @@ type Server struct {
 	started                  time.Time
 	eventLog                 *slog.Logger
 	requests                 requestMetrics
+	metrics                  metricsRegistry
+	telemetry                telemetryStore
 	healthCatalog            string
 }
 
@@ -195,7 +200,14 @@ func (s *Server) Run(version string) error {
 	s.version, s.started = version, time.Now()
 	s.publicMetadataFallback = true
 	s.multiSourceCatalog = true
-	s.eventLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	logger, logLevel, err := newEventLogger(s.LogLevel, s.LogFormat, version, os.Stderr)
+	if err != nil {
+		return err
+	}
+	s.eventLog = logger
+	slog.SetDefault(logger)
+	log.SetFlags(0)
+	log.SetOutput(&stdLogBridge{logger: logger})
 	s.static = web.FileSystemHandler()
 	s.remote = remoteClient()
 	s.applyOutboundProxy()
@@ -261,12 +273,24 @@ func (s *Server) Run(version string) error {
 	if s.CertPath != "" {
 		proto = "https"
 	}
-	log.Printf("Listening at %s://%s", proto, addr)
+	logFormat := strings.ToLower(strings.TrimSpace(s.LogFormat))
+	if logFormat == "" {
+		logFormat = "json"
+	}
+	s.eventLog.LogAttrs(context.Background(), slog.LevelInfo, "server_started",
+		slog.String("protocol", proto),
+		slog.String("listen_addr", addr),
+		slog.Bool("auth_enabled", s.Auth != ""),
+		slog.Bool("ffmpeg_available", s.media.available),
+		slog.String("log_level", logLevel.String()),
+		slog.String("log_format", logFormat),
+		slog.Int64("gomemlimit_bytes", debug.SetMemoryLimit(-1)),
+	)
 	if s.Auth == "" {
-		log.Print("Authentication is disabled; use --auth or a trusted authenticated reverse proxy before exposing this server")
+		s.eventLog.Warn("Authentication is disabled; use --auth or a trusted authenticated reverse proxy before exposing this server")
 	}
 	if !s.media.available {
-		log.Print("FFmpeg/ffprobe not found: native playback is available; install both for compatible playback and track selection")
+		s.eventLog.Warn("FFmpeg/ffprobe not found: native playback is available; install both for compatible playback and track selection")
 	}
 	if s.Open {
 		host := s.Host
@@ -275,12 +299,17 @@ func (s *Server) Run(version string) error {
 		}
 		go openBrowser(proto + "://" + net.JoinHostPort(host, strconv.Itoa(s.Port)))
 	}
-	return serveUntilShutdown(ctx, server, func() error {
+	err = serveUntilShutdown(ctx, server, func() error {
 		if s.CertPath != "" {
 			return server.ListenAndServeTLS(s.CertPath, s.KeyPath)
 		}
 		return server.ListenAndServe()
 	})
+	s.eventLog.LogAttrs(context.Background(), slog.LevelInfo, "server_shutdown_complete",
+		slog.Int64("uptime_seconds", max(0, int64(time.Since(s.started).Seconds()))),
+		slog.Bool("clean", err == nil),
+	)
+	return err
 }
 
 func decodeConfiguration(data []byte, config *engine.Config) error {
@@ -445,6 +474,10 @@ func (s *Server) routes() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			s.serveHealth(w, r)
@@ -505,6 +538,10 @@ func (s *Server) routes() http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
 			http.Error(w, "Cross-origin changes are not allowed", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/metrics" {
+			s.servePrometheusMetrics(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {

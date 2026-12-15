@@ -21,10 +21,19 @@ type diagnosticsReport struct {
 	Generated     time.Time    `json:"generated"`
 	UptimeSeconds int64        `json:"uptimeSeconds"`
 	Health        healthReport `json:"health"`
-	HTTP          struct {
-		Total, Active, Failed, Panics int64
+	Memory        struct {
+		HeapAllocBytes uint64 `json:"heapAllocBytes"`
+		HeapInuseBytes uint64 `json:"heapInuseBytes"`
+		SysBytes       uint64 `json:"sysBytes"`
+		GCCycles       uint32 `json:"gcCycles"`
+	} `json:"memory"`
+	HTTP struct {
+		Total, Active, Failed, Panics, Slow int64
+		Routes                              []routeMetricSummary `json:"routes,omitempty"`
 	} `json:"http"`
-	Catalog struct {
+	Events    map[string]int64 `json:"events,omitempty"`
+	Telemetry telemetrySummary `json:"telemetry"`
+	Catalog   struct {
 		Movies, Series catalogDiagnostics
 		Refresh        catalogRefreshState
 	} `json:"catalog"`
@@ -46,8 +55,19 @@ func (s *Server) diagnostics() diagnosticsReport {
 	if !s.started.IsZero() {
 		report.UptimeSeconds = max(0, int64(now.Sub(s.started).Seconds()))
 	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	report.Memory.HeapAllocBytes = ms.HeapAlloc
+	report.Memory.HeapInuseBytes = ms.HeapInuse
+	report.Memory.SysBytes = ms.Sys
+	report.Memory.GCCycles = ms.NumGC
 	report.HTTP.Total, report.HTTP.Active = s.requests.total.Load(), s.requests.active.Load()
 	report.HTTP.Failed, report.HTTP.Panics = s.requests.failed.Load(), s.requests.panics.Load()
+	report.HTTP.Slow = s.requests.slow.Load()
+	topRoutes := s.metrics.topRoutes(12)
+	report.HTTP.Routes = topRoutes
+	report.Events = s.metrics.snapshotEvents()
+	report.Telemetry = s.telemetry.summary(nil)
 	s.moviesMu.Lock()
 	report.Catalog.Movies = catalogDiagnostics{len(s.movies), s.moviesUpdated, now.Sub(s.moviesUpdated) > releaseCatalogRefresh}
 	report.Catalog.Series = catalogDiagnostics{len(s.series), s.seriesUpdated, now.Sub(s.seriesUpdated) > releaseCatalogRefresh}

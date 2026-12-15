@@ -21,7 +21,64 @@ type traceContext struct {
 }
 
 type requestMetrics struct {
-	total, active, failed, panics atomic.Int64
+	total, active, failed, panics, slow atomic.Int64
+}
+
+func parseLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, errors.New("log-level must be one of debug, info, warn, error")
+	}
+}
+
+func newEventLogger(levelStr, formatStr, version string, out io.Writer) (*slog.Logger, slog.Level, error) {
+	level, err := parseLogLevel(levelStr)
+	if err != nil {
+		return nil, slog.LevelInfo, err
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	var handler slog.Handler
+	switch strings.ToLower(strings.TrimSpace(formatStr)) {
+	case "", "json":
+		handler = slog.NewJSONHandler(out, opts)
+	case "text":
+		handler = slog.NewTextHandler(out, opts)
+	default:
+		return nil, slog.LevelInfo, errors.New("log-format must be json or text")
+	}
+	attrs := []any{slog.String("service", "cloud-torrent")}
+	if version != "" {
+		attrs = append(attrs, slog.String("version", version))
+	}
+	return slog.New(handler).With(attrs...), level, nil
+}
+
+// stdLogBridge forwards legacy stdlib log.Printf calls into the unified slog stream
+// so production logs never mix unstructured timestamped lines with JSON records.
+type stdLogBridge struct {
+	logger *slog.Logger
+}
+
+func (b *stdLogBridge) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if msg == "" || b.logger == nil {
+		return len(p), nil
+	}
+	level := slog.LevelInfo
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "panic") {
+		level = slog.LevelWarn
+	}
+	b.logger.LogAttrs(context.Background(), level, msg, slog.String("source", "runtime"))
+	return len(p), nil
 }
 
 var traceparentPattern = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$`)
@@ -168,9 +225,19 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 			if status >= 400 {
 				outcome = "error"
 			}
+			elapsed := time.Since(started)
+			route := requestRoute(r.URL.Path)
 			interrupted := aborted || r.Context().Err() != nil
 			if interrupted {
 				outcome = "aborted"
+			}
+			s.metrics.observeHTTP(r.Method, route, status, response.bytes, elapsed, interrupted)
+			slow := elapsed >= slowHTTPRequestThreshold && !isStreamingOrLongRoute(route) && !interrupted
+			if slow {
+				s.requests.slow.Add(1)
+				trace.logger.LogAttrs(r.Context(), slog.LevelWarn, "slow_http_request", append(trace.attributes(),
+					slog.String("method", r.Method), slog.String("route", route), slog.Int("status", status),
+					slog.Int64("duration_ms", elapsed.Milliseconds()), slog.Int64("bytes", response.bytes))...)
 			}
 			if s.Log || status >= 400 || panicked || interrupted {
 				level := slog.LevelInfo
@@ -180,9 +247,9 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 					level = slog.LevelWarn
 				}
 				trace.logger.LogAttrs(r.Context(), level, "http_request", append(trace.attributes(),
-					slog.String("method", r.Method), slog.String("route", requestRoute(r.URL.Path)), slog.Int("status", status),
+					slog.String("method", r.Method), slog.String("route", route), slog.Int("status", status),
 					slog.String("outcome", outcome), slog.Int64("bytes", response.bytes),
-					slog.Int64("duration_ms", time.Since(started).Milliseconds()))...)
+					slog.Int64("duration_ms", elapsed.Milliseconds()))...)
 			}
 			if aborted {
 				panic(http.ErrAbortHandler)
@@ -204,12 +271,14 @@ func (s *Server) observeHTTP(next http.Handler) http.Handler {
 // Route templates never contain query strings, filenames, media IDs, or arbitrary caller input.
 func requestRoute(value string) string {
 	switch value {
-	case "/", "/healthz", "/readyz", "/api/state", "/api/health", "/api/diagnostics",
-		"/api/library", "/api/search", "/api/search/options", "/api/search/probe", "/api/movies", "/api/series",
+	case "/", "/healthz", "/readyz", "/metrics", "/api/state", "/api/health", "/api/diagnostics",
+		"/api/telemetry", "/api/telemetry/summary", "/api/library", "/api/library/move",
+		"/api/storage/overview", "/api/storage/cleanup",
+		"/api/search", "/api/search/options", "/api/search/probe", "/api/movies", "/api/series",
 		"/api/movies/poster", "/api/catalog/downloads", "/api/catalog/metadata", "/api/catalog/refresh", "/api/acquisitions",
 		"/api/watchlist", "/api/integrations", "/api/integrations/test", "/api/integrations/notifications/test",
 		"/api/network/status", "/api/network/refresh", "/api/subscriptions", "/api/subscriptions/run", "/api/watch-history",
-		"/api/media-library", "/api/torrent/files", "/api/configure", "/api/url", "/api/http", "/api/ed2k", "/api/magnet",
+		"/api/media-library", "/api/media-library/batch-enrich", "/api/torrent/files", "/api/configure", "/api/url", "/api/http", "/api/ed2k", "/api/magnet",
 		"/api/torrentfile", "/api/torrent", "/api/torrents", "/api/file", "/api/selection",
 		"/api/media/info", "/api/media/prepare", "/api/media/subtitles", "/api/media/sidecar", "/api/media/diagnostic":
 		return value

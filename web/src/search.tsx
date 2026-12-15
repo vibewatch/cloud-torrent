@@ -5,6 +5,7 @@ import { bytes, isDirectHTTPSourceUrl, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
 import { attachSearchHistory, type SearchHistoryHandle } from './search-history.js';
+import { trackAction } from './telemetry.js';
 import { EmptyState, SkeletonRows } from './ui-primitives.js';
 import type { ActionData, Torrent } from './types.js';
 
@@ -1059,6 +1060,7 @@ export class SearchView {
       const query = requiredElement<HTMLInputElement>('search-query').value.trim(), providers = this.selectedProviders();
       if (query.length < 2 || query.length > 200) { this.setStatus(t('Enter a search of 2-200 characters.')); return; }
       this.recordRecentSearch(query);
+      trackAction('search', 'discover');
       this.resultRefineQuery = '';
       this.resultRefineInput.value = '';
       if (!providers.length) { this.setStatus(t('Select at least one provider.')); this.focusProvider(); return; }

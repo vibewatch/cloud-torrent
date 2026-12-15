@@ -4,10 +4,12 @@ import { AppShell } from './AppShell';
 import { renderInto, requiredElement } from './render';
 import { t } from './i18n';
 import { initializeTheme } from './theme';
+import { initTelemetry } from './telemetry';
 import '@fontsource-variable/noto-sans-sc';
 import './app.css';
 
 initializeTheme();
+initTelemetry();
 const container = document.getElementById('root');
 if (!container) throw new Error('Application root is missing.');
 flushSync(() => createRoot(container).render(<AppShell />));

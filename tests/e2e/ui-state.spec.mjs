@@ -798,6 +798,34 @@ test('UI unification: in-app prompt dialog, search active chips, global Esc/slas
   await page.locator('#library-filter').fill('');
 
   await page.locator('#settings-button').click();
+  // Live production observability panel in Settings → Diagnostics (mocked diagnostics snapshot).
+  await page.route('**/api/diagnostics', route => route.fulfill({
+    json: {
+      version: '0.1.115',
+      runtime: 'go1.27.5',
+      goroutines: 42,
+      uptimeSeconds: 3665,
+      memory: { heapAllocBytes: 24 * 1024 * 1024, heapInuseBytes: 32 * 1024 * 1024, gcCycles: 18 },
+      http: {
+        Total: 250, Active: 1, Failed: 1, Panics: 0, Slow: 0,
+        routes: [{ method: 'GET', route: '/api/state', count: 120, errors4xx: 0, errors5xx: 0, p50Ms: 3.2, p95Ms: 11.4 }],
+      },
+      telemetry: {
+        totalEvents: 12,
+        totalErrors: 0,
+        vitals: { fcp: { samples: 2, p50Ms: 280, p95Ms: 410 } },
+        recentErrors: [],
+      },
+    },
+  }));
+  await page.locator('#settings-tab-general').click();
+  await page.locator('#settings-panel-general details.settings-advanced summary', { hasText: 'Diagnostics' }).click();
+  await expect(page.locator('.obs-kpi-grid')).toBeVisible();
+  await expect(page.locator('.obs-kpi-grid')).toContainText('1h 1m');
+  await expect(page.locator('.obs-kpi-grid')).toContainText('FCP 410ms');
+  await expect(page.locator('.obs-table')).toContainText('GET /api/state');
+  await expect(page.locator('a[href="/metrics"]')).toBeVisible();
+
   await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
   await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

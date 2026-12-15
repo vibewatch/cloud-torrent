@@ -94,6 +94,7 @@ func (s *Server) serveSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.releaseSearchSlot()
+	s.recordMetricEvent("search_executed")
 
 	query, page := selection.query, selection.page
 	response := searchResponse{Results: make([]searchResult, 0)}

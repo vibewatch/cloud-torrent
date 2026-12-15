@@ -20,6 +20,10 @@ import {
   recordSearchHistory,
   removeSearchHistoryItem,
 } from '../../web/src/search-history.tsx';
+import {
+  normalizeTelemetryRoute,
+  sanitizeClientMessage,
+} from '../../web/src/telemetry.ts';
 
 test('parseVerifiedReleaseDate and isRecentFilmRelease reject partial, missing, and future dates (#39)', () => {
   const now = Date.parse('2026-12-15T00:00:00Z');
@@ -125,5 +129,15 @@ test('custom search history helpers deduplicate, cap, filter with prefix priorit
   assert.deepEqual(removeSearchHistoryItem(key, 'The Dune Messiah', storage), ['arrival 2160p', 'Dune Part Two']);
   assert.deepEqual(clearSearchHistory(key, storage), []);
   assert.equal(storage.getItem(key), null);
+});
+
+test('frontend telemetry normalizes API routes and strips PII from client error messages', () => {
+  assert.equal(normalizeTelemetryRoute('/api/library?path=SecretMovie&sort=name'), '/api/library');
+  assert.equal(normalizeTelemetryRoute('/api/torrents/deadbeef1234/prioritize'), '/api/torrents/{resource}');
+  assert.equal(normalizeTelemetryRoute('https://host.local/download/Private/Film.mkv?token=abc'), '/download/{resource}');
+  const cleaned = sanitizeClientMessage('Failed playing /data/private/Movie.mkv via magnet:?xt=urn:btih:abc123?secret=1');
+  assert.equal(cleaned.includes('Movie.mkv'), false);
+  assert.equal(cleaned.includes('btih:abc123'), false);
+  assert.equal(cleaned.includes('secret=1'), false);
 });
 

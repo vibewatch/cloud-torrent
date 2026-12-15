@@ -199,11 +199,13 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 		}
 		if !s.checkCredentials(req.Username, req.Password) {
 			s.recordAuthFailure(ip, time.Now())
+			s.recordMetricEvent("auth_login_failed")
 			s.recordAudit(r, "auth_login_failed", map[string]any{"username": req.Username})
 			http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 			return
 		}
 		s.clearAuthFailures(ip)
+		s.recordMetricEvent("auth_login_ok")
 		exp := time.Now().Add(authSessionTTL)
 		token := s.signSessionToken(req.Username, exp.Unix())
 		http.SetCookie(w, &http.Cookie{

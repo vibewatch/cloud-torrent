@@ -1,4 +1,5 @@
 import { t, language as uiLanguage } from './i18n.js';
+import { trackApiOutcome } from './telemetry.js';
 import type { Torrent, TorrentFile, LibraryFile, Configuration, MediaStream } from './types';
 export const clamp = (value: unknown, min = 0, max = 100) => Math.min(max, Math.max(min, Number(value) || 0));
 export function seekStep(duration?: number): number {
@@ -945,7 +946,18 @@ export async function request(url: string, { body, method = 'GET', headers, ...o
   if (pid && pid !== 'default' && !merged.has('X-Profile-Id')) {
     merged.set('X-Profile-Id', pid);
   }
-  const response = await fetch(url, { method, body, headers: merged, credentials: 'same-origin', ...options });
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let response: Response;
+  try {
+    response = await fetch(url, { method, body, headers: merged, credentials: 'same-origin', ...options });
+  } catch (err) {
+    if (!(err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError')) {
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
+      trackApiOutcome(url, 0, elapsed, err instanceof Error ? err.message : 'Network error');
+    }
+    throw err;
+  }
+  const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
   if (!response.ok) {
     const original = (await response.text()).trim().slice(0, 500);
     let data: unknown;
@@ -953,6 +965,7 @@ export async function request(url: string, { body, method = 'GET', headers, ...o
       try { data = JSON.parse(original); } catch { /* Non-JSON error bodies remain readable below. */ }
     }
     const message = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string' ? data.message : original;
+    trackApiOutcome(url, response.status, elapsed, message);
     const translated = t(message);
     const reference = response.headers.get('X-Request-ID') || '';
     const requestID = /^[0-9a-f]{32}$/.test(reference) ? reference : '';
@@ -960,6 +973,7 @@ export async function request(url: string, { body, method = 'GET', headers, ...o
       t`Request failed (${response.status}): ${message}` : translated : t`Request failed (${response.status})`, response.status, requestID, data);
     throw error;
   }
+  trackApiOutcome(url, response.status, elapsed);
   return response;
 }
 export interface ParsedVttCue { start: number; end: number; text: string }

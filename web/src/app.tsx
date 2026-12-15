@@ -18,6 +18,7 @@ import { setChineseMetadataActive } from './catalog-language.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, initializeActionMenus, positionPopover } from './ui-controls.js';
 import { attachSearchHistory } from './search-history.js';
+import { trackAction, trackPageView } from './telemetry.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
 import { SettingsIntegrations, type SettingsTab } from './SettingsIntegrations';
 
@@ -987,7 +988,9 @@ function navigate(view: string, path = folder.join('/'), push = true) {
   if (activeView === 'library') rememberFolder();
   if (switching) clearPanelError($('add-dialog'));
   if (nextView === 'settings' && activeView !== 'settings') settingsReturn = { view: activeView, scroll: scrollY };
+  const viewChanged = activeView !== nextView;
   activeView = nextView;
+  if (viewChanged) trackPageView(activeView);
   const changed = folder.join('/') !== path;
   if (activeView === 'library') restoreFolderControls(path);
   folder = path ? path.split('/').filter(Boolean) : [];
@@ -2265,6 +2268,7 @@ $('add-form').addEventListener('submit', async event => {
   try {
     const review = $('add-review').checked;
     const resp = await addSource(source, review);
+    trackAction('torrent_add', 'library');
     if ($('torrent-source').value === source) $('torrent-source').value = '';
     clearPanelError($('add-dialog'));
     const proto = resp.headers.get('X-Transfer-Protocol') || (/^ed2k:\/\//i.test(source.trim()) ? 'ed2k' : null);

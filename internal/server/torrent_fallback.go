@@ -396,6 +396,7 @@ func (s *Server) serveTorrentPrioritize(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+	s.recordMetricEvent("torrent_prioritized")
 	s.recordAudit(r, "prioritize_torrent", map[string]any{"infoHash": trimmed})
 	writeJSON(w, map[string]any{
 		"ok":         true,

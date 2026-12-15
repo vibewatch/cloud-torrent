@@ -4,6 +4,7 @@ import { assToVtt, computeAutoSubtitleLayout, computeSubtitleFontPx, decodeSubti
 import { element } from './dom.js';
 import { requiredElement } from './render.js';
 import { positionPopover } from './ui-controls.js';
+import { trackPlayback } from './telemetry.js';
 import { checkAudioCodecSupport, getBrowserMediaCapabilities, probeBrowserMediaCapabilities, subscribeBrowserMediaCapabilities } from './codec-capabilities.js';
 import { AmbilightRenderer, inspectHardwareVideoFrame, type DecodedFrameMetadata, type VideoProjectionMode, VideoGpuRenderer } from './gpu-renderer.js';
 import { PgsOverlayRenderer, parsePgsSup, type PgsCue } from './pgs-renderer.js';
@@ -275,6 +276,7 @@ export class Player {
   superResEnabled = false;
   decodedFrame: DecodedFrameMetadata | null = null;
   diagnosticReported = false;
+  playbackOpenStartedAt = 0;
   containerAutoRemuxed = false;
   healthCheckAnchorTime: number | null = null;
   brightness = 100;
@@ -643,6 +645,10 @@ export class Player {
       this.ambilight.notifyVideoEvent();
     });
     this.media.on('playing', () => {
+      if (this.playbackOpenStartedAt > 0) {
+        trackPlayback('start', performance.now() - this.playbackOpenStartedAt);
+        this.playbackOpenStartedAt = 0;
+      }
       scheduleFullscreenIdle();
       this.gpu.notifyVideoEvent();
       this.ambilight.notifyVideoEvent();
@@ -781,6 +787,7 @@ export class Player {
     this.media.on('error', () => {
       if (!this.path || this.preparing) return;
       const errDetail = this.media.error()?.message || '';
+      trackPlayback('error', undefined, errDetail || 'media_error');
       this.reportPlaybackDiagnostic('playback-error', errDetail);
       if (this.compatible) {
         if (this.job?.directVideo && !this.transcodeEscalated) {
@@ -4343,6 +4350,7 @@ export class Player {
 
   async open(path: string, playlist: string[], autoplay = false, opener = this.opener, item: PlaybackItem | null = null): Promise<void> {
     this.cleanup(); this.opener = opener;
+    this.playbackOpenStartedAt = performance.now();
     this.path = path; this.playlist = playlist; this.itemId = item?.itemId || null; this.itemNavigator = item?.onNavigate || null;
     this.playlistTitles = item?.playlistTitles || {};
     this.streamMode = Boolean(item?.streamMode);

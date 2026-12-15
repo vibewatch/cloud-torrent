@@ -4,6 +4,16 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.115] — Production Observability, Structured Logging, Prometheus Metrics & Privacy-Safe Frontend Telemetry
+
+### Added
+- **Unified Structured Logging (`internal/server/observability.go`, `internal/server/server.go`):** Bridged Go stdlib `log` output into `slog` so 100% of stderr logs use one uniform structured format (`service`, `version`, `level`, `time`, `msg`) with new `--log-level` (`LOG_LEVEL`) and `--log-format` (`LOG_FORMAT`) options plus structured `server_started` and `server_shutdown_complete` lifecycle logs.
+- **Prometheus `/metrics`, Per-Route RED Histograms & Slow-Request Alerting (`internal/server/metrics.go`, `internal/server/diagnostics.go`):** Added zero-dependency Prometheus 0.0.4 `/metrics` endpoint exposing HTTP request counts by status class, per-route latency histograms (`p50`/`p95`/`p99` in `/api/diagnostics`), `slow_http_request` warnings (`>= 2s` on non-streaming routes), domain event counters, P2P transfer rates, torrent state gauges, disk free/total bytes, media library & playback gauges, and Go runtime heap/goroutine/GC stats.
+- **Privacy-Safe Client Telemetry & RUM (`internal/server/telemetry.go`, `web/src/telemetry.ts`, `web/src/Diagnostics.tsx`):** Added rate-limited, zero-PII `POST /api/telemetry` & `GET /api/telemetry/summary` endpoints and browser instrumentation for global JS/Promise errors, Core Web Vitals (`TTFB`, `DCL`, `FCP`, `LCP`), playback TTFF/errors, slow/failed API calls, and view/action counts, surfaced in a live **Settings → Diagnostics** observability panel alongside a link to `/metrics`.
+- **Security Headers & Runbook (`internal/server/server.go`, `docs/operations/production-observability.md`):** Added `Permissions-Policy` on all responses, automatic `Strict-Transport-Security` over HTTPS / `X-Forwarded-Proto: https`, and a production observability & alerting runbook.
+
+---
+
 ## [0.1.114] — Custom Themed Recent-Search Combobox Dropdown
 
 ### Improved

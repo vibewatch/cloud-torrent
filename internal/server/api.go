@@ -89,6 +89,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "diagnostics":
 		s.serveDiagnostics(w, r)
 		return
+	case action == "telemetry":
+		s.serveTelemetry(w, r)
+		return
+	case action == "telemetry/summary":
+		s.serveTelemetrySummary(w, r)
+		return
 	case action == "search":
 		s.serveSearch(w, r)
 		return
@@ -374,6 +380,7 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 			if err := s.engine.NewMagnetWithOptions(uri, engine.AddOptions{Review: review}); err != nil {
 				return err
 			}
+			s.recordMetricEvent("torrent_added")
 		}
 		return nil
 	case "torrentfile":
@@ -385,7 +392,11 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 		if err != nil {
 			return fmt.Errorf("invalid torrent metadata: %w", err)
 		}
-		return s.engine.NewTorrentWithOptions(spec, engine.AddOptions{Review: review})
+		if err := s.engine.NewTorrentWithOptions(spec, engine.AddOptions{Review: review}); err != nil {
+			return err
+		}
+		s.recordMetricEvent("torrent_added")
+		return nil
 	case "selection":
 		var selection struct {
 			InfoHash       string   `json:"infoHash"`
