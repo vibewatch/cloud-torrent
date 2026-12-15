@@ -719,6 +719,9 @@ export class MediaLibraryView {
       drawer.hidden = !next;
       btn.setAttribute('aria-expanded', String(next));
       btn.classList.toggle('active', next);
+      if (next && drawer.getBoundingClientRect().top < 120) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     });
     document.getElementById('media-active-chips')?.addEventListener('click', event => {
       if (this.working) return;

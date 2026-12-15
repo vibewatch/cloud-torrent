@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.113] — Unified Sticky Page Headers Across All 4 Primary Views
+
+### Improved
+- **Sticky Page Headers (`web/src/AppShell.tsx`, `web/src/app.css`, `web/src/media-library.tsx`):** Extended Downloads' frosted-glass sticky header behavior to `Movies & TV` (`.movies-heading.page-top-bar`), `Resource search` (`form#search-form.discover-heading.page-top-bar` lifted to a direct child of `#discover-view` so it remains pinned through all search results), and `Media library` (`.media-review-heading.page-top-bar`, automatically unsticking while the inline `#media-player-slot` video player is active and scrolling smoothly to reveal the filter drawer when opened mid-scroll). Added `overflow: visible` on `.page-shell-canvas`, `.movies-view`, and `.media-review`, unified mobile `top: 0` stickiness at `<= 700px`, updated card/row `scroll-margin-top`, and added Playwright scroll-pinning assertions covering all 4 primary views.
+
+---
+
 ## [0.1.112] — Single-Row Resource Search Title & Query Bar
 
 ### Improved

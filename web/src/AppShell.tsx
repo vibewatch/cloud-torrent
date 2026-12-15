@@ -658,13 +658,13 @@ export function AppShell() {
     </div>
 
     <section id="discover-view" className="panel page-shell-canvas" hidden>
-      <form id="search-form" className="discover-search">
-        <div className="discover-heading page-top-bar">
-          <h2>{t("Resource search")}</h2>
-          <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
-        </div>
+      <form id="search-form" className="discover-heading page-top-bar">
+        <h2>{t("Resource search")}</h2>
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+      </form>
+      <div className="discover-search">
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
-        <fieldset id="search-filters" className="search-filters" disabled>
+        <fieldset id="search-filters" form="search-form" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>
           <div className="search-switch-row">
             <div id="search-protocol-switch" className="search-domain-switch search-protocol-switch" role="group" aria-label={t("Network protocol")}>
@@ -695,7 +695,7 @@ export function AppShell() {
             <div id="search-provider-list" className="search-provider-list"></div>
           </details>
         </fieldset>
-      </form>
+      </div>
       <div id="search-history-bar" className="search-history-bar" role="group" aria-label={t("Recent searches")} hidden></div>
       <div id="search-status" role="status" className="muted search-status"></div>
       <div className="search-result-filters">

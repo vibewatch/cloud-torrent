@@ -736,6 +736,35 @@ test('UI unification: in-app prompt dialog, search active chips, global Esc/slas
     expect(Math.abs(h.y - headers[0].y), `${h.view} h2 y mismatch`).toBeLessThanOrEqual(12);
   }
 
+  // All 4 primary browsing views (Movies, Resource search, Downloads, Media library) must keep sticky headers pinned below .app-header on scroll.
+  for (const [view, sel] of [
+    ['movies', '#movies-view .movies-heading.page-top-bar'],
+    ['discover', '#discover-view .discover-heading.page-top-bar'],
+    ['library', '#library-view .library-heading'],
+    ['media', '#media-view .media-review-heading.page-top-bar'],
+  ]) {
+    await page.locator(`.main-nav [data-view="${view}"]`).click();
+    const stickyCheck = await page.evaluate(selector => {
+      const el = document.querySelector(selector);
+      const appHeader = document.querySelector('.app-header');
+      const section = el?.closest('section');
+      if (!el || !appHeader || !section) return null;
+      const prevMinHeight = section.style.minHeight;
+      section.style.minHeight = '2200px';
+      window.scrollTo(0, 600);
+      const pos = getComputedStyle(el).position;
+      const top = el.getBoundingClientRect().top;
+      const headerBottom = appHeader.getBoundingClientRect().bottom;
+      window.scrollTo(0, 0);
+      section.style.minHeight = prevMinHeight;
+      return { pos, top, headerBottom };
+    }, sel);
+    expect(stickyCheck, `Sticky header missing on ${view}`).not.toBeNull();
+    expect(stickyCheck.pos, `${view} header should be position: sticky`).toBe('sticky');
+    expect(Math.abs(stickyCheck.top - stickyCheck.headerBottom), `${view} sticky header did not stay pinned under app-header`).toBeLessThanOrEqual(3);
+  }
+
+  await page.locator('#settings-button').click();
   await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
   await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

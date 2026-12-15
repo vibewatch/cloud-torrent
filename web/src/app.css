@@ -498,7 +498,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
   .library-workspace.playing #library-view { display: none; }
   body:has(.library-workspace.playing) #media-view { display: none; }
 }
-.discover-search { display: grid; gap: var(--space-5); padding: 0 var(--space-6) var(--space-6); }
+.discover-search { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding: 0 var(--space-6) var(--space-6); }
 .search-query-row, .search-provider-tools { display: flex; gap: var(--space-4); align-items: center; }
 .search-query-row input, .search-provider-tools input { min-width: 0; flex: 1; }
 .search-options-state { display: flex; align-items: center; gap: var(--space-5); font-size: var(--text-meta); color: var(--muted); }
@@ -553,7 +553,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .search-result-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-6) var(--space-6) var(--space-7); }
 #search-page-status { flex-basis: 100%; font-size: var(--text-meta); overflow-wrap: anywhere; }
 #search-page-status[role="alert"] { color: var(--red); }
-#search-results .row { scroll-margin-top: calc(var(--app-header-height, 55px) + 12px); }
+#search-results .row, .movie-card, .media-list-card { scroll-margin-top: calc(var(--app-header-height, 55px) + 64px + 12px); }
 #search-results .row:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 .movies-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); padding: 0 var(--browse-gutter) var(--space-5); }
 .movie-heading-actions, .movie-kind-switch { display: flex; align-items: center; gap: var(--space-3); }
@@ -3216,8 +3216,8 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   flex-wrap: wrap;
   gap: var(--space-4) var(--space-5);
   min-height: var(--control-height);
-  padding: 0 0 var(--space-5);
-  margin: 0;
+  padding: var(--space-2) 0 var(--space-3);
+  margin: 0 0 var(--space-4);
   border-bottom: 0;
 }
 .page-top-bar h2 {
@@ -3228,15 +3228,31 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   white-space: nowrap;
 }
 .page-shell-canvas {
+  overflow: visible;
+  overflow-x: clip;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
-.discover-heading.page-top-bar {
-  padding: 0;
-  border-bottom: 0;
-  background: transparent;
+.movies-view, .media-review {
+  overflow: visible;
+  overflow-x: clip;
+}
+.movies-heading.page-top-bar,
+.discover-heading.page-top-bar,
+.media-review-heading.page-top-bar {
+  position: sticky;
+  top: var(--app-header-height, 55px);
+  z-index: var(--layer-sticky);
+  padding: var(--space-2) 0 var(--space-3);
+  margin: 0 0 var(--space-4);
+  background: var(--header-surface);
+  backdrop-filter: blur(var(--blur-header));
+  border-bottom: var(--border-width) solid var(--line);
+}
+#media-view:has(#media-player-slot:not([hidden])) .media-review-heading.page-top-bar {
+  position: static;
 }
 .discover-heading .search-query-row {
   flex: 1 1 320px;
@@ -3246,12 +3262,20 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   padding: var(--space-2) 0 var(--space-3);
   border-radius: 0;
   background: var(--header-surface);
+  backdrop-filter: blur(var(--blur-header));
   border-bottom: var(--border-width) solid var(--line);
 }
 .settings-page > .settings-page-heading.page-top-bar {
   margin-bottom: var(--space-4);
-  padding: 0 0 var(--space-4);
+  padding: var(--space-2) 0 var(--space-3);
   border-bottom: var(--border-width) solid var(--line);
+}
+@media (max-width: 700px) {
+  .movies-heading.page-top-bar,
+  .discover-heading.page-top-bar,
+  .media-review-heading.page-top-bar {
+    top: 0;
+  }
 }
 .page-shell-canvas > .discover-search,
 .page-shell-canvas > .search-history-bar,
