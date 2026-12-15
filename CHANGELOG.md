@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.112] — Single-Row Resource Search Title & Query Bar
+
+### Improved
+- **Merged Resource Search Row 1 & Row 2 (`web/src/AppShell.tsx`, `web/src/app.css`):** Placed `<h2>Resource search</h2>` and `.search-query-row` inline together inside `.discover-heading.page-top-bar` within `#search-form` — matching `Media library`'s compact Row-1 header rhythm on desktop while wrapping cleanly on narrow mobile viewports.
+
+---
+
 ## [0.1.111] — Light Theme Palette Polish & Unified Row-1 Page Header Across All 5 Views
 
 ### Fixed & Improved

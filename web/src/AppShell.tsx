@@ -658,9 +658,11 @@ export function AppShell() {
     </div>
 
     <section id="discover-view" className="panel page-shell-canvas" hidden>
-      <div className="section-heading discover-heading page-top-bar"><h2>{t("Resource search")}</h2></div>
       <form id="search-form" className="discover-search">
-        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+        <div className="discover-heading page-top-bar">
+          <h2>{t("Resource search")}</h2>
+          <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+        </div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
         <fieldset id="search-filters" className="search-filters" disabled>
           <legend className="sr-only">{t("Search filters")}</legend>

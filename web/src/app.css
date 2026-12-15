@@ -3233,10 +3233,14 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   background: transparent;
   box-shadow: none;
 }
-.page-shell-canvas > .discover-heading.page-top-bar {
-  padding: 0 0 var(--space-5);
+.discover-heading.page-top-bar {
+  padding: 0;
   border-bottom: 0;
   background: transparent;
+}
+.discover-heading .search-query-row {
+  flex: 1 1 320px;
+  min-width: 0;
 }
 .page-shell-canvas > .library-heading {
   padding: var(--space-2) 0 var(--space-3);
