@@ -118,7 +118,7 @@ export function AppShell() {
         <aside className="settings-sidebar" aria-label={t("Settings navigation")}>
           <label className="settings-search-box">
             <span className="sr-only">{t("Search settings")}</span>
-            <input id="settings-search" type="search" placeholder={t("Search settings…")} />
+            <input id="settings-search" type="search" autoComplete="off" placeholder={t("Search settings…")} />
           </label>
           <div id="settings-tabs" className="settings-tabs" role="tablist" aria-label={t("Settings sections")}>
             <div className="settings-nav-group-label">{t("Downloads & storage")}</div>
@@ -527,7 +527,7 @@ export function AppShell() {
             <div id="player-cue-browser" className="player-studio-group" hidden>
               <label className="player-studio-label" htmlFor="player-cue-search">{t("Subtitle lines")}</label>
               <div className="player-cue-search-row">
-                <input id="player-cue-search" type="search" placeholder={t("Search subtitle lines…")} aria-label={t("Search subtitle lines")} />
+                <input id="player-cue-search" type="search" autoComplete="off" placeholder={t("Search subtitle lines…")} aria-label={t("Search subtitle lines")} />
               </div>
               <div id="player-cue-list" className="player-chapters-list player-cue-list"></div>
             </div>
@@ -549,7 +549,7 @@ export function AppShell() {
           <div className="player-shortcuts-heading"><h3>{t("Online subtitles")}</h3><button id="player-online-subtitles-close" type="button" className="icon-button player-studio-icon-btn" aria-label={t("Close")} title={t("Close")}>{actionIcon('close')}</button></div>
           <p>{t("Search Chinese and English subtitles by file hash, IMDb ID, or title.")}</p>
           <form id="player-online-subtitles-form" className="player-online-subtitles-form">
-            <input id="player-online-subtitles-query" type="search" aria-label={t("Subtitle search query")} placeholder={t("Movie or episode title")} />
+            <input id="player-online-subtitles-query" type="search" autoComplete="off" aria-label={t("Subtitle search query")} placeholder={t("Movie or episode title")} />
             <button id="player-online-subtitles-submit" type="submit" className="icon-button primary" aria-label={t("Search")} title={t("Search")}>{actionIcon('search')}</button>
           </form>
           <p id="player-online-subtitles-status" role="status" hidden></p>
@@ -598,7 +598,7 @@ export function AppShell() {
         <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
           <form id="add-form" className="quick-add-form">
             <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
-            <input id="torrent-source" placeholder={t("Magnet, eD2K, or HTTP(S) download link")} required />
+            <input id="torrent-source" autoComplete="off" placeholder={t("Magnet, eD2K, or HTTP(S) download link")} required />
             <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
             <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
             <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
@@ -628,7 +628,7 @@ export function AppShell() {
               </div>
             </div>
             <div className="toolbar library-toolbar">
-              <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
+              <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" autoComplete="off" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
               <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
               <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="speed">{t("Download speed")}</option><option value="progress">{t("Progress")}</option><option value="eta">{t("Shortest ETA")}</option><option value="peers">{t("Peers")}</option><option value="queue">{t("Queue order")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select><button id="library-sort-dir" type="button" className="icon-button small secondary library-sort-dir" data-dir="asc" aria-label={t("Reverse sort order")} title={t("Reverse sort order")}><span data-sort-icon="asc">{actionIcon('sortAsc')}</span><span data-sort-icon="desc" hidden>{actionIcon('sortDesc')}</span></button></div>
               <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
@@ -660,7 +660,7 @@ export function AppShell() {
     <section id="discover-view" className="panel page-shell-canvas" hidden>
       <form id="search-form" className="discover-heading page-top-bar">
         <h2>{t("Resource search")}</h2>
-        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
+        <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" autoComplete="off" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
       </form>
       <div className="discover-search">
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
@@ -689,7 +689,7 @@ export function AppShell() {
           <p id="search-category-help" className="search-filter-help" role="status" hidden></p>
           <details id="search-providers" className="search-providers">
             <summary id="search-provider-summary">{t("Providers")}</summary>
-            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="icon-button small secondary" aria-label={t("Clear provider filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button><button id="search-provider-healthy" type="button" className="small secondary">{t("Healthy only")}</button><button id="search-provider-probe" type="button" className="small secondary">{t("Test servers")}</button></div>
+            <div className="search-provider-tools"><label className="sr-only" htmlFor="search-provider-filter">{t("Filter providers")}</label><input id="search-provider-filter" type="search" autoComplete="off" placeholder={t("Filter providers…")} aria-controls="search-provider-list" /><button id="search-provider-clear" type="button" className="icon-button small secondary" aria-label={t("Clear provider filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button><button id="search-provider-all" type="button" className="small">{t("Select all")}</button><button id="search-provider-none" type="button" className="small secondary">{t("Clear all")}</button><button id="search-provider-healthy" type="button" className="small secondary">{t("Healthy only")}</button><button id="search-provider-probe" type="button" className="small secondary">{t("Test servers")}</button></div>
             <p id="search-health-summary" className="search-health-summary" role="status" hidden></p>
             <p id="search-provider-match-status" className="search-filter-help" role="status" hidden></p>
             <div id="search-provider-list" className="search-provider-list"></div>
@@ -701,7 +701,7 @@ export function AppShell() {
       <div className="search-result-filters">
         <div id="search-result-protocol-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by protocol")} hidden></div>
         <div id="search-result-size-bar" className="search-result-protocol-bar" role="group" aria-label={t("Filter results by size")} hidden></div>
-        <label id="search-result-refine-field" className="search-refine-field" hidden><span className="sr-only">{t("Refine loaded results")}</span><input id="search-result-refine" type="search" maxLength={120} placeholder={t("Refine results (e.g. 2160p, HEVC)…")} /></label>
+        <label id="search-result-refine-field" className="search-refine-field" hidden><span className="sr-only">{t("Refine loaded results")}</span><input id="search-result-refine" type="search" autoComplete="off" maxLength={120} placeholder={t("Refine results (e.g. 2160p, HEVC)…")} /></label>
         <button id="search-subscribe" type="button" className="small secondary search-subscribe-btn" hidden>{t("Subscribe")}</button>
       </div>
       <div id="search-active-chips" className="media-active-chips" role="group" aria-label={t("Active filters")} hidden></div>
@@ -724,7 +724,7 @@ export function AppShell() {
         </div>
         <span id="media-count" className="badge" aria-label={t("Titles")}>0</span>
         <div className="media-search">
-          <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" maxLength={200} placeholder={t("Title, actor, director or file")} aria-describedby="media-filter-help" /></label>
+          <label><span className="sr-only">{t("Search media")}</span><input id="media-filter" type="search" autoComplete="off" maxLength={200} placeholder={t("Title, actor, director or file")} aria-describedby="media-filter-help" /></label>
           <button id="media-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
           <button id="media-filter-continue" type="button" className="small secondary media-filter-continue" aria-label={t("Continue watching")} title={t("Continue watching")} aria-pressed="false" hidden>{actionIcon('play')}<span className="media-filter-continue-label">{t("Continue watching")}</span><span id="media-filter-continue-count" className="media-filter-continue-count"></span></button>
           <button id="media-more-filters" type="button" className="small secondary media-more-filters" aria-expanded="false" aria-controls="media-filter-options" title={t("Filters")}>{actionIcon('settings')}<span className="media-more-filters-label">{t("Filters")}</span><span id="media-filter-badge" className="filter-count-badge" aria-hidden="true" hidden></span></button>
@@ -805,7 +805,7 @@ export function AppShell() {
       </div>
       <div className="movie-filters" aria-label={t("Filter releases")}>
         <div className="movie-filter-bar">
-          <label className="movie-filter-query"><span className="sr-only">{t("Find a title or person")}</span><input id="movies-filter-query" type="search" placeholder={t("Title, actor or director")} maxLength={200} /></label>
+          <label className="movie-filter-query"><span className="sr-only">{t("Find a title or person")}</span><input id="movies-filter-query" type="search" autoComplete="off" placeholder={t("Title, actor or director")} maxLength={200} /></label>
           <button id="movies-more-filters" type="button" className="movie-tool-button icon-button secondary" aria-expanded="false" aria-controls="movies-filter-options" title={t("Filters")}>{actionIcon('settings')}<span id="movies-filter-label" className="sr-only">{t("Filters")}</span><span id="movies-filter-badge" className="filter-count-badge" aria-hidden="true" hidden></span></button>
           <button id="movies-filter-reset" type="button" className="movie-tool-button secondary" aria-label={t("Reset filters")} title={t("Reset filters")} hidden disabled>{actionIcon('close')}</button>
         </div>

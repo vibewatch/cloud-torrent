@@ -805,6 +805,7 @@ export default {
   'Recent searches': '最近搜索',
   'Recent:': '最近：',
   'Clear recent searches': '清除最近搜索',
+  'Remove “{0}” from recent searches': '从最近搜索中移除“{0}”',
   'Refine loaded results': '在已加载结果中筛选',
   'Refine results (e.g. 2160p, HEVC)…': '二次筛选结果（如 2160p、HEVC、中字）…',
   'Surprise me': '手气不错',

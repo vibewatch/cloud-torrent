@@ -7,6 +7,7 @@ import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryIt
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
+import { attachSearchHistory } from './search-history.js';
 import { SkeletonRows } from './ui-primitives.js';
 import type { SavedFilterView } from './SavedViewsBar.js';
 import { MediaImportEditor, validNaming } from './MediaImportEditor';
@@ -649,6 +650,10 @@ export class MediaLibraryView {
       if (this.working) return;
       this.query = this.searchInput.value.trim().toLowerCase();
       this.localFiltersChanged();
+    });
+    attachSearchHistory(this.searchInput, {
+      storageKey: 'cloud-torrent:media-search-history:v1',
+      recordOnCommit: true,
     });
     requiredElement('media-filter-clear').addEventListener('click', () => this.clearSearch());
     this.location.addEventListener('change', () => {

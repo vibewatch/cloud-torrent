@@ -4,6 +4,7 @@ import { actionIcon } from './icons.js';
 import { bytes, isDirectHTTPSourceUrl, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
+import { attachSearchHistory, type SearchHistoryHandle } from './search-history.js';
 import { EmptyState, SkeletonRows } from './ui-primitives.js';
 import type { ActionData, Torrent } from './types.js';
 
@@ -332,26 +333,35 @@ export class SearchView {
   readonly moreButton = requiredElement<HTMLButtonElement>('search-more');
   readonly pageStatus = requiredElement('search-page-status');
 
+  readonly historyMenu: SearchHistoryHandle;
   constructor(button: SearchButton) {
     this.button = button;
+    const queryInput = requiredElement<HTMLInputElement>('search-query');
     this.form.addEventListener('submit', event => { event.preventDefault(); void this.search(); });
-    requiredElement<HTMLInputElement>('search-query').addEventListener('input', () => {
+    queryInput.addEventListener('input', () => {
       if (this.status.getAttribute('role') === 'alert' || (!this.results.length && !this.controller)) {
         this.setStatus('');
       }
     });
-    this.loadRecentSearches();
+    this.historyMenu = attachSearchHistory(queryInput, {
+      storageKey: 'cloud-torrent:search-history:v1',
+      onSelect: () => { void this.search(); },
+      onChange: items => {
+        this.recentSearches = items;
+        this.renderHistory();
+      },
+    });
+    this.recentSearches = this.historyMenu.items();
+    this.renderHistory();
     this.historyBar.addEventListener('click', event => {
       const clearBtn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-clear-history]');
       if (clearBtn) {
-        this.recentSearches = [];
-        try { localStorage.removeItem('cloud-torrent:search-history:v1'); } catch { /* ignore */ }
-        this.renderHistory();
+        this.historyMenu.clear();
         return;
       }
       const chip = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-history-query]');
       if (chip?.dataset.historyQuery) {
-        requiredElement<HTMLInputElement>('search-query').value = chip.dataset.historyQuery;
+        queryInput.value = chip.dataset.historyQuery;
         void this.search();
       }
     });
@@ -1196,25 +1206,8 @@ export class SearchView {
     }
   }
 
-  private loadRecentSearches(): void {
-    try {
-      const raw = localStorage.getItem('cloud-torrent:search-history:v1');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          this.recentSearches = parsed.filter((item): item is string => typeof item === 'string' && item.trim().length >= 2).slice(0, 8);
-        }
-      }
-    } catch { /* ignore */ }
-    this.renderHistory();
-  }
-
   private recordRecentSearch(query: string): void {
-    const clean = query.trim();
-    if (clean.length < 2) return;
-    this.recentSearches = [clean, ...this.recentSearches.filter(item => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
-    try { localStorage.setItem('cloud-torrent:search-history:v1', JSON.stringify(this.recentSearches)); } catch { /* ignore */ }
-    this.renderHistory();
+    this.recentSearches = this.historyMenu.record(query);
   }
 
   private renderHistory(): void {

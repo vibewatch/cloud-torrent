@@ -180,7 +180,7 @@ export function MediaMetadataMatcher({
         <div className="media-metadata-search-row">
           <label className="media-metadata-query">
             <span>{t('Title or IMDb ID')}</span>
-            <input type="search" value={query} maxLength={160} placeholder={t('Title or tt1234567')}
+            <input type="search" autoComplete="off" value={query} maxLength={160} placeholder={t('Title or tt1234567')}
               onChange={event => { setQuery(event.target.value); setError(''); }} />
           </label>
           <SegmentedControl label={t('Release type')} value={kind}

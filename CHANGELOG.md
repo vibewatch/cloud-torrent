@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.114] — Custom Themed Recent-Search Combobox Dropdown
+
+### Improved
+- **Replaced Native Browser Search Autocomplete (`web/src/search-history.tsx`, `web/src/AppShell.tsx`, `web/src/app.css`):** Added `autoComplete="off"` to all search inputs across the app (preventing jarring OS-native form autofill popups) and introduced a shared, accessible, theme-aware custom recent-search combobox dropdown (`.search-history-menu`, matching `.custom-select-list` tokens in both Dark and Light themes) attached to all 4 primary search inputs (`#search-query`, `#movies-filter-query`, `#library-filter`, `#media-filter`) with live prefix-prioritized filtering, matched substring highlighting, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), per-item deletion, and one-click clear.
+
+---
+
 ## [0.1.113] — Unified Sticky Page Headers Across All 4 Primary Views
 
 ### Improved

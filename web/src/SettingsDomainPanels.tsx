@@ -608,7 +608,7 @@ export function SettingsDomainPanels({
       </summary>
       <div className="settings-disclosure-body">
         <div className="settings-inline-actions">
-          <input type="search" value={auditFilter} onChange={e => setAuditFilter(e.currentTarget.value)} placeholder={t('Filter audit events…')} aria-label={t('Filter audit events')} />
+          <input type="search" autoComplete="off" value={auditFilter} onChange={e => setAuditFilter(e.currentTarget.value)} placeholder={t('Filter audit events…')} aria-label={t('Filter audit events')} />
           <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
           <button type="button" className="small danger" onClick={async () => {
             try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg({ text: t('Session cookie cleared.') }); location.assign('/login'); }

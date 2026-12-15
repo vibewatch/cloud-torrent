@@ -764,6 +764,39 @@ test('UI unification: in-app prompt dialog, search active chips, global Esc/slas
     expect(Math.abs(stickyCheck.top - stickyCheck.headerBottom), `${view} sticky header did not stay pinned under app-header`).toBeLessThanOrEqual(3);
   }
 
+  // Custom themed recent-search combobox replaces native browser autocomplete on all primary search inputs.
+  await page.evaluate(() => {
+    localStorage.setItem('cloud-torrent:search-history:v1', JSON.stringify(['Arrival 2160p', 'Dune Part Two']));
+    localStorage.setItem('cloud-torrent:library-search-history:v1', JSON.stringify(['Interstellar', 'Inception']));
+  });
+  await page.locator('.main-nav [data-view="discover"]').click();
+  await expect(page.locator('#search-query')).toHaveAttribute('autocomplete', 'off');
+  await page.locator('#search-query').click();
+  const discoverMenu = page.locator('#search-query-history-menu');
+  await expect(discoverMenu).toBeVisible();
+  await expect(discoverMenu).toContainText('Arrival 2160p');
+  await expect(discoverMenu).toContainText('Dune Part Two');
+  // Live filtering + highlight + remove single entry
+  await page.locator('#search-query').fill('dune');
+  await expect(discoverMenu.locator('.search-history-match')).toHaveText('Dune');
+  await page.locator('#search-query').fill('');
+  await discoverMenu.locator('[data-history-remove="Arrival 2160p"]').click();
+  await expect(discoverMenu).not.toContainText('Arrival 2160p');
+  await expect(discoverMenu).toContainText('Dune Part Two');
+  await page.keyboard.press('Escape');
+  await expect(discoverMenu).toBeHidden();
+  // Downloads search box also opens custom themed history dropdown and supports keyboard ArrowDown + Enter
+  await page.locator('.main-nav [data-view="library"]').click();
+  await expect(page.locator('#library-filter')).toHaveAttribute('autocomplete', 'off');
+  await page.locator('#library-filter').click();
+  const libMenu = page.locator('#library-filter-history-menu');
+  await expect(libMenu).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#library-filter')).toHaveValue('Interstellar');
+  await expect(libMenu).toBeHidden();
+  await page.locator('#library-filter').fill('');
+
   await page.locator('#settings-button').click();
   await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
   await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Dark', exact: true }).click();

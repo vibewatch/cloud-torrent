@@ -6,6 +6,7 @@ import type { SavedFilterView } from './SavedViewsBar.js';
 import { renderInto, requiredElement } from './render.js';
 import type { AcquisitionTitleStatus, ActionData, Release, ReleaseKind, Torrent, WatchlistItem } from './types.js';
 import { sourceTransferHashes, forgetRemovedSources } from './search.js';
+import { attachSearchHistory } from './search-history.js';
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { CatalogRefresh } from './catalog-refresh';
 
@@ -301,6 +302,10 @@ export class MovieView {
         this.render();
       });
     }
+    attachSearchHistory(requiredElement<HTMLInputElement>('movies-filter-query'), {
+      storageKey: 'cloud-torrent:movies-search-history:v1',
+      recordOnCommit: true,
+    });
     const releasePeriodControl = document.getElementById('movies-filter-release-period') as HTMLSelectElement | null;
     releasePeriodControl?.addEventListener('change', () => {
       this.filters[this.kind].releasePeriod = releasePeriodControl.value;

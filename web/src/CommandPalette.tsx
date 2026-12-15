@@ -183,6 +183,7 @@ export function CommandPalette({
         ref={inputRef}
         className="cmdk-input"
         type="search"
+        autoComplete="off"
         value={query}
         onChange={e => setQuery(e.currentTarget.value)}
         placeholder={t('Jump to movie, view, setting, or search resources…')}

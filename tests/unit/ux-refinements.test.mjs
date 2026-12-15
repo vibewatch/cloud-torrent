@@ -13,6 +13,13 @@ import {
   torrentAttentionReason,
 } from '../../web/src/utils.ts';
 import { mediaPosterStatus } from '../../web/src/media-library.tsx';
+import {
+  clearSearchHistory,
+  filterSearchHistory,
+  loadSearchHistory,
+  recordSearchHistory,
+  removeSearchHistoryItem,
+} from '../../web/src/search-history.tsx';
 
 test('parseVerifiedReleaseDate and isRecentFilmRelease reject partial, missing, and future dates (#39)', () => {
   const now = Date.parse('2026-12-15T00:00:00Z');
@@ -92,5 +99,31 @@ test('computeQueueSummary and buildSparklinePaths compute aggregate queue ETA an
   assert.equal(spark.peak, 4_000_000);
   assert.ok(spark.linePath.startsWith('M0,'));
   assert.ok(spark.areaPath.endsWith('Z'));
+});
+
+test('custom search history helpers deduplicate, cap, filter with prefix priority, and support remove/clear', () => {
+  const store = new Map();
+  const storage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, v); },
+    removeItem: k => { store.delete(k); },
+  };
+  const key = 'test:search-history';
+  assert.deepEqual(loadSearchHistory(key, storage), []);
+  // Ignore 1-char noise
+  assert.deepEqual(recordSearchHistory(key, 'a', storage), []);
+  recordSearchHistory(key, 'Arrival 2160p', storage);
+  recordSearchHistory(key, 'Dune Part Two', storage);
+  recordSearchHistory(key, 'The Dune Messiah', storage);
+  // Case-insensitive dedupe promotes latest casing to top
+  const items = recordSearchHistory(key, 'arrival 2160p', storage);
+  assert.deepEqual(items, ['arrival 2160p', 'The Dune Messiah', 'Dune Part Two']);
+  // Prefix matches rank ahead of substring matches; exact query match is omitted
+  assert.deepEqual(filterSearchHistory(items, 'dune'), ['Dune Part Two', 'The Dune Messiah']);
+  assert.deepEqual(filterSearchHistory(items, 'Dune Part Two'), []);
+  // Remove single entry and clear all
+  assert.deepEqual(removeSearchHistoryItem(key, 'The Dune Messiah', storage), ['arrival 2160p', 'Dune Part Two']);
+  assert.deepEqual(clearSearchHistory(key, storage), []);
+  assert.equal(storage.getItem(key), null);
 });
 

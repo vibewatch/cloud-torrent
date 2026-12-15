@@ -17,6 +17,7 @@ import { MovieView, validTitleStatus } from './movies.js';
 import { setChineseMetadataActive } from './catalog-language.js';
 import { MediaLibraryView } from './media-library.js';
 import { enhanceUIControls, initializeActionMenus, positionPopover } from './ui-controls.js';
+import { attachSearchHistory } from './search-history.js';
 import { MediaDirectorySettings, mediaSettings, sameMediaSettings } from './media-settings';
 import { SettingsIntegrations, type SettingsTab } from './SettingsIntegrations';
 
@@ -1988,6 +1989,10 @@ function searchLibrary() {
   resumeLibrary();
   renderLibrary();
 }
+attachSearchHistory($('library-filter'), {
+  storageKey: 'cloud-torrent:library-search-history:v1',
+  recordOnCommit: true,
+});
 $('library-filter').addEventListener('input', () => {
   library.cancel();
   clearTimeout(fileSearchTimer);
