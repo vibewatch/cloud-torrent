@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.118] — Official Full-Stack Release (Web + Go + Mobile + Observability + CI/CD)
+
+### Fixed
+- **Empty-Message Recoverable Transfer Error (`web/src/LibraryTree.tsx`):** Only attach `.torrent-error` / `role="alert"` on transfer attention banners when `torrent.Error` contains a non-empty error string, keeping status-only recoverable error states clean.
+
+---
+
 ## [0.1.117] — Full CI Release Readiness & Mobile/Error Accessibility Fixes
 
 ### Fixed
