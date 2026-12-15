@@ -1915,5 +1915,6 @@ export default {
   'Close / exit selection': '关闭或退出多选',
   'Confirm': '确认',
   'Clear {0}': '清除 {0}',
+  'Queue #{0}': '队列 #{0}',
 };
 

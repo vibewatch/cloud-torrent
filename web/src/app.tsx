@@ -701,11 +701,19 @@ function renderLibrary() {
   const shown = atRoot ? rootEntries!.length : subfolderShown;
   const usesDiskList = !atRoot || (libraryScope !== 'downloading' && libraryScope !== 'seeding');
 
+  const queuePositions = new Map<string, number>();
+  unfinishedTorrents
+    .filter(([, torrent]) => isTorrentQueued(torrent))
+    .sort(([ha, ta], [hb, tb]) =>
+      ((Number(ta.QueueOrder) || Number.MAX_SAFE_INTEGER) - (Number(tb.QueueOrder) || Number.MAX_SAFE_INTEGER)) ||
+      (ha < hb ? -1 : ha > hb ? 1 : 0))
+    .forEach(([hash], idx) => queuePositions.set(hash, idx + 1));
+
   renderInto($('library'), <LibraryTree path={path} query={query} sort={diskSortFor(sortKey)} paginated={usesDiskList} library={library}
     config={state.Config} rootEntries={rootEntries} items={items} ready={fileReady}
     activeFile={lookupActiveFile} unmatchedTorrentFiles={lookupUnmatchedTorrentFiles}
     expandedTransfers={expandedTransfers} selections={reviewSelections} torrentFiles={torrentFiles}
-    fileStates={transferFiles} selecting={selectingFiles} selected={selectedFiles} selectedTransfers={selectedTransfers} busy={busy}
+    fileStates={transferFiles} selecting={selectingFiles} selected={selectedFiles} selectedTransfers={selectedTransfers} queuePositions={queuePositions} busy={busy}
     onSelection={updateReviewSelection} />);
   syncReviewToolbars();
 

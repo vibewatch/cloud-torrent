@@ -185,4 +185,62 @@ test('expanded downloading folder strips pending prefix, natural-sorts episodes,
   assert.match(html, /data-action="play"[^>]*data-path="Landman\.S02\/Landman\.S02E01\.mkv"/);
 });
 
+test('single-file, folder, and queued downloads share one 4-column anatomy with target size, queue rank, and clean queued UI (#61)', () => {
+  const store = new LibraryStore();
+  const singleFileTorrent = {
+    InfoHash: 'single1', Name: 'Solo.2025.mkv', RootPath: 'Solo.2025.mkv',
+    Loaded: true, Started: true, Active: true, Status: 'downloading',
+    Size: 2_000_000_000, Downloaded: 500_000_000, Percent: 25, DownloadRate: 4_000_000, ETASeconds: 375, FileCount: 1,
+  };
+  const queuedFresh = {
+    InfoHash: 'qfresh', Name: 'Queued.Fresh.2024.mkv', RootPath: 'Queued.Fresh.2024.mkv',
+    Loaded: true, Started: true, Active: false, Queued: true, Status: 'queued',
+    Size: 1_500_000_000, Downloaded: 0, Percent: 0, DownloadRate: 0, ETASeconds: -1, QueueOrder: 4, FileCount: 1,
+  };
+  const queuedPartial = {
+    InfoHash: 'qpart', Name: 'Queued.Partial.2024', RootPath: 'Queued.Partial.2024',
+    Loaded: true, Started: true, Active: false, Queued: true, Status: 'queued',
+    Size: 3_000_000_000, Downloaded: 1_200_000_000, Percent: 40, DownloadRate: 0, ETASeconds: -1, QueueOrder: 5, FileCount: 4,
+  };
+  const singleDisk = { Name: 'Solo.2025.mkv', Path: 'Solo.2025.mkv', Directory: false, Size: 0, Ready: false };
+
+  const html = renderToStaticMarkup(createElement(LibraryTree, {
+    path: '',
+    query: '',
+    paginated: false,
+    library: store,
+    rootEntries: [
+      { key: 'Solo.2025.mkv', file: singleDisk, hash: 'single1', torrent: singleFileTorrent },
+      { key: 'qfresh', hash: 'qfresh', torrent: queuedFresh },
+      { key: 'qpart', hash: 'qpart', torrent: queuedPartial },
+    ],
+    items: () => [],
+    ready: (_p, fb) => fb,
+    selecting: false,
+    selected: new Set(),
+    busy: () => false,
+  }));
+
+  // Single-file fused row shows target total size (~1.9 GB), NOT 0 B disk size, and offers Stream now.
+  assert.match(html, /data-file-path="Solo\.2025\.mkv"[\s\S]*?<span class="library-column library-size">1\.9 GB<\/span>/);
+  assert.match(html, /data-action="stream"[^>]*data-path="Solo\.2025\.mkv"/);
+
+  // Unfused queued rows render the same 4 columns (modified, kind, size) and inferred SVG icons (Video vs Folder).
+  assert.match(html, /data-hash="qfresh"[\s\S]*?library-icon-video[\s\S]*?<span class="library-column library-kind">Video<\/span><span class="library-column library-size">1\.4 GB<\/span>/);
+  assert.match(html, /data-hash="qpart"[\s\S]*?library-icon-folder[\s\S]*?<span class="library-column library-kind">Folder<\/span><span class="library-column library-size">2\.8 GB<\/span>/);
+
+  // Queued rows show Queue #1 / Queue #2, suppress ETA unknown and 0 / 0 peers, and make Prioritize primary.
+  assert.match(html, /Queue #1/);
+  assert.match(html, /Queue #2/);
+  assert.doesNotMatch(html, /ETA unknown/);
+  assert.match(html, /class="row-action-icon primary"[^>]*data-action="torrent-prioritize"[^>]*data-hash="qfresh"/);
+
+  // 0% fresh queued row omits empty progress bar; 40% partial queued row keeps its 4px progress bar.
+  const qfreshBlock = html.slice(html.indexOf('data-hash="qfresh"'), html.indexOf('data-hash="qpart"'));
+  const qpartBlock = html.slice(html.indexOf('data-hash="qpart"'));
+  assert.doesNotMatch(qfreshBlock, /<progress/);
+  assert.match(qpartBlock, /<progress class="library-row-progress library-fused-progress" max="100" value="40"/);
+});
+
+
 

@@ -4,6 +4,15 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.109] — Unified 4-Column Row Anatomy for Single-File, Folder & Queued Downloads (#61)
+
+### Improved
+- **Single Unified 5-Track 4-Column Downloads Grid (`web/src/LibraryTree.tsx`, `web/src/app.css`):** Unified pure transfers, active single-file downloads, active folder downloads, queued tasks, and disk items onto the exact same aligned 4-column grid (`Name & Progress | Date modified | Kind | Size`) plus a flow-based trailing action slot — eliminating `position: absolute` action-button overlap on long titles and keeping desktop columns pixel-aligned (`<= 1.5px`) across every row state.
+- **Consistent Icon, Kind & Target Size Inference:** Unfused transfers now infer the same 24px file/folder/torrent SVG icons, Kind labels, and `targetBytes` Size column as disk-fused rows; active single-file rows now show `targetBytes` instead of `0 B`/partial disk size and expose inline `Stream now` for playable video/audio.
+- **Cleaner Queued Transfer Presentation (`web/src/LibraryTree.tsx`, `web/src/app.tsx`, `web/src/zh-CN.ts`):** Queued transfers now display their global queue position (`Queue #N` / `队列 #N`), hide noisy `ETA unknown` and `0 / 0 peers`, omit empty 0% progress bars while retaining 4px progress bars on partially downloaded queued tasks, promote `Prioritize` as their primary action, and render identical attention/rollback/error banners across both fused and unfused rows.
+
+---
+
 ## [0.1.108] — Global UI Specification Unification, Theme Parity & Holistic Codebase Refactoring (#53–#60)
 
 ### Added & Improved
