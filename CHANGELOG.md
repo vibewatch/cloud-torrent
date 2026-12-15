@@ -4,6 +4,16 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.117] — Full CI Release Readiness & Mobile/Error Accessibility Fixes
+
+### Fixed
+- **Torrent Error Alert Semantics (`web/src/LibraryTree.tsx`):** Restored `.torrent-error` and `role="alert"` on transfer error banners so screen readers announce asynchronous torrent errors immediately.
+- **Mobile Media Library Header Grid (`web/src/app.css`):** Fixed CSS cascade order where `.page-top-bar` overrode `@media (max-width: 700px) .media-review-heading { display: grid }`, restoring the compact 3-row mobile grid on `320px`/`390px` viewports.
+- **Media Library Loading & Search Empty State (`web/src/media-library.tsx`, `web/src/ui-primitives.tsx`, `web/src/search.tsx`):** Removed duplicate `Loading your library…` screen-reader label on `SkeletonRows` above the heading and preserved `.search-empty-filter` class on `EmptyState`.
+- **Full CI Green (`internal/engine/node_cache_test.go`, `.github/workflows/codeql.yml`, `tests/e2e/*.spec.mjs`):** Stabilized BT DHT cache count check for live-network runners, switched CodeQL SARIF output to artifact upload for non-GHAS repositories, and aligned all 516 Playwright E2E and real-FFmpeg integration assertions with the v0.1.108–v0.1.116 UI upgrades.
+
+---
+
 ## [0.1.116] — CI/CD Hardening, Modular Test Suite, Fleet Deploy Script & Bilingual Docs Sync
 
 ### Added

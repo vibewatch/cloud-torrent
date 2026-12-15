@@ -186,8 +186,8 @@ export function LibraryTree(props: Props) {
     const hasArchiveErr = Boolean(archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error);
     if (!attention && !isReplacedBackup && !hasErr && !hasArchiveErr) return null;
     return <div className="library-fused-errors">
-      {attention && <div className="transfer-attention-bar" role="status">
-        <span>{attention.reason}</span>
+      {attention && <div className="transfer-attention-bar" role={attention.code === 'error' ? undefined : 'status'}>
+        <span className={attention.code === 'error' ? 'torrent-error' : undefined} role={attention.code === 'error' ? 'alert' : undefined}>{attention.reason}</span>
         <button type="button" className="small secondary" data-action={attention.action} data-hash={hash} disabled={busy({ hash })}>{attention.actionLabel}</button>
       </div>}
       {isReplacedBackup && <div className="transfer-attention-bar" role="status">

@@ -1349,7 +1349,7 @@ export class SearchView {
     renderInto(this.list, this.controller && !this.loadingMore && this.results.length === 0
       ? <SkeletonRows count={5} label={t('Searching…')} />
       : !visibleRows.length && this.results.length > 0
-      ? <EmptyState compact icon="search" title={t('No results match the current filter.')}
+      ? <EmptyState compact className="search-empty-filter" icon="search" title={t('No results match the current filter.')}
           action={<button type="button" className="small secondary" onClick={() => {
             this.resultProtocolFilter = 'all';
             this.resultSizeFilter = 'all';
