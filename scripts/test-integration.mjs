@@ -221,7 +221,35 @@ try {
   const collect = chunk => { serverLog = (serverLog + chunk.toString()).slice(-128000); };
   server.stdout.on('data', collect); server.stderr.on('data', collect);
   await waitForServer(url);
-  console.log(`Integration server ready at ${url}; running unmocked Chrome tests…`);
+  console.log(`Integration server ready at ${url}; verifying production observability endpoints…`);
+  const healthRes = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(5000) });
+  if (!healthRes.ok || !(healthRes.headers.get('permissions-policy') || '').includes('camera=()')) {
+    throw new Error(`Missing expected Permissions-Policy header on /healthz: ${healthRes.headers.get('permissions-policy')}`);
+  }
+  const metricsRes = await fetch(`${url}/metrics`, { signal: AbortSignal.timeout(5000) });
+  const metricsText = await metricsRes.text();
+  if (!metricsRes.ok || !metricsText.includes('cloud_torrent_http_requests_total') || !metricsText.includes('cloud_torrent_go_goroutines')) {
+    throw new Error(`Invalid /metrics response (${metricsRes.status})`);
+  }
+  const telPost = await fetch(`${url}/api/telemetry`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      events: [
+        { type: 'page_view', view: 'movies' },
+        { type: 'vital', view: 'movies', metric: 'fcp', valueMs: 310 },
+        { type: 'js_error', view: 'media', name: 'TestError', message: 'Failed /secret/PrivateFilm.mkv https://example.com/x?token=abc' },
+      ],
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (telPost.status !== 202) throw new Error(`POST /api/telemetry expected 202, got ${telPost.status}`);
+  const telSummaryRes = await fetch(`${url}/api/telemetry/summary`, { signal: AbortSignal.timeout(5000) });
+  const telSummaryText = await telSummaryRes.text();
+  if (!telSummaryRes.ok || telSummaryText.includes('PrivateFilm.mkv') || telSummaryText.includes('token=abc')) {
+    throw new Error(`GET /api/telemetry/summary failed or leaked PII: ${telSummaryText}`);
+  }
+  console.log('Observability checks (/metrics, /api/telemetry, Permissions-Policy) passed; running unmocked Chrome tests…');
   environment.E2E_REAL_URL = url;
   environment.E2E_BASE_URL = url;
   await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs',

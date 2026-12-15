@@ -125,7 +125,9 @@ flowchart LR
 | `--catalog-path` | — | — | inside config dir | Local movie/TV catalog cache path |
 | `--cert-path` | `-r` | — | *(none)* | Direct TLS certificate PEM path |
 | `--key-path` | `-k` | — | *(none)* | Direct TLS private key PEM path |
-| `--log` | `-l` | — | `false` | Log successful HTTP request events (errors always log) |
+| `--log` | `-l` | — | `false` | Log successful HTTP request events (errors and slow requests always log) |
+| `--log-level` | — | `LOG_LEVEL` | `info` | Minimum structured log level (`debug`, `info`, `warn`, `error`) |
+| `--log-format` | — | `LOG_FORMAT` | `json` | Unified `slog` stderr output format (`json` or `text`) |
 | `--open` | `-o` | — | `false` | Open the UI in the default browser on startup |
 | `--version` | `-v` | — | — | Print version and exit |
 

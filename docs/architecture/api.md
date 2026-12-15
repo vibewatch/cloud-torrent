@@ -12,8 +12,11 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 | --- | --- | --- |
 | `GET` / `HEAD /healthz` | None | HTTP liveness probe. |
 | `GET` / `HEAD /readyz` | None | Verifies engine running + config, downloads, state, catalog, library & preview directories writable (`503` on failure; cached 15s). |
+| `GET` / `HEAD /metrics` | Required | Prometheus `0.0.4` metrics exposition (HTTP RED counters & latency histograms, slow requests, panics, torrent/rate/disk/media/playback gauges, Go runtime stats, and client telemetry counters). |
 | `GET /api/health` | Required | Detailed storage/readiness checks and disk headroom warnings. |
-| `GET` / `HEAD /api/diagnostics` | Required | Sanitized JSON diagnostic report (version, uptime, counters, catalog freshness, library/preview/job counts; zero paths/titles/credentials). |
+| `GET` / `HEAD /api/diagnostics` | Required | Sanitized JSON diagnostic report (version, uptime, memory, request/slow counters, top route `p50/p95/p99` latencies, catalog freshness, library/preview/job counts, and telemetry summary; zero paths/titles/credentials). |
+| `POST /api/telemetry` | Required | Rate-limited, zero-PII client RUM & error batch ingestion (`202 Accepted`; max `16 KiB` / `32` events; strict event/view allowlists and URL/path redaction). |
+| `GET` / `HEAD /api/telemetry/summary` | Required | Aggregated client Web Vitals (`TTFB`, `DCL`, `FCP`, `LCP`, `TTFF` percentiles), deduplicated recent client errors, and top API route latencies. |
 | `GET /api/network/status` | Required | Live P2P snapshot (`p2p`: BT DHT, eD2K TCP port/HighID/servers, KAD v2 UDP port/contacts/firewall state), active `rateLimit` schedule, and healthy tracker/provider counts. |
 | `POST /api/network/refresh` | Required | Triggers non-blocking P2P DHT / KAD / eD2K server refresh and returns `{ started, network }`. |
 | `POST /api/media/diagnostic` | Required | Client playback telemetry event (`204 No Content`, logged server-side as `[playback-client]`). |
@@ -34,6 +37,7 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 | `POST /api/torrentfile` | Raw `.torrent` bytes (`?review=0\|1`) | Uploads a local `.torrent` metainfo file (max `8 MiB`). |
 | `POST /api/torrent` | `<cmd>:<hash>` | Single-transfer mutation: `start`, `stop`, `delete` (stop seeding / keep incomplete), `purge` (cancel & delete unshared unfinished files), `complete`. |
 | `POST /api/torrents` | `<cmd>` | Bulk transfer action (`startall`, `stopall`). |
+| `POST /api/torrents/{hash}/prioritize` | Admin profile | Promotes a queued/paused transfer to `QueueOrder=1`, clears stall cooldowns, and immediately preempts active slots. |
 | `POST /api/selection` | JSON `{ hash, paths }` | Confirms selected files for a transfer in `Reviewing` state. |
 | `POST /api/file` | `<cmd>:<path>` | Transfer-scoped file mutation (`start`, `stop`). |
 
@@ -43,7 +47,8 @@ All `/api/*` endpoints return `Cache-Control: no-store`, emit `X-Request-ID` and
 
 | Method & Path | Query / Behavior | Purpose |
 | --- | --- | --- |
-| `GET /api/library` | `?path=...&q=...&sort=...&status=all\|completed\|incomplete&limit=...&cursor=...` | Cursor-paginated server download folder tree with fused transfer state and root `summary` counts. |
+| `GET /api/library` | `?path=...&q=...&sort=...&dir=asc\|desc&status=all\|completed\|incomplete&limit=...&cursor=...` | Cursor-paginated server download folder tree with fused transfer state, sort direction support, and root `summary` counts. |
+| `POST /api/library/move` | JSON `{ paths, destination }` (Admin) | Safe `os.Root`-validated move of completed files/folders into a subfolder inside Downloads (blocks active/incomplete transfers, collisions, and traversal). |
 | `DELETE /api/library` | `?path=<rel>` | Ownership-aware quarantine deletion of a completed file or directory in Downloads. |
 | `GET` / `HEAD /download/<path>` | `?audio=<streamIndex>` (optional) | Byte-range (`206 Partial Content`) file download/streaming with strong quoted `ETag`, optional zero-copy virtual container audio track selection, progressive chunked streaming, or folder `.zip` download. |
 | `GET /api/stream/<path>` | Range header | Sequential active-piece streaming for an in-progress BitTorrent/external transfer (`Stream now`). |

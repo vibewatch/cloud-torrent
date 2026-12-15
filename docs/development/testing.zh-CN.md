@@ -21,10 +21,11 @@ flowchart TB
 | 层级 | 命令 | 覆盖内容 |
 | --- | --- | --- |
 | **前端构建与类型检查** | `npm run build` | 严格 `tsc --noEmit`、字体/许可证准备（`scripts/build-web.mjs`）、Vite 生产打包至 `web/assets/`。 |
-| **前端单元测试** | `npm test` | `tsx --test tests/unit/*.test.mjs`：设计系统 CSS 令牌校验、`zh-CN` 译文完整性、PGS WASM 解码、`MediaCapabilities` MSE 区分、SHA-1 传输哈希、字幕转换与片源画质解析。 |
-| **Go 静态与竞态测试** | `go vet ./... && go test -race -count=1 ./...` | 全部 6 个 Go 包（`cmd/cloud-torrent`、`internal/ed2k`、`internal/engine`、`internal/netpolicy`、`internal/server`、`web`），零数据竞争容忍。 |
-| **Playwright E2E 矩阵** | `npm run test:e2e` | 基于确定性 Fixture 服务的全量浏览器测试，覆盖桌面（`1280×900`）与移动（`390×844` / `320px`）、中英双语、键盘与顶层菜单几何、下载、搜索、追剧、媒体库与播放器。 |
-| **真实服务集成测试** | `npm run test:integration` | 使用真实 `ffmpeg` 生成 16 秒 MP4/MKV/FLAC/字幕样本，编译并启动真实 Go 服务，运行无 Mock 的 Chrome 播放、规范入库与 `SIGTERM` 优雅停机测试并自动清理。 |
+| **前端单元与门禁测试** | `npm test` | `tsx --test tests/unit/*.test.mjs`：设计系统 CSS 令牌守卫（禁止原生 `prompt`/`confirm`/`alert`、标准响应式断点白名单、SVG 关闭图标、Web↔Flutter 令牌对齐）、`zh-CN` 译文完整性、中英双语文档与死链校验（`docs.test.mjs`）、PGS WASM 解码、字幕转换、自定义搜索历史与前端埋点脱敏。 |
+| **Go 静态与竞态测试** | `go vet ./... && go test -race -count=1 ./...` | 全部 6 个 Go 包（`cmd/cloud-torrent`、`internal/ed2k`、`internal/engine`、`internal/netpolicy`、`internal/server`、`web`），零数据竞争容忍并在 CI 输出覆盖率摘要。 |
+| **Flutter 移动端测试** | `cd mobile && flutter analyze --fatal-infos && flutter test --coverage` | 零警告静态分析、模型/API/跨端令牌对齐单测，以及 Downloads、Discover、Resource Search 核心页面 Widget 测试。 |
+| **Playwright E2E 矩阵** | `npm run test:e2e` | 按功能域拆分的确定性浏览器测试套件（`tests/e2e/*.spec.mjs`），覆盖桌面（`1280×900`）与移动（`390×844` / `320px`）、中英双语、浅/深色主题、四页吸顶、自定义搜索历史、下载、搜索、追剧、媒体库与播放器。 |
+| **真实服务集成测试** | `npm run test:integration` | 使用真实 `ffmpeg` 生成 16 秒 MP4/MKV/FLAC/字幕样本，编译并启动真实 Go 服务，校验 `/metrics`、`/api/telemetry`、安全响应头及无 Mock 的 Chrome 播放、规范入库与 `SIGTERM` 优雅停机测试并自动清理。 |
 
 ---
 
@@ -42,7 +43,7 @@ go test -race ./internal/ed2k -run 'TestPeer|TestHash'
 npx tsx --test tests/unit/design-system.test.mjs
 
 # 定向运行 Playwright E2E（可用 CHROME_PATH 指定浏览器路径）
-CHROME_PATH=/path/to/chrome npm run test:e2e -- tests/e2e/ui.spec.mjs -g 'player|subtitle'
+CHROME_PATH=/path/to/chrome npm run test:e2e -- tests/e2e/ui-player-commercial.spec.mjs -g 'player|subtitle'
 
 # 向真实服务集成测试透传 Playwright 参数
 npm run test:integration -- --workers=1

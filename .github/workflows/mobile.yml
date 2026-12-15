@@ -5,45 +5,52 @@ on:
     branches: [main]
     paths:
       - 'mobile/**'
+      - 'web/src/tokens.css'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
       - 'mobile/**'
+      - 'web/src/tokens.css'
       - '.github/workflows/mobile.yml'
   release:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
   analyze-and-test:
     name: Flutter Analyze & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
       - run: flutter analyze --fatal-infos
-      - run: flutter test
+      - run: flutter test --coverage
 
   build-android:
     name: Build Android APK
     needs: analyze-and-test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -80,11 +87,12 @@ jobs:
     name: Build iOS (Unsigned IPA)
     needs: analyze-and-test
     runs-on: macos-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -101,3 +109,27 @@ jobs:
         with:
           name: cloud-torrent-ios-unsigned-ipa
           path: mobile/build/ios/ipa/CloudTorrent-unsigned.ipa
+
+  attach-release-assets:
+    name: Attach Mobile APK & IPA to GitHub Release
+    needs: [build-android, build-ios]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloud-torrent-android-apk
+          path: dist/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloud-torrent-ios-unsigned-ipa
+          path: dist/ios
+      - name: Upload mobile packages to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa --repo "${{ github.repository }}" --clobber

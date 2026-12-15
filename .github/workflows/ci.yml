@@ -12,44 +12,49 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  test:
-    name: Build, test and vet
+  web-unit-and-assets:
+    name: Web build, unit tests & asset sync
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Install and build UI
+        run: |
+          npm ci
+          npm run build
+      - name: Verify committed web/assets matches built bundle
+        run: |
+          if [ -n "$(git status --porcelain -- web/assets)" ]; then
+            echo "::error::web/assets is out of sync with web/src. Run 'npm run build' and commit web/assets."
+            git status --short -- web/assets
+            exit 1
+          fi
+      - name: Run Web unit, design-system, i18n & docs governance tests
+        run: npm test
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
+
+  go-test:
+    name: Go build, race tests, vet & vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v7.0.0
-        with:
-          node-version: "26"
-          cache: npm
       - name: Install media test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
-          ffmpeg -version
-          ffprobe -version
-      - name: Install and build UI
-        run: |
-          npm ci
-          npm run build
-      - name: Test UI utilities
-        run: npm test
-      - name: Audit frontend dependencies
-        run: npm audit --audit-level=high
-      - name: Install browser test dependencies
-        run: npx playwright install --with-deps chrome
-      - name: Test browser UI and real media playback
-        env:
-          CHROME_PATH: /usr/bin/google-chrome
-        run: |
-          npm run test:e2e
-          npm run test:integration
       - name: Verify dependencies
         run: go mod verify
-      - name: Build
+      - name: Build binary
         run: go build -trimpath -o cloud-torrent ./cmd/cloud-torrent
       - name: Check release tag matches application version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -61,8 +66,10 @@ jobs:
             echo "::error::Release tag $RELEASE_TAG does not match application version v$version"
             exit 1
           fi
-      - name: Test with race detector
-        run: go test -race ./...
+      - name: Test with race detector & coverage
+        run: |
+          go test -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
       - name: Test vendored metadata source limits
         run: go test -race github.com/anacrolix/torrent -run TestMetainfoSource
       - name: Vet
@@ -70,11 +77,72 @@ jobs:
       - name: Check reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
+  web-e2e:
+    name: Playwright browser UI E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Install dependencies & Chrome
+        run: |
+          npm ci
+          npx playwright install --with-deps chrome
+      - name: Run Playwright UI suite
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: npm run test:e2e
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-ui-failures
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  integration:
+    name: Real server & FFmpeg integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Install FFmpeg & Chrome
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
+          npm ci
+          npx playwright install --with-deps chrome
+      - name: Run live Go + FFmpeg + Chrome integration suite
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: npm run test:integration
+      - name: Upload integration failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-failures
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
   release_binaries:
     name: Release binaries
-    needs: test
+    needs: [web-unit-and-assets, go-test, web-e2e, integration]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -96,8 +164,9 @@ jobs:
 
   build_docker:
     name: Build and publish container images
-    needs: test
+    needs: [web-unit-and-assets, go-test, web-e2e, integration]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write

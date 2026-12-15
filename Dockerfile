@@ -24,7 +24,7 @@ WORKDIR /
 ENV XDG_CACHE_HOME=/config/.cache
 USER 10001:10001
 VOLUME ["/downloads", "/config", "/media"]
-EXPOSE 3000/tcp 50007/tcp 50007/udp
+EXPOSE 3000/tcp 50007/tcp 50007/udp 50008/tcp 50008/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-3000}/readyz" || exit 1
 ENTRYPOINT ["/usr/local/bin/cloud-torrent"]

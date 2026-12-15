@@ -301,20 +301,50 @@ Cloud Torrent cleanly separates **authoritative configuration/state** from **reb
 
 ## 7. Monitoring, Structured Logging & Alerting
 
-### Health & Diagnostic Endpoints
+### Health, Metrics & Diagnostic Endpoints
 
 | Endpoint | Auth | Recommended Use |
 | --- | --- | --- |
-| `GET /healthz` | None | Load balancer / Kubernetes `livenessProbe` (`200 {"status":"ok"}`) |
-| `GET /readyz` | None | Container `HEALTHCHECK` / `readinessProbe` (verifies engine running + all 6 config/storage directories writable; returns `503` on failure, cached `15s`) |
+| `GET` / `HEAD /healthz` | None | Load balancer / Kubernetes `livenessProbe` (`200 {"status":"ok"}`) |
+| `GET` / `HEAD /readyz` | None | Container `HEALTHCHECK` / `readinessProbe` (verifies engine running + all 6 config/storage directories writable; returns `503` on failure, cached `15s`) |
+| `GET` / `HEAD /metrics` | Basic Auth | Zero-dependency Prometheus `0.0.4` text exposition (`http_requests_total`, per-route latency histograms, slow requests, panics, torrent/rate/disk/media/playback gauges, runtime heap/goroutines, client RUM counters) |
 | `GET /api/health` | Basic Auth | Detailed storage/readiness checks and low-disk headroom status |
-| `GET /api/diagnostics` | Basic Auth | Zero-PII JSON snapshot of version, uptime, request/error counters, catalog freshness, library/preview counts, and active HLS job counts |
-| `GET /api/network/status` | Basic Auth | Live BitTorrent DHT, eD2K HighID/server health, KAD v2 firewall status, active scheduled rate limit, and tracker/provider reliability counts |
+| `GET /api/diagnostics` | Basic Auth | Zero-PII JSON snapshot of version, uptime, heap/GC memory, request/error/slow counters, top API route `p50/p95/p99` latencies, catalog freshness, library/preview counts, active HLS jobs, and client telemetry summary |
+| `POST /api/telemetry` | Basic Auth | Rate-limited (`60` batches/min per IP, max `16 KiB` / `32` events) zero-PII client RUM & error ingestion (`page_view`, `action`, `vital`, `playback`, `api_error`, `api_slow`, `js_error`, `promise_error`) |
+| `GET /api/telemetry/summary` | Basic Auth | Aggregated client Web Vitals (`TTFB`/`DCL`/`FCP`/`LCP`/`TTFF` `p50`/`p95`), deduplicated recent client errors, and top API routes powering **Settings -> Diagnostics** |
+| `GET /api/network/status` | Basic Auth | Live P2P snapshot (`p2p`: BT DHT, eD2K HighID/server health, KAD v2 firewall status, active scheduled rate limit, and tracker/provider reliability counts) |
 
-### Structured Logs & Request Tracing
+### Structured Logs, Levels & Request Tracing
 
-- Every HTTP response includes `X-Request-ID` and W3C `traceparent` headers correlated with structured JSON `slog` records (`--log` enables successful request logging; errors, `[playback]`, `[playback-client]`, `[transfer-ed2k]`, and `[subscription]` events always log).
+- **Unified `slog` stream:** All HTTP, background operation, and Go stdlib (`log.Printf`) output emits through one structured logger on `stderr` carrying `service="cloud-torrent"` and `version="<semver>"`.
+- **Flags & env vars:** `--log-level` / `LOG_LEVEL` (`debug`, `info`, `warn`, `error`, default `info`), `--log-format` / `LOG_FORMAT` (`json` or `text`, default `json`), and `--log` (also log `2xx`/`3xx` requests).
+- **Trace correlation & slow-request warnings:** Every response emits `X-Request-ID` and W3C `traceparent`. Key events include `server_started`, `server_shutdown_complete`, `http_request`, `http_panic`, `slow_http_request` (`WARN` for non-streaming requests `>= 2000ms`), `operation_started`/`operation_finished`, and `client_error`.
+- **Security headers:** Every response includes `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and strict `Content-Security-Policy`; `Strict-Transport-Security` (`max-age=31536000; includeSubDomains`) is added automatically over TLS or `X-Forwarded-Proto: https`.
 - Under `systemd`, inspect live logs with `journalctl -u cloud-torrent.service -f`.
+
+### Prometheus Scrape Config & Recommended Alert Rules
+
+```yaml
+scrape_configs:
+  - job_name: cloud-torrent
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:3000']
+    # basic_auth: { username: admin, password: <secret> }
+```
+
+Recommended alert expressions:
+1. **Handler Panic (Critical):** `increase(cloud_torrent_http_panics_total[5m]) > 0`
+2. **5xx Spike (Critical):** `sum(rate(cloud_torrent_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(cloud_torrent_http_requests_total[5m])), 1) > 0.05`
+3. **API p95 Latency (Warning):** `histogram_quantile(0.95, sum by (le, route) (rate(cloud_torrent_http_request_duration_seconds_bucket{route=~"/api/(state|library|search|movies|media-library)"}[5m]))) > 2`
+4. **Low Disk Space (Warning):** `cloud_torrent_disk_free_bytes / clamp_min(cloud_torrent_disk_total_bytes, 1) < 0.10`
+5. **Frontend Error Burst (Warning):** `increase(cloud_torrent_client_errors_total[10m]) > 10`
+6. **Goroutine Leak (Warning):** `cloud_torrent_go_goroutines > 2000` for `10m`
+
+### Privacy-First Client Telemetry (RUM)
+
+The browser client (`web/src/telemetry.ts`) batches anonymized events every `15s` (or on `visibilitychange`/`pagehide` via `sendBeacon`) to `POST /api/telemetry`. Filenames, movie titles, search queries, magnet/eD2K URIs, query strings, filesystem paths, and credentials are never collected and are additionally redacted server-side.
 
 ### Push Notifications & HMAC Webhook Verification
 

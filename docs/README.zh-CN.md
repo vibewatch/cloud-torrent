@@ -38,7 +38,8 @@ flowchart TB
 | **媒体库与入库** | [media-library-and-import.zh-CN.md](guide/media-library-and-import.zh-CN.md) | [media-library-and-import.md](guide/media-library-and-import.md) | 12 帧画质预览、元数据匹配、只读预览与确认令牌入库、集成“继续观看”筛选、规范命名与硬链接存储。 |
 | **影院播放器** | [cinema-player.zh-CN.md](guide/cinema-player.zh-CN.md) | [cinema-player.md](guide/cinema-player.md) | 直连 / 虚拟文件头多音轨 / 无损 fMP4 HLS、WebGPU 画质增强、Web Audio 音效、射手/ASSRT/OpenSubtitles 字幕与快捷键。 |
 | **设置与排障** | [settings-and-troubleshooting.zh-CN.md](guide/settings-and-troubleshooting.zh-CN.md) | [settings-and-troubleshooting.md](guide/settings-and-troubleshooting.md) | 存储与分时段限速、P2P 状态、出站代理、多渠道推送通知、可选 API 密钥、自定义索引源、低内存调优与 FAQ。 |
-| **生产运维与加固** | [production-operations.zh-CN.md](guide/production-operations.zh-CN.md) | [production-operations.md](guide/production-operations.md) | 上线清单、防火墙端口矩阵（`50007`/`50008`）、加固版 Compose/systemd、Nginx/Caddy/Traefik、原子升级回滚、备份容灾与 GPU 转码。 |
+| **生产运维与加固** | [production-operations.zh-CN.md](guide/production-operations.zh-CN.md) | [production-operations.md](guide/production-operations.md) | 上线清单、防火墙端口矩阵（`50007`/`50008`）、加固版 Compose/systemd、Nginx/Caddy/Traefik、原子升级回滚、Prometheus `/metrics`、统一 `slog` 日志、前端 RUM 埋点、备份容灾与 GPU 转码。 |
+| **移动端应用（Android & iOS）** | [mobile/README.md](../mobile/README.md) | [mobile/README.md](../mobile/README.md) | Flutter 原生客户端（`media_kit`/`libmpv` 硬解影院播放、扫码配对、内外网自动切换、离线缓存与双端 CI 构建）。 |
 
 ---
 

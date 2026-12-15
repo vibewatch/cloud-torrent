@@ -12,8 +12,11 @@
 | --- | --- | --- |
 | `GET` / `HEAD /healthz` | 免认证 | HTTP 存活探针。 |
 | `GET` / `HEAD /readyz` | 免认证 | 校验传输引擎运行中且配置、下载、状态、发现目录、媒体库与预览目录均可读写（失败返回 `503`，缓存 15 秒）。 |
+| `GET` / `HEAD /metrics` | 需认证 | Prometheus `0.0.4` 标准文本指标端点（按路由 RED 请求量与耗时直方图、慢请求/Panic、种子/速率/磁盘/媒体库/播放任务 Gauge、Go 运行时与前端埋点计数）。 |
 | `GET /api/health` | 需认证 | 详细存储检查与低磁盘空间告警。 |
-| `GET` / `HEAD /api/diagnostics` | 需认证 | 导出脱敏 JSON 健康诊断报告（版本、运行时间、请求计数、目录新鲜度、媒体/预览/转码任务数；不含路径、片名与密钥）。 |
+| `GET` / `HEAD /api/diagnostics` | 需认证 | 导出脱敏 JSON 健康诊断报告（版本、运行时间、内存、请求/慢请求与主要路由 `p50/p95/p99` 延迟、目录新鲜度、媒体/预览/转码任务数与前端遥测汇总；不含路径、片名与密钥）。 |
+| `POST /api/telemetry` | 需认证 | 带限流的无 PII 前端 RUM 与错误批量上报（`202 Accepted`；上限 `16 KiB` / `32` 条，白名单校验并自动脱敏 URL 与路径）。 |
+| `GET` / `HEAD /api/telemetry/summary` | 需认证 | 返回聚合后的前端 Web Vitals（`TTFB`/`DCL`/`FCP`/`LCP`/`TTFF` 分位）、去重近期错误与主要接口延迟。 |
 | `GET /api/network/status` | 需认证 | 实时 P2P 快照（`p2p`：BT DHT、eD2K TCP 端口/HighID/服务器数、KAD v2 UDP 端口/节点数/防火墙状态）、当前生效的 `rateLimit` 限速计划与健康 Tracker/站点计数。 |
 | `POST /api/network/refresh` | 需认证 | 非阻塞触发 P2P DHT / KAD / eD2K 节点与服务器刷新，返回 `{ started, network }`。 |
 | `POST /api/media/diagnostic` | 需认证 | 上报浏览器端播放管线遥测事件（`204 No Content`，服务端记录 `[playback-client]` 日志）。 |
@@ -34,6 +37,7 @@
 | `POST /api/torrentfile` | `.torrent` 二进制（`?review=0\|1`） | 上传本地 `.torrent` 种子文件（上限 `8 MiB`）。 |
 | `POST /api/torrent` | `<cmd>:<hash>` | 单任务控制：`start`、`stop`、`delete`（停止做种 / 保留未完成文件）、`purge`（取消并删除未共享的未完成文件）、`complete`。 |
 | `POST /api/torrents` | `<cmd>` | 批量任务控制（`startall`、`stopall`）。 |
+| `POST /api/torrents/{hash}/prioritize` | 管理员 Profile | 将排队/暂停任务置顶至 `QueueOrder=1`，清除停滞冷却并立即抢占活跃下载槽位。 |
 | `POST /api/selection` | JSON `{ hash, paths }` | 确认 `Reviewing` 状态下勾选的下载文件清单。 |
 | `POST /api/file` | `<cmd>:<path>` | 任务内单文件控制（`start`、`stop`）。 |
 
@@ -43,7 +47,8 @@
 
 | 方法与路径 | 参数 / 行为 | 说明 |
 | --- | --- | --- |
-| `GET /api/library` | `?path=...&q=...&sort=...&status=all\|completed\|incomplete&limit=...&cursor=...` | 游标分页的下载目录文件树，融合任务进度与根目录 `summary` 统计。 |
+| `GET /api/library` | `?path=...&q=...&sort=...&dir=asc\|desc&status=all\|completed\|incomplete&limit=...&cursor=...` | 游标分页的下载目录文件树，支持升降序参数、融合任务进度与根目录 `summary` 统计。 |
+| `POST /api/library/move` | JSON `{ paths, destination }`（管理员） | 基于 `os.Root` 路径校验将已完成文件/目录安全移动至下载根目录内的目标子文件夹（拦截活跃/未完成任务、同名冲突与路径穿越）。 |
 | `DELETE /api/library` | `?path=<相对路径>` | 带任务所有权感知的隔离区安全删除。 |
 | `GET` / `HEAD /download/<path>` | `?audio=<streamIndex>`（可选） | 支持 `206 Partial Content` 字节范围传输与强引号 `ETag`；可选零拷贝虚拟容器音轨切换、未知长度流式传输或文件夹实时 `.zip` 打包下载。 |
 | `GET /api/stream/<path>` | Range 请求头 | 正在下载中任务的顺序分片流式播放（**立即流式播放**）。 |

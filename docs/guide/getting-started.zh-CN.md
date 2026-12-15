@@ -125,7 +125,9 @@ flowchart LR
 | `--catalog-path` | — | — | 配置目录内 | 本地影视发现目录缓存文件路径 |
 | `--cert-path` | `-r` | — | *(无)* | 直接启用 TLS 的证书路径 |
 | `--key-path` | `-k` | — | *(无)* | 直接启用 TLS 的私钥路径 |
-| `--log` | `-l` | — | `false` | 记录成功请求的结构化日志（错误日志始终记录） |
+| `--log` | `-l` | — | `false` | 记录成功请求的结构化日志（错误与慢请求始终记录） |
+| `--log-level` | — | `LOG_LEVEL` | `info` | 结构化日志最低输出级别（`debug`、`info`、`warn`、`error`） |
+| `--log-format` | — | `LOG_FORMAT` | `json` | 统一 `slog` 标准错误输出格式（`json` 或 `text`） |
 | `--open` | `-o` | — | `false` | 启动后自动使用默认浏览器打开界面 |
 | `--version` | `-v` | — | — | 输出版本号后退出 |
 

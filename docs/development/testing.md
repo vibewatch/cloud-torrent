@@ -21,10 +21,11 @@ flowchart TB
 | Layer | Command | What It Verifies |
 | --- | --- | --- |
 | **Frontend Build & Typecheck** | `npm run build` | Strict `tsc --noEmit`, font/license prep (`scripts/build-web.mjs`), Vite production bundle into `web/assets/`. |
-| **Frontend Unit Tests** | `npm test` | `tsx --test tests/unit/*.test.mjs`: CSS design-system token enforcement, `zh-CN` i18n parity, PGS WASM decoding, `MediaCapabilities` MSE separation, SHA-1 transfer hashing, subtitle conversion, release quality parsing. |
-| **Go Static & Race Suite** | `go vet ./... && go test -race -count=1 ./...` | All 6 Go packages (`cmd/cloud-torrent`, `internal/ed2k`, `internal/engine`, `internal/netpolicy`, `internal/server`, `web`) with zero data races permitted. |
-| **Playwright E2E Matrix** | `npm run test:e2e` | Deterministic fixture-backed browser suite covering desktop (`1280×900`) & mobile (`390×844` / `320px`), `en` & `zh-CN`, keyboard/popover geometry, transfers, search, Watchlist, Media Library, and Studio player. |
-| **Real-Server Integration** | `npm run test:integration` | Generates synthetic 16s MP4/MKV/FLAC/subtitle fixtures via real `ffmpeg`, builds & launches the Go binary on temp ports, runs unmocked Chrome playback/import/shutdown (`SIGTERM`) specs, and cleans up automatically. |
+| **Frontend Unit & Governance Tests** | `npm test` | `tsx --test tests/unit/*.test.mjs`: CSS design-system token enforcement (no native `prompt`/`confirm`/`alert`, canonical breakpoint whitelist, SVG close icons, Web↔Flutter token parity), `zh-CN` i18n parity, bilingual docs & link checks (`docs.test.mjs`), PGS WASM decoding, `MediaCapabilities` MSE separation, SHA-1 transfer hashing, subtitle conversion, custom search history, and telemetry sanitization. |
+| **Go Static & Race Suite** | `go vet ./... && go test -race -count=1 ./...` | All 6 Go packages (`cmd/cloud-torrent`, `internal/ed2k`, `internal/engine`, `internal/netpolicy`, `internal/server`, `web`) with zero data races permitted and coverage summary in CI. |
+| **Flutter Mobile Suite** | `cd mobile && flutter analyze --fatal-infos && flutter test --coverage` | Static analysis (zero info/warnings allowed), model/API/token-parity unit tests, and widget tests for Downloads, Discover, and Resource Search screens. |
+| **Playwright E2E Matrix** | `npm run test:e2e` | Deterministic fixture-backed browser suite split by domain (`tests/e2e/*.spec.mjs`) covering desktop (`1280×900`) & mobile (`390×844` / `320px`), `en` & `zh-CN`, Light/Dark themes, sticky headers, custom search history, keyboard/popover geometry, transfers, search, Watchlist, Media Library, and Studio player. |
+| **Real-Server Integration** | `npm run test:integration` | Generates synthetic 16s MP4/MKV/FLAC/subtitle fixtures via real `ffmpeg`, builds & launches the Go binary on temp ports, verifies `/metrics`, `/api/telemetry`, security headers, unmocked Chrome playback/import/shutdown (`SIGTERM`), and cleans up automatically. |
 
 ---
 
@@ -42,7 +43,7 @@ go test -race ./internal/ed2k -run 'TestPeer|TestHash'
 npx tsx --test tests/unit/design-system.test.mjs
 
 # Focused Playwright E2E spec or pattern (override browser via CHROME_PATH)
-CHROME_PATH=/path/to/chrome npm run test:e2e -- tests/e2e/ui.spec.mjs -g 'player|subtitle'
+CHROME_PATH=/path/to/chrome npm run test:e2e -- tests/e2e/ui-player-commercial.spec.mjs -g 'player|subtitle'
 
 # Forward Playwright flags to real-server integration
 npm run test:integration -- --workers=1

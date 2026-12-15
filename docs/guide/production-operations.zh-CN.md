@@ -301,20 +301,50 @@ Cloud Torrent 将**权威状态**、**可重建缓存**与**大体积媒体文�
 
 ## 7. 监控、结构化日志与推送告警
 
-### 健康探针与诊断接口
+### 健康探针、Prometheus 指标与诊断接口
 
 | 接口 | 认证要求 | 推荐用途 |
 | --- | --- | --- |
-| `GET /healthz` | 免认证 | 负载均衡 / Kubernetes `livenessProbe`（返回 `200 {"status":"ok"}`） |
-| `GET /readyz` | 免认证 | 容器 `HEALTHCHECK` / `readinessProbe`（校验引擎运行态及 6 个配置/存储目录可写；失败返回 `503`，结果缓存 `15s`） |
+| `GET` / `HEAD /healthz` | 免认证 | 负载均衡 / Kubernetes `livenessProbe`（返回 `200 {"status":"ok"}`） |
+| `GET` / `HEAD /readyz` | 免认证 | 容器 `HEALTHCHECK` / `readinessProbe`（校验引擎运行态及 6 个配置/存储目录可写；失败返回 `503`，结果缓存 `15s`） |
+| `GET` / `HEAD /metrics` | Basic Auth | 零依赖 Prometheus `0.0.4` 指标端点（按路由请求量与耗时直方图、慢请求与 Panic、种子状态/速率/磁盘/媒体库/播放任务 Gauge、Go 堆内存/协程及前端 RUM 计数） |
 | `GET /api/health` | Basic Auth | 详细存储目录健康检查与低磁盘空间状态 |
-| `GET /api/diagnostics` | Basic Auth | 零敏感信息 JSON 诊断快照（版本、运行时长、请求/错误计数、目录新鲜度、媒体库/预览及 HLS 任务计数） |
+| `GET /api/diagnostics` | Basic Auth | 零敏感信息 JSON 诊断快照（版本、运行时长、堆内存/GC、请求/错误/慢请求计数、主要接口 `p50/p95/p99` 耗时、目录新鲜度、媒体库/预览/HLS 计数及前端遥测汇总） |
+| `POST /api/telemetry` | Basic Auth | 限流保护（单 IP `60` 批/分钟，上限 `16 KiB` / `32` 条）的无 PII 前端埋点与异常上报入口（`page_view`、`action`、`vital`、`playback`、`api_error`、`api_slow`、`js_error`、`promise_error`） |
+| `GET /api/telemetry/summary` | Basic Auth | 聚合前端 Web Vitals（`TTFB`/`DCL`/`FCP`/`LCP`/`TTFF` 的 `p50`/`p95`）、去重后的近期前端错误及高频接口延迟，用于驱动**设置 -> 诊断**实时观测面板 |
 | `GET /api/network/status` | Basic Auth | 实时 BitTorrent DHT、eD2K HighID 与服务器健康数、KAD v2 防火墙状态、当前分时段限速与 Tracker/索引源健康统计 |
 
-### 结构化日志与请求追踪
+### 统一结构化日志、日志级别与请求追踪
 
-- 所有 HTTP 响应自动携带 `X-Request-ID` 与 W3C `traceparent` 响应头，并与服务端 `slog` JSON 日志关联（开启 `--log` 可记录成功请求；错误及 `[playback]`、`[playback-client]`、`[transfer-ed2k]`、`[subscription]` 事件始终记录）。
-- `systemd` 环境下可通过 `journalctl -u cloud-torrent.service -f` 实时查看日志。
+- **统一 `slog` 日志流**：所有 HTTP、后台任务与 Go 标准库 `log.Printf` 输出均桥接至同一条 `stderr` 结构化日志流，固定附带 `service="cloud-torrent"` 与 `version`。
+- **级别与格式参数**：支持 `--log-level` / `LOG_LEVEL`（`debug`、`info`、`warn`、`error`，默认 `info`）、`--log-format` / `LOG_FORMAT`（`json` 或 `text`，默认 `json`）以及 `--log`（同时记录 `2xx`/`3xx` 成功请求）。
+- **链路追踪与慢请求告警**：所有响应携带 `X-Request-ID` 与 W3C `traceparent`。核心结构化事件包括 `server_started`、`server_shutdown_complete`、`http_request`、`http_panic`、`slow_http_request`（非流式请求 `>= 2000ms` 自动触发 `WARN`）、`operation_started`/`operation_finished` 与 `client_error`。
+- **安全响应头**：全局下发 `X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: DENY`、`Permissions-Policy` 与严格 `Content-Security-Policy`；在原生 TLS 或 `X-Forwarded-Proto: https` 代理下自动附加 `Strict-Transport-Security`（`max-age=31536000; includeSubDomains`）。
+- `systemd` 环境下可通过 `journalctl -u cloud-torrent.service -f` 实时查看纯 JSON 日志。
+
+### Prometheus 采集配置与推荐告警规则
+
+```yaml
+scrape_configs:
+  - job_name: cloud-torrent
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:3000']
+    # basic_auth: { username: admin, password: <secret> }
+```
+
+推荐告警表达式：
+1. **服务 Panic（严重）**：`increase(cloud_torrent_http_panics_total[5m]) > 0`
+2. **5xx 错误突增（严重）**：`sum(rate(cloud_torrent_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(cloud_torrent_http_requests_total[5m])), 1) > 0.05`
+3. **核心接口 p95 延迟退化（告警）**：`histogram_quantile(0.95, sum by (le, route) (rate(cloud_torrent_http_request_duration_seconds_bucket{route=~"/api/(state|library|search|movies|media-library)"}[5m]))) > 2`
+4. **磁盘可用空间不足（告警）**：`cloud_torrent_disk_free_bytes / clamp_min(cloud_torrent_disk_total_bytes, 1) < 0.10`
+5. **前端报错激增（告警）**：`increase(cloud_torrent_client_errors_total[10m]) > 10`
+6. **协程泄漏预警（告警）**：`cloud_torrent_go_goroutines > 2000` 持续 `10m`
+
+### 隐私优先的前端埋点与异常监控（RUM）
+
+浏览器端（`web/src/telemetry.ts`）每 `15s` 批量上报（或在 `visibilitychange` / `pagehide` 通过 `sendBeacon` 静默冲刷）至 `POST /api/telemetry`。系统绝不采集文件名、片名、搜索词、磁力/eD2K 链接、查询参数、服务器路径与凭据，并在服务端执行二次脱敏。
 
 ### 多渠道推送通知与 Webhook HMAC 验签
 

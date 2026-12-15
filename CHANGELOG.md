@@ -4,6 +4,25 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.116] — CI/CD Hardening, Modular Test Suite, Fleet Deploy Script & Bilingual Docs Sync
+
+### Added
+- **CI/CD & Security Automation (`.github/workflows/ci.yml`, `mobile.yml`, `codeql.yml`, `.github/dependabot.yml`):**
+  - Split monolithic CI `test` job into 4 parallel jobs (`web-unit-and-assets`, `go-test`, `web-e2e`, `integration`) with explicit `timeout-minutes`, Go `-race -coverprofile` coverage summary, Playwright failure artifact uploads, and a strict `web/assets` committed-bundle drift gate.
+  - Upgraded `mobile.yml` to `actions/checkout@v7.0.1`, added minimal `permissions`, `web/src/tokens.css` path triggers, `--coverage`, and automatic `attach-release-assets` uploading Android APKs & iOS IPA to GitHub Releases.
+  - Added weekly Dependabot updates (`gomod`, `npm`, `github-actions`, `docker`, `pub`) and CodeQL security analysis (`go`, `javascript-typescript`).
+- **Standardized Fleet CD & Container Fix (`scripts/deploy-fleet.sh`, `Dockerfile`):**
+  - Added idempotent atomic deployment script with `.prev` binary backup, `/healthz` + `/readyz` readiness checks, and automatic rollback on failure.
+  - Exposed `50008/tcp` and `50008/udp` (eD2K/KAD) in `Dockerfile`.
+- **Test Governance, Modular E2E & Flutter Screen Tests (`tests/unit/docs.test.mjs`, `tests/e2e/ui-*.spec.mjs`, `scripts/test-integration.mjs`, `mobile/test/screens_widget_test.dart`):**
+  - Added automated bilingual doc parity, broken-link, and API coverage test (`docs.test.mjs`).
+  - Split 10,341-line `tests/e2e/ui.spec.mjs` into `ui-helpers.mjs` + 5 domain spec files; renamed 7 version-numbered Go test files in `internal/server/` to domain names; extended `scripts/test-integration.mjs` with live `/metrics`, `/api/telemetry`, and `Permissions-Policy` assertions; added Flutter screen widget tests for Downloads, Discover, and Resource Search.
+- **Documentation Sync & Screenshot Refresh (`docs/`, `scripts/capture-docs-screenshots.mjs`):**
+  - Merged `docs/operations/production-observability.md` into bilingual `docs/guide/production-operations(.zh-CN).md` and removed the duplicate `docs/operations/` directory.
+  - Updated `api`, `getting-started`, `testing`, and `docs/README` in both English and Simplified Chinese, and regenerated `docs/images/*.png` via `scripts/capture-docs-screenshots.mjs`.
+
+---
+
 ## [0.1.115] — Production Observability, Structured Logging, Prometheus Metrics & Privacy-Safe Frontend Telemetry
 
 ### Added
