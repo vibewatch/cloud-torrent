@@ -347,34 +347,27 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: var(--spa
 .library-sort-field select { width: 100%; }
 .library-tree.rows { padding: var(--space-2) 0 var(--space-4); }
 .library-entry { min-width: 0; }
-.library-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 120px 100px 88px 44px;
-  column-gap: var(--space-7);
-  flex: 1 0 100%;
-  padding: 0 var(--space-4);
-  color: var(--muted);
-  font-size: var(--text-caption);
-}
-.library-columns > :first-child { padding-left: 34px; }
 .library-tree .library-row {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 120px 100px 88px 44px;
-  column-gap: var(--space-7);
-  padding: var(--space-2) var(--space-4);
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  flex-wrap: nowrap;
   border: 0;
   border-radius: var(--radius-small);
 }
-.library-name-cell {
-  display: flex;
+.library-row-end {
+  display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-left: auto;
 }
-.library-name-cell > .library-transfer-actions,
-.library-name-cell > .library-file-inline-actions {
+.library-row-end > .library-transfer-actions,
+.library-row-end > .library-file-inline-actions {
   flex: 0 0 auto;
   flex-wrap: nowrap;
   gap: var(--space-2);
@@ -382,8 +375,7 @@ main { width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: var(--spa
 .library-transfer-subtitle { display: block; margin-top: var(--space-1); color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
 .library-row-progress { display: block; width: 100%; margin-top: var(--space-3); background: var(--line); }
 .library-row-progress::-webkit-progress-bar { background: var(--line); }
-.library-fused-progress { width: auto; height: 4px; margin: 0 calc(352px + 4 * var(--space-7) + var(--space-4)) var(--space-2) calc(var(--space-4) + min(calc(var(--tree-depth, 0) * 18px), 90px) + 50px); pointer-events: none; }
-.library-actions-spacer { width: 44px; height: 1px; flex: 0 0 44px; }
+.library-fused-progress { width: auto; height: 4px; margin: 0 var(--space-4) var(--space-2) calc(var(--space-4) + min(calc(var(--tree-depth, 0) * 18px), 90px) + 50px); pointer-events: none; }
 .library-fused-errors { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 50px); }
 .library-fused-errors .torrent-error { margin-top: var(--space-2); }
 .library-pending-child { opacity: .82; }
@@ -432,11 +424,8 @@ button.library-import-action {
   background: var(--status-ready-bg);
 }
 button.library-import-action:hover { border-color: var(--green); color: var(--ink-inverse); background: var(--line-success); }
-.library-column { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-meta); }
-.library-size { text-align: right; font-variant-numeric: tabular-nums; }
 .library-readiness { display: block; font-size: var(--text-caption); }
-.library-file-target .library-compact-meta,
-.library-compact-meta-inline { display: none; }
+.library-item-meta { display: block; margin-top: var(--space-1); }
 .library-play-indicator {
   position: absolute;
   right: -3px;
@@ -491,28 +480,15 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .file-selection-mark { font-size: var(--glyph-medium); color: var(--accent-hover); }
 .library-tree .library-row:has([aria-pressed="true"]) { background: var(--row-selected); }
 @container (max-width: 760px) {
-  .library-columns { display: none; }
-  .library-tree .library-row {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  .library-name-cell { flex: 1 1 auto; }
   .library-file-target { min-height: 52px; }
-  .library-row > .library-column { display: none; }
-  .library-file-target .library-compact-meta { display: block; margin-top: var(--space-1); }
-  .library-compact-meta-inline { display: inline; }
-  .library-actions-spacer { display: none; }
   .library-fused-progress { margin: 0 var(--space-4) var(--space-2) calc(var(--space-4) + 34px); }
   .library-fused-errors { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 34px); }
   .torrent-files { padding: 0 var(--space-4) var(--space-2) calc(var(--space-4) + 34px); }
 }
-@container (max-width: 480px) {
-  .library-name-cell { flex-wrap: wrap; row-gap: var(--space-2); }
-  .library-name-cell > .library-file-target { flex: 1 1 100%; }
-  .library-name-cell > .row-actions,
-  .library-name-cell > button.library-import-action { margin-left: min(calc(var(--tree-depth, 0) * 18px + 44px), 110px); }
+@container (max-width: 520px) {
+  .library-tree .library-row { flex-wrap: wrap; row-gap: var(--space-2); }
+  .library-tree .library-row > .library-file-target { flex: 1 1 100%; }
+  .library-row-end { width: 100%; justify-content: flex-end; }
   .library-file-target .row-title-line { flex-wrap: wrap; row-gap: var(--space-1); }
   .library-file-target .row-title { max-width: 100%; }
 }
@@ -2260,8 +2236,8 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .row { align-items: flex-start; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) 0; }
   .row-actions { width: 100%; justify-content: flex-start; padding-left: 43px; }
   .row-actions .row-action-icon, .movie-download-actions .row-action-icon, .torrent-file .row-action-icon { width: var(--control-touch); height: var(--control-touch); min-height: var(--control-touch); flex-basis: var(--control-touch); padding: 0; }
-  .library-name-cell > .library-transfer-actions,
-  .library-name-cell > .library-file-inline-actions { width: auto; padding-left: 0; }
+  .library-row-end > .library-transfer-actions,
+  .library-row-end > .library-file-inline-actions { width: auto; padding-left: 0; }
   .library-fused-progress { margin-left: var(--space-4); }
   .library-pending-child { padding-left: var(--space-4); }
   .library-fused-errors { padding-left: var(--space-4); }
@@ -2281,7 +2257,7 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .library-selection { gap: var(--space-3); padding: var(--space-4) var(--space-5); }
   #library-selected-count { flex: 1 1 100%; color: var(--ink-secondary); font-size: var(--text-meta); }
   .library-selection button.small { min-height: var(--control-touch); flex: 1 1 auto; }
-  .library-name-cell > .row-actions { padding-left: 0; gap: var(--space-2); }
+  .library-row-end > .row-actions { padding-left: 0; gap: var(--space-2); }
   .library-node-status { margin-left: min(calc(var(--tree-depth, 0) * 12px), 48px); }
   .library-filter-help { padding-inline: var(--space-6); }
   .discover-search { padding-inline: var(--space-6); }

@@ -4961,19 +4961,21 @@ for (const width of [1440, 800, 390, 320]) test(`file explorer has quiet hover a
     await expect(target.locator('.row-title')).toHaveCSS('color', titleColor);
   }
   expect(await file.locator('.row-title').evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  await expect(page.locator('.library-columns')).toHaveCount(0);
+  await expect(file.locator('.library-item-meta')).toBeVisible();
+  await expect(file.locator('.library-item-meta')).toContainText('1.0 MB');
+  expect((await folder.boundingBox()).height).toBeGreaterThanOrEqual(44);
   if (width >= 800) {
-    await expect(page.locator('.library-columns')).toBeVisible();
-    expect((await folder.boundingBox()).height).toBeLessThanOrEqual(48);
-    for (const [index, selector] of ['.library-name', '.library-modified', '.library-kind', '.library-size'].entries()) {
-      const heading = await page.locator('.library-columns > span').nth(index).boundingBox();
-      const cell = await folder.locator(selector).boundingBox();
-      expect(Math.abs(heading.x - cell.x)).toBeLessThanOrEqual(1);
-      expect(Math.abs(heading.width - cell.width)).toBeLessThanOrEqual(1);
-    }
-  } else {
-    await expect(page.locator('.library-columns')).toBeHidden();
-    await expect(file.locator('.library-compact-meta')).toBeVisible();
-    expect((await folder.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    const endCheck = await page.evaluate(() => {
+      const row = document.querySelector('#library .library-row');
+      const end = row?.querySelector('.library-row-end');
+      if (!row || !end) return 999;
+      const rr = row.getBoundingClientRect();
+      const er = end.getBoundingClientRect();
+      const padRight = parseFloat(getComputedStyle(row).paddingRight) || 0;
+      return Math.abs((rr.right - padRight) - er.right);
+    });
+    expect(endCheck).toBeLessThanOrEqual(2);
   }
   await folder.focus();
   await page.keyboard.press('Tab');
@@ -4994,10 +4996,9 @@ test('file explorer collapses columns inside a narrow desktop pane', async ({ pa
   await page.setViewportSize({ width: 1440, height: 900 });
   const f = await fixture(page, { url: '/?view=library' });
   await page.locator('#library-view').evaluate(node => { node.style.width = '540px'; });
-  await expect(page.locator('.library-columns')).toBeHidden();
+  await expect(page.locator('.library-columns')).toHaveCount(0);
   const target = page.getByRole('button', { name: 'Play song.mp3', exact: true });
-  await expect(target.locator('.library-compact-meta')).toBeVisible();
-  await expect(target.locator('.library-size')).toBeHidden();
+  await expect(target.locator('.library-item-meta')).toBeVisible();
   expect(await page.locator('#library-view').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   expect(f.errors).toEqual([]);
 });
@@ -7672,19 +7673,17 @@ test('expanded downloading folder keeps desktop columns aligned, sorts pending e
   await expect(childNames).toHaveText(['Landman.S02E01.mp4', 'Landman.S02E02.mp4', 'Landman.S02E10.mp4']);
   await expect(page.locator('#library .library-children')).not.toContainText('Ready to import');
 
-  const columns = await page.evaluate(() => {
-    const header = [...document.querySelectorAll('.library-columns > span')].map(el => el.getBoundingClientRect().x);
+  const alignment = await page.evaluate(() => {
     const rows = [...document.querySelectorAll('#library .library-row')].map(row => {
-      const cells = ['.library-name', '.library-modified', '.library-kind', '.library-size']
-        .map(sel => row.querySelector(sel)?.getBoundingClientRect().x ?? -1);
-      return cells;
+      const rr = row.getBoundingClientRect();
+      const end = row.querySelector('.library-row-end')?.getBoundingClientRect();
+      const padRight = parseFloat(getComputedStyle(row).paddingRight) || 0;
+      return end ? Math.abs((rr.right - padRight) - end.right) : 0;
     });
-    return { header, rows };
+    return rows;
   });
-  for (const row of columns.rows) {
-    for (let i = 0; i < 4; i++) {
-      expect(Math.abs(row[i] - columns.header[i])).toBeLessThanOrEqual(1.5);
-    }
+  for (const delta of alignment) {
+    expect(delta).toBeLessThanOrEqual(2);
   }
   expect(f.errors).toEqual([]);
 });

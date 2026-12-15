@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.110] — Self-Contained Downloads Item Rows with Flush-Right Actions
+
+### Improved
+- **Removed Archaic Finder Table Header (`web/src/AppShell.tsx`, `web/src/LibraryTree.tsx`, `web/src/app.css`):** Dropped the `.library-columns` (`Name | Date modified | Kind | Size`) table header and empty `—` columns in favor of self-contained, modern item rows where kind, size, date, progress, speed, ETA, and queue position live cleanly inline inside each item's metadata line.
+- **Flush-Right Action Rail (`.library-row-end`):** Anchored all row action buttons (`Ready to import`, `Stream now`, `Prioritize`, `Pause/Resume`, `Cancel`, and `⋯`) flush against the far-right edge of every row across active single-file downloads, folder downloads, queued tasks, pending children, and completed files — giving titles maximum breathing room and spanning the `4px` progress bar cleanly across the full item width.
+
+---
+
 ## [0.1.109] — Unified 4-Column Row Anatomy for Single-File, Folder & Queued Downloads (#61)
 
 ### Improved

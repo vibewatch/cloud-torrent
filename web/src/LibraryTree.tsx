@@ -124,6 +124,7 @@ export function LibraryTree(props: Props) {
     metrics: ReturnType<typeof transferMetrics>,
     status: string,
     queuePos: number | undefined,
+    kindLabel: string,
     finishedSummary?: string,
   ) {
     const { finished, selectedTarget, targetBytes, downloadedBytes, unknownSize, progress } = metrics;
@@ -135,7 +136,7 @@ export function LibraryTree(props: Props) {
 
     if (finished) {
       return <span className="row-meta library-transfer-meta">
-        <span>{finishedSummary || (Number(targetBytes) > 0 ? `${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` : t('Size unknown'))}</span>
+        <span>{finishedSummary || (Number(targetBytes) > 0 ? `${kindLabel} · ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''}` : kindLabel)}</span>
         <span className="library-transfer-tech">
           {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
           {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
@@ -149,8 +150,12 @@ export function LibraryTree(props: Props) {
     if (isQueued) {
       return <span className="row-meta library-transfer-meta">
         {queuePos ? <span>{t`Queue #${queuePos}`}</span> : null}
-        {progress > 0 && !unknownSize && <span>{`${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''} · ${progress.toFixed(1)}%`}</span>}
-        {progress === 0 && !unknownSize && Number(targetBytes) > 0 && <span className="library-compact-meta-inline">{bytes(targetBytes)}</span>}
+        {progress > 0 && !unknownSize ? (
+          <span>{`${bytes(downloadedBytes)} / ${bytes(targetBytes)}${selectedTarget ? t(' selected') : ''} · ${progress.toFixed(1)}%`}</span>
+        ) : (
+          <span>{!unknownSize && Number(targetBytes) > 0 ? `${kindLabel} · ${bytes(targetBytes)}` : kindLabel}</span>
+        )}
+        {progress > 0 && !unknownSize && <span>{kindLabel}</span>}
         {unknownSize && <span>{t('Size unknown')}</span>}
         {protoBadge && <span className="library-transfer-tech"><span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span></span>}
       </span>;
@@ -164,6 +169,7 @@ export function LibraryTree(props: Props) {
       {(status === 'downloading' || Number(torrent.DownloadRate) > 0) && <span>↓ {bytes(torrent.DownloadRate)}/s</span>}
       {showEta && <span>{etaLabel(torrent.ETASeconds)}</span>}
       <span className="library-transfer-tech">
+        <span>{kindLabel}</span>
         {protoBadge && <span className="badge" data-protocol={torrent.Protocol}>{protoBadge}</span>}
         {Number(torrent.UploadRate) > 0 && <span>↑ {bytes(torrent.UploadRate)}/s</span>}
         {Number(torrent.Uploaded) > 0 && <span>{t`${bytes(torrent.Uploaded)} uploaded`}</span>}
@@ -223,7 +229,7 @@ export function LibraryTree(props: Props) {
   function renderTransferEntry(hash: string, torrent: Torrent) {
     const fileState = fileStates.get(hash), tFiles = getTorrentFiles(hash, torrent);
     const metrics = transferMetrics(torrent);
-    const { finished, targetBytes, downloadedBytes, unknownSize, progress } = metrics;
+    const { finished, downloadedBytes, unknownSize, progress } = metrics;
     const status = torrentStatusCode(torrent, config);
     const archiveOnly = awaitingArchive(torrent);
     const attention = torrentAttentionReason(torrent);
@@ -233,46 +239,41 @@ export function LibraryTree(props: Props) {
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? tFiles.length;
     const transferSelected = selectedTransfers.has(hash);
     const visual = inferredTransferKind(torrent, tFiles);
-    const sizeText = !unknownSize && Number(targetBytes) > 0 ? bytes(targetBytes) : '—';
     const title = torrent.Name || hash;
     const statusLabel = torrent.PausedReason === 'disk' ? t('Disk paused') : isReplacedBackup ? t('Backup paused') : torrentStatus(torrent, config);
 
     return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} data-transfer-hash={hash}
       className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}${isQueued ? ' is-queued' : ''}${selecting && transferSelected ? ' is-selected' : ''}`}>
       <div className="row library-row library-transfer-row" style={{ '--tree-depth': 0 } as CSSProperties}>
-        <div className="library-name-cell">
-          {selecting ? <button type="button" className="library-file-target" data-action="transfer-select" data-hash={hash} aria-pressed={transferSelected} aria-label={`${t('Select')} ${title}`}>
-            <span className="library-name">
-              <span className="tree-chevron" aria-hidden="true" />
-              <span className="file-selection-mark" aria-hidden="true">{transferSelected ? '✓' : '○'}</span>
-              <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(visual.iconPath, visual.isDir, expandedTransfers.has(hash))}</span>
-              <span className="row-main">
-                <span className="row-title-line">
-                  <span className="row-title" title={title}>{title}</span>
-                  <span className="status-pill" data-status={status}>{statusLabel}</span>
-                </span>
-                {renderTransferMeta(torrent, metrics, status, queuePositions.get(hash))}
+        {selecting ? <button type="button" className="library-file-target" data-action="transfer-select" data-hash={hash} aria-pressed={transferSelected} aria-label={`${t('Select')} ${title}`}>
+          <span className="library-name">
+            <span className="tree-chevron" aria-hidden="true" />
+            <span className="file-selection-mark" aria-hidden="true">{transferSelected ? '✓' : '○'}</span>
+            <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(visual.iconPath, visual.isDir, expandedTransfers.has(hash))}</span>
+            <span className="row-main">
+              <span className="row-title-line">
+                <span className="row-title" title={title}>{title}</span>
+                <span className="status-pill" data-status={status}>{statusLabel}</span>
               </span>
+              {renderTransferMeta(torrent, metrics, status, queuePositions.get(hash), visual.kindLabel)}
             </span>
-          </button> : <div className="library-file-target library-transfer-target">
-            <span className="library-name">
-              <span className="tree-chevron" aria-hidden="true" />
-              <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(visual.iconPath, visual.isDir, expandedTransfers.has(hash))}</span>
-              <span className="row-main">
-                <span className="row-title-line">
-                  <span className="row-title" title={title}>{title}</span>
-                  <span className="status-pill" data-status={status}>{statusLabel}</span>
-                </span>
-                {renderTransferMeta(torrent, metrics, status, queuePositions.get(hash))}
+          </span>
+        </button> : <div className="library-file-target library-transfer-target">
+          <span className="library-name">
+            <span className="tree-chevron" aria-hidden="true" />
+            <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(visual.iconPath, visual.isDir, expandedTransfers.has(hash))}</span>
+            <span className="row-main">
+              <span className="row-title-line">
+                <span className="row-title" title={title}>{title}</span>
+                <span className="status-pill" data-status={status}>{statusLabel}</span>
               </span>
+              {renderTransferMeta(torrent, metrics, status, queuePositions.get(hash), visual.kindLabel)}
             </span>
-          </div>}
-          {!selecting && renderTransferActions(hash, torrent, status, finished, archiveOnly)}
-        </div>
-        <span className="library-column library-modified">—</span>
-        <span className="library-column library-kind">{visual.kindLabel}</span>
-        <span className="library-column library-size">{sizeText}</span>
-        <div className="file-actions library-actions-spacer" aria-hidden="true" />
+          </span>
+        </div>}
+        {!selecting && <div className="library-row-end">
+          {renderTransferActions(hash, torrent, status, finished, archiveOnly)}
+        </div>}
       </div>
       {showProgress && <progress className="library-row-progress library-fused-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
       {renderTransferBanners(hash, torrent, archiveOnly, finished)}
@@ -289,6 +290,7 @@ export function LibraryTree(props: Props) {
     const fileType = file.Directory ? 'folder' : fileKind(itemPath);
     const kind = file.Directory ? t('Folder') : t(fileType.replace(/^./, character => character.toUpperCase()));
     const date = Date.parse(file.Modified || '');
+    const dateLabel = Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '';
     const playable = !file.Directory && isMedia(itemPath);
     const review = file.Incomplete ? undefined : file.Review;
     const childTransfer = !fusedTorrent ? props.activeFile?.(itemPath) : undefined;
@@ -310,7 +312,8 @@ export function LibraryTree(props: Props) {
     const displayBytes = fusedTorrent && !finished && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) :
       Number(file.Size) > 0 ? Number(file.Size) :
       fusedTorrent && !unknownSize && Number(targetBytes) > 0 ? Number(targetBytes) : 0;
-    const size = displayBytes > 0 ? bytes(displayBytes) : (file.Directory ? '—' : bytes(file.Size));
+    const sizeText = displayBytes > 0 ? bytes(displayBytes) : (!file.Directory ? bytes(file.Size) : '');
+    const diskMeta = [kind, sizeText, dateLabel].filter(Boolean).join(' · ');
     const statusLabel = fusedTorrent ? (fusedTorrent.PausedReason === 'disk' ? t('Disk paused') : isReplacedBackup ? t('Backup paused') : torrentStatus(fusedTorrent, config)) : '';
 
     const reviewLabel = !isReady || parentUnfinished ? '' :
@@ -326,67 +329,65 @@ export function LibraryTree(props: Props) {
 
     return <div key={itemPath} className={`library-entry${fusedTorrent ? ' library-fused-entry' : ''}${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}${isQueued ? ' is-queued' : ''}${selecting && isRowSelected ? ' is-selected' : ''}`} data-key={itemPath} data-file-path={itemPath} data-hash={fusedHash} data-transfer-hash={fusedHash} data-completed={String(isReady && !parentUnfinished && !file.Incomplete)}>
       <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}${fusedTorrent ? ' library-fused-row' : ''}`} style={{ '--tree-depth': depth } as CSSProperties}>
-        <div className="library-name-cell">
-          <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
-            disabled={busy({ action, path: itemPath })}
-            aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : action === 'file-review' ? t('Inspect') : action === 'play' ? t('Play') : t('Details for')} ${file.Name}`}
-            aria-pressed={selecting ? isRowSelected : undefined}
-            aria-expanded={file.Directory && !selecting ? expanded : undefined}
-            data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-hash={fusedHash} data-ready={String(isReady)}>
-            <span className="library-name">
-              <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
-              {selecting && <span className="file-selection-mark" aria-hidden="true">{isRowSelected ? '✓' : '○'}</span>}
-              <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
-                {action === 'play' && <span className="library-play-indicator">{actionIcon('play')}</span>}
-              </span>
-              <span className="row-main">
-                <span className="row-title-line">
-                  <span className="row-title" title={file.Name}>{file.Name}</span>
-                  {fusedTorrent && <span className="status-pill" data-status={status}>{statusLabel}</span>}
-                  {!fusedTorrent && file.Incomplete && <span className="status-pill" data-status="incomplete">{t('Incomplete')}</span>}
-                  {importReady && !quickFolderInspect && <span className="badge library-import-badge">{t('Ready to import')}</span>}
-                </span>
-                {fusedTorrent && fusedTorrent.Name && fusedTorrent.Name !== file.Name &&
-                  <span className="library-transfer-subtitle muted">{fusedTorrent.Name}</span>}
-                {fusedTorrent && fusedMetrics ? renderTransferMeta(
-                  fusedTorrent,
-                  fusedMetrics,
-                  status,
-                  fusedHash ? queuePositions.get(fusedHash) : undefined,
-                  file.Directory ? (displayBytes > 0 ? `${kind} · ${bytes(displayBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`,
-                ) : <span className="row-meta library-compact-meta">{file.Directory ? (displayBytes > 0 ? `${kind} · ${bytes(displayBytes)}` : kind) : `${kind} · ${bytes(file.Size)}`}{childTransfer && !isReady ? ` · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : ''}</span>}
-                {!fusedTorrent && !isReady && <span className="not-ready library-readiness">{incompleteHint || (childTransfer ? `${t('Downloading or verifying')} · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : t('Downloading or verifying'))}</span>}
-                {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}
-              </span>
+        <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
+          disabled={busy({ action, path: itemPath })}
+          aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : action === 'file-review' ? t('Inspect') : action === 'play' ? t('Play') : t('Details for')} ${file.Name}`}
+          aria-pressed={selecting ? isRowSelected : undefined}
+          aria-expanded={file.Directory && !selecting ? expanded : undefined}
+          data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-hash={fusedHash} data-ready={String(isReady)}>
+          <span className="library-name">
+            <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
+            {selecting && <span className="file-selection-mark" aria-hidden="true">{isRowSelected ? '✓' : '○'}</span>}
+            <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
+              {action === 'play' && <span className="library-play-indicator">{actionIcon('play')}</span>}
             </span>
-          </button>
+            <span className="row-main">
+              <span className="row-title-line">
+                <span className="row-title" title={file.Name}>{file.Name}</span>
+                {fusedTorrent && <span className="status-pill" data-status={status}>{statusLabel}</span>}
+                {!fusedTorrent && file.Incomplete && <span className="status-pill" data-status="incomplete">{t('Incomplete')}</span>}
+                {importReady && !quickFolderInspect && <span className="badge library-import-badge">{t('Ready to import')}</span>}
+              </span>
+              {fusedTorrent && fusedTorrent.Name && fusedTorrent.Name !== file.Name &&
+                <span className="library-transfer-subtitle muted">{fusedTorrent.Name}</span>}
+              {fusedTorrent && fusedMetrics ? renderTransferMeta(
+                fusedTorrent,
+                fusedMetrics,
+                status,
+                fusedHash ? queuePositions.get(fusedHash) : undefined,
+                kind,
+                diskMeta,
+              ) : <span className="row-meta library-item-meta">{diskMeta}{childTransfer && !isReady ? ` · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : ''}</span>}
+              {!fusedTorrent && !isReady && <span className="not-ready library-readiness">{incompleteHint || (childTransfer ? `${t('Downloading or verifying')} · ${clamp(childTransfer.file.Percent).toFixed(0)}%` : t('Downloading or verifying'))}</span>}
+              {reviewLabel && <span className="library-readiness muted">{reviewLabel}</span>}
+            </span>
+          </span>
+        </button>
+        {!selecting && <div className="library-row-end">
           {quickFolderInspect && <button type="button" className="small library-import-action" data-action="folder-review"
             data-id={review.ID} data-folder="true" aria-label={`${t('Inspect media')}: ${file.Name}`}>{t('Ready to import')}</button>}
-          {!selecting && childTransfer && !childTransfer.torrent.Review && !awaitingArchive(childTransfer.torrent) && !fileComplete(childTransfer.file) &&
+          {childTransfer && !childTransfer.torrent.Review && !awaitingArchive(childTransfer.torrent) && !fileComplete(childTransfer.file) &&
             <div className="row-actions library-file-inline-actions">
               {playable && childTransfer.file.Started !== false &&
                 <TransferAction label={t('Stream now')} icon="play" action="stream" path={itemPath} primary disabled={busy({ action: 'stream', path: itemPath })} />}
               <TransferAction label={childTransfer.file.Started ? t('Stop') : t('Start')} icon={childTransfer.file.Started ? 'pause' : 'resume'} action="file-toggle" hash={childTransfer.hash} path={itemPath} disabled={busy({ hash: childTransfer.hash })} />
             </div>}
-          {!selecting && fusedTorrent && fusedHash && renderTransferActions(fusedHash, fusedTorrent, status, finished, archiveOnly, singleFileStreamPath)}
-        </div>
-        <span className="library-column library-modified">{Number.isFinite(date) ? new Date(date).toLocaleDateString(language()) : '—'}</span>
-        <span className="library-column library-kind">{kind}</span>
-        <span className="library-column library-size">{size}</span>
-        {!selecting ? <div className="file-actions" data-key="actions">
-          <button type="button" className="file-actions-toggle" aria-label={t`Actions for ${file.Name}`} aria-haspopup="menu" popoverTarget={menuID}>⋯</button>
-          <div id={menuID} className="file-action-list" popover="auto" role="menu" aria-label={t`Actions for ${file.Name}`}>
-            {file.Directory && <button type="button" className="small secondary" role="menuitem" data-action="folder-toggle" data-path={itemPath} disabled={busy({ action: 'folder-toggle', path: itemPath })}>{t('Open folder')}</button>}
-            {playable && isReady && action !== 'play' && <button type="button" className="small secondary" role="menuitem" data-action="play" data-path={itemPath} data-ready={String(isReady)} disabled={busy({ action: 'play', path: itemPath })}>{t('Play')}</button>}
-            <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
-            {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID} data-folder={String(file.Directory)}>{t('Inspect media')}</button>}
-            {fusedTorrent && fusedHash && finished && <button type="button" className="small secondary" role="menuitem" data-action="torrent-delete" data-hash={fusedHash} disabled={busy({ hash: fusedHash })}>{fusedCanSeed ? t('Stop seeding') : t('Remove download task')}</button>}
-            {fusedHash && <button type="button" className="small secondary" role="menuitem" data-action="copy-hash" data-hash={fusedHash}>{t('Copy infohash')}</button>}
-            {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
-              <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
-            <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>
+          {fusedTorrent && fusedHash && renderTransferActions(fusedHash, fusedTorrent, status, finished, archiveOnly, singleFileStreamPath)}
+          <div className="file-actions" data-key="actions">
+            <button type="button" className="file-actions-toggle" aria-label={t`Actions for ${file.Name}`} aria-haspopup="menu" popoverTarget={menuID}>⋯</button>
+            <div id={menuID} className="file-action-list" popover="auto" role="menu" aria-label={t`Actions for ${file.Name}`}>
+              {file.Directory && <button type="button" className="small secondary" role="menuitem" data-action="folder-toggle" data-path={itemPath} disabled={busy({ action: 'folder-toggle', path: itemPath })}>{t('Open folder')}</button>}
+              {playable && isReady && action !== 'play' && <button type="button" className="small secondary" role="menuitem" data-action="play" data-path={itemPath} data-ready={String(isReady)} disabled={busy({ action: 'play', path: itemPath })}>{t('Play')}</button>}
+              <button type="button" className="small secondary" role="menuitem" data-action="file-details" data-path={itemPath} disabled={busy({ action: 'file-details', path: itemPath })}>{t('Details')}</button>
+              {review && <button type="button" className="small secondary" role="menuitem" data-action="file-review" data-id={review.ID} data-folder={String(file.Directory)}>{t('Inspect media')}</button>}
+              {fusedTorrent && fusedHash && finished && <button type="button" className="small secondary" role="menuitem" data-action="torrent-delete" data-hash={fusedHash} disabled={busy({ hash: fusedHash })}>{fusedCanSeed ? t('Stop seeding') : t('Remove download task')}</button>}
+              {fusedHash && <button type="button" className="small secondary" role="menuitem" data-action="copy-hash" data-hash={fusedHash}>{t('Copy infohash')}</button>}
+              {!isReady ? <span className="not-ready row-action-status" title={t('Available after downloading and verification finish.')} data-key="status:download">{file.Directory ? t('ZIP not ready') : t('Download not ready')}</span> :
+                <a className="button small" role="menuitem" href={`${fileURL(itemPath)}?save=1`}>{file.Directory ? t('Save ZIP to device') : t('Save to device')}</a>}
+              <button type="button" className="small danger" role="menuitem" data-action="download-delete" data-path={itemPath} data-directory={String(!!file.Directory)} disabled={busy({ action: 'download-delete', path: itemPath })}>{t('Delete')}</button>
+            </div>
           </div>
-        </div> : <div className="file-actions library-actions-spacer" aria-hidden="true" />}
+        </div>}
       </div>
       {showFusedProgress && <progress className="library-row-progress library-fused-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${fusedTorrent.Name || file.Name} progress`} />}
       {fusedTorrent && fusedHash && renderTransferBanners(fusedHash, fusedTorrent, archiveOnly, finished)}
@@ -406,36 +407,32 @@ export function LibraryTree(props: Props) {
     const displayName = parentPath && filePath.startsWith(`${parentPath}/`) ? filePath.slice(parentPath.length + 1) : filePath;
     const fileType = fileKind(filePath);
     const kind = t(fileType.replace(/^./, character => character.toUpperCase()));
-    const sizeText = Number(info.file.Size) > 0 ? bytes(info.file.Size) : '—';
+    const sizeText = Number(info.file.Size) > 0 ? bytes(info.file.Size) : '';
     const progressText = `${clamp(info.file.Percent).toFixed(0)}%`;
     const readiness = info.file.Started === false ? t('Paused') : `${t('Waiting to download')} · ${progressText}`;
     const showToggle = !selecting && !info.torrent.Review && !awaitingArchive(info.torrent) && !fileComplete(info.file);
     return <div key={`pending:${info.hash}:${filePath}`} className="library-entry library-pending-child" data-key={filePath}>
       <div className="row library-row" style={{ '--tree-depth': depth } as CSSProperties}>
-        <div className="library-name-cell">
-          <div className="library-file-target library-pending-target">
-            <span className="library-name">
-              <span className="tree-chevron" aria-hidden="true" />
-              <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(filePath, false)}</span>
-              <span className="row-main">
-                <span className="row-title-line">
-                  <span className="row-title" title={displayName}>{displayName}</span>
-                </span>
-                <span className="row-meta library-compact-meta">{kind}{Number(info.file.Size) > 0 ? ` · ${sizeText}` : ''} · {info.file.Started === false ? t('Paused') : progressText}</span>
-                <span className="not-ready library-readiness">{readiness}</span>
+        <div className="library-file-target library-pending-target">
+          <span className="library-name">
+            <span className="tree-chevron" aria-hidden="true" />
+            <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(filePath, false)}</span>
+            <span className="row-main">
+              <span className="row-title-line">
+                <span className="row-title" title={displayName}>{displayName}</span>
               </span>
+              <span className="row-meta library-item-meta">{[kind, sizeText, info.file.Started === false ? t('Paused') : progressText].filter(Boolean).join(' · ')}</span>
+              <span className="not-ready library-readiness">{readiness}</span>
             </span>
-          </div>
-          {showToggle && <div className="row-actions library-file-inline-actions">
+          </span>
+        </div>
+        {showToggle && <div className="library-row-end">
+          <div className="row-actions library-file-inline-actions">
             {isMedia(filePath) && info.file.Started !== false &&
               <TransferAction label={t('Stream now')} icon="play" action="stream" path={filePath} primary disabled={busy({ action: 'stream', path: filePath })} />}
             <TransferAction label={info.file.Started ? t('Stop') : t('Start')} icon={info.file.Started ? 'pause' : 'resume'} action="file-toggle" hash={info.hash} path={filePath} disabled={busy({ hash: info.hash })} />
-          </div>}
-        </div>
-        <span className="library-column library-modified">—</span>
-        <span className="library-column library-kind">{kind}</span>
-        <span className="library-column library-size">{sizeText}</span>
-        <div className="file-actions library-actions-spacer" aria-hidden="true" />
+          </div>
+        </div>}
       </div>
     </div>;
   }

@@ -221,19 +221,16 @@ test('single-file, folder, and queued downloads share one 4-column anatomy with 
     busy: () => false,
   }));
 
-  // Single-file fused row shows target total size (~1.9 GB), NOT 0 B disk size, and offers Stream now.
-  assert.match(html, /data-file-path="Solo\.2025\.mkv"[\s\S]*?<span class="library-column library-size">1\.9 GB<\/span>/);
-  assert.match(html, /data-action="stream"[^>]*data-path="Solo\.2025\.mkv"/);
+  // Single-file fused row shows target total size (~1.9 GB) inline, offers Stream now, and anchors actions flush-right in .library-row-end.
+  assert.match(html, /data-file-path="Solo\.2025\.mkv"[\s\S]*?477 MB \/ 1\.9 GB · 25\.0%[\s\S]*?<div class="library-row-end">[\s\S]*?data-action="stream"[^>]*data-path="Solo\.2025\.mkv"/);
 
-  // Unfused queued rows render the same 4 columns (modified, kind, size) and inferred SVG icons (Video vs Folder).
-  assert.match(html, /data-hash="qfresh"[\s\S]*?library-icon-video[\s\S]*?<span class="library-column library-kind">Video<\/span><span class="library-column library-size">1\.4 GB<\/span>/);
-  assert.match(html, /data-hash="qpart"[\s\S]*?library-icon-folder[\s\S]*?<span class="library-column library-kind">Folder<\/span><span class="library-column library-size">2\.8 GB<\/span>/);
+  // Unfused queued rows render inferred SVG icons (Video vs Folder) and inline kind + size inside the item.
+  assert.match(html, /data-hash="qfresh"[\s\S]*?library-icon-video[\s\S]*?Queue #1[\s\S]*?Video · 1\.4 GB/);
+  assert.match(html, /data-hash="qpart"[\s\S]*?library-icon-folder[\s\S]*?Queue #2[\s\S]*?1\.1 GB \/ 2\.8 GB · 40\.0%[\s\S]*?Folder/);
 
-  // Queued rows show Queue #1 / Queue #2, suppress ETA unknown and 0 / 0 peers, and make Prioritize primary.
-  assert.match(html, /Queue #1/);
-  assert.match(html, /Queue #2/);
+  // Queued rows suppress ETA unknown and make Prioritize primary inside .library-row-end.
   assert.doesNotMatch(html, /ETA unknown/);
-  assert.match(html, /class="row-action-icon primary"[^>]*data-action="torrent-prioritize"[^>]*data-hash="qfresh"/);
+  assert.match(html, /class="library-row-end"[\s\S]*?class="row-action-icon primary"[^>]*data-action="torrent-prioritize"[^>]*data-hash="qfresh"/);
 
   // 0% fresh queued row omits empty progress bar; 40% partial queued row keeps its 4px progress bar.
   const qfreshBlock = html.slice(html.indexOf('data-hash="qfresh"'), html.indexOf('data-hash="qpart"'));

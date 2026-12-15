@@ -590,19 +590,19 @@ test('Downloads supports transfer sorting, direction toggle, prioritize, bulk tr
   await expect.poll(f.polls).toBeGreaterThanOrEqual(2);
   await expect(page.locator('#stat-sparkline')).toBeVisible();
 
-  // #48 + #61: Verify all visible transfer rows align pixel-accurately with the 4-column desktop header.
-  const alignment = await page.evaluate(() => {
-    const header = [...document.querySelectorAll('.library-columns > span')].map(el => el.getBoundingClientRect().x);
-    const rows = [...document.querySelectorAll('#library .library-row')].map(row =>
-      ['.library-name', '.library-modified', '.library-kind', '.library-size']
-        .map(sel => row.querySelector(sel)?.getBoundingClientRect().x ?? -1));
-    return { header, rows };
-  });
-  expect(alignment.rows.length).toBeGreaterThanOrEqual(3);
-  for (const row of alignment.rows) {
-    for (let i = 0; i < 4; i++) {
-      expect(Math.abs(row[i] - alignment.header[i])).toBeLessThanOrEqual(1.5);
-    }
+  // #48 + #61: Verify all visible transfer rows anchor actions flush-right without Finder table columns.
+  await expect(page.locator('.library-columns')).toHaveCount(0);
+  const rightDeltas = await page.evaluate(() =>
+    [...document.querySelectorAll('#library .library-row')].map(row => {
+      const rr = row.getBoundingClientRect();
+      const end = row.querySelector('.library-row-end')?.getBoundingClientRect();
+      const padRight = parseFloat(getComputedStyle(row).paddingRight) || 0;
+      return end ? Math.abs((rr.right - padRight) - end.right) : 999;
+    }),
+  );
+  expect(rightDeltas.length).toBeGreaterThanOrEqual(3);
+  for (const delta of rightDeltas) {
+    expect(delta).toBeLessThanOrEqual(2);
   }
 
   // #48: Switch to Unfinished scope and sort by Download speed (desc default) then reverse (asc).

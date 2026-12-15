@@ -640,7 +640,6 @@ export function AppShell() {
               <button id="library-refresh" type="button" className="icon-button small secondary" aria-label={t("Refresh")} title={t("Refresh")} hidden>{actionIcon('retry')}</button>
             </div>
           </div>
-          <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
         </div>
         <div id="library-selection" className="library-selection" hidden>
           <span id="library-selected-count"></span>
