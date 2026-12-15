@@ -643,10 +643,6 @@ func (n *KadNode) sendRawUDP(addr *net.UDPAddr, pkt []byte) error {
 	return err
 }
 
-func (n *KadNode) recordContactResponded(from *net.UDPAddr, senderID KadID, tcpPort uint16, version uint8) {
-	n.recordContactRespondedWithKey(from, senderID, tcpPort, version, 0)
-}
-
 func (n *KadNode) recordContactRespondedWithKey(from *net.UDPAddr, senderID KadID, tcpPort uint16, version uint8, peerUDPKey uint32) {
 	if from == nil || !isUsableKadIP(from.IP, n.allowLoopback) || from.Port <= 0 || from.Port > 65535 {
 		return

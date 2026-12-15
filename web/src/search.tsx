@@ -4,6 +4,7 @@ import { actionIcon } from './icons.js';
 import { bytes, isDirectHTTPSourceUrl, request } from './utils.js';
 import { renderInto, requiredElement } from './render.js';
 import { searchCategoryMaps, searchCategoryLabel, searchResultCategoryLabels } from './search-categories.js';
+import { EmptyState, SkeletonRows } from './ui-primitives.js';
 import type { ActionData, Torrent } from './types.js';
 
 const RESULT_BATCH_SIZE = 40;
@@ -315,6 +316,7 @@ export class SearchView {
   readonly resultRefineField = requiredElement('search-result-refine-field');
   readonly resultRefineInput = requiredElement<HTMLInputElement>('search-result-refine');
   readonly subscribeButton = requiredElement<HTMLButtonElement>('search-subscribe');
+  readonly activeChips = requiredElement('search-active-chips');
   readonly list = requiredElement('search-results');
   readonly providerList = requiredElement('search-provider-list');
   readonly protocolSwitch = requiredElement('search-protocol-switch');
@@ -390,6 +392,39 @@ export class SearchView {
       this.renderResults();
     });
     this.subscribeButton.addEventListener('click', () => { void this.subscribeCurrentSearch(); });
+    this.activeChips.addEventListener('click', event => {
+      const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-search-chip]');
+      const kind = btn?.dataset.searchChip;
+      if (!kind) return;
+      if (kind === 'reset') {
+        requiredElement('search-reset').click();
+        this.resultRefineQuery = '';
+        this.resultRefineInput.value = '';
+        this.renderResults();
+      } else if (kind === 'protocol') {
+        this.applyProtocolPreset('all');
+      } else if (kind === 'domain') {
+        this.applyDomainPreset('all');
+      } else if (kind === 'category') {
+        this.category.value = '';
+        this.category.dispatchEvent(new Event('custom-select-sync'));
+        this.updateCategoryAvailability();
+        this.filtersChanged();
+      } else if (kind === 'sort') {
+        this.sort.value = 'provider';
+        this.sort.dispatchEvent(new Event('custom-select-sync'));
+        this.renderResults();
+      } else if (kind === 'size') {
+        this.resultSizeFilter = 'all';
+        this.visibleResults = RESULT_BATCH_SIZE;
+        this.renderResults();
+      } else if (kind === 'refine') {
+        this.resultRefineQuery = '';
+        this.resultRefineInput.value = '';
+        this.visibleResults = RESULT_BATCH_SIZE;
+        this.renderResults();
+      }
+    });
     this.list.addEventListener('click', event => {
       const copyBtn = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-copy-source]');
       const source = copyBtn?.dataset.copySource;
@@ -1197,9 +1232,57 @@ export class SearchView {
     </>);
   }
 
+  private renderActiveChips(): void {
+    const chips: { key: string; label: string }[] = [];
+    if (!this.protocolSwitch.hidden) {
+      if (this.activeProtocol === 'bt') chips.push({ key: 'protocol', label: t('BT / Magnet') });
+      else if (this.activeProtocol === 'p2p') chips.push({ key: 'protocol', label: t('eD2K / KAD') });
+    }
+    if (this.activeDomain && this.activeDomain !== 'all') {
+      const domainLabel = domainDisplayLabel(this.activeDomain);
+      if (domainLabel) chips.push({ key: 'domain', label: domainLabel });
+    }
+    if (this.category.value) {
+      const cat = this.categoryMaps.categories.get(Number(this.category.value));
+      if (cat) chips.push({ key: 'category', label: searchCategoryLabel(this.categoryMaps.categories, cat.id) });
+    }
+    if (this.sort.value && this.sort.value !== 'provider') {
+      const label = this.sort.selectedOptions[0]?.textContent?.trim();
+      if (label) chips.push({ key: 'sort', label: `${t('Sort by')}: ${label}` });
+    }
+    if (this.resultSizeFilter !== 'all') {
+      const sizeLabels: Record<ResultSizeFilter, string> = {
+        all: '',
+        under500m: '< 500 MB',
+        over500m: '> 500 MB',
+        over1g: '> 1 GB',
+        over5g: '> 5 GB',
+      };
+      if (sizeLabels[this.resultSizeFilter]) chips.push({ key: 'size', label: sizeLabels[this.resultSizeFilter] });
+    }
+    if (this.resultRefineQuery) {
+      chips.push({ key: 'refine', label: `"${this.resultRefineQuery}"` });
+    }
+    this.activeChips.hidden = chips.length === 0;
+    if (chips.length === 0) {
+      renderInto(this.activeChips, null);
+      return;
+    }
+    renderInto(this.activeChips, <>
+      {chips.map(ch => (
+        <button key={ch.key} type="button" className="small secondary media-active-chip" data-search-chip={ch.key} aria-label={t`Clear ${ch.label}`}>
+          <span>{ch.label}</span>
+          <span className="media-chip-remove" aria-hidden="true">{actionIcon('close')}</span>
+        </button>
+      ))}
+      <button type="button" className="small text-button media-active-chip-clear" data-search-chip="reset">{t('Reset filters')}</button>
+    </>);
+  }
+
   renderResults(): void {
     this.list.setAttribute('aria-busy', String(!!this.controller));
     this.updateSubscribeButton();
+    this.renderActiveChips();
     let btCount = 0, p2pCount = 0;
     for (const result of this.results) {
       if (isP2PResult(result)) p2pCount++;
@@ -1268,8 +1351,18 @@ export class SearchView {
       return numeric(value(b.result)) - numeric(value(a.result)) || a.index - b.index;
     });
     const visibleRows = rows.slice(0, this.visibleResults);
-    renderInto(this.list, !visibleRows.length && this.results.length > 0
-      ? <p className="muted search-empty-filter">{t('No results match the current filter.')}</p>
+    renderInto(this.list, this.controller && !this.loadingMore && this.results.length === 0
+      ? <SkeletonRows count={5} label={t('Searching…')} />
+      : !visibleRows.length && this.results.length > 0
+      ? <EmptyState compact icon="search" title={t('No results match the current filter.')}
+          action={<button type="button" className="small secondary" onClick={() => {
+            this.resultProtocolFilter = 'all';
+            this.resultSizeFilter = 'all';
+            this.resultRefineQuery = '';
+            this.resultRefineInput.value = '';
+            this.visibleResults = RESULT_BATCH_SIZE;
+            this.renderResults();
+          }}>{t('Reset filters')}</button>} />
       : visibleRows.map(({ result, index }) => {
       const source = result.magnet || result.ed2k || result.torrent;
       const isDirectHTTP = !result.magnet && !result.ed2k && isDirectHTTPSourceUrl(result.torrent);

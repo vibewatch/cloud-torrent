@@ -7,6 +7,7 @@ import type { MediaImportPlan, MediaItem, MediaLocation, Release, WatchHistoryIt
 import { localizedRelease, loadChineseMetadata, loadChineseEpisode, metadataNotice } from './catalog-language.js';
 import { PreviewGallery, type PreviewImage } from './PreviewGallery';
 import { initializeActionMenus } from './ui-controls.js';
+import { SkeletonRows } from './ui-primitives.js';
 import type { SavedFilterView } from './SavedViewsBar.js';
 import { MediaImportEditor, validNaming } from './MediaImportEditor';
 import { MediaMetadataMatcher, type MetadataCandidate } from './MediaMetadataMatcher';
@@ -1516,6 +1517,7 @@ export class MediaLibraryView {
       renderInto(this.previewContent, null);
       if (this.loading || this.loadError) {
         renderInto(this.content, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
+          {this.loading && <SkeletonRows count={3} label={t('Loading your library…')} />}
           <h3>{this.loading ? t('Loading your library…') : t('Could not load media')}</h3>
           {!this.loading && <p>{t('Retry to load your media. Nothing has been changed.')}</p>}
           <button type="button" className="text-button" data-media-action={this.inspection || this.detailOpen ? 'back' : 'files'} disabled={this.working}>
@@ -1525,7 +1527,7 @@ export class MediaLibraryView {
         return;
       }
       renderInto(this.content, <div className="media-detail-empty">
-        <span aria-hidden="true">◫</span>
+        <span className="empty-state-icon" aria-hidden="true">{actionIcon('library')}</span>
         <h3>{this.catalogSelection ? t('Title unavailable') : this.query ? t('No matching media') : this.locationFilter ? t('No media in this location') : this.filter === 'pending' ? t('Nothing to review') : t('No media here yet')}</h3>
         <p>{this.query ? t('Try another name, change the view or location, or clear the search.') : t('Import completed audio and video from Downloads to build your media library.')}</p>
         <button type="button" className="primary" data-media-action={this.inspection || this.catalogSelection ? 'back' : this.query ? 'clear-search' : 'files'} disabled={this.working}>{this.inspection ? t('Back to files') : this.catalogSelection ? t('Back to media library') : this.query ? t('Clear filter') : t('Open Downloads')}</button>

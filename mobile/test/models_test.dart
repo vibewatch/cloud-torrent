@@ -1,3 +1,4 @@
+import 'package:cloud_torrent_mobile/app/theme.dart';
 import 'package:cloud_torrent_mobile/core/models/app_state.dart';
 import 'package:cloud_torrent_mobile/core/models/catalog.dart';
 import 'package:cloud_torrent_mobile/core/models/media.dart';
@@ -190,6 +191,23 @@ void main() {
       });
       expect(t.hasChineseSub, isTrue);
       expect(t.bestLink, startsWith('magnet:'));
+    });
+
+    test('CinemaColors and AppRadius match Web tokens.css parity (#59)', () {
+      expect(CinemaColors.accent.toARGB32(), 0xFFE50914);
+      expect(CinemaColors.darkBg.toARGB32(), 0xFF0B0B0D);
+      expect(CinemaColors.darkSurface.toARGB32(), 0xFF17171B);
+      expect(CinemaColors.darkBorder.toARGB32(), 0xFF303036);
+      expect(CinemaColors.success.toARGB32(), 0xFF55CFA1);
+      expect(CinemaColors.warning.toARGB32(), 0xFFF29C38);
+      expect(AppRadius.small, 4.0);
+      expect(AppRadius.item, 6.0);
+      expect(AppRadius.control, 8.0);
+      expect(AppRadius.panel, 12.0);
+      expect(AppRadius.dialog, 16.0);
+      final dark = buildCinemaDarkTheme();
+      expect(dark.scaffoldBackgroundColor, CinemaColors.darkBg);
+      expect(dark.colorScheme.primary, CinemaColors.accent);
     });
   });
 }

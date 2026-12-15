@@ -138,7 +138,6 @@ class AppStrings {
   String get upNextIn => _t('Next episode in', '即将播放下一集');
   String get offlineDownloads => _t('Offline downloads', '离线缓存');
   String get downloadOffline => _t('Save offline', '离线缓存');
-  String get offlineSaved => _t('Saved for offline playback', '已缓存至本地，无网可看');
   String get offlineMode => _t('Offline playback', '本地离线播放');
   String get chooseFiles => _t('Choose files', '选择文件');
   String get organizeAndImport => _t('Organize & import', '整理并入库');
@@ -214,7 +213,6 @@ class AppStrings {
   String get refreshNetwork => _t('Refresh P2P', '刷新网络');
   String get highId => _t('HighID', 'HighID');
   String get lowId => _t('LowID', 'LowID');
-  String get serverInfo => _t('Server & Storage', '服务器与存储');
   String get diskFree => _t('Disk free', '剩余空间');
   String get version => _t('Version', '版本');
   String get rateLimit => _t('Rate limit', '限速状态');

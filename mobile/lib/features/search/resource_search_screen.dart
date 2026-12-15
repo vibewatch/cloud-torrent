@@ -9,6 +9,7 @@ import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/search.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/cinema_widgets.dart';
 
 enum _ProtocolFilter { all, bt, p2p }
 enum _SearchSort { health, size, name }
@@ -173,7 +174,6 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final theme = Theme.of(context);
     final visible = _visibleResults();
 
     return Column(
@@ -308,25 +308,15 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                       ),
                     )
                   : _lastQuery.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(28),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.travel_explore_rounded, size: 48, color: theme.colorScheme.onSurface.withValues(alpha: 0.35)),
-                                const SizedBox(height: 12),
-                                Text(
-                                  s.searchEmptyPrompt,
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.68)),
-                                ),
-                              ],
-                            ),
-                          ),
+                      ? CinemaEmptyState(
+                          icon: Icons.travel_explore_rounded,
+                          message: s.searchEmptyPrompt,
                         )
                       : visible.isEmpty
-                          ? Center(child: Text(s.noSearchResults))
+                          ? CinemaEmptyState(
+                              icon: Icons.search_off_rounded,
+                              message: s.noSearchResults,
+                            )
                           : ListView.separated(
                               padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                               itemCount: visible.length + (_hasMore ? 1 : 0),
@@ -365,7 +355,10 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                                                 spacing: 6,
                                                 runSpacing: 4,
                                                 children: [
-                                                  _ProtoTag(protocolDisplayLabel(item.protocol), isEd2k: item.isP2pEd2k),
+                                                  CinemaBadge(
+                                                    protocolDisplayLabel(item.protocol),
+                                                    color: item.isP2pEd2k ? CinemaColors.info : CinemaColors.accent,
+                                                  ),
                                                   if (item.size > 0) _MetaText(formatBytes(item.size)),
                                                   if (item.healthCount > 0) _MetaText('↑ ${item.healthCount}'),
                                                   if (item.provider.isNotEmpty) _MetaText(item.provider),
@@ -402,26 +395,6 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                             ),
         ),
       ],
-    );
-  }
-}
-
-class _ProtoTag extends StatelessWidget {
-  const _ProtoTag(this.label, {required this.isEd2k});
-
-  final String label;
-  final bool isEd2k;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = isEd2k ? CinemaColors.info : CinemaColors.accent;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: c.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c)),
     );
   }
 }

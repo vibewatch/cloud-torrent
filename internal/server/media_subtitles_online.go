@@ -560,18 +560,6 @@ type openSubtitleItem struct {
 	SubDownloadLink  string `json:"SubDownloadLink"`
 }
 
-func (s *Server) searchOnlineSubtitles(
-	ctx context.Context,
-	movieHash string,
-	movieByteSize int64,
-	imdbID string,
-	season int,
-	episode int,
-	queryText string,
-) ([]onlineSubtitleResult, error) {
-	return s.searchOnlineSubtitlesWithShooter(ctx, movieHash, "", "", movieByteSize, imdbID, season, episode, queryText)
-}
-
 func (s *Server) searchOnlineSubtitlesWithShooter(
 	ctx context.Context,
 	movieHash string,

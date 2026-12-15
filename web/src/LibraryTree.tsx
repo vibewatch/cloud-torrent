@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { t, language } from './i18n';
 import { actionIcon, fileIcon } from './icons';
 import { TransferAction, TransferFileRow } from './Transfers';
-import { awaitingArchive, bytes, canSeedTransfer, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, protocolBadgeLabel, torrentAttentionReason, torrentStatus, torrentStatusCode } from './utils';
+import { awaitingArchive, bytes, canSeedTransfer, clamp, downloadFinished, etaLabel, fileComplete, fileKind, fileURL, isMedia, protocolBadgeLabel, torrentAttentionReason, torrentDownloadedBytes, torrentProgressPercent, torrentStatus, torrentStatusCode, torrentTargetBytes } from './utils';
 import type { Configuration, LibraryFile, Torrent, TorrentFile } from './types';
 import type { LibraryStore } from './library-store';
 
@@ -48,6 +48,16 @@ const emptyFileStates = new Map<string, { error: string; loading: boolean; loade
 const noopSelection = () => {};
 const naturalNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
+function transferMetrics(torrent: Torrent) {
+  const finished = downloadFinished(torrent);
+  const selectedTarget = Number(torrent.SelectedSize) > 0 && Number(torrent.SelectedSize) < Number(torrent.Size);
+  const targetBytes = torrentTargetBytes(torrent);
+  const downloadedBytes = torrentDownloadedBytes(torrent);
+  const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '') || (!finished && targetBytes <= 0);
+  const progress = unknownSize || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : torrentProgressPercent(torrent);
+  return { finished, selectedTarget, targetBytes, downloadedBytes, unknownSize, progress };
+}
+
 export function LibraryTree(props: Props) {
   const {
     library, paginated, selecting, selected, ready, busy,
@@ -86,13 +96,7 @@ export function LibraryTree(props: Props) {
 
   function renderTransferEntry(hash: string, torrent: Torrent) {
     const fileState = fileStates.get(hash), tFiles = getTorrentFiles(hash, torrent);
-    const selectedTarget = Number(torrent.SelectedSize) > 0 && Number(torrent.SelectedSize) < Number(torrent.Size);
-    const finished = downloadFinished(torrent);
-    const targetBytes = selectedTarget ? torrent.SelectedSize : torrent.Size;
-    const downloadedBytes = selectedTarget ? torrent.SelectedDownloaded : torrent.Downloaded;
-    const unknownSize = !torrent.Loaded || ['metadata', 'review-metadata'].includes(torrent.Status || '') || (!finished && Number(targetBytes) <= 0);
-    const progress = unknownSize || (torrent.Status === 'waiting' && !torrent.SelectedSize) ? 0 : selectedTarget ?
-      clamp(Number(torrent.SelectedDownloaded) / Number(torrent.SelectedSize) * 100) : clamp(torrent.Percent);
+    const { finished, selectedTarget, targetBytes, downloadedBytes, unknownSize, progress } = transferMetrics(torrent);
     const status = torrentStatusCode(torrent, config);
     const archiveOnly = awaitingArchive(torrent);
     const complete = finished || ['complete', 'selected-complete', 'seeding'].includes(status);
@@ -175,12 +179,12 @@ export function LibraryTree(props: Props) {
     const status = fusedTorrent ? torrentStatusCode(fusedTorrent, config) : '';
     const archiveOnly = fusedTorrent ? awaitingArchive(fusedTorrent) : false;
     const retryable = fusedTorrent ? (!!fusedTorrent.Error || fusedTorrent.Status === 'error') : false;
-    const selectedTarget = fusedTorrent ? Number(fusedTorrent.SelectedSize) > 0 && Number(fusedTorrent.SelectedSize) < Number(fusedTorrent.Size) : false;
-    const targetBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedSize : fusedTorrent.Size) : undefined;
-    const downloadedBytes = fusedTorrent ? (selectedTarget ? fusedTorrent.SelectedDownloaded : fusedTorrent.Downloaded) : undefined;
-    const unknownSize = fusedTorrent ? (!fusedTorrent.Loaded || ['metadata', 'review-metadata'].includes(fusedTorrent.Status || '') || (!finished && Number(targetBytes) <= 0)) : false;
-    const progress = fusedTorrent ? (unknownSize || (fusedTorrent.Status === 'waiting' && !fusedTorrent.SelectedSize) ? 0 : selectedTarget ?
-      clamp(Number(fusedTorrent.SelectedDownloaded) / Number(fusedTorrent.SelectedSize) * 100) : clamp(fusedTorrent.Percent)) : 0;
+    const fusedMetrics = fusedTorrent ? transferMetrics(fusedTorrent) : null;
+    const selectedTarget = fusedMetrics?.selectedTarget ?? false;
+    const targetBytes = fusedMetrics?.targetBytes;
+    const downloadedBytes = fusedMetrics?.downloadedBytes;
+    const unknownSize = fusedMetrics?.unknownSize ?? false;
+    const progress = fusedMetrics?.progress ?? 0;
     const fileState = fusedHash ? fileStates.get(fusedHash) : undefined;
     const fusedIsHTTP = fusedTorrent?.Protocol === 'http';
     const fusedCanSeed = canSeedTransfer(fusedTorrent, config);

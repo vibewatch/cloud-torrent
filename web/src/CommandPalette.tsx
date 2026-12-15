@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from './i18n.js';
+import { actionIcon } from './icons.js';
+import { openPromptDialog } from './prompt-dialog.js';
+import { getThemeMode, setThemeMode, type ThemeMode } from './theme.js';
 import { activeProfileId, errorMessage, request, setActiveProfileId } from './utils.js';
 
 interface UserProfile {
@@ -13,6 +16,7 @@ interface UserProfile {
 export function ProfileSwitcherPopover({ onProfileChanged }: { onProfileChanged: () => void }) {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [currentId, setCurrentId] = useState<string>(activeProfileId());
+  const [themeMode, setLocalTheme] = useState<ThemeMode>(() => getThemeMode());
   const [msg, setMsg] = useState('');
 
   const load = useCallback(async () => {
@@ -34,22 +38,40 @@ export function ProfileSwitcherPopover({ onProfileChanged }: { onProfileChanged:
     const pop = document.getElementById('profile-switcher-menu');
     if (!pop) return;
     const onToggle = (ev: Event) => {
-      if ((ev as ToggleEvent).newState === 'open') void load();
+      if ((ev as ToggleEvent).newState === 'open') {
+        setLocalTheme(getThemeMode());
+        void load();
+      }
     };
+    const onThemeChange = () => setLocalTheme(getThemeMode());
     pop.addEventListener('toggle', onToggle);
-    return () => pop.removeEventListener('toggle', onToggle);
+    window.addEventListener('cloud-torrent:theme-change', onThemeChange);
+    return () => {
+      pop.removeEventListener('toggle', onToggle);
+      window.removeEventListener('cloud-torrent:theme-change', onThemeChange);
+    };
   }, [load]);
 
   const selectProfile = async (p: UserProfile) => {
     setMsg('');
     if (p.hasPin && p.id !== currentId) {
-      const pin = window.prompt(t('Enter profile PIN')) || '';
-      if (!pin.trim()) return;
+      const pop = document.getElementById('profile-switcher-menu') as (HTMLElement & { hidePopover?: () => void }) | null;
+      pop?.hidePopover?.();
+      const pin = (await openPromptDialog({
+        title: t('Enter profile PIN'),
+        message: t`Enter PIN for ${p.name}`,
+        placeholder: '••••',
+        inputType: 'password',
+        inputMode: 'numeric',
+        confirmLabel: t('Unlock'),
+        requiredMessage: t('Enter the profile PIN.'),
+      }))?.trim() || '';
+      if (!pin) return;
       try {
         await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: pin.trim() }),
+          body: JSON.stringify({ pin }),
         });
       } catch (err) {
         setMsg(errorMessage(err));
@@ -65,6 +87,11 @@ export function ProfileSwitcherPopover({ onProfileChanged }: { onProfileChanged:
     onProfileChanged();
   };
 
+  const applyThemeChoice = (next: ThemeMode) => {
+    setThemeMode(next);
+    setLocalTheme(next);
+  };
+
   return <div className="profile-popover-body">
     <div className="profile-popover-title">{t('Switch family profile')}</div>
     {profiles.map(p => <button key={p.id} type="button" className={`profile-popover-item${p.id === currentId ? ' active' : ''}`}
@@ -73,6 +100,12 @@ export function ProfileSwitcherPopover({ onProfileChanged }: { onProfileChanged:
       <span className="muted">{p.role}{p.hasPin ? ' 🔒' : ''}</span>
     </button>)}
     <div className="profile-popover-footer">
+      <div className="profile-popover-title">{t('Appearance')}</div>
+      <div className="theme-mode-switch" role="group" aria-label={t('Appearance')}>
+        <button type="button" className={`small ${themeMode === 'dark' ? 'primary' : 'secondary'}`} aria-pressed={themeMode === 'dark'} onClick={() => applyThemeChoice('dark')}>{actionIcon('moon')}{t('Dark')}</button>
+        <button type="button" className={`small ${themeMode === 'light' ? 'primary' : 'secondary'}`} aria-pressed={themeMode === 'light'} onClick={() => applyThemeChoice('light')}>{actionIcon('sun')}{t('Light')}</button>
+        <button type="button" className={`small ${themeMode === 'system' ? 'primary' : 'secondary'}`} aria-pressed={themeMode === 'system'} onClick={() => applyThemeChoice('system')}>{t('Auto')}</button>
+      </div>
       <button type="button" className="small secondary" onClick={async () => {
         try { await request('/api/auth/logout', { method: 'POST' }); location.assign('/login'); } catch { /* ignore */ }
       }}>{t('Sign out session')}</button>
@@ -187,6 +220,11 @@ export function CommandPalette({
             <span>⚙️ {s.label}</span>
           </button>)}
         </>}
+      </div>
+      <div className="cmdk-footer" aria-hidden="true">
+        <span><kbd>/</kbd> {t('Focus search')}</span>
+        <span><kbd>Ctrl+K</kbd> {t('Quick jump')}</span>
+        <span><kbd>Esc</kbd> {t('Close / exit selection')}</span>
       </div>
     </div>
   </div>;

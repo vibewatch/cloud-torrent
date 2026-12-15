@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -45,11 +44,7 @@ func (n fleetNode) toPublic() publicFleetNode {
 }
 
 func (s *Server) fleetFilePath() string {
-	dir := stateDirectory(s.ConfigPath)
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "fleet-nodes.json")
+	return s.stateFilePath("fleet-nodes.json")
 }
 
 func (s *Server) ensureFleetLoadedLocked() {
@@ -79,19 +74,12 @@ func (s *Server) saveFleetLocked() error {
 	if p == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	list := make([]fleetNode, 0, len(s.fleetNodes))
 	for _, n := range s.fleetNodes {
 		list = append(list, n)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicStateFile(p, data)
+	return writeAtomicStateJSON(p, list)
 }
 
 func (n fleetNode) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {

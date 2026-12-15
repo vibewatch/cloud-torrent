@@ -427,6 +427,25 @@ func writeAtomicStateFile(path string, data []byte) error {
 	return nil
 }
 
+func (s *Server) stateFilePath(name string) string {
+	dir := stateDirectory(s.ConfigPath)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, name)
+}
+
+func writeAtomicStateJSON(path string, value any) error {
+	if path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomicStateFile(path, data)
+}
+
 func clampFloat(value, low, high float64) float64 {
 	return min(max(value, low), high)
 }

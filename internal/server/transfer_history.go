@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -27,11 +26,7 @@ type transferHistoryEntry struct {
 }
 
 func (s *Server) transferHistoryPath() string {
-	dir := stateDirectory(s.ConfigPath)
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "transfer-history.json")
+	return s.stateFilePath("transfer-history.json")
 }
 
 func (s *Server) ensureTransferHistoryLoadedLocked() {
@@ -52,18 +47,7 @@ func (s *Server) ensureTransferHistoryLoadedLocked() {
 }
 
 func (s *Server) saveTransferHistoryLocked() error {
-	p := s.transferHistoryPath()
-	if p == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(s.transferHistory, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicStateFile(p, data)
+	return writeAtomicStateJSON(s.transferHistoryPath(), s.transferHistory)
 }
 
 func (s *Server) recordTransferHistory(entry transferHistoryEntry) {

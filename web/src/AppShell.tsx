@@ -72,7 +72,7 @@ export function AppShell() {
 
   <main id="main" tabIndex={-1} aria-labelledby="page-title">
     <h1 id="page-title" className="sr-only">{t("Movies & TV")}</h1>
-    <div id="notice" role="status" aria-atomic="true" className="notice" hidden><span></span><button aria-label={t("Dismiss notification")}>×</button></div>
+    <div id="notice" role="status" aria-atomic="true" className="notice" hidden><span></span><button type="button" className="icon-button small secondary" aria-label={t("Dismiss notification")} title={t("Close")}>{actionIcon('close')}</button></div>
     <div id="health-warning" role="status" className="inline-alert warning" hidden></div>
 
     <dialog id="confirm-dialog" className="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
@@ -80,6 +80,19 @@ export function AppShell() {
       <p id="confirm-message"></p>
       <p id="confirm-error" className="dialog-error" role="alert" hidden></p>
       <div className="confirm-actions"><button id="confirm-cancel" type="button" autoFocus>{t("Cancel")}</button><button id="confirm-secondary" className="secondary" type="button" hidden>{t("Keep incomplete files")}</button><button id="confirm-delete" className="danger" type="button">{t("Delete")}</button></div>
+    </dialog>
+
+    <dialog id="prompt-dialog" className="confirm-dialog prompt-dialog" aria-labelledby="prompt-title">
+      <form id="prompt-form">
+        <h2 id="prompt-title"></h2>
+        <p id="prompt-message" className="muted" hidden></p>
+        <input id="prompt-input" type="text" maxLength={200} />
+        <p id="prompt-error" className="torrent-error" role="alert" hidden></p>
+        <div className="panel-actions">
+          <button id="prompt-cancel" type="button" className="secondary">{t("Cancel")}</button>
+          <button id="prompt-submit" type="submit" className="primary">{t("Confirm")}</button>
+        </div>
+      </form>
     </dialog>
 
     <section id="settings-dialog" className="inline-panel panel settings-panel settings-page" aria-labelledby="settings-title" hidden>
@@ -581,7 +594,7 @@ export function AppShell() {
         </div>
       </section>
 
-      <section id="library-view" className="panel">
+      <section id="library-view" className="panel page-shell-canvas">
         <div className="section-heading library-heading">
           <div className="library-heading-top">
             <div className="library-title-group">
@@ -642,12 +655,12 @@ export function AppShell() {
         <p id="library-filter-help" className="library-filter-help" hidden>{t("Searches names in this folder, including items not yet loaded. Subfolders are not searched.")}</p>
         <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
-        <div id="library-empty" className="empty"><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search resources")}</button></div>
+        <div id="library-empty" className="empty empty-state"><span className="empty-state-icon" aria-hidden="true">{actionIcon('download')}</span><h3 id="library-empty-title">{t("No files or downloads yet")}</h3><p id="library-empty-description">{t("Paste a magnet link above, drop a .torrent file, or browse Movies & TV to start downloading.")}</p><button id="empty-search" className="primary" type="button">{t("Search resources")}</button></div>
       </section>
       <section id="file-media-inspector" className="file-media-inspector" aria-label={t("Inspect media")} hidden></section>
     </div>
 
-    <section id="discover-view" className="panel" hidden>
+    <section id="discover-view" className="panel page-shell-canvas" hidden>
       <div className="section-heading"><div><h2>{t("Resource search")}</h2><p>{t("Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.")}</p></div></div>
       <form id="search-form" className="discover-search">
         <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
@@ -692,6 +705,7 @@ export function AppShell() {
         <label id="search-result-refine-field" className="search-refine-field" hidden><span className="sr-only">{t("Refine loaded results")}</span><input id="search-result-refine" type="search" maxLength={120} placeholder={t("Refine results (e.g. 2160p, HEVC)…")} /></label>
         <button id="search-subscribe" type="button" className="small secondary search-subscribe-btn" hidden>{t("Subscribe")}</button>
       </div>
+      <div id="search-active-chips" className="media-active-chips" role="group" aria-label={t("Active filters")} hidden></div>
       <div id="search-results" className="rows"></div>
       <div id="search-result-actions" className="search-result-actions" hidden>
         <p id="search-page-status" role="status" hidden></p>
@@ -822,8 +836,8 @@ export function AppShell() {
       <div id="movie-wall" className="movie-wall"></div>
       <div className="movie-more-action"><button id="movies-show-more" className="secondary" type="button" hidden>{t("Show more")}</button></div>
       <p id="movies-cover-credit" className="movie-more-action muted" hidden>{t("Additional TV covers from")}{" "}<a href="https://www.tvmaze.com" target="_blank" rel="noopener noreferrer">{t("TVmaze")}</a></p>
-      <div id="movies-empty" className="empty" hidden>
-        <span aria-hidden="true">☆</span>
+      <div id="movies-empty" className="empty empty-state" hidden>
+        <span className="empty-state-icon" aria-hidden="true">{actionIcon('film')}</span>
         <h3 id="movies-empty-title">{t("No releases available yet")}</h3>
         <p id="movies-empty-description">{t("New verified releases appear here as the catalog refreshes.")}</p>
         <button id="movies-retry" className="primary" type="button">{t("Try again")}</button>

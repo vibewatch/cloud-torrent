@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -26,11 +25,7 @@ type savedFilterView struct {
 }
 
 func (s *Server) savedViewsFilePath() string {
-	dir := stateDirectory(s.ConfigPath)
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "saved_views.json")
+	return s.stateFilePath("saved_views.json")
 }
 
 func (s *Server) ensureSavedViewsLoadedLocked() {
@@ -54,18 +49,7 @@ func (s *Server) ensureSavedViewsLoadedLocked() {
 }
 
 func (s *Server) saveSavedViewsLocked() error {
-	p := s.savedViewsFilePath()
-	if p == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(s.savedViews, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicStateFile(p, data)
+	return writeAtomicStateJSON(s.savedViewsFilePath(), s.savedViews)
 }
 
 func newSavedViewID() string {

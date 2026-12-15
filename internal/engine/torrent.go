@@ -146,23 +146,6 @@ func topPathSegment(p string) string {
 	return p
 }
 
-func (t *Torrent) rootPathLocked() string {
-	if t.ext != nil {
-		snap := t.ext.snapshot()
-		if !snap.loaded || snap.path == "" {
-			return ""
-		}
-		return topPathSegment(snap.path)
-	}
-	if t.t == nil || t.t.Info() == nil {
-		return ""
-	}
-	if files := t.t.Files(); len(files) > 0 {
-		return topPathSegment(files[0].Path())
-	}
-	return t.t.Name()
-}
-
 func (t *Torrent) updateTransfer(source *torrent.Torrent) {
 	t.Name = source.Name()
 	t.Loaded = source.Info() != nil

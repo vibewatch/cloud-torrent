@@ -108,10 +108,6 @@ func (e *Engine) unregisterED2KTransferHook(fileHash [16]byte, h *ed2kTransferHo
 	e.ed2kCallbackMu.Unlock()
 }
 
-func (e *Engine) expectED2KCallback(remoteUserHash, fileHash [16]byte) {
-	e.expectED2KCallbackWithTTL(remoteUserHash, fileHash, 5*time.Minute)
-}
-
 func (e *Engine) expectED2KCallbackWithTTL(remoteUserHash, fileHash [16]byte, ttl time.Duration) {
 	if remoteUserHash == ([16]byte{}) || fileHash == ([16]byte{}) || ttl <= 0 {
 		return

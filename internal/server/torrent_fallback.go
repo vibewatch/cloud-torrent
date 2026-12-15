@@ -134,10 +134,6 @@ func candidateMatchesHint(hint releaseHint, candidateName string) bool {
 	return strictTitleYearMatch(hint.Title, hint.Year, candidateName)
 }
 
-func (s *Server) replaceTorrentSource(ctx context.Context, hash string) (*batchMatchedCandidate, error) {
-	return s.replaceTorrentSourceWithMode(ctx, hash, false, "manual_swap")
-}
-
 func (s *Server) replaceTorrentSourceWithMode(ctx context.Context, hash string, automatic bool, reason string) (*batchMatchedCandidate, error) {
 	summaries := s.engine.GetTorrentSummaries()
 	cur, ok := summaries[hash]

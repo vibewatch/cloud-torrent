@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SegmentedControl, SwitchField } from '../../web/src/controls.tsx';
@@ -86,7 +86,8 @@ test('all action and file SVG icon subpaths start inside the 24x24 viewBox', () 
   const actions = ['folder', 'browse', 'library', 'search', 'preferences', 'close', 'previous', 'next', 'prevTrack', 'nextTrack',
     'audio', 'audioTrack', 'captions', 'addCaptions', 'compatible', 'settings', 'studio', 'play', 'download', 'delete', 'pause', 'resume', 'retry', 'plus',
     'pip', 'camera', 'help', 'sparkles', 'globe', 'picture', 'bookmark', 'rotate', 'loop',
-    'back', 'up', 'checklist', 'check', 'external', 'film', 'tv', 'music', 'star', 'activity'];
+    'back', 'up', 'priority', 'sortAsc', 'sortDesc', 'moveFolder', 'checklist', 'check', 'external', 'film', 'tv', 'music', 'star', 'activity',
+    'copy', 'airplay', 'skipForward', 'eye', 'sun', 'moon'];
   const files = ['folder', 'movie.mkv', 'song.flac', 'cover.jpg', 'pack.zip', 'sub.srt', 'item.torrent', 'readme.txt', 'data.bin'];
   const markups = [
     ...actions.map(name => [name, renderToStaticMarkup(actionIcon(name))]),
@@ -103,5 +104,44 @@ test('all action and file SVG icon subpaths start inside the 24x24 viewBox', () 
       assert.ok(x >= 0 && x <= 24 && y >= 0 && y <= 24, `Out-of-bounds subpath start (${x}, ${y}) in ${name}: ${path}`);
     }
   }
+});
+
+test('Web UI components never invoke browser-native prompt, alert, or confirm dialogs (#54, #60)', async () => {
+  const dir = new URL('../../web/src/', import.meta.url);
+  const files = (await readdir(dir)).filter(f => /\.(ts|tsx)$/.test(f));
+  for (const file of files) {
+    const raw = await readFile(new URL(file, dir), 'utf8');
+    // Strip the user-copied external browser bookmarklet string literal.
+    const sanitized = raw.replace(/`javascript:\(function\(\)\{[\s\S]*?\}\)\(\);`/g, '""');
+    assert.doesNotMatch(sanitized, /\bwindow\.(?:prompt|confirm|alert)\s*\(/, `Native browser dialog used in ${file}`);
+  }
+});
+
+test('responsive width breakpoints in app.css follow the canonical scale (#56, #60)', async () => {
+  const css = await readFile(new URL('../../web/src/app.css', import.meta.url), 'utf8');
+  const allowed = new Set(['1024px', '901px', '900px', '700px', '460px']);
+  for (const [, width] of css.matchAll(/@media\s*\((?:max|min)-width:\s*(\d+px)\)/g)) {
+    assert.ok(allowed.has(width), `Non-canonical responsive width breakpoint in app.css: ${width}`);
+  }
+});
+
+test('React TSX close and dismiss buttons use SVG icons instead of raw × text (#55, #60)', async () => {
+  const dir = new URL('../../web/src/', import.meta.url);
+  const files = (await readdir(dir)).filter(f => f.endsWith('.tsx'));
+  for (const file of files) {
+    const src = await readFile(new URL(file, dir), 'utf8');
+    assert.doesNotMatch(src, /<button\b[^>]*>\s*×\s*<\/button>/, `Raw × close button found in ${file}`);
+  }
+});
+
+test('Web tokens.css and Flutter theme.dart maintain cross-platform color & radius parity (#58, #59)', async () => {
+  const tokens = await readFile(new URL('../../web/src/tokens.css', import.meta.url), 'utf8');
+  const flutterTheme = await readFile(new URL('../../mobile/lib/app/theme.dart', import.meta.url), 'utf8');
+  assert.match(tokens, /:root\[data-theme="light"\]/);
+  assert.match(tokens, /--accent:\s*#e50914/i);
+  assert.match(flutterTheme, /accent\s*=\s*Color\(0xFFE50914\)/);
+  assert.match(flutterTheme, /darkBg\s*=\s*Color\(0xFF0B0B0D\)/);
+  assert.match(flutterTheme, /darkSurface\s*=\s*Color\(0xFF17171B\)/);
+  assert.match(flutterTheme, /panel\s*=\s*12\.0/);
 });
 

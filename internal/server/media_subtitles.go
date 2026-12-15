@@ -499,10 +499,6 @@ func (m *mediaManager) extractSubtitleWindowClocked(ctx context.Context, source,
 	return output.data, winStart, winEnd, nil
 }
 
-func (m *mediaManager) pgsSubtitlesWindow(ctx context.Context, source string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
-	return m.pgsSubtitlesWindowWithClock(ctx, source, "", streamIndex, atSec)
-}
-
 func (m *mediaManager) pgsSubtitlesWindowWithClock(ctx context.Context, source, clockMap string, streamIndex int, atSec float64) ([]byte, float64, float64, error) {
 	return m.extractSubtitleWindowClocked(ctx, source, clockMap, streamIndex, atSec, true)
 }

@@ -2411,8 +2411,20 @@ document.addEventListener('keydown', event => {
   const active = document.activeElement;
   const inField = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement ||
     (active instanceof HTMLElement && active.isContentEditable);
-  const modalOpen = ($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open;
+  const promptDialog = document.getElementById('prompt-dialog') as HTMLDialogElement | null;
+  const moveDialog = document.getElementById('library-move-dialog') as HTMLDialogElement | null;
+  const modalOpen = ($('confirm-dialog') as HTMLDialogElement).open || ($('movie-dialog') as HTMLDialogElement).open ||
+    Boolean(promptDialog?.open) || Boolean(moveDialog?.open);
   if (modalOpen) return;
+  if (event.key === 'Escape' && activeView === 'library' && selectingFiles && !cmdPaletteOpen) {
+    event.preventDefault();
+    selectingFiles = false;
+    selectedFiles.clear();
+    selectedTransfers.clear();
+    renderLibrary();
+    $('library-select').focus({ preventScroll: true });
+    return;
+  }
   if (event.altKey && !event.ctrlKey && !event.metaKey) {
     const viewByKey: Record<string, View> = { '1': 'movies', '2': 'discover', '3': 'library', '4': 'media', ',': 'settings' };
     const targetView = viewByKey[event.key];
@@ -2429,6 +2441,7 @@ document.addEventListener('keydown', event => {
       discover: 'search-query',
       library: 'library-filter',
       media: 'media-filter',
+      settings: 'settings-search',
     };
     const id = targetInputId[activeView];
     if (id) {

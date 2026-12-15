@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { t } from './i18n.js';
+import { actionIcon } from './icons.js';
+import { openPromptDialog } from './prompt-dialog.js';
 import { activeProfileId, errorMessage, request } from './utils.js';
 
 export interface SavedFilterView {
@@ -42,7 +44,12 @@ export function SavedViewsBar({ scope, profileSeq, getCurrentSnapshot, onApplyVi
   }, [load, profileSeq]);
 
   const saveNewView = async () => {
-    const name = window.prompt(t('Name this saved view'))?.trim() || '';
+    const name = (await openPromptDialog({
+      title: t('Save current view'),
+      placeholder: t('Name this saved view'),
+      confirmLabel: t('Save'),
+      requiredMessage: t('Enter a name for this saved view.'),
+    }))?.trim() || '';
     if (!name) return;
     setSaving(true);
     try {
@@ -86,7 +93,13 @@ export function SavedViewsBar({ scope, profileSeq, getCurrentSnapshot, onApplyVi
   const renameActiveView = async () => {
     const cur = views.find(v => v.id === activeId);
     if (!cur) return;
-    const nextName = window.prompt(t('Rename saved view'), cur.name)?.trim() || '';
+    const nextName = (await openPromptDialog({
+      title: t('Rename saved view'),
+      defaultValue: cur.name,
+      placeholder: t('Name this saved view'),
+      confirmLabel: t('Rename'),
+      requiredMessage: t('Enter a name for this saved view.'),
+    }))?.trim() || '';
     if (!nextName || nextName === cur.name) return;
     setSaving(true);
     try {
@@ -130,8 +143,8 @@ export function SavedViewsBar({ scope, profileSeq, getCurrentSnapshot, onApplyVi
           onClick={() => { setActiveId(v.id); onApplyView(v); }}>
           {v.name}
         </button>
-        <button type="button" className="small secondary saved-view-del" aria-label={t`Delete ${v.name}`}
-          disabled={saving} onClick={() => void deleteView(v)}>×</button>
+        <button type="button" className="icon-button small secondary saved-view-del" aria-label={t`Delete ${v.name}`}
+          disabled={saving} onClick={() => void deleteView(v)}>{actionIcon('close')}</button>
       </span>)}
       <button type="button" className="small secondary" data-action-save-view={scope} disabled={saving} onClick={() => void saveNewView()}>
         + {t('Save current view')}

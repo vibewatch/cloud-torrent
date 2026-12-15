@@ -772,20 +772,6 @@ func metadataTitleQueries(rawTitle string) []string {
 	return out
 }
 
-func titleMatchesQuery(candidateName string, queryNorms []string) bool {
-	norm := normalizeMovieTitle(candidateName)
-	if norm != "" && slices.Contains(queryNorms, norm) {
-		return true
-	}
-	trimmed := strings.TrimSpace(candidateName)
-	for _, q := range queryNorms {
-		if q != "" && strings.EqualFold(trimmed, q) {
-			return true
-		}
-	}
-	return false
-}
-
 func queryMatchKeys(queries []string) []string {
 	var keys []string
 	for _, q := range queries {

@@ -4,6 +4,24 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.108] — Global UI Specification Unification, Theme Parity & Holistic Codebase Refactoring (#53–#60)
+
+### Added & Improved
+- **Unified Full-Canvas Page Shell (`#53`):** Aligned `Resource search` and `Downloads` with `Movies & TV`, `Media library`, and `Settings` via `.page-shell-canvas` so all 5 primary views share one consistent full-canvas layout rhythm and bottom-bordered header hierarchy.
+- **Accessible In-App Prompt Modal (`#54`):** Added `<dialog id="prompt-dialog">` (`web/src/prompt-dialog.ts`) with inline validation, masked `type="password"` PIN entry, and focus restoration, replacing all 4 remaining browser-native `window.prompt()` calls across `SavedViewsBar`, `CommandPalette`, and `SettingsDomainPanels`.
+- **Standardized Controls, Single-Track Settings Save & Semantic Errors (`#55`):** Replaced raw `×` close buttons with `actionIcon('close')`, converted boolean toggles in `SettingsDomainPanels` and `DownloadsWorkbench` to `SwitchField`, unified API key / proxy / watch-sync saving onto the dirty-only floating `Save settings` bar, and rendered panel errors with semantic `.torrent-error` + `role="alert"`.
+- **Canonical Breakpoints & Shared UI Primitives (`#56`):** Consolidated 10 scattered CSS media-query widths into 4 canonical breakpoints (`1024px`, `900px`, `700px`, `460px`), and introduced reusable `EmptyState` and `SkeletonRows` (`web/src/ui-primitives.tsx`) across Search, Media Library, Settings, and Downloads Workbench.
+- **Resource Search Filter Chips & Global Keyboard Shortcuts (`#57`):** Added removable `#search-active-chips` + `Reset filters` bar matching `Movies & TV` and `Media library`, extended `/` focus shortcut to Settings, added `Esc` to exit Downloads selection mode, and surfaced shortcut hints in `CommandPalette`.
+- **Web Dark / Light / System Theme Support (`#58`):** Added `:root[data-theme="light"]` semantic palette overrides in `web/src/tokens.css`, zero-flash startup initialization (`web/src/theme.ts`), and Appearance controls in both Settings and the Profile Switcher popover.
+- **Flutter Mobile Token Parity & Shared Widgets (`#59`):** Aligned `CinemaColors` and `AppRadius` in `mobile/lib/app/theme.dart` 1:1 with `web/src/tokens.css` (`#E50914`, `#0B0B0D`, `#17171B`, `4/6/8/12/16px` radii), added `AppSpacing` / `AppTextStyles` and shared `CinemaBadge` / `CinemaFilterChip` / `CinemaSheetHeader` / `CinemaEmptyState` widgets (`mobile/lib/core/widgets/cinema_widgets.dart`).
+- **Design System Docs & Automated CI Guards (`#60`):** Updated `docs/design/design-system.md` and `design-system.zh-CN.md`, and expanded `tests/unit/design-system.test.mjs` to ban native `prompt`/`confirm`/`alert`, enforce the canonical breakpoint whitelist, enforce SVG close icons, and assert Web↔Flutter token parity.
+
+### Refactored
+- **Go Backend Cleanup:** Removed 10 confirmed dead unexported functions across `internal/server`, `internal/engine`, and `internal/ed2k`; extracted shared `Server.stateFilePath` and `writeAtomicStateJSON` helpers consolidating atomic state persistence across 6 server modules (`saved_views.go`, `profiles.go`, `share_links.go`, `transfer_history.go`, `federation.go`, `sync_providers.go`).
+- **Web & Mobile Cleanup:** Extracted shared `transferMetrics` helper in `LibraryTree.tsx` reusing `utils.ts` transfer helpers, pruned 18 dead CSS class rules from `web/src/app.css`, removed duplicate Flutter `_Badge`/`_ProtoTag`/`_Chip` widgets, and removed 2 unused `AppStrings` getters.
+
+---
+
 ## [0.1.107] — Downloads Transfer Sorting, Priority Bump, Bulk Transfer Actions, Speed Sparkline & Completed Archive Move (#48–#52)
 
 ### Added & Improved

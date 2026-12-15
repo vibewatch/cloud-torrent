@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { getBrowserMediaCapabilities, subscribeBrowserMediaCapabilities, type BrowserMediaCapabilities } from './codec-capabilities';
 import { SwitchField } from './controls';
 import { t } from './i18n';
+import { SkeletonRows } from './ui-primitives';
 import type {
   BuiltinIndexerStatus,
   CustomIndexer,
@@ -243,7 +244,7 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
   };
 
   if (loading && !data) {
-    return <div className="settings-card"><p className="muted" role="status">{t('Loading settings…')}</p></div>;
+    return <div className="settings-card"><SkeletonRows count={4} label={t('Loading settings…')} /></div>;
   }
   if (error && !data) {
     return <div className="settings-card">
@@ -283,12 +284,11 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
       status: KeyCredentialStatus,
       draft: string,
       setDraft: (value: string) => void,
-      saveField: string,
       clearField: string,
       extra?: React.ReactNode,
     ) => {
       const msg = feedback[id];
-      const busy = busyKey === id || busyKey === `test:${id}`;
+      const busy = busyKey === id || busyKey === `test:${id}` || busyKey === 'providers:all';
       return <details className="settings-disclosure-card" key={id} data-provider-card={id} open={id === 'tmdb' || Boolean(msg?.text)}>
         <summary>
           <div className="settings-disclosure-title">
@@ -313,18 +313,6 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
           {extra}
         </div>
         <div className="settings-inline-actions">
-          <button
-            type="button"
-            className="small primary"
-            disabled={busy || (!draft.trim() && (id !== 'opensubtitles' || osUaDraft === data.openSubtitlesUserAgent))}
-            onClick={async () => {
-              const payload: Record<string, unknown> = {};
-              if (draft.trim()) payload[saveField] = draft.trim();
-              if (id === 'opensubtitles') payload.openSubtitlesUserAgent = osUaDraft.trim();
-              if (await savePatch(id, payload, t('API key saved.'))) setDraft('');
-            }}>
-            {t('Save key')}
-          </button>
           <button
             type="button"
             className="small secondary"
@@ -359,7 +347,6 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         data.tmdb,
         tmdbDraft,
         setTmdbDraft,
-        'tmdbApiKey',
         'clearTmdbApiKey',
       )}
       {renderKeyCard(
@@ -369,7 +356,6 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         data.omdb,
         omdbDraft,
         setOmdbDraft,
-        'omdbApiKey',
         'clearOmdbApiKey',
       )}
       {renderKeyCard(
@@ -379,7 +365,6 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         data.openSubtitles,
         osKeyDraft,
         setOsKeyDraft,
-        'openSubtitlesApiKey',
         'clearOpenSubtitlesApiKey',
         <label htmlFor="integration-opensubtitles-ua">
           {t('User-Agent')}
@@ -398,12 +383,11 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
         data.assrt || { configured: false, source: 'none' },
         assrtDraft,
         setAssrtDraft,
-        'assrtApiToken',
         'clearAssrtApiToken',
       )}
       {(() => {
         const proxyStatus = data.outboundProxy || { configured: false, source: 'none' };
-        const busy = busyKey === 'proxy' || busyKey === 'test:proxy';
+        const busy = busyKey === 'proxy' || busyKey === 'test:proxy' || busyKey === 'providers:all';
         const msg = feedback.proxy;
         return <details className="settings-disclosure-card" data-integration-provider="proxy" open={proxyStatus.configured || Boolean(msg?.text)}>
           <summary>
@@ -429,13 +413,6 @@ export function SettingsIntegrations({ tab, refreshSeq = 0, mediaAvailable, onNo
             </label>
           </div>
           <div className="settings-inline-actions">
-            <button type="button" className="small primary" disabled={busy || !proxyDraft.trim()}
-              onClick={async () => {
-                const ok = await savePatch('proxy', { outboundProxy: proxyDraft.trim() }, t('Outbound proxy saved.'));
-                if (ok) setProxyDraft('');
-              }}>
-              {t('Save')}
-            </button>
             <button type="button" className="small secondary" disabled={busy || (!proxyDraft.trim() && !proxyStatus.configured)}
               onClick={() => { void runTest('proxy', { provider: 'proxy', url: proxyDraft.trim() || undefined }); }}>
               {t('Test')}

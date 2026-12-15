@@ -10,6 +10,7 @@ import '../../core/models/media.dart';
 import '../../core/network/api_client.dart';
 import '../../core/platform/native_bridge.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/cinema_widgets.dart';
 import '../media_library/media_import_sheet.dart';
 import '../player/cinema_player_screen.dart';
 
@@ -293,8 +294,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('${s.batchImportAll} (${ready.length})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 8),
+                  CinemaSheetHeader(title: '${s.batchImportAll} (${ready.length})'),
+                  const SizedBox(height: AppSpacing.sm),
                   if (preview == null && msg == null)
                     const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
                   else ...[
@@ -384,8 +385,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(s.batchFilmList, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 8),
+                    CinemaSheetHeader(title: s.batchFilmList),
+                    const SizedBox(height: AppSpacing.sm),
                     TextField(
                       controller: textCtrl,
                       maxLines: 4,
@@ -539,11 +540,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            _Chip(s.all, _filter == _DownloadFilter.all, () => setState(() => _filter = _DownloadFilter.all)),
-                            _Chip(s.filterActive, _filter == _DownloadFilter.active, () => setState(() => _filter = _DownloadFilter.active)),
-                            _Chip(s.filterCompleted, _filter == _DownloadFilter.completed, () => setState(() => _filter = _DownloadFilter.completed)),
-                            _Chip(s.filterSeeding, _filter == _DownloadFilter.seeding, () => setState(() => _filter = _DownloadFilter.seeding)),
-                            _Chip(s.organizeAndImport, _filter == _DownloadFilter.staged, () {
+                            CinemaFilterChip(label: s.all, selected: _filter == _DownloadFilter.all, onTap: () => setState(() => _filter = _DownloadFilter.all)),
+                            CinemaFilterChip(label: s.filterActive, selected: _filter == _DownloadFilter.active, onTap: () => setState(() => _filter = _DownloadFilter.active)),
+                            CinemaFilterChip(label: s.filterCompleted, selected: _filter == _DownloadFilter.completed, onTap: () => setState(() => _filter = _DownloadFilter.completed)),
+                            CinemaFilterChip(label: s.filterSeeding, selected: _filter == _DownloadFilter.seeding, onTap: () => setState(() => _filter = _DownloadFilter.seeding)),
+                            CinemaFilterChip(label: s.organizeAndImport, selected: _filter == _DownloadFilter.staged, onTap: () {
                               setState(() => _filter = _DownloadFilter.staged);
                               unawaited(_loadStaged());
                             }),
@@ -661,20 +662,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 : items.isEmpty
                 ? ListView(
                     children: [
-                      const SizedBox(height: 110),
-                      Center(
-                        child: Column(
-                          children: [
-                            Icon(Icons.download_done_rounded, size: 46, color: theme.colorScheme.onSurface.withValues(alpha: 0.35)),
-                            const SizedBox(height: 10),
-                            Text(s.noDownloads, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.65))),
-                          ],
-                        ),
-                      ),
+                      const SizedBox(height: 88),
+                      CinemaEmptyState(icon: Icons.download_done_rounded, message: s.noDownloads),
                     ],
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xs, AppSpacing.lg, AppSpacing.xl),
                     itemCount: items.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (_, idx) {
@@ -690,28 +683,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: (t.protocol == 'ed2k' ? CinemaColors.info : CinemaColors.accent).withValues(alpha: 0.16),
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                    child: Text(
-                                      protocolDisplayLabel(t.protocol),
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: t.protocol == 'ed2k' ? CinemaColors.info : CinemaColors.accent,
-                                      ),
-                                    ),
+                                  CinemaBadge(
+                                    protocolDisplayLabel(t.protocol),
+                                    color: t.protocol == 'ed2k' ? CinemaColors.info : CinemaColors.accent,
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: AppSpacing.sm),
                                   Expanded(
                                     child: Text(
                                       t.name.isNotEmpty ? t.name : t.infoHash,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                                      style: AppTextStyles.cardTitle,
                                     ),
                                   ),
                                   if (!t.isCompleted && !t.review && t.loaded && t.started)
@@ -847,24 +829,8 @@ class _StatusDot extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 5),
-        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        Text(label, style: AppTextStyles.meta.copyWith(fontWeight: FontWeight.w600)),
       ],
-    );
-  }
-}
-
-class _Chip extends StatelessWidget {
-  const _Chip(this.label, this.selected, this.onTap);
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap()),
     );
   }
 }

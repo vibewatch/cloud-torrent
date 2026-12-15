@@ -6,6 +6,7 @@ import '../../app/app_controller.dart';
 import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/cinema_widgets.dart';
 
 class FamilyProfilesSheet extends StatefulWidget {
   const FamilyProfilesSheet({super.key, required this.controller});
@@ -86,7 +87,7 @@ class _FamilyProfilesSheetState extends State<FamilyProfilesSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(s.familyProfiles, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              CinemaSheetHeader(title: s.familyProfiles),
               const SizedBox(height: 10),
               if (_loading)
                 const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
@@ -204,7 +205,7 @@ class _StorageGuardianSheetState extends State<StorageGuardianSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(s.storageGuardian, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              CinemaSheetHeader(title: s.storageGuardian),
               const SizedBox(height: 10),
               if (_loading)
                 const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
@@ -215,7 +216,7 @@ class _StorageGuardianSheetState extends State<StorageGuardianSheet> {
                   const SizedBox(height: 4),
                   LinearProgressIndicator(
                     value: (((r['usedPct'] as num?)?.toDouble() ?? 0) / 100.0).clamp(0.0, 1.0),
-                    color: r['lowSpace'] == true ? Colors.redAccent : CinemaColors.accent,
+                    color: r['lowSpace'] == true ? CinemaColors.danger : CinemaColors.accent,
                   ),
                   const SizedBox(height: 10),
                 ],
@@ -337,7 +338,7 @@ class _WatchSyncSheetState extends State<WatchSyncSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(s.watchSync, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              CinemaSheetHeader(title: s.watchSync),
               const SizedBox(height: 10),
               TextField(controller: _traktIdCtrl, decoration: const InputDecoration(labelText: 'Trakt Client ID')),
               const SizedBox(height: 8),
@@ -446,7 +447,7 @@ class _FleetNodesSheetState extends State<FleetNodesSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(s.fleetNodes, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              CinemaSheetHeader(title: s.fleetNodes),
               const SizedBox(height: 10),
               if (_loading)
                 const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
@@ -454,7 +455,7 @@ class _FleetNodesSheetState extends State<FleetNodesSheet> {
                 for (final n in _nodes)
                   ListTile(
                     dense: true,
-                    leading: Icon(Icons.circle, size: 10, color: n['online'] == true ? CinemaColors.success : Colors.redAccent),
+                    leading: Icon(Icons.circle, size: 10, color: n['online'] == true ? CinemaColors.success : CinemaColors.danger),
                     title: Text('${n['name']} ${n['version'] != null ? '· v${n['version']}' : ''}'),
                     subtitle: Text(
                       n['online'] == true
@@ -538,7 +539,7 @@ class _SecurityAuditSheetState extends State<SecurityAuditSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(s.securityAuditLog, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            CinemaSheetHeader(title: s.securityAuditLog),
             const SizedBox(height: 10),
             if (_loading)
               const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
@@ -606,7 +607,7 @@ class _TransferHistorySheetState extends State<TransferHistorySheet> {
           children: [
             Row(
               children: [
-                Expanded(child: Text(s.transferHistory, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+                Expanded(child: Text(s.transferHistory, style: AppTextStyles.sheetTitle)),
                 if (_items.isNotEmpty)
                   TextButton(
                     onPressed: () async {

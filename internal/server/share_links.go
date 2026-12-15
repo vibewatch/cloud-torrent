@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -43,7 +42,7 @@ func (l mediaShareLink) isExpired(now int64) bool {
 }
 
 func (s *Server) shareLinksPath() string {
-	return filepath.Join(filepath.Dir(s.ConfigPath), "state", "share_links.json")
+	return s.stateFilePath("share_links.json")
 }
 
 func (s *Server) ensureShareLinksLoadedLocked() {
@@ -52,10 +51,11 @@ func (s *Server) ensureShareLinksLoadedLocked() {
 	}
 	s.shareLinksLoaded = true
 	s.shareLinks = make(map[string]mediaShareLink)
-	if s.ConfigPath == "" {
+	p := s.shareLinksPath()
+	if p == "" {
 		return
 	}
-	data, err := os.ReadFile(s.shareLinksPath())
+	data, err := os.ReadFile(p)
 	if err != nil {
 		return
 	}
@@ -72,12 +72,9 @@ func (s *Server) ensureShareLinksLoadedLocked() {
 }
 
 func (s *Server) saveShareLinksLocked() error {
-	if s.ConfigPath == "" {
-		return nil
-	}
 	p := s.shareLinksPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
+	if p == "" {
+		return nil
 	}
 	now := time.Now().Unix()
 	list := make([]mediaShareLink, 0, len(s.shareLinks))
@@ -89,15 +86,7 @@ func (s *Server) saveShareLinksLocked() error {
 		list = append(list, item)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt > list[j].CreatedAt })
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return writeAtomicStateJSON(p, list)
 }
 
 func randomShareSecret(byteLen int) (string, error) {

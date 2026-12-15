@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -67,11 +66,7 @@ func profileIDFromRequest(r *http.Request) string {
 }
 
 func (s *Server) profilesFilePath() string {
-	dir := stateDirectory(s.ConfigPath)
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "profiles.json")
+	return s.stateFilePath("profiles.json")
 }
 
 func (s *Server) ensureProfilesLoadedLocked() {
@@ -124,9 +119,6 @@ func (s *Server) saveProfilesLocked() error {
 	if p == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	list := make([]userProfile, 0, len(s.profiles))
 	for _, item := range s.profiles {
 		list = append(list, item)
@@ -140,11 +132,7 @@ func (s *Server) saveProfilesLocked() error {
 		}
 		return list[i].CreatedAt < list[j].CreatedAt
 	})
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicStateFile(p, data)
+	return writeAtomicStateJSON(p, list)
 }
 
 func (s *Server) activeProfileRole(r *http.Request) string {

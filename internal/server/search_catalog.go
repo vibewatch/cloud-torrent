@@ -130,10 +130,6 @@ func waitForCatalog(ctx context.Context, load *catalogLoad) ([]catalogEntry, err
 	}
 }
 
-func searchCatalogEntries(entries []catalogEntry, query string, page int) ([]searchResult, bool) {
-	return searchCatalogEntriesFiltered(entries, query, page, nil)
-}
-
 func searchCatalogEntriesFiltered(entries []catalogEntry, query string, page int, categories []int) ([]searchResult, bool) {
 	start, end := (page-1)*searchPageSize, page*searchPageSize
 	results := make([]searchResult, 0, searchPageSize)

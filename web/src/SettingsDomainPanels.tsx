@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SegmentedControl, SwitchField } from './controls.js';
 import { t } from './i18n.js';
+import { actionIcon } from './icons.js';
+import { openPromptDialog } from './prompt-dialog.js';
 import { qrCodeToSvg } from './qrcode.js';
+import { getThemeMode, setThemeMode, type ThemeMode } from './theme.js';
+import { EmptyState, SkeletonRows } from './ui-primitives.js';
 import { activeProfileId, bytes, errorMessage, request, setActiveProfileId } from './utils.js';
+
+type PanelFeedback = { text: string; error?: boolean } | null;
+
+function renderPanelFeedback(msg: PanelFeedback) {
+  if (!msg?.text) return null;
+  return <p className={msg.error ? 'torrent-error' : 'muted'} role={msg.error ? 'alert' : 'status'}>{msg.text}</p>;
+}
 
 export type AdvancedSettingsDomain = 'storage' | 'ecosystem' | 'security';
 
@@ -34,33 +46,34 @@ export function SettingsDomainPanels({
 }) {
   const [storage, setStorage] = useState<StorageOverview | null>(null);
   const [selectedCleanup, setSelectedCleanup] = useState<Set<string>>(new Set());
-  const [storageMsg, setStorageMsg] = useState('');
+  const [storageMsg, setStorageMsg] = useState<PanelFeedback>(null);
   const [storageBusy, setStorageBusy] = useState(false);
   const [junkItems, setJunkItems] = useState<{ path: string; kind: string; size: number; reason: string }[]>([]);
-  const [junkMsg, setJunkMsg] = useState('');
+  const [junkMsg, setJunkMsg] = useState<PanelFeedback>(null);
   const [junkBusy, setJunkBusy] = useState(false);
   const [enrichStatus, setEnrichStatus] = useState<{ running: boolean; total: number; processed: number; succeeded: number; lastItem?: string } | null>(null);
 
+  const [themeMode, setLocalThemeMode] = useState<ThemeMode>(() => getThemeMode());
   const [lanUrl, setLanUrl] = useState(() => {
     try { return localStorage.getItem('ct.pairingLanUrl') || ''; } catch { return ''; }
   });
   const [desktopNotify, setDesktopNotify] = useState(() => {
     try { return localStorage.getItem('cloud-torrent:desktop-notify') === '1'; } catch { return false; }
   });
-  const [pairMsg, setPairMsg] = useState('');
-  const [bookmarkletMsg, setBookmarkletMsg] = useState('');
+  const [pairMsg, setPairMsg] = useState<PanelFeedback>(null);
+  const [bookmarkletMsg, setBookmarkletMsg] = useState<PanelFeedback>(null);
   const [syncCfg, setSyncCfg] = useState<SyncConfig | null>(null);
   const [traktId, setTraktId] = useState('');
   const [traktToken, setTraktToken] = useState('');
   const [doubanId, setDoubanId] = useState('');
   const [csvText, setCsvText] = useState('');
-  const [syncMsg, setSyncMsg] = useState('');
+  const [syncMsg, setSyncMsg] = useState<PanelFeedback>(null);
   const [fleetNodes, setFleetNodes] = useState<{ id: string; name: string; baseUrl: string; online: boolean; version?: string; torrents: number; libraryCount?: number; freeBytes: number; error?: string }[]>([]);
   const [fleetName, setFleetName] = useState('');
   const [fleetUrl, setFleetUrl] = useState('');
   const [fleetUser, setFleetUser] = useState('');
   const [fleetPass, setFleetPass] = useState('');
-  const [fleetMsg, setFleetMsg] = useState('');
+  const [fleetMsg, setFleetMsg] = useState<PanelFeedback>(null);
   const [showAddFleet, setShowAddFleet] = useState(false);
 
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -68,11 +81,11 @@ export function SettingsDomainPanels({
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfileRole, setNewProfileRole] = useState<'admin' | 'viewer' | 'kid'>('viewer');
   const [newProfilePin, setNewProfilePin] = useState('');
-  const [profileMsg, setProfileMsg] = useState('');
+  const [profileMsg, setProfileMsg] = useState<PanelFeedback>(null);
   const [showAddProfile, setShowAddProfile] = useState(false);
   const [auditEvents, setAuditEvents] = useState<{ time: string; ip: string; profile: string; action: string }[]>([]);
   const [auditFilter, setAuditFilter] = useState('');
-  const [auditMsg, setAuditMsg] = useState('');
+  const [auditMsg, setAuditMsg] = useState<PanelFeedback>(null);
 
   const loadStorage = useCallback(async () => {
     try {
@@ -116,13 +129,19 @@ export function SettingsDomainPanels({
     else if (domain === 'security') void loadSecurity();
   }, [domain, loadStorage, loadEcosystem, loadSecurity]);
 
+  useEffect(() => {
+    const syncTheme = () => setLocalThemeMode(getThemeMode());
+    window.addEventListener('cloud-torrent:theme-change', syncTheme);
+    return () => window.removeEventListener('cloud-torrent:theme-change', syncTheme);
+  }, []);
+
   if (domain === 'storage') {
     const candidates = [...(storage?.watchedOld || []), ...(storage?.unimportedDownloads || [])];
     const toggleId = (id: string) => setSelectedCleanup(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
     const runCleanup = async () => {
       if (selectedCleanup.size === 0) return;
-      setStorageBusy(true); setStorageMsg('');
+      setStorageBusy(true); setStorageMsg(null);
       try {
         const res = await request('/api/storage/cleanup', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -130,26 +149,26 @@ export function SettingsDomainPanels({
         });
         const data = await res.json() as { deleted: string[]; freedBytes: number };
         setSelectedCleanup(new Set());
-        setStorageMsg(t`Deleted ${data.deleted.length} item(s), freed ${bytes(data.freedBytes)}.`);
+        setStorageMsg({ text: t`Deleted ${data.deleted.length} item(s), freed ${bytes(data.freedBytes)}.` });
         await loadStorage();
-      } catch (err) { setStorageMsg(errorMessage(err)); }
+      } catch (err) { setStorageMsg({ text: errorMessage(err), error: true }); }
       finally { setStorageBusy(false); }
     };
 
     const scanJunk = async () => {
-      setJunkBusy(true); setJunkMsg('');
+      setJunkBusy(true); setJunkMsg(null);
       try {
         const res = await request('/api/storage/junk-preview');
         const data = await res.json() as { items: typeof junkItems };
         setJunkItems(data.items || []);
-        if (!(data.items || []).length) setJunkMsg(t('No leftover samples, NFOs, or empty folders found.'));
-      } catch (err) { setJunkMsg(errorMessage(err)); }
+        if (!(data.items || []).length) setJunkMsg({ text: t('No leftover samples, NFOs, or empty folders found.') });
+      } catch (err) { setJunkMsg({ text: errorMessage(err), error: true }); }
       finally { setJunkBusy(false); }
     };
 
     const sweepJunk = async () => {
       if (junkItems.length === 0) return;
-      setJunkBusy(true); setJunkMsg('');
+      setJunkBusy(true); setJunkMsg(null);
       try {
         const res = await request('/api/storage/junk-clean', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -157,9 +176,9 @@ export function SettingsDomainPanels({
         });
         const data = await res.json() as { deleted: string[]; freedBytes: number };
         setJunkItems([]);
-        setJunkMsg(t`Swept ${data.deleted.length} junk item(s), freed ${bytes(data.freedBytes)}.`);
+        setJunkMsg({ text: t`Swept ${data.deleted.length} junk item(s), freed ${bytes(data.freedBytes)}.` });
         await loadStorage();
-      } catch (err) { setJunkMsg(errorMessage(err)); }
+      } catch (err) { setJunkMsg({ text: errorMessage(err), error: true }); }
       finally { setJunkBusy(false); }
     };
 
@@ -179,7 +198,7 @@ export function SettingsDomainPanels({
             <button type="button" className="small secondary" disabled={storageBusy} onClick={() => void loadStorage()}>{t('Refresh')}</button>
           </div>
         </div>
-        {storage && <div className="storage-roots">
+        {!storage ? <SkeletonRows count={2} label={t('Loading settings…')} /> : <div className="storage-roots">
           {storage.roots.map(root => <div key={root.path} className={`storage-root-card${root.lowSpace ? ' low-space' : ''}`}>
             <div className="storage-root-head">
               <strong>{root.name}</strong>
@@ -189,7 +208,7 @@ export function SettingsDomainPanels({
             <div className="muted">{root.path} · {root.usedPct.toFixed(1)}%</div>
           </div>)}
         </div>}
-        {storageMsg && <p className="muted" role="status">{storageMsg}</p>}
+        {renderPanelFeedback(storageMsg)}
       </div>
 
       <details className="settings-disclosure-card" open={candidates.length > 0 && storage?.lowSpace}>
@@ -213,7 +232,7 @@ export function SettingsDomainPanels({
                 {t`Delete selected (${selectedCleanup.size})`}
               </button>
             </div>
-          </div> : <p className="muted">{t('No old watched or unimported cleanup candidates found.')}</p>}
+          </div> : <EmptyState compact icon="check" title={t('No old watched or unimported cleanup candidates found.')} />}
         </div>
       </details>
 
@@ -235,7 +254,7 @@ export function SettingsDomainPanels({
               try {
                 const res = await request('/api/media-library/batch-enrich', { method: 'POST' });
                 setEnrichStatus(await res.json() as typeof enrichStatus);
-              } catch (err) { setJunkMsg(errorMessage(err)); }
+              } catch (err) { setJunkMsg({ text: errorMessage(err), error: true }); }
             }}>{t('Batch fill missing Chinese subtitles')}</button>
             {enrichStatus && <button type="button" className="small secondary" onClick={async () => {
               try { const res = await request('/api/media-library/batch-enrich'); setEnrichStatus(await res.json() as typeof enrichStatus); } catch { /* ignore */ }
@@ -245,7 +264,7 @@ export function SettingsDomainPanels({
           {junkItems.length > 0 && <div className="storage-cleanup-list">
             {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
           </div>}
-          {junkMsg && <p className="muted" role="status">{junkMsg}</p>}
+          {renderPanelFeedback(junkMsg)}
         </div>
       </details>
     </>;
@@ -260,40 +279,40 @@ export function SettingsDomainPanels({
     const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;window.open('${location.origin}/?add='+encodeURIComponent(pick),'_blank');})();`;
 
     const saveSync = async () => {
-      setSyncMsg('');
+      setSyncMsg(null);
       try {
         await request('/api/sync/config', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ traktClientId: traktId.trim(), ...(traktToken.trim() ? { traktAccessToken: traktToken.trim() } : {}), doubanUserId: doubanId.trim() }),
         });
-        setTraktToken(''); await loadEcosystem(); setSyncMsg(t('Sync settings saved.'));
-      } catch (err) { setSyncMsg(errorMessage(err)); }
+        setTraktToken(''); await loadEcosystem(); setSyncMsg({ text: t('Sync settings saved.') });
+      } catch (err) { setSyncMsg({ text: errorMessage(err), error: true }); }
     };
     const pushTrakt = async () => {
-      setSyncMsg('');
-      try { await request('/api/sync/trakt/push', { method: 'POST' }); setSyncMsg(t('Watch history pushed to Trakt.')); }
-      catch (err) { setSyncMsg(errorMessage(err)); }
+      setSyncMsg(null);
+      try { await request('/api/sync/trakt/push', { method: 'POST' }); setSyncMsg({ text: t('Watch history pushed to Trakt.') }); }
+      catch (err) { setSyncMsg({ text: errorMessage(err), error: true }); }
     };
     const importCsv = async () => {
       if (!csvText.trim()) return;
-      setSyncMsg('');
+      setSyncMsg(null);
       try {
         const res = await request('/api/sync/import/csv', { method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: csvText });
         const data = await res.json() as { importedHistory: number; importedWatchlist: number };
-        setCsvText(''); setSyncMsg(t`Imported ${data.importedHistory} watched and ${data.importedWatchlist} watchlist item(s).`);
-      } catch (err) { setSyncMsg(errorMessage(err)); }
+        setCsvText(''); setSyncMsg({ text: t`Imported ${data.importedHistory} watched and ${data.importedWatchlist} watchlist item(s).` });
+      } catch (err) { setSyncMsg({ text: errorMessage(err), error: true }); }
     };
     const addFleetNode = async () => {
       if (!fleetUrl.trim()) return;
-      setFleetMsg('');
+      setFleetMsg(null);
       try {
         await request('/api/fleet/nodes', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: fleetName.trim(), baseUrl: fleetUrl.trim(), username: fleetUser.trim(), password: fleetPass }),
         });
         setFleetName(''); setFleetUrl(''); setFleetUser(''); setFleetPass('');
-        await loadEcosystem(); setFleetMsg(t('Fleet node saved.'));
-      } catch (err) { setFleetMsg(errorMessage(err)); }
+        await loadEcosystem(); setFleetMsg({ text: t('Fleet node saved.') });
+      } catch (err) { setFleetMsg({ text: errorMessage(err), error: true }); }
     };
 
     const onlineFleet = fleetNodes.filter(n => n.online).length;
@@ -306,7 +325,7 @@ export function SettingsDomainPanels({
       setTraktId(syncCfg?.traktClientId || '');
       setDoubanId(syncCfg?.doubanUserId || '');
       setTraktToken('');
-      setSyncMsg('');
+      setSyncMsg(null);
     };
 
     const toggleDesktopNotify = async (checked: boolean) => {
@@ -316,21 +335,45 @@ export function SettingsDomainPanels({
         return;
       }
       if (typeof Notification !== 'function') {
-        setPairMsg(t('Desktop notifications are not supported in this browser.'));
+        setPairMsg({ text: t('Desktop notifications are not supported in this browser.'), error: true });
         return;
       }
       const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
       if (perm === 'granted') {
         setDesktopNotify(true);
         try { localStorage.setItem('cloud-torrent:desktop-notify', '1'); } catch { /* ignore */ }
-        setPairMsg(t('Desktop notifications enabled'));
+        setPairMsg({ text: t('Desktop notifications enabled') });
       } else {
         setDesktopNotify(false);
-        setPairMsg(t('Notification permission was declined.'));
+        setPairMsg({ text: t('Notification permission was declined.'), error: true });
       }
     };
 
     return <>
+      <div className="settings-card">
+        <div className="settings-card-header">
+          <div>
+            <h3>{t('Appearance & browser notifications')}</h3>
+            <p className="muted">{t('Choose Dark cinema, Light, or Follow system theme for this browser.')}</p>
+          </div>
+          <SegmentedControl
+            label={t('Appearance')}
+            value={themeMode}
+            onChange={mode => { setThemeMode(mode); setLocalThemeMode(mode); }}
+            choices={[
+              { value: 'dark', label: t('Dark') },
+              { value: 'light', label: t('Light') },
+              { value: 'system', label: t('Auto') },
+            ]}
+          />
+        </div>
+        <div className="settings-checks">
+          <SwitchField name="BrowserDesktopNotify" checked={desktopNotify} onChange={e => void toggleDesktopNotify(e.currentTarget.checked)}>
+            {t('Browser desktop notification when background downloads complete')}
+          </SwitchField>
+        </div>
+      </div>
+
       <details className="settings-disclosure-card" id="mobile-pairing-details" open>
         <summary>
           <div className="settings-disclosure-title">
@@ -355,15 +398,11 @@ export function SettingsDomainPanels({
               <div className="pairing-link-row">
                 <input id="mobile-pairing-uri" className="readonly-input" readOnly value={pairingUri} aria-label={t('Mobile pairing link')} onFocus={e => e.currentTarget.select()} />
                 <button id="mobile-pairing-copy" type="button" className="small secondary" onClick={async () => {
-                  try { await navigator.clipboard.writeText(pairingUri); setPairMsg(t('Mobile pairing link copied')); }
-                  catch { setPairMsg(t('Could not copy to clipboard')); }
+                  try { await navigator.clipboard.writeText(pairingUri); setPairMsg({ text: t('Mobile pairing link copied') }); }
+                  catch { setPairMsg({ text: t('Could not copy to clipboard'), error: true }); }
                 }}>{t('Copy pairing link')}</button>
               </div>
-              <label className="cleanup-row">
-                <input type="checkbox" name="BrowserDesktopNotify" checked={desktopNotify} onChange={e => void toggleDesktopNotify(e.currentTarget.checked)} />
-                <span>{t('Browser desktop notification when background downloads complete')}</span>
-              </label>
-              {pairMsg && <span className="muted" role="status">{pairMsg}</span>}
+              {renderPanelFeedback(pairMsg)}
             </div>
           </div>
         </div>
@@ -386,7 +425,6 @@ export function SettingsDomainPanels({
             <label>{t('Douban User ID (optional)')}<input value={doubanId} onChange={e => setDoubanId(e.currentTarget.value)} placeholder="12345678" /></label>
           </div>
           <div className="settings-inline-actions">
-            <button type="button" className="small primary" onClick={() => void saveSync()}>{t('Save sync config')}</button>
             <button type="button" className="small secondary" disabled={!syncCfg?.traktConnected} onClick={() => void pushTrakt()}>{t('Push history to Trakt')}</button>
             <a className="button small secondary" href="/api/sync/export/csv" download="cloud-torrent-watch-history.csv">{t('Export CSV')}</a>
           </div>
@@ -395,7 +433,7 @@ export function SettingsDomainPanels({
           </label>
           <div className="settings-inline-actions">
             <button type="button" className="small secondary" disabled={!csvText.trim()} onClick={() => void importCsv()}>{t('Import CSV')}</button>
-            {syncMsg && <span className="muted" role="status">{syncMsg}</span>}
+            {renderPanelFeedback(syncMsg)}
           </div>
         </div>
       </details>
@@ -413,11 +451,11 @@ export function SettingsDomainPanels({
           <div className="pairing-link-row">
             <input className="readonly-input" readOnly value={bookmarkletCode} onFocus={e => e.currentTarget.select()} aria-label={t('Browser Bookmarklet')} />
             <button type="button" className="small secondary" onClick={async () => {
-              try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg(t('Bookmarklet copied.')); }
-              catch { setBookmarkletMsg(t('Could not copy to clipboard')); }
+              try { await navigator.clipboard.writeText(bookmarkletCode); setBookmarkletMsg({ text: t('Bookmarklet copied.') }); }
+              catch { setBookmarkletMsg({ text: t('Could not copy to clipboard'), error: true }); }
             }}>{t('Copy Bookmarklet')}</button>
           </div>
-          {bookmarkletMsg && <p className="muted" role="status">{bookmarkletMsg}</p>}
+          {renderPanelFeedback(bookmarkletMsg)}
         </div>
       </details>
 
@@ -442,10 +480,10 @@ export function SettingsDomainPanels({
             {fleetNodes.map(n => <div key={n.id} className="storage-root-card">
               <div className="storage-root-head">
                 <strong>{n.online ? '🟢' : '🔴'} {n.name}</strong>
-                <button type="button" className="small secondary" onClick={async () => {
+                <button type="button" className="icon-button small secondary" aria-label={t('Delete')} onClick={async () => {
                   await request(`/api/fleet/nodes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
                   await loadEcosystem();
-                }}>×</button>
+                }}>{actionIcon('close')}</button>
               </div>
               <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
               <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
@@ -462,7 +500,7 @@ export function SettingsDomainPanels({
               <button type="button" className="small primary" disabled={!fleetUrl.trim()} onClick={async () => { await addFleetNode(); setShowAddFleet(false); }}>{t('Add peer node')}</button>
             </div>
           </div>}
-          {fleetMsg && <p className="muted" role="status">{fleetMsg}</p>}
+          {renderPanelFeedback(fleetMsg)}
         </div>
       </details>
 
@@ -475,32 +513,40 @@ export function SettingsDomainPanels({
   }
 
   const switchProfile = async (p: UserProfile) => {
-    setProfileMsg('');
+    setProfileMsg(null);
     if (p.hasPin && p.id !== currentProfile) {
-      const pin = window.prompt(t('Enter profile PIN')) || '';
-      if (!pin.trim()) return;
+      const pin = (await openPromptDialog({
+        title: t('Enter profile PIN'),
+        message: t`Enter PIN for ${p.name}`,
+        placeholder: '••••',
+        inputType: 'password',
+        inputMode: 'numeric',
+        confirmLabel: t('Unlock'),
+        requiredMessage: t('Enter the profile PIN.'),
+      }))?.trim() || '';
+      if (!pin) return;
       try {
         await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: pin.trim() }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }),
         });
-      } catch (err) { setProfileMsg(errorMessage(err)); return; }
+      } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); return; }
     }
     setActiveProfileId(p.id);
     setCurrentProfile(p.id);
-    setProfileMsg(t`Switched profile to ${p.name}.`);
+    setProfileMsg({ text: t`Switched profile to ${p.name}.` });
     onProfileChanged?.();
   };
   const createProfile = async () => {
     if (!newProfileName.trim()) return;
-    setProfileMsg('');
+    setProfileMsg(null);
     try {
       await request('/api/profiles', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: newProfileName.trim(), role: newProfileRole, avatar: newProfileRole === 'kid' ? '🧸' : newProfileRole === 'admin' ? '🎬' : '🍿', pin: newProfilePin.trim() || undefined }),
       });
       setNewProfileName(''); setNewProfilePin('');
-      await loadSecurity(); setProfileMsg(t('Profile saved.'));
-    } catch (err) { setProfileMsg(errorMessage(err)); }
+      await loadSecurity(); setProfileMsg({ text: t('Profile saved.') });
+    } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); }
   };
 
   const filteredAudit = auditFilter
@@ -526,11 +572,11 @@ export function SettingsDomainPanels({
           <button type="button" className={`small ${p.id === currentProfile ? 'primary' : 'secondary'}`} onClick={() => void switchProfile(p)}>
             {p.avatar} {p.name} ({p.role}){p.hasPin ? ' 🔒' : ''}
           </button>
-          {p.id !== 'default' && <button type="button" className="small secondary" aria-label={t('Delete')} onClick={async () => {
+          {p.id !== 'default' && <button type="button" className="icon-button small secondary" aria-label={t('Delete')} onClick={async () => {
             await request(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
             if (currentProfile === p.id) { setActiveProfileId('default'); setCurrentProfile('default'); onProfileChanged?.(); }
             await loadSecurity();
-          }}>×</button>}
+          }}>{actionIcon('close')}</button>}
         </div>)}
       </div>
       {showAddProfile && <div className="settings-inline-form">
@@ -549,7 +595,7 @@ export function SettingsDomainPanels({
           <button type="button" className="small primary" disabled={!newProfileName.trim()} onClick={async () => { await createProfile(); setShowAddProfile(false); }}>{t('Add profile')}</button>
         </div>
       </div>}
-      {profileMsg && <p className="muted" role="status">{profileMsg}</p>}
+      {renderPanelFeedback(profileMsg)}
     </div>
 
     <details className="settings-disclosure-card">
@@ -565,10 +611,10 @@ export function SettingsDomainPanels({
           <input type="search" value={auditFilter} onChange={e => setAuditFilter(e.currentTarget.value)} placeholder={t('Filter audit events…')} aria-label={t('Filter audit events')} />
           <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
           <button type="button" className="small danger" onClick={async () => {
-            try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg(t('Session cookie cleared.')); location.assign('/login'); }
-            catch (err) { setAuditMsg(errorMessage(err)); }
+            try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg({ text: t('Session cookie cleared.') }); location.assign('/login'); }
+            catch (err) { setAuditMsg({ text: errorMessage(err), error: true }); }
           }}>{t('Sign out session')}</button>
-          {auditMsg && <span className="muted" role="status">{auditMsg}</span>}
+          {renderPanelFeedback(auditMsg)}
         </div>
         {filteredAudit.length > 0 && <div className="storage-cleanup-list">
           {filteredAudit.slice(0, 25).map((ev, i) => <div key={`${ev.time}-${i}`} className="muted">{ev.time} · {ev.ip} · {ev.profile} · <strong>{ev.action}</strong></div>)}

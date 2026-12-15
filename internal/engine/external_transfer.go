@@ -128,18 +128,6 @@ func (ext *externalTransfer) snapshot() externalSnapshot {
 	}
 }
 
-func (ext *externalTransfer) isLoaded() bool {
-	ext.mu.Lock()
-	defer ext.mu.Unlock()
-	return ext.loaded
-}
-
-func (ext *externalTransfer) isVerified() bool {
-	ext.mu.Lock()
-	defer ext.mu.Unlock()
-	return ext.verified
-}
-
 func (ext *externalTransfer) relPath() string {
 	ext.mu.Lock()
 	defer ext.mu.Unlock()

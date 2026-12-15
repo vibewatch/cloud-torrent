@@ -7950,7 +7950,7 @@ test('tabbed settings configure API keys, Jackett-free custom HTML magnet indexe
   await page.locator('#settings-tabs [data-settings-tab="providers"]').click();
   await expect(page.locator('#settings-integrations-root')).toBeVisible();
   await page.locator('[data-provider-card="tmdb"] input[type="password"]').fill('tmdb_secret_123456');
-  await page.locator('[data-provider-card="tmdb"]').getByRole('button', { name: 'Save key', exact: true }).click();
+  await page.locator('#settings-integrations-root').getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(page.locator('[data-provider-card="tmdb"]')).toContainText('Saved key');
 
   // Tab 3: Jackett-free custom HTML magnet scraper

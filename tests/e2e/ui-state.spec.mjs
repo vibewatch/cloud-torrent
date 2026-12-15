@@ -632,3 +632,60 @@ test('Downloads supports transfer sorting, direction toggle, prioritize, bulk tr
   expect(f.errors).toEqual([]);
 });
 
+test('UI unification: in-app prompt dialog, search active chips, global Esc/slash shortcuts & theme switch (#53-#58)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  const savedViews = [];
+  const f = await fixture(page, {
+    url: '/?view=discover',
+    searchOptions: initialSearchOptions(),
+  });
+  await page.route('**/api/saved-views*', async route => {
+    if (route.request().method() === 'POST') {
+      const body = JSON.parse(route.request().postData() || '{}');
+      const item = { id: 'sv-1', ...body };
+      savedViews.push(item);
+      return route.fulfill({ json: { item } });
+    }
+    return route.fulfill({ json: { items: savedViews } });
+  });
+
+  // #57: Resource search active filter chips appear when changing sort/category and clear cleanly.
+  await page.locator('#search-sort').selectOption('seeders');
+  await expect(page.locator('#search-active-chips')).toBeVisible();
+  await expect(page.locator('#search-active-chips')).toContainText('Most seeders');
+  await page.locator('#search-active-chips [data-search-chip="sort"]').click();
+  await expect(page.locator('#search-sort')).toHaveValue('provider');
+  await expect(page.locator('#search-active-chips')).toBeHidden();
+
+  // #54: Saved view uses in-app themed <dialog id="prompt-dialog"> instead of window.prompt().
+  await page.locator('.main-nav [data-view="movies"]').click();
+  await page.locator('#movies-more-filters').click();
+  await page.locator('[data-action-save-view="discovery"]').click();
+  await expect(page.locator('#prompt-dialog')).toBeVisible();
+  await page.locator('#prompt-input').fill('Weekend Picks');
+  await page.locator('#prompt-submit').click();
+  await expect(page.locator('#prompt-dialog')).toBeHidden();
+  await expect.poll(() => savedViews.length).toBe(1);
+  expect(savedViews[0].name).toBe('Weekend Picks');
+
+  // #57: Esc exits Downloads selection mode cleanly.
+  await page.locator('.main-nav [data-view="library"]').click();
+  await page.locator('#library-select').click();
+  await expect(page.locator('#library-selection')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#library-selection')).toBeHidden();
+
+  // #57 + #58: '/' focuses Settings search and Light/Dark theme switch sets html[data-theme].
+  await page.locator('#settings-button').click();
+  await page.locator('#settings-title').click();
+  await page.keyboard.press('/');
+  await expect(page.locator('#settings-search')).toBeFocused();
+  await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
+  await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Light', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Dark', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(f.errors).toEqual([]);
+});
+
+

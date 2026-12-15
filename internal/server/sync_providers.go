@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,11 +22,7 @@ type syncProvidersConfig struct {
 }
 
 func (s *Server) syncConfigPath() string {
-	dir := stateDirectory(s.ConfigPath)
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "sync-providers.json")
+	return s.stateFilePath("sync-providers.json")
 }
 
 func (s *Server) loadSyncConfigLocked() syncProvidersConfig {
@@ -48,18 +43,7 @@ func (s *Server) loadSyncConfigLocked() syncProvidersConfig {
 func (s *Server) saveSyncConfigLocked(cfg syncProvidersConfig) error {
 	s.syncConfig = cfg
 	s.syncConfigLoaded = true
-	p := s.syncConfigPath()
-	if p == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicStateFile(p, data)
+	return writeAtomicStateJSON(s.syncConfigPath(), cfg)
 }
 
 func buildTraktHistoryPayload(items []watchHistoryItem) map[string]any {

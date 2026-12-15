@@ -7,6 +7,7 @@ import '../../app/theme.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/models/catalog.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/cinema_widgets.dart';
 import '../../core/widgets/poster_image.dart';
 import 'watchlist_sheet.dart';
 
@@ -530,11 +531,11 @@ class _ReleaseDetailSheetState extends State<_ReleaseDetailSheet> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        if (r.year > 0) _Badge('${r.year}'),
+                        if (r.year > 0) CinemaBadge('${r.year}'),
                         if (r.rating != null && r.rating! > 0)
-                          _Badge('★ ${r.rating!.toStringAsFixed(1)}', color: CinemaColors.warning),
-                        if (r.runtime != null && r.runtime! > 0) _Badge('${r.runtime} min'),
-                        for (final g in r.genres.take(3)) _Badge(g),
+                          CinemaBadge('★ ${r.rating!.toStringAsFixed(1)}', color: CinemaColors.warning),
+                        if (r.runtime != null && r.runtime! > 0) CinemaBadge('${r.runtime} min'),
+                        for (final g in r.genres.take(3)) CinemaBadge(g),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -603,13 +604,13 @@ class _ReleaseDetailSheetState extends State<_ReleaseDetailSheet> {
                                 spacing: 5,
                                 runSpacing: 5,
                                 children: [
-                                  if (ed.quality != null && ed.quality!.isNotEmpty) _Badge(ed.quality!, color: CinemaColors.accent),
-                                  if (ed.hdr != null && ed.hdr!.isNotEmpty) _Badge(ed.hdr!, color: CinemaColors.warning),
-                                  if (ed.audio != null && ed.audio!.isNotEmpty) _Badge(ed.audio!),
-                                  if (ed.hasChineseSub) _Badge(s.chineseSub, color: CinemaColors.success),
-                                  if (ed.cam) _Badge(s.camWarning, color: theme.colorScheme.error),
-                                  if (ed.size > 0) _Badge(formatBytes(ed.size)),
-                                  if (ed.seeders > 0) _Badge('↑ ${ed.seeders}'),
+                                  if (ed.quality != null && ed.quality!.isNotEmpty) CinemaBadge(ed.quality!, color: CinemaColors.accent),
+                                  if (ed.hdr != null && ed.hdr!.isNotEmpty) CinemaBadge(ed.hdr!, color: CinemaColors.warning),
+                                  if (ed.audio != null && ed.audio!.isNotEmpty) CinemaBadge(ed.audio!),
+                                  if (ed.hasChineseSub) CinemaBadge(s.chineseSub, color: CinemaColors.success),
+                                  if (ed.cam) CinemaBadge(s.camWarning, color: theme.colorScheme.error),
+                                  if (ed.size > 0) CinemaBadge(formatBytes(ed.size)),
+                                  if (ed.seeders > 0) CinemaBadge('↑ ${ed.seeders}'),
                                 ],
                               ),
                             ),
@@ -633,27 +634,6 @@ class _ReleaseDetailSheetState extends State<_ReleaseDetailSheet> {
             ],
         ],
       ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge(this.label, {this.color});
-
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final c = color ?? scheme.onSurface.withValues(alpha: 0.78);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: color != null ? color!.withValues(alpha: 0.16) : scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c)),
     );
   }
 }

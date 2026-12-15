@@ -30,11 +30,11 @@ flowchart LR
 
 | View | Desktop Label | Mobile Label | Boundary |
 | --- | --- | --- | --- |
-| `?view=movies` | **Movies & TV** | **Discover** | Current-year discovery wall + Watchlist; never exposes disk paths. |
-| `?view=discover` | **Resource search** | **Search** | Multi-protocol federated search (BitTorrent, Magnet, eD2K, KAD) with domain channel presets. |
-| `/?view=library` (default) | **Downloads** | **Downloads** | Unified live transfers + download directory + media inspection & import. |
-| `?view=media` | **Media library** | **Library** | Stored-only Movies / TV Series / Music gallery (`storage=stored`); zero staging actions. |
-| `?view=settings` | **Settings** | **Settings** | Four focused tabs with sticky dirty-state save/discard bar. |
+| `?view=movies` (default) | **Movies & TV** | **Discover** | Full-canvas release discovery wall + Watchlist + saved filter views; never exposes disk paths. |
+| `?view=discover` | **Resource search** | **Search** | Full-canvas multi-protocol federated search (BitTorrent, Magnet, eD2K, KAD) with domain presets and removable active-filter chips. |
+| `/?view=library` | **Downloads** | **Downloads** | Full-canvas unified live transfers + download directory + transfer sorting, priority bump, bulk actions, live sparkline/ETA, completed archive move, and `Tools` workbench sheet. |
+| `?view=media` | **Media library** | **Library** | Full-canvas stored-only Movies / TV Series / Music cinema gallery (`storage=stored`) with filter drawer, chips, and saved views; zero staging actions. |
+| `?view=settings` | **Settings** | **Settings** | Full-canvas 7-section 3-group sidebar (`Downloads & storage`, `Media & automation`, `Devices & access`) with dirty-only floating save/discard bar and Appearance theme selector. |
 
 ### Connection Hygiene
 Leaving **Movies & TV** or opening a title detail modal cancels inactive wall poster loads and in-flight Chinese metadata requests so browser HTTP connections stay free for the active screen; returning restores native lazy loading cleanly without marking cancellations as errors.
@@ -62,7 +62,10 @@ Latin uses self-hosted **Mona Sans**; Simplified Chinese uses self-hosted **Noto
 | Status pill badge | `--text-caption` | `--weight-badge` | `12px / 500` |
 
 - **Compact controls (`button.small`) reduce height/padding (`32px` vs `40px`), never font size.**
-- On mobile (`<= 680px`), controls expand to `44px` touch targets and editable inputs become `16px` to prevent iOS auto-zoom.
+- **Canonical Responsive Breakpoints:** `web/src/app.css` enforces a disciplined 4-tier responsive scale (`1024px` compact desktop header, `900px` single-column split, `700px` flush mobile bottom tab bar with `44px` touch targets and `16px` editable inputs, `460px` narrow phone).
+- **Theme Parity (Dark / Light / Auto):** Dark cinema (`#0b0b0d` / `#17171b` / `#e50914`) is the default across both Web (`tokens.css`) and Flutter (`mobile/lib/app/theme.dart` `CinemaColors` & `AppRadius`), with semantic `:root[data-theme="light"]` overrides and zero-flash initialization via `web/src/theme.ts`.
+- **Shared Primitives & Modals:** All views reuse `EmptyState` and `SkeletonRows` (`web/src/ui-primitives.tsx`), SVG close icons (`actionIcon('close')`), `SwitchField` toggles, and the themed `<dialog id="prompt-dialog">` (`web/src/prompt-dialog.ts`) — browser-native `window.prompt`/`alert`/`confirm` are forbidden and guarded by `tests/unit/design-system.test.mjs`.
+- **Global Keyboard Navigation:** `Ctrl/Cmd+K` opens the Command Palette, `/` focuses the current view's primary search input, `Alt+1..4` / `Alt+,` switches views, and `Esc` exits active dialogs or Downloads selection mode.
 - Hover or active selection never alters font weight, size, or letter spacing.
 
 ### Color, Spacing & Status Pills
@@ -120,7 +123,7 @@ All text translates through `t(...)` during React render or controller updates�
 | Concept | English (`en`) | Simplified Chinese (`zh-CN`) |
 | --- | --- | --- |
 | Discovery Catalog | `Movies & TV` | `影视发现` |
-| Watchlist | `Watchlist` | `追剧关注` |
+| Watchlist | `Watchlist` | `我的追更` |
 | Federated Search | `Resource search` | `资源搜索` |
 | Unified Transfer & Staging Workspace | `Downloads` | `下载` |
 | Stored Media Gallery | `Media library` | `媒体库` |

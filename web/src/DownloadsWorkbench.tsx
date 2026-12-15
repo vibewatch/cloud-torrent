@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SwitchField } from './controls.js';
 import { t } from './i18n.js';
+import { actionIcon } from './icons.js';
+import { EmptyState, SkeletonRows } from './ui-primitives.js';
 import { bytes, errorMessage, request } from './utils.js';
 
 type DrawerMode = 'none' | 'batch-list' | 'batch-import' | 'history';
@@ -37,7 +40,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
   const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set());
   const [batchFetchSubs, setBatchFetchSubs] = useState(true);
   const [batchBusy, setBatchBusy] = useState(false);
-  const [batchMsg, setBatchMsg] = useState('');
+  const [batchMsg, setBatchMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const [batchStale, setBatchStale] = useState(false);
   const [batchResult, setBatchResult] = useState<{ imported: string[]; failed: Record<string, string> } | null>(null);
 
@@ -53,10 +56,11 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
   }[]>([]);
   const [filmSelected, setFilmSelected] = useState<Set<number>>(new Set());
   const [filmBusy, setFilmBusy] = useState(false);
-  const [filmMsg, setFilmMsg] = useState('');
+  const [filmMsg, setFilmMsg] = useState<{ text: string; error?: boolean } | null>(null);
 
   // Transfer History state
   const [history, setHistory] = useState<{ id: string; name: string; size: number; outcome: string; detail?: string; finishedAt: number }[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFilter, setHistoryFilter] = useState('');
 
   const refreshStagedCount = useCallback(async () => {
@@ -72,7 +76,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
   }, [refreshStagedCount]);
 
   const loadBatchPreview = useCallback(async () => {
-    setBatchBusy(true); setBatchMsg(''); setBatchStale(false);
+    setBatchBusy(true); setBatchMsg(null); setBatchStale(false);
     try {
       const res = await request('/api/media-library/batch-import/preview');
       const data = await res.json() as BatchPreviewPayload;
@@ -81,7 +85,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
       setBatchPreview({ ready, skipped, counts: data.counts });
       setBatchSelected(new Set(ready.map(r => r.itemId)));
       setStagedCount(ready.length);
-    } catch (err) { setBatchMsg(errorMessage(err)); }
+    } catch (err) { setBatchMsg({ text: errorMessage(err), error: true }); }
     finally { setBatchBusy(false); }
   }, []);
 
@@ -110,7 +114,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
     if (!batchPreview) return;
     const chosen = batchPreview.ready.filter(r => batchSelected.has(r.itemId));
     if (chosen.length === 0) return;
-    setBatchBusy(true); setBatchMsg(''); setBatchStale(false); setBatchResult(null);
+    setBatchBusy(true); setBatchMsg(null); setBatchStale(false); setBatchResult(null);
     try {
       const res = await request('/api/media-library/batch-import/confirm', {
         method: 'POST',
@@ -127,11 +131,11 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
       setBatchResult({ imported, failed });
       setBatchStale(Boolean(data.stale));
       if (data.stale) {
-        setBatchMsg(t`Preview became stale (${imported.length} imported, ${failCount} failed). Refresh preview before retrying.`);
+        setBatchMsg({ text: t`Preview became stale (${imported.length} imported, ${failCount} failed). Refresh preview before retrying.`, error: true });
       } else if (failCount > 0) {
-        setBatchMsg(t`Imported ${imported.length} item(s); ${failCount} failed.`);
+        setBatchMsg({ text: t`Imported ${imported.length} item(s); ${failCount} failed.`, error: true });
       } else {
-        setBatchMsg(t`Batch import queued ${imported.length} item(s).`);
+        setBatchMsg({ text: t`Batch import queued ${imported.length} item(s).` });
       }
       if (imported.length > 0) {
         const importedSet = new Set(imported);
@@ -141,13 +145,13 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
         setStagedCount(remaining.length);
         onImported?.();
       }
-    } catch (err) { setBatchMsg(errorMessage(err)); }
+    } catch (err) { setBatchMsg({ text: errorMessage(err), error: true }); }
     finally { setBatchBusy(false); }
   };
 
   const searchFilmList = async () => {
     if (!filmListText.trim()) return;
-    setFilmBusy(true); setFilmMsg('');
+    setFilmBusy(true); setFilmMsg(null);
     try {
       const res = await request('/api/batch-list/search', {
         method: 'POST',
@@ -169,15 +173,15 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
       const sel = new Set<number>();
       rows.forEach((r, idx) => { if (!r.owned && r.match) sel.add(idx); });
       setFilmSelected(sel);
-      setFilmMsg(t`Matched ${sel.size} of ${rows.length} film(s).`);
-    } catch (err) { setFilmMsg(errorMessage(err)); }
+      setFilmMsg({ text: t`Matched ${sel.size} of ${rows.length} film(s).` });
+    } catch (err) { setFilmMsg({ text: errorMessage(err), error: true }); }
     finally { setFilmBusy(false); }
   };
 
   const enqueueFilmList = async () => {
     const items = [...filmSelected].map(idx => filmResults[idx]?.match).filter(Boolean).map(m => ({ magnet: m!.magnet, size: m!.size }));
     if (items.length === 0) return;
-    setFilmBusy(true); setFilmMsg('');
+    setFilmBusy(true); setFilmMsg(null);
     try {
       const res = await request('/api/batch-list/enqueue', {
         method: 'POST',
@@ -185,19 +189,21 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
         body: JSON.stringify({ items }),
       });
       const data = await res.json() as { queued: number; deferred: number };
-      setFilmMsg(t`Queued ${data.queued} film(s), deferred ${data.deferred} due to disk cap.`);
+      setFilmMsg({ text: t`Queued ${data.queued} film(s), deferred ${data.deferred} due to disk cap.` });
       onImported?.();
-    } catch (err) { setFilmMsg(errorMessage(err)); }
+    } catch (err) { setFilmMsg({ text: errorMessage(err), error: true }); }
     finally { setFilmBusy(false); }
   };
 
   const loadHistory = async (outcome = historyFilter) => {
+    setHistoryLoading(true);
     try {
       const q = outcome ? `?outcome=${encodeURIComponent(outcome)}` : '';
       const res = await request(`/api/transfer-history${q}`);
       const data = await res.json() as { items: typeof history };
       setHistory(data.items || []);
     } catch { /* ignore */ }
+    finally { setHistoryLoading(false); }
   };
 
   const openDrawer = (next: DrawerMode) => {
@@ -237,7 +243,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
             <h3>{t('Downloads workbench')}</h3>
             <p className="muted">{t('Batch film lists, canonical media imports, and transfer history without leaving your queue.')}</p>
           </div>
-          <button type="button" className="icon-button small secondary" aria-label={t('Close')} onClick={() => setMode('none')}>×</button>
+          <button type="button" className="icon-button small secondary" aria-label={t('Close')} title={t('Close')} onClick={() => setMode('none')}>{actionIcon('close')}</button>
         </div>
         <div className="workbench-sheet-tabs" role="tablist" aria-label={t('Download tools')}>
           <button type="button" role="tab" aria-selected={mode === 'batch-list'} className={`small ${mode === 'batch-list' ? 'primary' : 'secondary'}`} onClick={() => setMode('batch-list')}>{t('Batch film list')}</button>
@@ -266,10 +272,9 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
                 <input type="number" min="0.5" max="50" step="0.5" value={filmMaxGiB} onChange={e => setFilmMaxGiB(e.currentTarget.value)} />
               </label>
             </div>
-            <label className="cleanup-row">
-              <input type="checkbox" checked={filmPreferYts} onChange={e => setFilmPreferYts(e.currentTarget.checked)} />
-              <span>{t('Prefer YTS releases when available')}</span>
-            </label>
+            <SwitchField name="filmPreferYts" checked={filmPreferYts} onChange={e => setFilmPreferYts(e.currentTarget.checked)}>
+              {t('Prefer YTS releases when available')}
+            </SwitchField>
             <label className="csv-import-label">
               {t('Film list (Title (Year), up to 50 per batch)')}
               <textarea rows={5} value={filmListText} onChange={e => setFilmListText(e.currentTarget.value)} placeholder="Minari (2020)&#10;Drive My Car (2021)&#10;Anora (2024)" />
@@ -277,7 +282,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
             <div className="settings-inline-actions">
               <button type="button" className="small primary" disabled={filmBusy || !filmListText.trim()} onClick={() => void searchFilmList()}>{t('Search list')}</button>
               {filmSelected.size > 0 && <button type="button" className="small secondary" disabled={filmBusy} onClick={() => void enqueueFilmList()}>{t`Queue selected (${filmSelected.size})`}</button>}
-              {filmMsg && <span className="muted" role="status">{filmMsg}</span>}
+              {filmMsg && <span className={filmMsg.error ? 'torrent-error' : 'muted'} role={filmMsg.error ? 'alert' : 'status'}>{filmMsg.text}</span>}
             </div>
             {filmResults.length > 0 && <div className="storage-cleanup-list">
               {filmResults.map((row, idx) => <label key={`${row.title}:${row.year}`} className="cleanup-row">
@@ -290,16 +295,16 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
           </>}
 
           {mode === 'batch-import' && <>
+            {batchBusy && !batchPreview && <SkeletonRows count={4} label={t('Loading files…')} />}
             {batchPreview && <div className="workbench-summary-bar" role="status">
               <span className="badge">{t`Ready ${readyItems.length}`}</span>
               {conflictCount > 0 && <span className="status-pill" data-status="error">{t`Conflicts ${conflictCount}`}</span>}
               {unresolvedCount > 0 && <span className="status-pill" data-status="queued">{t`Needs review ${unresolvedCount}`}</span>}
             </div>}
             <div className="settings-inline-actions">
-              <label className="cleanup-row">
-                <input type="checkbox" checked={batchFetchSubs} onChange={e => setBatchFetchSubs(e.currentTarget.checked)} />
-                <span>{t('Auto-fetch Chinese subtitles')}</span>
-              </label>
+              <SwitchField name="batchFetchSubs" checked={batchFetchSubs} onChange={e => setBatchFetchSubs(e.currentTarget.checked)}>
+                {t('Auto-fetch Chinese subtitles')}
+              </SwitchField>
               <button type="button" className="small secondary" disabled={batchBusy} onClick={() => void loadBatchPreview()}>
                 {t('Refresh preview')}
               </button>
@@ -322,7 +327,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
               {t('Some preview tokens expired because files changed on disk. Refresh preview to review the latest plan before retrying.')}
             </div>}
             {batchPreview && readyItems.length === 0 && skippedItems.length === 0 && (
-              <p className="muted">{t('No completed staged videos are waiting to import.')}</p>
+              <EmptyState compact icon="library" title={t('No completed staged videos are waiting to import.')} />
             )}
             {batchPreview && readyItems.length === 0 && skippedItems.length > 0 && (
               <p className="muted">{t('No items are ready for automatic import. Review the skipped items below.')}</p>
@@ -363,7 +368,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
                 <div key={id} className="torrent-error">{id}: {reason}</div>
               ))}
             </div>}
-            {batchMsg && <p className="muted" role="status">{batchMsg}</p>}
+            {batchMsg && <p className={batchMsg.error ? 'torrent-error' : 'muted'} role={batchMsg.error ? 'alert' : 'status'}>{batchMsg.text}</p>}
           </>}
 
           {mode === 'history' && <>
@@ -381,12 +386,13 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
                 setHistory([]);
               }}>{t('Clear')}</button>}
             </div>
-            {history.length > 0 ? <div className="storage-cleanup-list">
-              {history.slice(0, 50).map(h => <div key={h.id} className="workbench-row">
-                <span className="workbench-row-title">[{h.outcome}] {h.name}</span>
-                <span className="workbench-row-meta">{bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}</span>
-              </div>)}
-            </div> : <p className="muted">{t('No transfer history recorded yet.')}</p>}
+            {historyLoading && history.length === 0 ? <SkeletonRows count={4} label={t('Loading files…')} /> :
+              history.length > 0 ? <div className="storage-cleanup-list">
+                {history.slice(0, 50).map(h => <div key={h.id} className="workbench-row">
+                  <span className="workbench-row-title">[{h.outcome}] {h.name}</span>
+                  <span className="workbench-row-meta">{bytes(h.size)}{h.detail ? ` · ${h.detail}` : ''}</span>
+                </div>)}
+              </div> : <EmptyState compact icon="activity" title={t('No transfer history recorded yet.')} />}
           </>}
         </div>
       </section>
