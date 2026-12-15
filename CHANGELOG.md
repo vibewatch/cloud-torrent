@@ -4,6 +4,14 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.111] — Light Theme Palette Polish & Unified Row-1 Page Header Across All 5 Views
+
+### Fixed & Improved
+- **Refined Light Theme Palette (`web/src/tokens.css`, `web/src/app.css`):** Introduced dedicated semantic tokens (`--surface-track`, `--surface-selected`, `--surface-selected-item`, `--ink-selected`, `--poster-ink`, `--poster-ink-muted`, `--accent-active-fg`) so Light mode renders recessed cool-gray segmented tracks (`#e6e9f2`) with crisp elevated white active thumbs (`#ffffff`) and dark ink (`#12141c`), eliminating all dark charcoal blocks and black-on-black text on `EN/中文`, `Movies/TV/Watchlist`, top navigation, settings sidebar, and dropdowns; restored readable light subtitles (`--poster-ink-muted`) over poster card dark scrims and clean neutral toast color on `.notice`.
+- **Unified Row-1 Page Header (`.page-top-bar`) Across All 5 Primary Views (`web/src/AppShell.tsx`, `web/src/app.css`):** Modeled all views after `Media library` so `Movies & TV`, `Resource search`, `Downloads`, `Media library`, and `Settings` each begin on Row 1 at the exact same top-left coordinates with a visible `20px` `<h2>` page title; placed Downloads' `#add-dialog` cleanly underneath the Row-1 `Downloads` header + status strip so the sticky filter bar stays compact.
+
+---
+
 ## [0.1.110] — Self-Contained Downloads Item Rows with Flush-Right Actions
 
 ### Improved

@@ -325,7 +325,7 @@ export function LibraryTree(props: Props) {
     const quickFolderInspect = importReady && file.Directory && !selecting && !!review;
     const incompleteHint = file.Incomplete ? (file.Directory ? t('Contains incomplete files from a cancelled download') : t('Cancelled before completion')) : '';
     const isRowSelected = selected.has(itemPath) || (!!fusedHash && selectedTransfers.has(fusedHash));
-    const singleFileStreamPath = !file.Directory && playable && fusedTorrent && !finished ? itemPath : undefined;
+    const singleFileStreamPath = !file.Directory && playable && fusedTorrent && !finished && (!isQueued || progress > 0) ? itemPath : undefined;
 
     return <div key={itemPath} className={`library-entry${fusedTorrent ? ' library-fused-entry' : ''}${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}${isQueued ? ' is-queued' : ''}${selecting && isRowSelected ? ' is-selected' : ''}`} data-key={itemPath} data-file-path={itemPath} data-hash={fusedHash} data-transfer-hash={fusedHash} data-completed={String(isReady && !parentUnfinished && !file.Incomplete)}>
       <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}${fusedTorrent ? ' library-fused-row' : ''}`} style={{ '--tree-depth': depth } as CSSProperties}>

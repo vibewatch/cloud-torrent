@@ -698,6 +698,45 @@ test('UI unification: in-app prompt dialog, search active chips, global Esc/slas
   await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
   await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  // Light theme active controls must never render near-black blocks or black-on-black text (wait for 180ms color transition).
+  await expect.poll(() => page.evaluate(() => {
+    const parseLum = bg => {
+      const m = (bg || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      return m ? (0.2126 * +m[1] + 0.7152 * +m[2] + 0.0722 * +m[3]) / 255 : 1;
+    };
+    const activeTab = document.querySelector('#settings-tabs button.active');
+    return activeTab ? parseLum(getComputedStyle(activeTab).backgroundColor) : 1;
+  })).toBeGreaterThan(0.75);
+  await expect.poll(() => page.evaluate(() => {
+    const parseLum = bg => {
+      const m = (bg || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      return m ? (0.2126 * +m[1] + 0.7152 * +m[2] + 0.0722 * +m[3]) / 255 : 1;
+    };
+    const segThumb = document.querySelector('.language-switch .segmented-control');
+    return segThumb ? parseLum(getComputedStyle(segThumb, '::before').backgroundColor) : 1;
+  })).toBeGreaterThan(0.85);
+
+  // All 5 primary views must expose a visible Row-1 h2 aligned at the same top-left coordinates.
+  const headers = [];
+  for (const [view, sel] of [
+    ['movies', '#movies-title'],
+    ['discover', '#discover-view .page-top-bar h2'],
+    ['library', '#library-heading-title'],
+    ['media', '#media-view .page-top-bar h2'],
+    ['settings', '#settings-title'],
+  ]) {
+    if (view === 'settings') await page.locator('#settings-button').click();
+    else await page.locator(`.main-nav [data-view="${view}"]`).click();
+    const box = await page.locator(sel).boundingBox();
+    expect(box, `Visible Row-1 h2 missing on ${view}`).not.toBeNull();
+    headers.push({ view, x: box.x, y: box.y });
+  }
+  for (const h of headers.slice(1)) {
+    expect(Math.abs(h.x - headers[0].x), `${h.view} h2 x mismatch`).toBeLessThanOrEqual(4);
+    expect(Math.abs(h.y - headers[0].y), `${h.view} h2 y mismatch`).toBeLessThanOrEqual(12);
+  }
+
+  await page.locator('#settings-tabs [data-settings-tab="ecosystem"]').click();
   await page.locator('#settings-integrations-root').getByRole('radio', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(f.errors).toEqual([]);

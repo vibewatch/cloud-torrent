@@ -96,10 +96,9 @@ export function AppShell() {
     </dialog>
 
     <section id="settings-dialog" className="inline-panel panel settings-panel settings-page" aria-labelledby="settings-title" hidden>
-      <div className="panel-heading settings-page-heading">
-        <div>
+      <div className="panel-heading settings-page-heading page-top-bar">
+        <div className="page-top-title-group">
           <h2 id="settings-title">{t("Settings")}</h2>
-          <p>{t("Storage, API keys, torrent indexers, playback and automation.")}</p>
         </div>
         <button type="button" className="text-button" data-close aria-label={t("Back from settings")}><span aria-hidden="true">←</span>{t("Back")}</button>
       </div>
@@ -216,17 +215,6 @@ export function AppShell() {
       <div id="settings-integrations-root" role="tabpanel" hidden />
         </div>
       </div>
-    </section>
-
-    <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
-      <form id="add-form" className="quick-add-form">
-        <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
-        <input id="torrent-source" placeholder={t("Magnet, eD2K, or HTTP(S) download link")} required />
-        <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
-        <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
-        <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
-        <div id="downloads-workbench-root" className="quick-add-tools-slot" />
-      </form>
     </section>
 
     <div id="library-workspace" className="library-workspace" hidden>
@@ -595,19 +583,29 @@ export function AppShell() {
       </section>
 
       <section id="library-view" className="panel page-shell-canvas">
-        <div className="section-heading library-heading">
-          <div className="library-heading-top">
-            <div className="library-title-group">
-              <h2 id="library-heading-title">{t("Downloads")}</h2>
-              <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")} hidden></nav>
-              <span id="library-count" className="badge">0</span>
-            </div>
-            <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
-              <div id="stat-speed-cell" className="status-strip-speed"><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><span id="stat-sparkline" className="stat-sparkline-wrap" aria-hidden="true" hidden><svg className="stat-sparkline" viewBox="0 0 64 20" width={64} height={20}><path id="stat-sparkline-area" className="stat-sparkline-area" d="" /><path id="stat-sparkline-line" className="stat-sparkline-line" d="" /></svg></span><span id="stat-queue-eta" className="stat-queue-eta" hidden></span><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
-              <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total" className="sr-only">{t("Waiting for server")}</small></div>
-              <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk" className="sr-only">{t("Waiting for server")}</small></div>
-            </div>
+        <div className="library-heading-top page-top-bar">
+          <div className="library-title-group">
+            <h2 id="library-heading-title">{t("Downloads")}</h2>
+            <nav id="library-breadcrumbs" className="library-breadcrumbs" aria-label={t("Folder path")} hidden></nav>
+            <span id="library-count" className="badge">0</span>
           </div>
+          <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
+            <div id="stat-speed-cell" className="status-strip-speed"><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><span id="stat-sparkline" className="stat-sparkline-wrap" aria-hidden="true" hidden><svg className="stat-sparkline" viewBox="0 0 64 20" width={64} height={20}><path id="stat-sparkline-area" className="stat-sparkline-area" d="" /><path id="stat-sparkline-line" className="stat-sparkline-line" d="" /></svg></span><span id="stat-queue-eta" className="stat-queue-eta" hidden></span><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
+            <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total" className="sr-only">{t("Waiting for server")}</small></div>
+            <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk" className="sr-only">{t("Waiting for server")}</small></div>
+          </div>
+        </div>
+        <section id="add-dialog" className="quick-add" aria-label={t("Add a torrent")} hidden>
+          <form id="add-form" className="quick-add-form">
+            <label className="sr-only" htmlFor="torrent-source">{t("Magnet link or HTTP(S) torrent URL")}</label>
+            <input id="torrent-source" placeholder={t("Magnet, eD2K, or HTTP(S) download link")} required />
+            <button id="add-submit" className="primary" type="submit">{t("Add torrent")}</button>
+            <label className="button upload-button">{t("Choose .torrent files")}<input id="torrent-upload" className="sr-only" type="file" accept=".torrent,application/x-bittorrent" multiple /></label>
+            <label className="add-review-option"><input id="add-review" type="checkbox" aria-label={t("Choose files first")} />{t(" Select files before downloading")}</label>
+            <div id="downloads-workbench-root" className="quick-add-tools-slot" />
+          </form>
+        </section>
+        <div className="section-heading library-heading">
           <div className="library-heading-controls">
             <div className="library-scope-stack">
               <div id="library-scope-switch" className="transfer-scope-switch library-scope-switch" role="group" aria-label={t("Item status")}>
@@ -660,7 +658,7 @@ export function AppShell() {
     </div>
 
     <section id="discover-view" className="panel page-shell-canvas" hidden>
-      <div className="section-heading"><div><h2>{t("Resource search")}</h2><p>{t("Search BitTorrent, eD2K and KAD networks for films, TV, music and other files.")}</p></div></div>
+      <div className="section-heading discover-heading page-top-bar"><h2>{t("Resource search")}</h2></div>
       <form id="search-form" className="discover-search">
         <div className="search-query-row"><label className="sr-only" htmlFor="search-query">{t("Resource search")}</label><input id="search-query" type="search" required minLength={2} maxLength={200} placeholder={t("Search BT, eD2K or KAD…")} /><button id="search-submit" className="icon-button primary" type="submit" aria-label={t("Search")} title={t("Search")} disabled>{actionIcon('search')}</button></div>
         <div id="search-options-state" className="search-options-state"><span id="search-options-status" role="status">{t("Loading search filters…")}</span><button id="search-options-retry" type="button" className="small" hidden>{t("Retry filters")}</button></div>
@@ -714,7 +712,7 @@ export function AppShell() {
     </section>
 
     <section id="media-view" className="media-review" hidden>
-      <div className="media-review-heading">
+      <div className="media-review-heading page-top-bar">
         <h2>{t("Media library")}</h2>
         <div className="media-review-filters" role="group" aria-label={t("Library filter")}>
           <button className="small active" type="button" data-media-filter="all">{actionIcon('browse')}{t("All")}</button>
@@ -791,9 +789,9 @@ export function AppShell() {
     </section>
 
     <section id="movies-view" className="panel movies-view" aria-labelledby="movies-title" hidden>
-      <div className="movies-heading">
-        <h2 id="movies-title" className="sr-only">{t("Movies & TV")}</h2>
+      <div className="movies-heading page-top-bar">
         <div className="movie-heading-actions">
+          <h2 id="movies-title">{t("Movies & TV")}</h2>
           <div className="movie-kind-switch" role="group" aria-label={t("Release type")}>
             <button id="movies-kind-movie" className="small active" type="button" aria-pressed="true">{actionIcon('film')}{t("Movies")}</button>
             <button id="movies-kind-series" className="small" type="button" aria-pressed="false">{actionIcon('tv')}{t("TV Series")}</button>
