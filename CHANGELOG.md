@@ -4,6 +4,13 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.119] — Cross-Platform Windows/macOS/Linux Official Release
+
+### Fixed
+- **Windows Cross-Compilation (`internal/server/storage_guardian.go`, `.github/workflows/ci.yml`):** Replaced Unix-only `syscall.Statfs` in `storage_guardian.go` with the build-tagged `diskSpaceBytes` helper so GoReleaser builds cleanly for all Linux, macOS, and Windows targets (`386`, `amd64`, `arm`, `arm64`), and added Windows + macOS cross-compile checks to `ci.yml`.
+
+---
+
 ## [0.1.118] — Official Full-Stack Release (Web + Go + Mobile + Observability + CI/CD)
 
 ### Fixed
