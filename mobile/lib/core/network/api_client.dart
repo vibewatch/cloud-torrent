@@ -233,6 +233,10 @@ class CloudTorrentApiClient {
     return _postJson('/api/torrents/${Uri.encodeComponent(infoHash)}/replace-source', const {});
   }
 
+  Future<Map<String, dynamic>> prioritizeTorrent(String infoHash) {
+    return _postJson('/api/torrents/${Uri.encodeComponent(infoHash)}/prioritize', const {});
+  }
+
   Future<Map<String, dynamic>> previewBatchImport() {
     return _getJson('/api/media-library/batch-import/preview');
   }

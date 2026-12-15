@@ -56,6 +56,8 @@ export interface Torrent {
   ActivePeers?: number;
   TotalPeers?: number;
   Active?: boolean;
+  Queued?: boolean;
+  QueueOrder?: number;
   SelectedSize?: number;
   SelectedDownloaded?: number;
   Status?: string;

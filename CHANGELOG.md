@@ -4,6 +4,17 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.107] — Downloads Transfer Sorting, Priority Bump, Bulk Transfer Actions, Speed Sparkline & Completed Archive Move (#48–#52)
+
+### Added & Improved
+- **Multi-Dimensional Transfer Sorting with Direction Toggle & Jitter Guard (`#48`):** Exposed `QueueOrder` in engine torrent snapshots and added transfer-aware sort modes (`Download speed`, `Progress`, `Shortest ETA`, `Peers`, `Queue order`, plus `Name`, `Recently modified`, and `Largest first`) with an ascending/descending direction toggle (`#library-sort-dir` + `/api/library?dir=asc|desc`), per-scope persistence, anti-jitter stabilization during live speed ticks, and matching sort controls in the Flutter mobile Downloads screen.
+- **One-Click Priority Bump / Move to Top (`#49`):** Added `Engine.PrioritizeTorrent` and admin-protected `POST /api/torrents/{infohash}/prioritize` to move any unfinished transfer to `QueueOrder = 1`, clear pause/stall cooldowns, preempt active slots immediately when `MaxActiveDownloads` is full, and persist the updated order across restarts; surfaced one-click `Prioritize` buttons in Web and Flutter mobile Downloads views.
+- **Bulk Transfer Actions in Selection Mode (`#50`):** Extended Downloads selection mode (`#library-select`) to cover both pure transfer rows and fused transfer+folder rows, adding contextual `Prioritize`, `Resume`, `Pause`, `Swap source` (for attention tasks), and `Remove / Delete selected` bulk actions.
+- **Live Speed Sparkline & Total Remaining Queue ETA (`#51`):** Added a 60-sample rolling throughput SVG sparkline (`#stat-sparkline`) and live total remaining queue volume + aggregate ETA readout (`#stat-queue-eta`) with peak/current speed tooltip in the Downloads header status strip.
+- **Completed Scope Quick Organize & Move to Folder (`#52`):** Added admin-protected `POST /api/library/move` using strict `os.Root` path validation inside `DownloadDirectory` (protecting active/incomplete transfers and rejecting collisions/traversals), plus contextual `Batch import` and `Move completed to folder…` (defaulting to `done`) quick actions in the `Completed` scope and selection bar.
+
+---
+
 ## [0.1.106] — Dirty-Only Floating Settings Save Bar, 3-Group Settings Navigation & Single-Row Downloads Tools
 
 ### Improved

@@ -90,7 +90,7 @@ export class LibraryStore {
     const closed = [...this.nodes.keys()].filter(path => path && !this.expanded.has(path) && !this.nodes.get(path)?.loading);
     for (const path of closed.slice(0, Math.max(0, closed.length - 16))) this.nodes.delete(path);
   }
-  load(path = '', more = false, sort = 'name', query = '', status = '') {
+  load(path = '', more = false, sort = 'name', query = '', status = '', dir = '') {
     const normalizedStatus = !path && status && status !== 'all' ? status : '';
     if (!path && !more && this.rootStatus !== normalizedStatus) {
       this.forget('');
@@ -116,6 +116,7 @@ export class LibraryStore {
     page.promise = this.queue.then(async () => {
       if (!current() || controller.signal.aborted) return;
       const params = new URLSearchParams({ path, sort, limit: '100' });
+      if (dir === 'asc' || dir === 'desc') params.set('dir', dir);
       if (query) params.set('q', query);
       if (normalizedStatus) params.set('status', normalizedStatus);
       if (more) params.set('cursor', page.nextCursor);

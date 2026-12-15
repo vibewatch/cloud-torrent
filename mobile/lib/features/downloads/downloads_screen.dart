@@ -15,6 +15,8 @@ import '../player/cinema_player_screen.dart';
 
 enum _DownloadFilter { all, active, completed, seeding, staged }
 
+enum _DownloadSort { speed, progress, eta, peers, queue, name, size }
+
 class DownloadsScreen extends StatefulWidget {
   const DownloadsScreen({super.key, required this.controller});
 
@@ -26,6 +28,7 @@ class DownloadsScreen extends StatefulWidget {
 
 class _DownloadsScreenState extends State<DownloadsScreen> {
   _DownloadFilter _filter = _DownloadFilter.all;
+  _DownloadSort _sort = _DownloadSort.speed;
   String? _busyHash;
   List<MediaItem> _stagedItems = const [];
   bool _loadingStaged = false;
@@ -48,13 +51,76 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   List<TorrentItem> _filtered(List<TorrentItem> all) {
-    return switch (_filter) {
-      _DownloadFilter.all => all,
+    final base = switch (_filter) {
+      _DownloadFilter.all => List<TorrentItem>.of(all),
       _DownloadFilter.active => all.where((t) => !t.isCompleted).toList(),
       _DownloadFilter.completed => all.where((t) => t.isCompleted).toList(),
       _DownloadFilter.seeding => all.where((t) => t.isSeeding).toList(),
-      _DownloadFilter.staged => const [],
+      _DownloadFilter.staged => <TorrentItem>[],
     };
+    base.sort((a, b) {
+      switch (_sort) {
+        case _DownloadSort.speed:
+          final cmp = b.downloadRate.compareTo(a.downloadRate);
+          if (cmp != 0) return cmp;
+          final pct = b.percent.compareTo(a.percent);
+          if (pct != 0) return pct;
+        case _DownloadSort.progress:
+          final cmp = b.percent.compareTo(a.percent);
+          if (cmp != 0) return cmp;
+          final rate = b.downloadRate.compareTo(a.downloadRate);
+          if (rate != 0) return rate;
+        case _DownloadSort.eta:
+          final validA = a.etaSeconds > 0;
+          final validB = b.etaSeconds > 0;
+          if (validA != validB) return validA ? -1 : 1;
+          if (validA && validB) {
+            final cmp = a.etaSeconds.compareTo(b.etaSeconds);
+            if (cmp != 0) return cmp;
+          }
+        case _DownloadSort.peers:
+          final cmp = b.activePeers.compareTo(a.activePeers);
+          if (cmp != 0) return cmp;
+          final tot = b.totalPeers.compareTo(a.totalPeers);
+          if (tot != 0) return tot;
+        case _DownloadSort.queue:
+          final hasA = a.queueOrder > 0;
+          final hasB = b.queueOrder > 0;
+          if (hasA != hasB) return hasA ? -1 : 1;
+          if (hasA && hasB) {
+            final cmp = a.queueOrder.compareTo(b.queueOrder);
+            if (cmp != 0) return cmp;
+          }
+        case _DownloadSort.size:
+          final cmp = b.effectiveSize.compareTo(a.effectiveSize);
+          if (cmp != 0) return cmp;
+        case _DownloadSort.name:
+          break;
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return base;
+  }
+
+  Future<void> _prioritizeTorrent(TorrentItem t) async {
+    final api = widget.controller.client;
+    if (api == null) return;
+    setState(() => _busyHash = t.infoHash);
+    try {
+      await api.prioritizeTorrent(t.infoHash);
+      unawaited(widget.controller.refreshState());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppStrings.of(context).prioritizedNotice)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _busyHash = null);
+    }
   }
 
   Future<void> _control(String cmd, TorrentItem item) async {
@@ -486,6 +552,21 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    PopupMenuButton<_DownloadSort>(
+                      tooltip: s.sortDownloads,
+                      initialValue: _sort,
+                      onSelected: (value) => setState(() => _sort = value),
+                      icon: const Icon(Icons.sort_rounded),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(value: _DownloadSort.speed, child: Text(s.sortBySpeed)),
+                        PopupMenuItem(value: _DownloadSort.progress, child: Text(s.sortByProgress)),
+                        PopupMenuItem(value: _DownloadSort.eta, child: Text(s.sortByEta)),
+                        PopupMenuItem(value: _DownloadSort.peers, child: Text(s.sortByPeers)),
+                        PopupMenuItem(value: _DownloadSort.queue, child: Text(s.sortByQueue)),
+                        PopupMenuItem(value: _DownloadSort.name, child: Text(s.sortByName)),
+                        PopupMenuItem(value: _DownloadSort.size, child: Text(s.sortBySize)),
+                      ],
+                    ),
                     IconButton(
                       tooltip: s.batchFilmList,
                       onPressed: _openBatchFilmListSheet,
@@ -647,6 +728,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                         unawaited(_showFilesSheet(t));
                                       } else if (action == 'stream') {
                                         _streamActiveTorrent(t);
+                                      } else if (action == 'prioritize') {
+                                        unawaited(_prioritizeTorrent(t));
                                       } else if (action == 'swap') {
                                         unawaited(_swapTorrentSource(t));
                                       } else {
@@ -654,6 +737,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                       }
                                     },
                                     itemBuilder: (_) => [
+                                      if (!t.isCompleted && !t.review && !(t.active && t.queueOrder == 1))
+                                        PopupMenuItem(value: 'prioritize', child: Text(s.prioritize)),
                                       if (!t.review && t.loaded)
                                         PopupMenuItem(value: 'stream', child: Text(s.streamNow)),
                                       if (!t.isCompleted)

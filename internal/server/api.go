@@ -77,6 +77,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case action == "library":
 		s.serveLibrary(w, r)
 		return
+	case action == "library/move":
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
+		s.serveLibraryMove(w, r)
+		return
 	case action == "health":
 		s.serveHealth(w, r)
 		return
@@ -196,6 +202,10 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/rollback-source"):
 		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/rollback-source")
 		s.serveTorrentRollbackSource(w, r, hash)
+		return
+	case strings.HasPrefix(action, "torrents/") && strings.HasSuffix(action, "/prioritize"):
+		hash := strings.TrimSuffix(strings.TrimPrefix(action, "torrents/"), "/prioritize")
+		s.serveTorrentPrioritize(w, r, hash)
 		return
 	case action == "saved-views":
 		s.serveSavedViewsAPI(w, r, "")

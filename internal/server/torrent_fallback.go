@@ -374,3 +374,37 @@ func (s *Server) serveTorrentRollbackSource(w http.ResponseWriter, r *http.Reque
 		"record":   rec,
 	})
 }
+
+func (s *Server) serveTorrentPrioritize(w http.ResponseWriter, r *http.Request, hash string) {
+	if r.Method != http.MethodPost {
+		methodError(w, "POST")
+		return
+	}
+	if !s.enforceAdminProfile(w, r) {
+		return
+	}
+	trimmed := strings.TrimSpace(hash)
+	if trimmed == "" {
+		http.Error(w, "Missing torrent infohash", http.StatusBadRequest)
+		return
+	}
+	if err := s.engine.PrioritizeTorrent(trimmed); err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "missing torrent"):
+			http.Error(w, msg, http.StatusNotFound)
+		case strings.Contains(msg, "already complete"), strings.Contains(msg, "choose files"):
+			http.Error(w, msg, http.StatusConflict)
+		default:
+			http.Error(w, msg, http.StatusBadRequest)
+		}
+		return
+	}
+	s.recordAudit(r, "prioritize_torrent", map[string]any{"infoHash": trimmed})
+	writeJSON(w, map[string]any{
+		"ok":         true,
+		"infoHash":   trimmed,
+		"queueOrder": 1,
+	})
+}
+

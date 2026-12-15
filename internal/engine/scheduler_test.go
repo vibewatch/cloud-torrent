@@ -475,3 +475,58 @@ func TestCompleteTorrentHonorsSeedingRetentionAndSaveRollback(t *testing.T) {
 	}
 }
 
+func TestPrioritizeTorrentPreemptsAndPersists(t *testing.T) {
+	config := testConfig(t)
+	config.AutoStart = true
+	config.MaxActiveDownloads = 1
+	e := testEngine(t, config)
+
+	specA := singleFileSpec(t, "movie-a", 1)
+	specB := singleFileSpec(t, "movie-b", 2)
+	specReview := singleFileSpec(t, "movie-review", 3)
+	hashA := specA.InfoHash.HexString()
+	hashB := specB.InfoHash.HexString()
+	hashReview := specReview.InfoHash.HexString()
+
+	requireOK(t, e.NewTorrent(specA))
+	requireOK(t, e.NewTorrent(specB))
+	requireOK(t, e.NewTorrentWithOptions(specReview, AddOptions{Review: true}))
+
+	snaps := e.GetTorrentSummaries()
+	if !snaps[hashA].Active || snaps[hashA].Queued {
+		t.Fatalf("expected A active first, got %+v", snaps[hashA])
+	}
+	if snaps[hashB].Active || !snaps[hashB].Queued {
+		t.Fatalf("expected B queued initially, got %+v", snaps[hashB])
+	}
+	if snaps[hashA].QueueOrder == 0 || snaps[hashB].QueueOrder <= snaps[hashA].QueueOrder {
+		t.Fatalf("expected QueueOrder exposed with A < B, got A=%d B=%d", snaps[hashA].QueueOrder, snaps[hashB].QueueOrder)
+	}
+
+	// Review torrent cannot be prioritized before file selection.
+	if err := e.PrioritizeTorrent(hashReview); err == nil {
+		t.Fatal("expected review torrent prioritize to fail")
+	}
+
+	// Pause B, then prioritize it: B should unpause, move to QueueOrder 1, become Active, and preempt A to Queued.
+	requireOK(t, e.StopTorrent(hashB))
+	requireOK(t, e.PrioritizeTorrent(hashB))
+
+	snaps = e.GetTorrentSummaries()
+	if snaps[hashB].QueueOrder != 1 || !snaps[hashB].Started || !snaps[hashB].Active || snaps[hashB].Queued || snaps[hashB].PausedReason != "" {
+		t.Fatalf("expected B prioritized & active at QueueOrder=1, got %+v", snaps[hashB])
+	}
+	if snaps[hashA].Active || !snaps[hashA].Queued || snaps[hashA].QueueOrder <= snaps[hashB].QueueOrder {
+		t.Fatalf("expected A preempted to queued behind B, got %+v", snaps[hashA])
+	}
+
+	// Persists across restart.
+	requireOK(t, e.Close())
+	e = testEngine(t, config)
+	snaps = e.GetTorrentSummaries()
+	if snaps[hashB].QueueOrder != 1 || !snaps[hashB].Active || !snaps[hashA].Queued {
+		t.Fatalf("prioritized order did not persist across restart: B=%+v A=%+v", snaps[hashB], snaps[hashA])
+	}
+}
+
+

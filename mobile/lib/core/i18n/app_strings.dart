@@ -268,4 +268,14 @@ class AppStrings {
   String get sweepJunk => _t('Sweep post-import junk', '清理残留 Sample 与空目录');
   String get batchFillSubtitles => _t('Batch fill missing Chinese subtitles', '批量补齐缺失中文字幕');
   String get compact720pOffline => _t('720p Compact (~600 MB)', '720p 省流版（约 600 MB）');
+  String get prioritize => _t('Prioritize', '优先下载');
+  String get prioritizedNotice => _t('Moved to top of download queue', '已置顶并优先开始下载');
+  String get sortDownloads => _t('Sort downloads', '排序方式');
+  String get sortBySpeed => _t('Download speed', '下载速率');
+  String get sortByProgress => _t('Progress', '完成进度');
+  String get sortByEta => _t('Shortest ETA', '预计剩余时间');
+  String get sortByPeers => _t('Peers', '节点数');
+  String get sortByQueue => _t('Queue order', '队列顺序');
+  String get sortByName => _t('Name', '名称');
+  String get sortBySize => _t('Largest first', '体积从大到小');
 }

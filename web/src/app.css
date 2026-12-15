@@ -3163,5 +3163,103 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .library-transfer-tech { display: none; }
 }
 
+/* Downloads Sorting, Sparkline, Priority, Bulk Transfers & Move Archive (#48-#52) */
+.library-sort-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: auto;
+}
+.library-sort-field .custom-select {
+  width: 140px;
+}
+.library-sort-dir {
+  flex: none;
+}
+.status-strip-speed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.stat-sparkline-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.stat-sparkline-wrap[hidden] { display: none; }
+.stat-sparkline {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+.stat-sparkline-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.stat-sparkline-area {
+  fill: var(--accent-soft);
+  stroke: none;
+}
+.stat-queue-eta {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stat-queue-eta[hidden] { display: none; }
+.library-transfer-select-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.library-entry.is-selected > .library-row {
+  background: var(--surface-soft);
+}
+.library-completed-actions {
+  background: transparent;
+  padding: 0;
+  gap: var(--space-2);
+}
+.library-completed-actions button {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.library-move-dialog {
+  width: min(440px, calc(100vw - 2 * var(--space-5)));
+}
+.library-move-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.library-move-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.library-move-field > span {
+  font-size: var(--text-meta);
+  font-weight: var(--weight-label);
+  color: var(--ink);
+}
+.library-move-field input {
+  width: 100%;
+}
+@media (max-width: 700px) {
+  .library-sort-field { width: auto; }
+  .library-sort-field .custom-select { flex: 1 1 96px; width: auto; min-width: 0; }
+  .stat-sparkline, .stat-queue-eta { display: none; }
+}
+
+
 
 

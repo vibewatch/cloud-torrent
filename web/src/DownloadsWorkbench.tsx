@@ -85,11 +85,26 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
     finally { setBatchBusy(false); }
   }, []);
 
-  const openBatchImport = async () => {
+  const openBatchImport = useCallback(async () => {
     setMode('batch-import');
     setBatchResult(null);
     await loadBatchPreview();
-  };
+  }, [loadBatchPreview]);
+
+  useEffect(() => {
+    const onOpenWorkbench = (event: Event) => {
+      const detail = (event as CustomEvent<{ mode?: DrawerMode }>).detail;
+      if (detail?.mode === 'batch-import') {
+        void openBatchImport();
+      } else if (detail?.mode === 'batch-list') {
+        setMode('batch-list');
+      } else if (detail?.mode === 'history') {
+        setMode('history');
+      }
+    };
+    window.addEventListener('cloud-torrent:open-workbench', onOpenWorkbench);
+    return () => window.removeEventListener('cloud-torrent:open-workbench', onOpenWorkbench);
+  }, [openBatchImport]);
 
   const confirmBatchImport = async () => {
     if (!batchPreview) return;

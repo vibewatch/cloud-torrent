@@ -744,6 +744,201 @@ export function isRecentFilmRelease(raw?: string, windowDays = 90, now = Date.no
   return parsed.dateMs >= now - windowDays * 86400000;
 }
 
+export type LibrarySortKey = 'name' | 'newest' | 'size' | 'speed' | 'progress' | 'eta' | 'peers' | 'queue';
+export type SortDirection = 'asc' | 'desc';
+
+const VALID_LIBRARY_SORTS = new Set<LibrarySortKey>(['name', 'newest', 'size', 'speed', 'progress', 'eta', 'peers', 'queue']);
+
+export function normalizeLibrarySort(raw: string | null | undefined): LibrarySortKey {
+  const value = (raw || '').trim() as LibrarySortKey;
+  return VALID_LIBRARY_SORTS.has(value) ? value : 'name';
+}
+
+export function defaultSortDirection(sort: LibrarySortKey): SortDirection {
+  return sort === 'name' || sort === 'eta' || sort === 'queue' ? 'asc' : 'desc';
+}
+
+export function diskSortFor(sort: LibrarySortKey): 'name' | 'newest' | 'size' {
+  if (sort === 'name' || sort === 'newest' || sort === 'size') return sort;
+  return 'newest';
+}
+
+export function isVolatileTransferSort(sort: LibrarySortKey): boolean {
+  return sort === 'speed' || sort === 'eta' || sort === 'peers';
+}
+
+export function torrentTargetBytes(torrent: Torrent | undefined): number {
+  if (!torrent) return 0;
+  const sel = Number(torrent.SelectedSize) || 0;
+  const total = Number(torrent.Size) || 0;
+  return sel > 0 && sel < total ? sel : total;
+}
+
+export function torrentDownloadedBytes(torrent: Torrent | undefined): number {
+  if (!torrent) return 0;
+  const sel = Number(torrent.SelectedSize) || 0;
+  const total = Number(torrent.Size) || 0;
+  return sel > 0 && sel < total ? (Number(torrent.SelectedDownloaded) || 0) : (Number(torrent.Downloaded) || 0);
+}
+
+export function torrentProgressPercent(torrent: Torrent | undefined): number {
+  if (!torrent) return 0;
+  if (downloadFinished(torrent)) return 100;
+  const sel = Number(torrent.SelectedSize) || 0;
+  const total = Number(torrent.Size) || 0;
+  if (sel > 0 && sel < total) return clamp((Number(torrent.SelectedDownloaded) || 0) / sel * 100);
+  return clamp(torrent.Percent);
+}
+
+export function torrentRemainingBytes(torrent: Torrent | undefined): number {
+  if (!torrent || downloadFinished(torrent)) return 0;
+  const target = torrentTargetBytes(torrent);
+  if (target <= 0) return 0;
+  return Math.max(0, target - torrentDownloadedBytes(torrent));
+}
+
+export interface SortableTransferItem {
+  key: string;
+  name: string;
+  size: number;
+  modified: number;
+  torrent?: Torrent;
+}
+
+const transferNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function transferStatusRank(torrent: Torrent | undefined): number {
+  if (!torrent) return 5;
+  if (isTorrentActive(torrent)) return 0;
+  if (isTorrentQueued(torrent)) return 1;
+  if (torrent.Error || torrent.Status === 'error') return 2;
+  if (isTorrentPaused(torrent)) return 3;
+  return 4;
+}
+
+export function sortTransferItems<T extends SortableTransferItem>(
+  items: T[],
+  sort: LibrarySortKey,
+  dir: SortDirection,
+): T[] {
+  const mult = dir === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const ta = a.torrent, tb = b.torrent;
+    if (sort === 'speed') {
+      const ra = Number(ta?.DownloadRate) || 0;
+      const rb = Number(tb?.DownloadRate) || 0;
+      if (ra !== rb) return (ra - rb) * mult;
+      const sa = transferStatusRank(ta), sb = transferStatusRank(tb);
+      if (sa !== sb) return sa - sb;
+      const pa = torrentProgressPercent(ta), pb = torrentProgressPercent(tb);
+      if (pa !== pb) return pb - pa;
+    } else if (sort === 'progress') {
+      const pa = torrentProgressPercent(ta), pb = torrentProgressPercent(tb);
+      if (pa !== pb) return (pa - pb) * mult;
+      const ra = Number(ta?.DownloadRate) || 0, rb = Number(tb?.DownloadRate) || 0;
+      if (ra !== rb) return rb - ra;
+    } else if (sort === 'eta') {
+      const ea = Number(ta?.ETASeconds) || 0;
+      const eb = Number(tb?.ETASeconds) || 0;
+      const validA = ea > 0 && Number.isFinite(ea);
+      const validB = eb > 0 && Number.isFinite(eb);
+      if (validA !== validB) return validA ? -1 : 1;
+      if (validA && validB && ea !== eb) return (ea - eb) * mult;
+    } else if (sort === 'peers') {
+      const pa = Number(ta?.ActivePeers) || 0, pb = Number(tb?.ActivePeers) || 0;
+      if (pa !== pb) return (pa - pb) * mult;
+      const tpa = Number(ta?.TotalPeers) || 0, tpb = Number(tb?.TotalPeers) || 0;
+      if (tpa !== tpb) return (tpa - tpb) * mult;
+    } else if (sort === 'queue') {
+      const qa = Number(ta?.QueueOrder) || 0;
+      const qb = Number(tb?.QueueOrder) || 0;
+      const hasA = qa > 0, hasB = qb > 0;
+      if (hasA !== hasB) return hasA ? -1 : 1;
+      if (hasA && hasB && qa !== qb) return (qa - qb) * mult;
+    } else if (sort === 'size') {
+      const sa = torrentTargetBytes(ta) || a.size || 0;
+      const sb = torrentTargetBytes(tb) || b.size || 0;
+      if (sa !== sb) return (sa - sb) * mult;
+    } else if (sort === 'newest') {
+      const ma = a.modified || (Number(ta?.QueueOrder) || 0);
+      const mb = b.modified || (Number(tb?.QueueOrder) || 0);
+      if (ma !== mb) return (ma - mb) * mult;
+    } else if (sort === 'name') {
+      const cmp = transferNameCollator.compare(a.name, b.name);
+      if (cmp !== 0) return cmp * mult;
+    }
+    const fallback = transferNameCollator.compare(a.name, b.name);
+    if (fallback !== 0) return fallback;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+}
+
+export interface QueueSummary {
+  remainingBytes: number;
+  totalDownloadRate: number;
+  etaSeconds: number;
+  unfinishedCount: number;
+}
+
+export function computeQueueSummary(torrents: Torrent[]): QueueSummary {
+  let remainingBytes = 0;
+  let totalDownloadRate = 0;
+  let unfinishedCount = 0;
+  for (const torrent of torrents) {
+    const rate = Number(torrent.DownloadRate) || 0;
+    if (rate > 0) totalDownloadRate += rate;
+    if (!downloadFinished(torrent)) {
+      unfinishedCount++;
+      remainingBytes += torrentRemainingBytes(torrent);
+    }
+  }
+  const etaSeconds = remainingBytes > 0 && totalDownloadRate >= 1024
+    ? Math.round(remainingBytes / totalDownloadRate)
+    : 0;
+  return { remainingBytes, totalDownloadRate, etaSeconds, unfinishedCount };
+}
+
+export function compactDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s <= 0) return '';
+  if (s < 60) return t`${s}s`;
+  const mins = Math.round(s / 60);
+  if (mins < 60) return t`${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs < 24) return remMins > 0 ? t`${hrs}h ${remMins}m` : t`${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  const remHrs = hrs % 24;
+  return remHrs > 0 ? t`${days}d ${remHrs}h` : t`${days}d`;
+}
+
+export function buildSparklinePaths(samples: number[], width = 64, height = 20): { linePath: string; areaPath: string; peak: number } {
+  if (!samples.length) return { linePath: '', areaPath: '', peak: 0 };
+  const clean = samples.map(v => Math.max(0, Number(v) || 0));
+  const peak = Math.max(...clean);
+  if (peak <= 0) {
+    const y = (height - 1).toFixed(1);
+    return {
+      linePath: `M0,${y} L${width},${y}`,
+      areaPath: '',
+      peak: 0,
+    };
+  }
+  const padTop = 2;
+  const usableHeight = Math.max(1, height - padTop - 1);
+  const n = clean.length;
+  const pts: [number, number][] = clean.map((v, idx) => {
+    const x = n === 1 ? width : (idx / (n - 1)) * width;
+    const y = padTop + usableHeight * (1 - v / peak);
+    return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+  });
+  const linePath = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x},${y}`).join(' ');
+  const firstX = pts[0][0];
+  const lastX = pts[pts.length - 1][0];
+  const areaPath = `${linePath} L${lastX},${height} L${firstX},${height} Z`;
+  return { linePath, areaPath, peak };
+}
+
 export async function request(url: string, { body, method = 'GET', headers, ...options }: RequestInit = {}) {
   const merged = new Headers(headers);
   const pid = activeProfileId();

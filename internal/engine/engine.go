@@ -690,6 +690,7 @@ func (e *Engine) PauseActiveDownloads() int {
 
 func snapshotTorrent(t *Torrent, includeFiles bool) *Torrent {
 	snapshot := *t
+	snapshot.QueueOrder = t.queueOrder
 	snapshot.t, snapshot.ext, snapshot.selected = nil, nil, nil
 	snapshot.Files = nil
 	if includeFiles {
@@ -840,6 +841,91 @@ func (e *Engine) StartTorrent(hash string) error {
 		t.setStarted(true)
 		return nil
 	})
+}
+
+// PrioritizeTorrent moves an unfinished transfer to the head of the queue,
+// clears any stall cooldown or pause reason, starts it, and immediately
+// reschedules active download slots.
+func (e *Engine) PrioritizeTorrent(hash string) error {
+	e.mut.Lock()
+	defer e.mut.Unlock()
+	t, err := e.getTorrentLocked(hash)
+	if err != nil {
+		return err
+	}
+	t.Update(t.t)
+	t.updateDiagnostics(e.config)
+	if t.metadataErr != nil {
+		return t.metadataErr
+	}
+	if t.Review {
+		return errors.New("choose files before prioritizing this torrent")
+	}
+	if t.Ready || t.SelectedReady {
+		return errors.New("download is already complete")
+	}
+	if t.Loaded && t.t != nil {
+		if err := validateInfo(t.t.Metainfo().InfoBytes); err != nil {
+			return err
+		}
+		if err := e.mergeAliasesLocked(t); err != nil {
+			return err
+		}
+	}
+
+	type orderBackup struct {
+		t          *Torrent
+		queueOrder uint64
+	}
+	backups := make([]orderBackup, 0, len(e.ts))
+	others := make([]*Torrent, 0, len(e.ts))
+	for _, entry := range e.ts {
+		backups = append(backups, orderBackup{t: entry, queueOrder: entry.queueOrder})
+		if entry != t && entry.queueOrder != 0 {
+			others = append(others, entry)
+		}
+	}
+	prevNext := e.nextQueueOrder
+	prevStarted, prevAllFiles := t.Started, t.allFiles
+	prevPausedReason, prevErr := t.PausedReason, t.Error
+	prevStall, prevCooldown := t.StallCount, t.cooldownUntil
+
+	sort.Slice(others, func(i, j int) bool {
+		if others[i].queueOrder == others[j].queueOrder {
+			return others[i].InfoHash < others[j].InfoHash
+		}
+		return others[i].queueOrder < others[j].queueOrder
+	})
+	t.queueOrder = 1
+	maxOrder := uint64(1)
+	for idx, entry := range others {
+		order := uint64(idx + 2)
+		entry.queueOrder = order
+		if order > maxOrder {
+			maxOrder = order
+		}
+	}
+	e.nextQueueOrder = maxOrder
+	t.resetStallState()
+	t.PausedReason = ""
+	t.setStarted(true)
+
+	if err := e.saveLocked(); err != nil {
+		for _, b := range backups {
+			b.t.queueOrder = b.queueOrder
+		}
+		e.nextQueueOrder = prevNext
+		t.Started, t.allFiles = prevStarted, prevAllFiles
+		t.PausedReason, t.Error = prevPausedReason, prevErr
+		t.StallCount, t.cooldownUntil = prevStall, prevCooldown
+		return err
+	}
+	if prevErr != "" && t.t != nil {
+		e.watchWriteErrorsLocked(t)
+	}
+	t.Error = ""
+	e.scheduleLocked(true)
+	return nil
 }
 
 func (e *Engine) StopTorrent(hash string) error {

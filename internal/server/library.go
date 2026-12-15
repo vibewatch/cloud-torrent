@@ -52,9 +52,9 @@ type libraryPage struct {
 }
 
 type libraryQuery struct {
-	Path, Filter, Sort, Status string
-	Limit                      int
-	After                      *libraryItem
+	Path, Filter, Sort, Dir, Status string
+	Limit                           int
+	After                           *libraryItem
 }
 
 type libraryCursor struct {
@@ -62,6 +62,7 @@ type libraryCursor struct {
 	Path    string      `json:"path"`
 	Filter  string      `json:"q"`
 	Sort    string      `json:"sort"`
+	Dir     string      `json:"dir,omitempty"`
 	Status  string      `json:"status,omitempty"`
 	Last    libraryItem `json:"last"`
 }
@@ -75,6 +76,7 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 		Path:   values.Get("path"),
 		Filter: strings.ToLower(strings.TrimSpace(values.Get("q"))),
 		Sort:   values.Get("sort"),
+		Dir:    values.Get("dir"),
 		Status: values.Get("status"),
 		Limit:  100,
 	}
@@ -89,6 +91,9 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 	}
 	if q.Sort != "name" && q.Sort != "newest" && q.Sort != "size" {
 		return q, errors.New("invalid library sort order")
+	}
+	if q.Dir != "" && q.Dir != "asc" && q.Dir != "desc" {
+		return q, errors.New("invalid library sort direction")
 	}
 	if q.Status == "all" {
 		q.Status = ""
@@ -113,7 +118,7 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 		}
 		var cursor libraryCursor
 		if err := json.Unmarshal(data, &cursor); err != nil || cursor.Version != 1 ||
-			cursor.Path != q.Path || cursor.Filter != q.Filter || cursor.Sort != q.Sort || cursor.Status != q.Status ||
+			cursor.Path != q.Path || cursor.Filter != q.Filter || cursor.Sort != q.Sort || cursor.Dir != q.Dir || cursor.Status != q.Status ||
 			!validDownloadPath(cursor.Last.Name) || strings.Contains(cursor.Last.Name, "/") {
 			return q, errors.New("library cursor does not match this folder, filter, or sort")
 		}
@@ -123,18 +128,35 @@ func parseLibraryQuery(r *http.Request) (libraryQuery, error) {
 }
 
 func libraryLess(a, b libraryItem, order string) bool {
+	return libraryLessDir(a, b, order, "")
+}
+
+func libraryLessDir(a, b libraryItem, order, dir string) bool {
 	if a.Directory != b.Directory {
 		return a.Directory
 	}
 	if order == "size" && a.Size != b.Size {
+		if dir == "asc" {
+			return a.Size < b.Size
+		}
 		return a.Size > b.Size
 	}
 	if order == "newest" && !a.Modified.Equal(b.Modified) {
+		if dir == "asc" {
+			return a.Modified.Before(b.Modified)
+		}
 		return a.Modified.After(b.Modified)
 	}
 	lowerA, lowerB := strings.ToLower(a.Name), strings.ToLower(b.Name)
 	if lowerA != lowerB {
-		return naturalNameLess(lowerA, lowerB)
+		less := naturalNameLess(lowerA, lowerB)
+		if order == "name" && dir == "desc" {
+			return !less
+		}
+		return less
+	}
+	if order == "name" && dir == "desc" {
+		return a.Name > b.Name
 	}
 	return a.Name < b.Name
 }
@@ -174,10 +196,13 @@ func naturalNameLess(a, b string) bool {
 type libraryHeap struct {
 	items []libraryItem
 	order string
+	dir   string
 }
 
-func (h libraryHeap) Len() int           { return len(h.items) }
-func (h libraryHeap) Less(i, j int) bool { return libraryLess(h.items[j], h.items[i], h.order) }
+func (h libraryHeap) Len() int { return len(h.items) }
+func (h libraryHeap) Less(i, j int) bool {
+	return libraryLessDir(h.items[j], h.items[i], h.order, h.dir)
+}
 func (h libraryHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
 func (h *libraryHeap) Push(value any)    { h.items = append(h.items, value.(libraryItem)) }
 func (h *libraryHeap) Pop() any {
@@ -220,7 +245,7 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 	if !info.IsDir() {
 		return result, errors.New("library path is not a folder")
 	}
-	best := &libraryHeap{order: q.Sort}
+	best := &libraryHeap{order: q.Sort, dir: q.Dir}
 	candidates := 0
 	dirSizeBudget := maxLibraryDirectorySizeEntries
 	for {
@@ -285,13 +310,13 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 				item.Size = size
 			}
 			result.Total++
-			if q.After != nil && !libraryLess(*q.After, item, q.Sort) {
+			if q.After != nil && !libraryLessDir(*q.After, item, q.Sort, q.Dir) {
 				continue
 			}
 			candidates++
 			if best.Len() < q.Limit {
 				heap.Push(best, item)
-			} else if libraryLess(item, best.items[0], q.Sort) {
+			} else if libraryLessDir(item, best.items[0], q.Sort, q.Dir) {
 				best.items[0] = item
 				heap.Fix(best, 0)
 			}
@@ -300,7 +325,7 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 			break
 		}
 	}
-	sort.Slice(best.items, func(i, j int) bool { return libraryLess(best.items[i], best.items[j], q.Sort) })
+	sort.Slice(best.items, func(i, j int) bool { return libraryLessDir(best.items[i], best.items[j], q.Sort, q.Dir) })
 	result.Items = append(result.Items, best.items...)
 	if candidates > q.Limit && len(result.Items) > 0 {
 		anchor := result.Items[len(result.Items)-1]
@@ -308,7 +333,7 @@ func readLibraryClassified(ctx context.Context, directory string, q libraryQuery
 		anchor.Incomplete = false
 		anchor.Ready = false
 		data, err := json.Marshal(libraryCursor{
-			Version: 1, Path: q.Path, Filter: q.Filter, Sort: q.Sort, Status: q.Status, Last: anchor,
+			Version: 1, Path: q.Path, Filter: q.Filter, Sort: q.Sort, Dir: q.Dir, Status: q.Status, Last: anchor,
 		})
 		if err != nil {
 			return result, err
@@ -407,6 +432,198 @@ func (s *Server) serveLibrary(w http.ResponseWriter, r *http.Request) {
 		s.mediaLibrary.annotateReviews(directory, page.Items)
 	}
 	writeJSON(w, page)
+}
+
+type libraryMoveRequest struct {
+	Paths       []string `json:"paths"`
+	Destination string   `json:"destination"`
+}
+
+type libraryMovedItem struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type librarySkippedMove struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+func (s *Server) serveLibraryMove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodError(w, "POST")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req libraryMoveRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid move request payload", http.StatusBadRequest)
+		return
+	}
+	dest := strings.Trim(strings.TrimSpace(req.Destination), "/")
+	if dest == "" || !validDownloadPath(dest) {
+		http.Error(w, "Destination must be a valid folder name inside Downloads", http.StatusBadRequest)
+		return
+	}
+	if len(req.Paths) == 0 {
+		http.Error(w, "Select at least one completed item to move", http.StatusBadRequest)
+		return
+	}
+	if len(req.Paths) > maxLibraryPageSize {
+		http.Error(w, fmt.Sprintf("Cannot move more than %d items at once", maxLibraryPageSize), http.StatusBadRequest)
+		return
+	}
+
+	seen := make(map[string]bool, len(req.Paths))
+	cleanPaths := make([]string, 0, len(req.Paths))
+	for _, raw := range req.Paths {
+		p := strings.Trim(strings.TrimSpace(raw), "/")
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		cleanPaths = append(cleanPaths, p)
+	}
+	// Drop child paths when an ancestor is already selected.
+	selected := make([]string, 0, len(cleanPaths))
+	for _, p := range cleanPaths {
+		nested := false
+		for _, other := range cleanPaths {
+			if other != p && overlapsPath(p, other) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			selected = append(selected, p)
+		}
+	}
+
+	moved := make([]libraryMovedItem, 0, len(selected))
+	skipped := make([]librarySkippedMove, 0)
+
+	s.opMu.Lock()
+	directory := s.engine.Config().DownloadDirectory
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		s.opMu.Unlock()
+		http.Error(w, "Unable to open downloads directory", http.StatusInternalServerError)
+		return
+	}
+	ensureDest := func() error {
+		prefix := ""
+		for _, part := range strings.Split(dest, "/") {
+			prefix = path.Join(prefix, part)
+			info, statErr := root.Lstat(prefix)
+			if errors.Is(statErr, os.ErrNotExist) {
+				if mkErr := root.Mkdir(prefix, 0o755); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+					return mkErr
+				}
+				info, statErr = root.Lstat(prefix)
+			}
+			if statErr != nil {
+				return statErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return errors.New("destination path is not a directory")
+			}
+		}
+		return nil
+	}
+	if err := ensureDest(); err != nil {
+		root.Close()
+		s.opMu.Unlock()
+		http.Error(w, "Unable to prepare destination folder: "+err.Error(), http.StatusConflict)
+		return
+	}
+
+	classify := s.engine.PathClassifier()
+	for _, src := range selected {
+		if !validDownloadPath(src) {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Invalid download path"})
+			continue
+		}
+		if src == dest || overlapsPath(dest, src) {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Cannot move a folder into itself"})
+			continue
+		}
+		if path.Dir(src) == dest {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Already in destination folder"})
+			continue
+		}
+		validSrc := true
+		prefix := ""
+		for _, part := range strings.Split(src, "/") {
+			prefix = path.Join(prefix, part)
+			info, statErr := root.Lstat(prefix)
+			if statErr != nil {
+				validSrc = false
+				if errors.Is(statErr, os.ErrNotExist) {
+					skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Item no longer exists"})
+				} else {
+					skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Unable to inspect item"})
+				}
+				break
+			}
+			if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+				validSrc = false
+				skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Unsupported file type"})
+				break
+			}
+		}
+		if !validSrc {
+			continue
+		}
+		ready, incomplete := classify(src)
+		if !ready || incomplete {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Download is incomplete or still active"})
+			continue
+		}
+		blocked, relErr := s.engine.ReleaseCompletedFiles(src)
+		if relErr != nil {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Failed to detach completed transfer"})
+			continue
+		}
+		if blocked {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Associated transfer is still active"})
+			continue
+		}
+		dst := path.Join(dest, path.Base(src))
+		if _, statErr := root.Lstat(dst); statErr == nil {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Destination already exists"})
+			continue
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Unable to verify destination"})
+			continue
+		}
+		if s.media != nil {
+			s.media.releaseReferences(src)
+		}
+		if renErr := root.Rename(src, dst); renErr != nil {
+			skipped = append(skipped, librarySkippedMove{Path: src, Reason: "Move failed: " + renErr.Error()})
+			continue
+		}
+		moved = append(moved, libraryMovedItem{From: src, To: dst})
+	}
+	root.Close()
+	s.opMu.Unlock()
+
+	if len(moved) > 0 && s.mediaLibrary != nil {
+		select {
+		case s.mediaLibrary.reconcileWake <- struct{}{}:
+		default:
+		}
+	}
+	s.recordAudit(r, "move_library_items", map[string]any{
+		"destination": dest,
+		"moved":       len(moved),
+		"skipped":     len(skipped),
+	})
+	writeJSON(w, map[string]any{
+		"destination": dest,
+		"moved":       moved,
+		"skipped":     skipped,
+	})
 }
 
 func (m *mediaLibraryManager) annotateReviews(directory string, files []libraryItem) {

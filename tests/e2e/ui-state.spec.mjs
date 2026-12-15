@@ -509,3 +509,126 @@ test('leaving slow Chinese metadata frees HTTP connections and owned movie dialo
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('Downloads supports transfer sorting, direction toggle, prioritize, bulk transfer actions, sparkline/ETA, and completed move (#48-#52)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  const prioritized = [];
+  const moveRequests = [];
+  const torrentCommands = [];
+  const state = {
+    Capabilities: { Library: true },
+    Config: { DownloadDirectory: '/downloads', MaxActiveDownloads: 2 },
+    Stats: { Title: 'Cloud Torrent', Version: 'v0.1.107', System: { set: true, diskFree: 50_000_000_000, diskTotal: 100_000_000_000 } },
+    Torrents: {
+      slowhash: {
+        InfoHash: 'slowhash', Name: 'Alpha Slow Film', Loaded: true, Started: true, Active: true,
+        Status: 'downloading', Size: 4_000_000_000, Downloaded: 1_000_000_000, Percent: 25,
+        DownloadRate: 1_000_000, ActivePeers: 3, TotalPeers: 10, ETASeconds: 3000, QueueOrder: 2,
+      },
+      fasthash: {
+        InfoHash: 'fasthash', Name: 'Zeta Fast Film', Loaded: true, Started: true, Active: true,
+        Status: 'downloading', Size: 2_000_000_000, Downloaded: 1_000_000_000, Percent: 50,
+        DownloadRate: 20_000_000, ActivePeers: 35, TotalPeers: 50, ETASeconds: 50, QueueOrder: 1,
+      },
+      queuedhash: {
+        InfoHash: 'queuedhash', Name: 'Middle Queued Film', Loaded: true, Started: true, Active: false, Queued: true,
+        Status: 'queued', Size: 3_000_000_000, Downloaded: 0, Percent: 0,
+        DownloadRate: 0, ActivePeers: 0, TotalPeers: 12, ETASeconds: 0, QueueOrder: 3,
+      },
+    },
+  };
+  const f = await fixture(page, {
+    url: '/?view=library',
+    state,
+    library: (route, url) => {
+      const status = url.searchParams.get('status') || '';
+      const completedItems = [
+        { Name: 'Finished One (2025)', Path: 'Finished One (2025)', Directory: true, Size: 2_500_000_000, Ready: true, Modified: '2026-12-10T10:00:00Z' },
+        { Name: 'Finished Two.mkv', Path: 'Finished Two.mkv', Directory: false, Size: 1_800_000_000, Ready: true, Modified: '2026-12-11T10:00:00Z' },
+      ];
+      return route.fulfill({
+        json: {
+          path: '',
+          total: completedItems.length,
+          nextCursor: '',
+          items: status === 'incomplete' ? [] : completedItems,
+          summary: { completed: completedItems.length, incomplete: 0 },
+        },
+      });
+    },
+  });
+  await page.route('**/api/torrents/*/prioritize', async route => {
+    const hash = route.request().url().split('/api/torrents/')[1].split('/prioritize')[0];
+    prioritized.push(hash);
+    if (state.Torrents[hash]) {
+      state.Torrents[hash].QueueOrder = 1;
+      state.Torrents[hash].Active = true;
+      state.Torrents[hash].Queued = false;
+      state.Torrents[hash].Status = 'downloading';
+    }
+    return route.fulfill({ json: { ok: true, infoHash: hash, queueOrder: 1 } });
+  });
+  await page.route('**/api/torrent', async route => {
+    torrentCommands.push(route.request().postData() || '');
+    return route.fulfill({ body: 'OK' });
+  });
+  await page.route('**/api/library/move', async route => {
+    const payload = JSON.parse(route.request().postData() || '{}');
+    moveRequests.push(payload);
+    return route.fulfill({
+      json: {
+        destination: payload.destination,
+        moved: (payload.paths || []).map(p => ({ from: p, to: `${payload.destination}/${p}` })),
+        skipped: [],
+      },
+    });
+  });
+
+  // #51: Header queue remaining + ETA readout visible.
+  await expect(page.locator('#stat-queue-eta')).toBeVisible();
+  await expect(page.locator('#stat-queue-eta')).toContainText('left');
+  await expect.poll(f.polls).toBeGreaterThanOrEqual(2);
+  await expect(page.locator('#stat-sparkline')).toBeVisible();
+
+  // #48: Switch to Unfinished scope and sort by Download speed (desc default) then reverse (asc).
+  await page.locator('[data-library-scope="downloading"]').click();
+  await page.locator('.library-sort-field [role="combobox"]').click();
+  await page.getByRole('option', { name: 'Download speed', exact: true }).click();
+  const titles = () => page.locator('#library .library-transfer-entry .row-title').allTextContents();
+  await expect.poll(titles).toEqual(['Zeta Fast Film', 'Alpha Slow Film', 'Middle Queued Film']);
+  await page.locator('#library-sort-dir').click();
+  await expect.poll(titles).toEqual(['Middle Queued Film', 'Alpha Slow Film', 'Zeta Fast Film']);
+
+  // #49: One-click Prioritize on the queued transfer.
+  const queuedRow = page.locator('#library .library-entry[data-hash="queuedhash"]');
+  await queuedRow.locator('[data-action="torrent-prioritize"]').click();
+  await expect.poll(() => prioritized.includes('queuedhash')).toBe(true);
+  await expect(page.locator('#notice')).toContainText('Moved to top of download queue');
+
+  // #50: Bulk selection mode on transfers with contextual Pause button.
+  await page.locator('#library-select').click();
+  await page.locator('#library-select-all').click();
+  await expect(page.locator('#library-selected-count')).toContainText('3 selected');
+  await expect(page.locator('#library-bulk-pause')).toBeVisible();
+  await page.locator('#library-bulk-pause').click();
+  await expect.poll(() => torrentCommands.filter(cmd => cmd.startsWith('stop:')).length).toBe(3);
+  await page.locator('#library-select').click();
+
+  // #52: Completed scope quick Move to folder ("done") + Batch import trigger.
+  await page.locator('[data-library-scope="completed"]').click();
+  await expect(page.locator('#library-completed-actions')).toBeVisible();
+  await page.locator('#library-quick-move-completed').click();
+  await expect(page.locator('#library-move-dialog')).toBeVisible();
+  await expect(page.locator('#library-move-dest')).toHaveValue('done');
+  await page.locator('#library-move-submit').click();
+  await expect.poll(() => moveRequests.length).toBe(1);
+  expect(moveRequests[0]).toEqual({
+    paths: ['Finished One (2025)', 'Finished Two.mkv'],
+    destination: 'done',
+  });
+  await expect(page.locator('#notice')).toContainText('Moved 2 item(s) to done');
+  await page.locator('#library-quick-batch-import').click();
+  await expect(page.locator('.workbench-sheet')).toBeVisible();
+  expect(f.errors).toEqual([]);
+});
+

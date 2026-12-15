@@ -38,6 +38,7 @@ type Torrent struct {
 	Status             string
 	PausedReason       string `json:",omitempty"`
 	StallCount         int    `json:",omitempty"`
+	QueueOrder         uint64 `json:",omitempty"`
 	ArchiveState       string `json:",omitempty"`
 	ArchiveError       string `json:",omitempty"`
 	Error              string

@@ -43,6 +43,7 @@ class TorrentItem {
     this.activePeers = 0,
     this.totalPeers = 0,
     this.active = false,
+    this.queueOrder = 0,
     this.selectedSize = 0,
     this.selectedDownloaded = 0,
     this.status = '',
@@ -68,6 +69,7 @@ class TorrentItem {
   final int activePeers;
   final int totalPeers;
   final bool active;
+  final int queueOrder;
   final int selectedSize;
   final int selectedDownloaded;
   final String status;
@@ -99,6 +101,7 @@ class TorrentItem {
       activePeers: _asInt(json['ActivePeers']),
       totalPeers: _asInt(json['TotalPeers']),
       active: json['Active'] == true,
+      queueOrder: _asInt(json['QueueOrder']),
       selectedSize: _asInt(json['SelectedSize']),
       selectedDownloaded: _asInt(json['SelectedDownloaded']),
       status: (json['Status'] as String?) ?? '',

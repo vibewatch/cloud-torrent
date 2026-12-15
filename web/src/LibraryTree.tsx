@@ -37,6 +37,7 @@ interface Props {
   fileStates?: Map<string, { error: string; loading: boolean; loaded: boolean }>;
   selecting: boolean;
   selected: Set<string>;
+  selectedTransfers?: Set<string>;
   busy: (data: { action?: string; hash?: string; path?: string }) => boolean;
   onSelection?: (hash: string, path: string, selected: boolean) => void;
 }
@@ -50,6 +51,7 @@ const naturalNameCollator = new Intl.Collator(undefined, { numeric: true, sensit
 export function LibraryTree(props: Props) {
   const {
     library, paginated, selecting, selected, ready, busy,
+    selectedTransfers = emptyExpanded,
     config = {},
     expandedTransfers = emptyExpanded,
     selections = emptySelections,
@@ -103,9 +105,14 @@ export function LibraryTree(props: Props) {
     const isReplacedBackup = !finished && torrent.PausedReason === 'replaced';
     const fileCount = torrent.FileCount ?? torrent.Files?.length ?? tFiles.length;
     const cancelLabel = finished ? (canSeed ? t('Stop seeding') : t('Remove download task')) : t('Cancel download');
-    return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}`}>
+    const canPrioritize = !finished && !archiveOnly && !torrent.Review && !(torrent.Active && torrent.QueueOrder === 1);
+    const transferSelected = selectedTransfers.has(hash);
+    return <article key={`transfer:${hash}`} data-key={hash} data-hash={hash} data-transfer-hash={hash} className={`library-entry library-transfer-entry${finished ? ' transfer-finished' : ''}${attention ? ' needs-attention' : ''}${selecting && transferSelected ? ' is-selected' : ''}`}>
       <div className="row library-row library-transfer-row">
         <div className="library-transfer-body">
+          {selecting && <button type="button" className="library-transfer-select-toggle" data-action="transfer-select" data-hash={hash} aria-pressed={transferSelected} aria-label={`${t('Select')} ${torrent.Name || hash}`}>
+            <span className="file-selection-mark" aria-hidden="true">{transferSelected ? '✓' : '○'}</span>
+          </button>}
           <div className="row-icon" data-status={status} aria-hidden="true">{complete ? '✓' : status === 'error' || status === 'archive-error' ? '!' : status === 'paused' ? 'Ⅱ' : status === 'downloading' ? '↓' : '…'}</div>
           <div className="row-main">
             <span className="row-title-line">
@@ -140,11 +147,12 @@ export function LibraryTree(props: Props) {
               <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
           </div>
         </div>
-        <div className="row-actions library-transfer-actions">
+        {!selecting && <div className="row-actions library-transfer-actions">
+          {canPrioritize && <TransferAction label={t('Prioritize')} icon="priority" action="torrent-prioritize" hash={hash} disabled={busy({ hash })} />}
           {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
             showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished && !attention} disabled={busy({ hash })} />)}
           <TransferAction label={cancelLabel} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
-        </div>
+        </div>}
       </div>
       {(torrent.Review || !torrent.Loaded || fileCount > 0 || !!fileState?.error) && renderTorrentFilesSection(hash, torrent, archiveOnly)}
     </article>;
@@ -191,18 +199,20 @@ export function LibraryTree(props: Props) {
     const action = selecting ? 'file-select' : file.Directory ? 'folder-expand' : review && isReady && !preferDirectPlay ? 'file-review' : playable && isReady ? 'play' : 'file-details';
     const quickFolderInspect = importReady && file.Directory && !selecting && !!review;
     const incompleteHint = file.Incomplete ? (file.Directory ? t('Contains incomplete files from a cancelled download') : t('Cancelled before completion')) : '';
+    const fusedCanPrioritize = !!fusedTorrent && !finished && !archiveOnly && !fusedTorrent.Review && !(fusedTorrent.Active && fusedTorrent.QueueOrder === 1);
+    const isRowSelected = selected.has(itemPath) || (!!fusedHash && selectedTransfers.has(fusedHash));
 
-    return <div key={itemPath} className={`library-entry${fusedTorrent ? ' library-fused-entry' : ''}${finished ? ' transfer-finished' : ''}`} data-key={itemPath} data-file-path={itemPath} data-hash={fusedHash}>
+    return <div key={itemPath} className={`library-entry${fusedTorrent ? ' library-fused-entry' : ''}${finished ? ' transfer-finished' : ''}${selecting && isRowSelected ? ' is-selected' : ''}`} data-key={itemPath} data-file-path={itemPath} data-hash={fusedHash} data-transfer-hash={fusedHash} data-completed={String(isReady && !parentUnfinished && !file.Incomplete)}>
       <div className={`row library-row${file.Directory ? ' library-folder-row' : ''}${fusedTorrent ? ' library-fused-row' : ''}`} style={{ '--tree-depth': depth } as CSSProperties}>
         <button type="button" className={`library-file-target${file.Directory ? ' library-folder-toggle' : ''}`}
           disabled={busy({ action, path: itemPath })}
           aria-label={file.Directory && !selecting ? file.Name : `${selecting ? t('Select') : action === 'file-review' ? t('Inspect') : action === 'play' ? t('Play') : t('Details for')} ${file.Name}`}
-          aria-pressed={selecting ? selected.has(itemPath) : undefined}
+          aria-pressed={selecting ? isRowSelected : undefined}
           aria-expanded={file.Directory && !selecting ? expanded : undefined}
-          data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-ready={String(isReady)}>
+          data-action={action} data-id={review?.ID} data-key="target" data-path={itemPath} data-hash={fusedHash} data-ready={String(isReady)}>
           <span className="library-name">
             <span className="tree-chevron" aria-hidden="true">{file.Directory ? expanded ? '▾' : '▸' : ''}</span>
-            {selecting && <span className="file-selection-mark" aria-hidden="true">{selected.has(itemPath) ? '✓' : '○'}</span>}
+            {selecting && <span className="file-selection-mark" aria-hidden="true">{isRowSelected ? '✓' : '○'}</span>}
             <span className="row-icon library-file-icon" aria-hidden="true">{fileIcon(itemPath, file.Directory, expanded)}
               {action === 'play' && <span className="library-play-indicator">{actionIcon('play')}</span>}
             </span>
@@ -246,6 +256,7 @@ export function LibraryTree(props: Props) {
             <TransferAction label={childTransfer.file.Started ? t('Stop') : t('Start')} icon={childTransfer.file.Started ? 'pause' : 'resume'} action="file-toggle" hash={childTransfer.hash} path={itemPath} disabled={busy({ hash: childTransfer.hash })} />
           </div>}
         {!selecting && fusedTorrent && fusedHash && <div className="row-actions library-transfer-actions">
+          {fusedCanPrioritize && <TransferAction label={t('Prioritize')} icon="priority" action="torrent-prioritize" hash={fusedHash} disabled={busy({ hash: fusedHash })} />}
           {!archiveOnly && (fusedTorrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={fusedHash} primary disabled={busy({ hash: fusedHash })} /> :
             showTransferToggle && <TransferAction label={retryable ? t('Retry') : fusedTorrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : fusedTorrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={fusedHash} primary={!finished} disabled={busy({ hash: fusedHash })} />)}
           <TransferAction label={finished ? (fusedCanSeed ? t('Stop seeding') : t('Remove download task')) : t('Cancel download')} icon="delete" action="torrent-delete" hash={fusedHash} disabled={busy({ hash: fusedHash })} />

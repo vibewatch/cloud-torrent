@@ -590,7 +590,7 @@ export function AppShell() {
               <span id="library-count" className="badge">0</span>
             </div>
             <div id="status-strip" className="status-strip" role="region" aria-label={t("Server statistics")} hidden>
-              <div><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
+              <div id="stat-speed-cell" className="status-strip-speed"><span className="sr-only">{t("Download")}</span><span className="stat-arrow" aria-hidden="true">↓</span><strong id="stat-speed">—</strong><span id="stat-sparkline" className="stat-sparkline-wrap" aria-hidden="true" hidden><svg className="stat-sparkline" viewBox="0 0 64 20" width={64} height={20}><path id="stat-sparkline-area" className="stat-sparkline-area" d="" /><path id="stat-sparkline-line" className="stat-sparkline-line" d="" /></svg></span><span id="stat-queue-eta" className="stat-queue-eta" hidden></span><button id="stat-speed-cap" type="button" className="stat-speed-cap" hidden></button></div>
               <div id="stat-active-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Active")}</span><strong id="stat-active">—</strong><small id="stat-total" className="sr-only">{t("Waiting for server")}</small></div>
               <div id="stat-storage-trigger" className="status-strip-link" role="button" tabIndex={0}><span>{t("Free space")}</span><strong id="stat-storage">—</strong><small id="stat-disk" className="sr-only">{t("Waiting for server")}</small></div>
             </div>
@@ -611,11 +611,15 @@ export function AppShell() {
                 <button type="button" className="small" data-unfinished-sub="queued" aria-pressed="false">{t("Queued")}</button>
                 <button type="button" className="small" data-unfinished-sub="paused" aria-pressed="false">{t("Paused")}</button>
               </div>
+              <div id="library-completed-actions" className="library-subfilters library-completed-actions" role="group" aria-label={t("Completed actions")} hidden>
+                <button id="library-quick-batch-import" type="button" className="small secondary">{actionIcon('sparkles')}{t("Batch import")}</button>
+                <button id="library-quick-move-completed" type="button" className="small secondary">{actionIcon('moveFolder')}{t("Move completed to folder…")}</button>
+              </div>
             </div>
             <div className="toolbar library-toolbar">
               <label className="library-search-field"><span className="sr-only">{t("Search this folder")}</span><input id="library-filter" type="search" maxLength={200} placeholder={t("Search downloads…")} aria-describedby="library-filter-help" /></label>
               <button id="library-filter-clear" type="button" className="icon-button small secondary" aria-label={t("Clear filter")} title={t("Clear filter")} hidden>{actionIcon('close')}</button>
-              <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select></div>
+              <div className="library-sort-field"><label className="sr-only" htmlFor="library-sort">{t("Sort files")}</label><Select id="library-sort"><option value="name">{t("Name")}</option><option value="speed">{t("Download speed")}</option><option value="progress">{t("Progress")}</option><option value="eta">{t("Shortest ETA")}</option><option value="peers">{t("Peers")}</option><option value="queue">{t("Queue order")}</option><option value="newest">{t("Recently modified")}</option><option value="size">{t("Largest first")}</option></Select><button id="library-sort-dir" type="button" className="icon-button small secondary library-sort-dir" data-dir="asc" aria-label={t("Reverse sort order")} title={t("Reverse sort order")}><span data-sort-icon="asc">{actionIcon('sortAsc')}</span><span data-sort-icon="desc" hidden>{actionIcon('sortDesc')}</span></button></div>
               <button id="resume-all" type="button" className="icon-button small secondary" data-action="bulk-start" aria-label={t("Resume all")} title={t("Resume all")} hidden disabled>{actionIcon('resume')}</button>
               <button id="pause-all" type="button" className="icon-button small secondary" data-action="bulk-stop" aria-label={t("Pause all")} title={t("Pause all")} hidden disabled>{actionIcon('pause')}</button>
               <button id="library-up" type="button" className="icon-button small secondary" aria-label={t("Up")} title={t("Up")} hidden>{actionIcon('up')}</button>
@@ -625,7 +629,16 @@ export function AppShell() {
           </div>
           <div className="library-columns" aria-hidden="true"><span>{t("Name")}</span><span className="library-column">{t("Date modified")}</span><span className="library-column">{t("Kind")}</span><span className="library-column library-size">{t("Size")}</span></div>
         </div>
-        <div id="library-selection" className="library-selection" hidden><span id="library-selected-count"></span><button id="library-select-all" className="small">{t("Select loaded items")}</button><button id="library-delete-selected" className="small danger">{t("Delete selected")}</button></div>
+        <div id="library-selection" className="library-selection" hidden>
+          <span id="library-selected-count"></span>
+          <button id="library-select-all" type="button" className="small">{t("Select loaded items")}</button>
+          <button id="library-bulk-prioritize" type="button" className="small secondary" hidden>{t("Prioritize")}</button>
+          <button id="library-bulk-resume" type="button" className="small secondary" hidden>{t("Resume")}</button>
+          <button id="library-bulk-pause" type="button" className="small secondary" hidden>{t("Pause")}</button>
+          <button id="library-bulk-replace" type="button" className="small secondary" hidden>{t("Swap source")}</button>
+          <button id="library-move-selected" type="button" className="small secondary" hidden>{t("Move to folder…")}</button>
+          <button id="library-delete-selected" type="button" className="small danger">{t("Delete selected")}</button>
+        </div>
         <p id="library-filter-help" className="library-filter-help" hidden>{t("Searches names in this folder, including items not yet loaded. Subfolders are not searched.")}</p>
         <section id="library-details" className="file-details" aria-label={t("File details")} hidden></section>
         <div id="library" className="rows library-tree" aria-label={t("Files")}></div>
@@ -822,6 +835,21 @@ export function AppShell() {
   <dialog id="movie-dialog" className="movie-dialog" aria-labelledby="movie-detail-title">
     <div className="movie-detail-heading"><h2 id="movie-detail-title"></h2><button id="movie-detail-close" type="button" className="icon-button secondary" aria-label={t("Close movie details")} title={t("Close")}>{actionIcon('close')}</button></div>
     <div id="movie-detail-body"></div>
+  </dialog>
+  <dialog id="library-move-dialog" className="confirm-dialog library-move-dialog" aria-labelledby="library-move-title">
+    <form id="library-move-form">
+      <h2 id="library-move-title">{t("Move completed items")}</h2>
+      <p id="library-move-summary" className="muted"></p>
+      <label className="library-move-field" htmlFor="library-move-dest">
+        <span>{t("Destination folder inside Downloads")}</span>
+        <input id="library-move-dest" type="text" required maxLength={120} placeholder={t("e.g. done")} defaultValue="done" />
+      </label>
+      <p id="library-move-error" className="torrent-error" role="alert" hidden></p>
+      <div className="panel-actions">
+        <button id="library-move-cancel" type="button" className="secondary">{t("Cancel")}</button>
+        <button id="library-move-submit" type="submit" className="primary">{t("Move items")}</button>
+      </div>
+    </form>
   </dialog>
   <aside id="mini-resume-pill" className="mini-resume-pill" aria-label={t("Paused playback")} hidden>
     <button id="mini-resume-return" type="button" className="mini-resume-main">
