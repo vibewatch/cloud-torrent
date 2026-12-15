@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/app_state.dart';
@@ -428,7 +428,7 @@ class CloudTorrentApiClient {
   }
 
   Future<List<TorrentFile>> getTorrentFiles(String infoHash) async {
-    final uri = profile.resolveUri('/api/torrent/files', {'hash': infoHash});
+    final uri = _uri('/api/torrent/files', {'hash': infoHash});
     final resp = await _send(() => _client.get(uri, headers: _headers()));
     final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
     if (decoded is List) {
@@ -438,7 +438,7 @@ class CloudTorrentApiClient {
   }
 
   Future<void> addUrl(String payload, {bool review = false}) async {
-    final uri = profile.resolveUri('/api/url', review ? {'review': '1'} : null);
+    final uri = _uri('/api/url', review ? {'review': '1'} : null);
     await _send(
       () => _client.post(
         uri,
@@ -449,7 +449,7 @@ class CloudTorrentApiClient {
   }
 
   Future<void> controlTorrent(String command, String infoHash) async {
-    final uri = profile.resolveUri('/api/torrent');
+    final uri = _uri('/api/torrent');
     await _send(
       () => _client.post(
         uri,
@@ -472,7 +472,7 @@ class CloudTorrentApiClient {
   }
 
   Future<void> controlTorrentFile(String command, String infoHash, String filePath) async {
-    final uri = profile.resolveUri('/api/file');
+    final uri = _uri('/api/file');
     await _send(
       () => _client.post(
         uri,
@@ -579,7 +579,7 @@ class CloudTorrentApiClient {
   }
 
   Future<void> deleteSubscription(String id) async {
-    final uri = profile.resolveUri('/api/subscriptions', {'id': id});
+    final uri = _uri('/api/subscriptions', {'id': id});
     await _send(() => _client.delete(uri, headers: _headers()));
   }
 
@@ -729,7 +729,7 @@ class CloudTorrentApiClient {
   }
 
   Future<void> removeFromWatchlist(String id) async {
-    final uri = profile.resolveUri('/api/watchlist', {'id': id});
+    final uri = _uri('/api/watchlist', {'id': id});
     await _send(() => _client.delete(uri, headers: _headers()));
   }
 
@@ -801,7 +801,7 @@ class CloudTorrentApiClient {
   }
 
   Future<String> downloadOnlineSubtitleVtt(String token) async {
-    final uri = profile.resolveUri('/api/subtitles/download', {'id': token});
+    final uri = _uri('/api/subtitles/download', {'id': token});
     final resp = await _send(() => _client.get(uri, headers: _headers()));
     return utf8.decode(resp.bodyBytes);
   }
@@ -871,7 +871,7 @@ class CloudTorrentApiClient {
   Future<Map<String, dynamic>> _getJson(String path, [Map<String, String>? query]) async {
     final uri = _uri(path, query);
     final resp = await _send(() => _client.get(uri, headers: _headers()));
-    return _decodeObject(resp);
+    return _decodeObjectAsync(resp);
   }
 
   Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> payload) async {
@@ -886,16 +886,21 @@ class CloudTorrentApiClient {
     if (resp.bodyBytes.isEmpty) return const {};
     final text = utf8.decode(resp.bodyBytes).trim();
     if (text.isEmpty || text == 'OK') return const {};
-    return _decodeObject(resp);
+    return _decodeObjectAsync(resp);
   }
 
-  Map<String, dynamic> _decodeObject(http.Response resp) {
-    final text = utf8.decode(resp.bodyBytes).trim();
-    if (text.isEmpty) return const {};
-    final decoded = jsonDecode(text);
-    if (decoded is Map<String, dynamic>) {
-      return decoded;
+  Future<Map<String, dynamic>> _decodeObjectAsync(http.Response resp) async {
+    final bytes = resp.bodyBytes;
+    if (bytes.isEmpty) return const {};
+    // Offload large catalog/library JSON payloads (>= 64 KiB) to a worker isolate
+    // to prevent UI thread frame drops and jank during scrolling.
+    if (bytes.length >= 65536) {
+      final decoded = await compute(_decodeJsonObjectBytes, bytes);
+      if (decoded != null) return decoded;
+      throw const ApiException('Unexpected response format from server.');
     }
+    final decoded = _decodeJsonObjectBytes(bytes);
+    if (decoded != null) return decoded;
     throw const ApiException('Unexpected response format from server.');
   }
 
@@ -927,4 +932,11 @@ class CloudTorrentApiClient {
       throw ApiException(e.toString());
     }
   }
+}
+
+Map<String, dynamic>? _decodeJsonObjectBytes(Uint8List bytes) {
+  final text = utf8.decode(bytes).trim();
+  if (text.isEmpty) return const {};
+  final decoded = jsonDecode(text);
+  return decoded is Map<String, dynamic> ? decoded : null;
 }

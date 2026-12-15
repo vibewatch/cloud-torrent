@@ -4,6 +4,22 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.120] — Complete zh-CN Translation for Dynamic Server Warnings & Mobile Localization + AGENTS.md
+
+### Added
+- **Bilingual Localization Rule (`AGENTS.md`):** Documented mandatory static and dynamic server-message localization rules across Go, Web, and Flutter clients.
+- **Dynamic Server Warning & Error Localization (`web/src/i18n.ts`, `web/src/zh-CN.ts`, `web/src/app.tsx`, `web/src/search.tsx`, `web/src/utils.ts`, `web/src/SettingsDomainPanels.tsx`, `web/src/DownloadsWorkbench.tsx`, `mobile/lib/core/i18n/app_strings.dart`):** Added `translateDynamicZh()` / `AppStrings.translateServerMessage()` pattern translators and full `zh-CN` dictionary entries for `Low disk space`, `Downloads auto-paused: free disk space (...) dropped below ... GiB safety threshold.`, `Media location "..." is unavailable`, storage health checks, provider search warnings, fleet node stats, profile roles, junk sweep reasons, and 30+ remaining Mobile strings.
+- **10-Pass Mobile Battery & UI Rendering Optimization (`mobile/`):**
+  - Adaptive single-shot polling scheduler in `AppController` (`4s` Downloads active, `15s` other tabs active, `30s`/`60s` idle, exponential `8s→60s` error backoff, paused when locked or during fullscreen cinema playback) + structural state/watch-history diff gating.
+  - Decoupled `MaterialApp` (`chromeVersion` + cached static `ThemeData`), lazy tab mounting in `AppShell`, scoped `stateVersion`/`watchHistoryVersion`/`prefsVersion` listeners across all 5 screens and Settings sub-pages (eliminating global `AnimatedBuilder(controller)` rebuild storms).
+  - Bounded poster decoding (`memCacheWidth: 360`, `maxWidthDiskCache: 480`, `imageCache` 60 MiB cap), `RepaintBoundary` isolation on cards & audio bar, cached Trickplay sprites, and conditional TV focus wrappers.
+  - Eliminated 15–30 Hz hidden-overlay player `setState` storms, released `WakelockPlus` on pause, reduced progress sync to movement-gated `30s` intervals, lowered mpv buffer to 24 MiB with explicit hardware acceleration, throttled audio bar to 1 Hz `positionNotifier`, and disposed native `libmpv` `Player` on audio stop.
+  - Memoized/debounced O(N log N) filtering & O(1) watchlist lookup across Media Library, Discover, and Resource Search (`addAutomaticKeepAlives: false`).
+  - Offloaded `>= 64 KiB` JSON responses to worker isolates (`compute`), fixed LAN URL bypass on 7 API endpoints, capped offline download concurrency to 2 with coalesced manifest writes and `>= 1.5s` native notification IPC gating.
+  - Hardened Android `OfflineDownloadService` (deduplicated `notify()` instead of repeated `startForeground`) & `MainActivity` (`MediaSession.release()` on stop) and fixed iOS `AppDelegate` `AVAudioSession.setActive(false)` + background `NWPathMonitor` pause + QR `AVCaptureSession` cleanup.
+
+---
+
 ## [0.1.119] — Cross-Platform Windows/macOS/Linux Official Release
 
 ### Fixed

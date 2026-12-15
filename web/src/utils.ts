@@ -713,7 +713,7 @@ export function torrentAttentionReason(torrent: Torrent | undefined): TorrentAtt
   if (torrent.Error || torrent.Status === 'error') {
     return {
       code: 'error',
-      reason: torrent.Error || t('Download error'),
+      reason: torrent.Error ? t(torrent.Error) : t('Download error'),
       actionLabel: t('Swap source'),
       action: 'torrent-replace-source',
     };

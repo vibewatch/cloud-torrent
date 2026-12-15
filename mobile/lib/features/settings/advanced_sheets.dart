@@ -340,15 +340,15 @@ class _WatchSyncSheetState extends State<WatchSyncSheet> {
             children: [
               CinemaSheetHeader(title: s.watchSync),
               const SizedBox(height: 10),
-              TextField(controller: _traktIdCtrl, decoration: const InputDecoration(labelText: 'Trakt Client ID')),
+              TextField(controller: _traktIdCtrl, decoration: InputDecoration(labelText: s.traktClientId)),
               const SizedBox(height: 8),
               TextField(
                 controller: _traktTokenCtrl,
                 obscureText: true,
-                decoration: InputDecoration(labelText: 'Trakt Access Token', hintText: _connected ? '••••••' : ''),
+                decoration: InputDecoration(labelText: s.traktAccessToken, hintText: _connected ? '••••••' : ''),
               ),
               const SizedBox(height: 8),
-              TextField(controller: _doubanCtrl, decoration: const InputDecoration(labelText: 'Douban User ID')),
+              TextField(controller: _doubanCtrl, decoration: InputDecoration(labelText: s.doubanUserId)),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -379,12 +379,12 @@ class _WatchSyncSheetState extends State<WatchSyncSheet> {
                           : () async {
                               try {
                                 await widget.controller.client!.pushTraktHistory();
-                                setState(() => _status = 'Trakt sync complete');
+                                setState(() => _status = s.traktSyncComplete);
                               } catch (e) {
                                 setState(() => _status = e.toString());
                               }
                             },
-                      child: const Text('Push Trakt'),
+                      child: Text(s.pushTrakt),
                     ),
                   ),
                 ],
@@ -471,9 +471,9 @@ class _FleetNodesSheetState extends State<FleetNodesSheet> {
                     ),
                   ),
               const Divider(),
-              TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Node name (e.g. HKPXY)')),
+              TextField(controller: _nameCtrl, decoration: InputDecoration(labelText: s.nodeNameHint)),
               const SizedBox(height: 8),
-              TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: 'Node URL (https://...)')),
+              TextField(controller: _urlCtrl, decoration: InputDecoration(labelText: s.nodeUrlHint)),
               const SizedBox(height: 10),
               FilledButton(
                 onPressed: () async {

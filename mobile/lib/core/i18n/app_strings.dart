@@ -276,4 +276,105 @@ class AppStrings {
   String get sortByQueue => _t('Queue order', '队列顺序');
   String get sortByName => _t('Name', '名称');
   String get sortBySize => _t('Largest first', '体积从大到小');
+  String get shuffle => _t('Shuffle', '随机播放');
+  String get repeat => _t('Repeat', '单曲循环');
+  String get videoOnly => _t('Video only', '仅视频');
+  String get castingStarted => _t('Casting started', '已开始投屏播放');
+  String get packFailed => _t('Pack failed', '打包失败');
+  String get canonicalTitle => _t('Canonical title', '规范片名');
+  String get previewTargetPaths => _t('Preview target paths', '预览目标入库路径');
+  String get confirmImport => _t('Confirm import', '确认入库');
+  String get sortBy => _t('Sort by', '排序方式');
+  String get recentlyAdded => _t('Recently added', '最近入库');
+  String get storageLocation => _t('Storage location', '存储位置');
+  String get highestRated => _t('Highest rated', '评分最高');
+  String get newestYear => _t('Newest year', '年份最新');
+  String get watchlistEmpty => _t('Your Watchlist is empty', '追剧单还是空的');
+  String get endOfEpisode => _t('End of episode', '本集播完');
+  String get pauseAtEndOfEpisode => _t('Pause at end of episode', '本集播完后自动暂停');
+  String get transcodeFailed => _t('Transcode failed', '转码失败');
+  String get anySize => _t('Any size', '不限体积');
+  String get newProfileName => _t('New profile name', '新成员名称');
+  String get optionalPin => _t('Optional PIN', '可选 PIN 码');
+  String get traktClientId => _t('Trakt Client ID', 'Trakt 客户端 ID');
+  String get traktAccessToken => _t('Trakt Access Token', 'Trakt 访问令牌');
+  String get doubanUserId => _t('Douban User ID', '豆瓣用户 ID');
+  String get traktSyncComplete => _t('Trakt sync complete', 'Trakt 同步完成');
+  String get pushTrakt => _t('Push Trakt', '推送至 Trakt');
+  String get nodeNameHint => _t('Node name (e.g. HKPXY)', '节点名称（如 HKPXY）');
+  String get nodeUrlHint => _t('Node URL (https://...)', '节点地址（https://...）');
+  String get downloadLimitLabel => _t('Download limit (KiB/s, 0 = unlimited)', '下载限速（KiB/s，0 为不限速）');
+  String get uploadLimitLabel => _t('Upload limit (KiB/s, 0 = unlimited)', '上传限速（KiB/s，0 为不限速）');
+  String get sanitizedDiagnostics => _t('Sanitized Diagnostics', '脱敏诊断报告');
+  String get networkHealthIntegrations => _t('Network Health & Integrations', '网络健康与外部集成');
+  String get securitySubBiometric => _t('Biometric lock on · Audit · Diagnostics', '已开启生物锁 · 审计日志 · 诊断');
+  String get securitySubDefault => _t('Audit log · Diagnostics · Updates', '审计日志 · 诊断 · 客户端更新');
+  String get outboundProxy => _t('Outbound Proxy', '出站代理');
+  String get pushNotifications => _t('Push Notifications', '消息推送通知');
+  String get viewSanitizedDiagnostics => _t('View sanitized diagnostics', '查看脱敏诊断报告');
+  String latestGithubRelease(String tag) => _t('Latest GitHub release: $tag', 'GitHub 最新版本：$tag');
+  String get couldNotReachReleases => _t('Could not reach GitHub Releases', '暂时无法连接 GitHub Releases');
+  String get originalQualityShort => _t('Orig', '原画');
+  String get testLabel => _t('Test', '测试');
+  String get newSubscription => _t('New subscription', '新建订阅规则');
+  String get editSubscription => _t('Edit subscription', '编辑订阅规则');
+  String get ruleName => _t('Rule name', '规则名称');
+  String get searchQuery => _t('Search query', '搜索关键词');
+  String get minimumQuality => _t('Minimum quality', '最低画质');
+  String get anyOption => _t('Any', '不限');
+
+  static final RegExp _autoPausedRe = RegExp(
+    r'^Downloads auto-paused: free disk space \(([^)]+)\) dropped below (\d+) GiB safety threshold\.?$',
+  );
+  static final RegExp _mediaLocationRe = RegExp(
+    r'^Media location "([^"]+)" is unavailable\. Downloads are retained until library import succeeds\.?$',
+  );
+  static final RegExp _skippedProvidersRe = RegExp(
+    r'^Skipped providers without matching category support: (.+)$',
+  );
+  static final RegExp _providerUnavailableRe = RegExp(r'^(.+?) search is unavailable$');
+
+  /// Translates server-originated English health/search warnings into zh-CN
+  /// when running in Chinese locale (mirrors web/src/i18n.ts dynamic rules).
+  String translateServerMessage(String raw) {
+    if (!isZh) return raw;
+    final trimmed = raw.trim();
+    switch (trimmed) {
+      case 'Low disk space: less than 1 GiB or 5% is available. Free space before adding large downloads.':
+        return '磁盘剩余空间不足：可用空间低于 1 GiB 或 5%，添加大型下载任务前请先清理磁盘。';
+      case 'The torrent engine is not running.':
+        return '传输引擎未运行。';
+      case 'The download directory is missing or not accessible for reading and writing.':
+        return '下载目录不存在或无法读写。';
+      case "Torrent state cannot be saved. Check the configuration volume's permissions and free space.":
+        return '无法保存下载任务状态，请检查配置目录的读写权限与可用空间。';
+      case "Server settings cannot be saved. Check the configuration volume's permissions and free space.":
+        return '无法保存服务器设置，请检查配置目录的读写权限与可用空间。';
+      case 'The catalog storage directory is not accessible for reading and writing.':
+        return '影视目录缓存文件夹无法读写。';
+      case 'Review decisions cannot be saved. Check the media library volume.':
+        return '无法保存媒体库审片状态，请检查媒体库存储卷。';
+      case 'Preview storage is not accessible for reading and writing.':
+        return '预览截图缓存目录无法读写。';
+      case 'No selected providers support these categories on this page; the selection may be exhausted':
+        return '当前页没有已选搜索源支持所选分类，结果可能已全部加载。';
+    }
+    final m1 = _autoPausedRe.firstMatch(trimmed);
+    if (m1 != null) {
+      return '已自动暂停下载：磁盘剩余空间（${m1.group(1)}）低于 ${m1.group(2)} GiB 安全阈值。';
+    }
+    final m2 = _mediaLocationRe.firstMatch(trimmed);
+    if (m2 != null) {
+      return '媒体库位置“${m2.group(1)}”暂不可用，已下载文件会保留直至成功入库。';
+    }
+    final m3 = _skippedProvidersRe.firstMatch(trimmed);
+    if (m3 != null) {
+      return '已跳过不支持当前分类的搜索源：${m3.group(1)}';
+    }
+    final m4 = _providerUnavailableRe.firstMatch(trimmed);
+    if (m4 != null) {
+      return '${m4.group(1)} 搜索暂不可用';
+    }
+    return raw;
+  }
 }

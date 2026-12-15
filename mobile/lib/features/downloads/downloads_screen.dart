@@ -489,12 +489,15 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final theme = Theme.of(context);
-    final state = widget.controller.appState;
-    final all = state?.torrents ?? const <TorrentItem>[];
-    final items = _filtered(all);
-    final p2p = state?.p2p;
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.controller.stateVersion,
+      builder: (context, _, _) {
+        final state = widget.controller.appState;
+        final all = state?.torrents ?? const <TorrentItem>[];
+        final items = _filtered(all);
+        final p2p = state?.p2p;
 
-    return RefreshIndicator(
+        return RefreshIndicator(
       color: CinemaColors.accent,
       onRefresh: widget.controller.refreshState,
       child: Column(
@@ -674,7 +677,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       final t = items[idx];
                       final busy = _busyHash == t.infoHash;
                       final pct = (t.percent / 100.0).clamp(0.0, 1.0);
-                      return Card(
+                      return RepaintBoundary(
+                        child: Card(
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
@@ -792,19 +796,22 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               if (t.error != null && t.error!.isNotEmpty) ...[
                                 const SizedBox(height: 4),
                                 Text(
-                                  t.error!,
+                                  s.translateServerMessage(t.error!),
                                   style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
                                 ),
                               ],
                             ],
                           ),
                         ),
+                      ),
                       );
                     },
                   ),
           ),
         ],
       ),
+    );
+      },
     );
   }
 }

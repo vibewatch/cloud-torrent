@@ -1111,7 +1111,7 @@ export class SearchView {
       this.setStatus(<>{t`${this.results.length} results${update} \u00b7 ${scope}.`}
         {!!data.warnings?.length && <details className="search-notices" open={this.results.length === 0}>
           <summary>{t`Provider notices \u00b7 ${data.warnings.length}`}</summary>
-          {data.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+          {data.warnings.map((warning, index) => <p key={index}>{t(warning)}</p>)}
         </details>}
       </>);
       void this.refreshResultCategories();

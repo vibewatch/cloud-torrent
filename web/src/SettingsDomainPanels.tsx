@@ -262,7 +262,7 @@ export function SettingsDomainPanels({
           </div>
           {enrichStatus && <p className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</p>}
           {junkItems.length > 0 && <div className="storage-cleanup-list">
-            {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
+            {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason === 'sample_clip' ? t('Sample clip') : j.reason === 'empty_dir' ? t('Empty folder') : j.reason === 'junk_sidecar' ? t('Junk file') : t(j.reason)} · {bytes(j.size)})</div>)}
           </div>}
           {renderPanelFeedback(junkMsg)}
         </div>
@@ -486,7 +486,7 @@ export function SettingsDomainPanels({
                 }}>{actionIcon('close')}</button>
               </div>
               <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
-              <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
+              <div className="muted">{n.online ? t`${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error ? t(n.error) : t('Offline'))}</div>
             </div>)}
           </div>}
           {showAddFleet && <div className="settings-inline-form">
@@ -570,7 +570,7 @@ export function SettingsDomainPanels({
       <div className="profile-pills">
         {profiles.map(p => <div key={p.id} className={`profile-pill${p.id === currentProfile ? ' active' : ''}`}>
           <button type="button" className={`small ${p.id === currentProfile ? 'primary' : 'secondary'}`} onClick={() => void switchProfile(p)}>
-            {p.avatar} {p.name} ({p.role}){p.hasPin ? ' 🔒' : ''}
+            {p.avatar} {p.name} ({p.role === 'admin' ? t('Admin') : p.role === 'kid' ? t('Kid') : t('Viewer')}){p.hasPin ? ' 🔒' : ''}
           </button>
           {p.id !== 'default' && <button type="button" className="icon-button small secondary" aria-label={t('Delete')} onClick={async () => {
             await request(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'DELETE' });

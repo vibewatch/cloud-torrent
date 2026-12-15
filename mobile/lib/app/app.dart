@@ -28,6 +28,10 @@ class CloudTorrentApp extends StatefulWidget {
 }
 
 class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingObserver {
+  // Build ThemeData once instead of reallocating two full theme trees on every state poll.
+  static final ThemeData _lightTheme = buildCinemaLightTheme();
+  static final ThemeData _darkTheme = buildCinemaDarkTheme();
+
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<Uri>? _linkSub;
   StreamSubscription<String>? _sharedSub;
@@ -194,17 +198,17 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.controller.chromeVersion,
+      builder: (context, _, _) {
         final ctrl = widget.controller;
         final s = AppStrings.forLocale(ctrl.locale);
         return MaterialApp(
           title: 'Cloud Torrent',
           debugShowCheckedModeBanner: false,
           scaffoldMessengerKey: _messengerKey,
-          theme: buildCinemaLightTheme(),
-          darkTheme: buildCinemaDarkTheme(),
+          theme: _lightTheme,
+          darkTheme: _darkTheme,
           themeMode: ctrl.themeMode,
           locale: ctrl.locale,
           localizationsDelegates: GlobalMaterialLocalizations.delegates,

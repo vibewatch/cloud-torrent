@@ -65,7 +65,8 @@ class OfflineDownloadsScreen extends StatelessWidget {
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (_, idx) {
               final item = items[idx];
-              return Card(
+              return RepaintBoundary(
+                child: Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -158,6 +159,7 @@ class OfflineDownloadsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+              ),
               );
             },
           );

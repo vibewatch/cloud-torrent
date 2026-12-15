@@ -34,6 +34,8 @@ class MediaLibraryScreen extends StatefulWidget {
 
 class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   final _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+  String _debouncedQuery = '';
   List<MediaItem> _items = const [];
   List<MediaLocation> _locations = const [];
   String? _selectedLocationId;
@@ -44,6 +46,10 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   bool _loading = true;
   String? _error;
 
+  // Memoized derived entries to avoid O(N log N) re-grouping on unrelated rebuilds.
+  List<_LibraryEntry>? _cachedEntries;
+  Object? _cachedEntriesKey;
+
   @override
   void initState() {
     super.initState();
@@ -52,8 +58,20 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String raw) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 160), () {
+      if (!mounted) return;
+      final next = raw.trim().toLowerCase();
+      if (next != _debouncedQuery) {
+        setState(() => _debouncedQuery = next);
+      }
+    });
   }
 
   Future<void> _load() async {
@@ -85,7 +103,19 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   }
 
   List<_LibraryEntry> _buildEntries() {
-    final q = _searchCtrl.text.trim().toLowerCase();
+    final q = _debouncedQuery;
+    final key = (
+      _items,
+      q,
+      _selectedGenre,
+      _selectedYear,
+      _filter,
+      _sort,
+      widget.controller.watchHistoryVersion.value,
+    );
+    if (_cachedEntries != null && _cachedEntriesKey == key) {
+      return _cachedEntries!;
+    }
     final grouped = <String, List<MediaItem>>{};
     for (final item in _items) {
       if (q.isNotEmpty) {
@@ -164,6 +194,8 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
           entries.sort((a, b) => b.primary.size.compareTo(a.primary.size));
       }
     }
+    _cachedEntries = entries;
+    _cachedEntriesKey = key;
     return entries;
   }
 
@@ -390,9 +422,11 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     final s = AppStrings.of(context);
     final theme = Theme.of(context);
 
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
+    // Listen ONLY to watchHistoryVersion (not global AppController) so 4s download
+    // polls never trigger O(N log N) media-library re-grouping or poster repaints.
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.controller.watchHistoryVersion,
+      builder: (context, _, _) {
         final api = widget.controller.client;
         if (api == null) return const SizedBox.shrink();
         final entries = _buildEntries();
@@ -414,19 +448,23 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                           Expanded(
                             child: TextField(
                               controller: _searchCtrl,
-                              onChanged: (_) => setState(() {}),
+                              onChanged: _onSearchChanged,
                               decoration: InputDecoration(
                                 hintText: s.searchLibraryHint,
                                 prefixIcon: const Icon(Icons.search_rounded),
-                                suffixIcon: _searchCtrl.text.isNotEmpty
-                                    ? IconButton(
-                                        onPressed: () {
-                                          _searchCtrl.clear();
-                                          setState(() {});
-                                        },
-                                        icon: const Icon(Icons.clear_rounded),
-                                      )
-                                    : null,
+                                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                                  valueListenable: _searchCtrl,
+                                  builder: (_, val, _) => val.text.isNotEmpty
+                                      ? IconButton(
+                                          onPressed: () {
+                                            _searchDebounce?.cancel();
+                                            _searchCtrl.clear();
+                                            setState(() => _debouncedQuery = '');
+                                          },
+                                          icon: const Icon(Icons.clear_rounded),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
                               ),
                             ),
                           ),
@@ -581,41 +619,27 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                     final item = entry.primary;
                     final progress = _bestProgress(entry.members);
                     final fav = entry.members.any((m) => widget.controller.historyForMediaItem(m.id)?.favorite == true);
-                    return Focus(
-                      child: Builder(
-                        builder: (focusCtx) {
-                          final focused = Focus.of(focusCtx).hasFocus;
-                          final tvMode = widget.controller.playerPrefs.tvFocusMode;
-                          return AnimatedContainer(
-                            duration: const Duration(milliseconds: 120),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(14),
-                              border: focused
-                                  ? Border.all(
-                                      color: CinemaColors.accent,
-                                      width: tvMode ? 3.0 : 2.0,
-                                    )
-                                  : null,
+                    final tvMode = widget.controller.playerPrefs.tvFocusMode;
+                    final card = InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        final filterPerson = await Navigator.of(context).push<String?>(
+                          MaterialPageRoute<String?>(
+                            builder: (_) => MediaDetailScreen(
+                              controller: widget.controller,
+                              primaryItem: item,
+                              episodes: entry.members,
                             ),
-                            padding: focused ? const EdgeInsets.all(2) : EdgeInsets.zero,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () async {
-                                final filterPerson = await Navigator.of(context).push<String?>(
-                                  MaterialPageRoute<String?>(
-                                    builder: (_) => MediaDetailScreen(
-                                      controller: widget.controller,
-                                      primaryItem: item,
-                                      episodes: entry.members,
-                                    ),
-                                  ),
-                                );
-                                if (!mounted) return;
-                                if (filterPerson != null && filterPerson.trim().isNotEmpty) {
-                                  _searchCtrl.text = filterPerson.trim();
-                                }
-                                setState(() {});
-                              },
+                          ),
+                        );
+                        if (!mounted) return;
+                        if (filterPerson != null && filterPerson.trim().isNotEmpty) {
+                          final next = filterPerson.trim();
+                          _searchCtrl.text = next;
+                          _debouncedQuery = next.toLowerCase();
+                        }
+                        setState(() {});
+                      },
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -690,13 +714,28 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                           ),
                         ],
                       ),
-                    ),
-                          );
-                        },
+                    );
+                    if (!tvMode) return RepaintBoundary(child: card);
+                    return RepaintBoundary(
+                      child: Focus(
+                        child: Builder(
+                          builder: (focusCtx) {
+                            final focused = Focus.of(focusCtx).hasFocus;
+                            return Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(14),
+                                border: focused ? Border.all(color: CinemaColors.accent, width: 3.0) : null,
+                              ),
+                              padding: focused ? const EdgeInsets.all(2) : EdgeInsets.zero,
+                              child: card,
+                            );
+                          },
+                        ),
                       ),
                     );
                   },
                   childCount: entries.length,
+                  addAutomaticKeepAlives: false,
                 ),
               ),
             ),
