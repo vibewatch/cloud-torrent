@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -trimpath -ldflags "-s -w${VERSION:+ -X main.version=${VERSION}}" \
     -o /out/cloud-torrent ./cmd/cloud-torrent
 
-FROM alpine:3.24.4
+FROM alpine:3.25.0
 RUN apk add --no-cache ca-certificates ffmpeg libass font-dejavu \
     && addgroup -S -g 10001 cloud-torrent \
     && adduser -S -D -H -u 10001 -G cloud-torrent cloud-torrent \
