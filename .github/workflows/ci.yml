@@ -172,6 +172,17 @@ jobs:
           GITHUB_USER: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release_mobile:
+    name: Build & attach Mobile APK/IPA to Release
+    needs: [release_binaries]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mobile.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    secrets: inherit
+
   build_docker:
     name: Build, smoke-test, scan & publish container images
     needs: [web-unit-and-assets, go-test, web-e2e, integration]
@@ -199,7 +210,7 @@ jobs:
           set -euo pipefail
           WORK="$(mktemp -d)"
           mkdir -p "$WORK/config" "$WORK/downloads" "$WORK/media"
-          chown -R 10001:10001 "$WORK"
+          sudo chown -R 10001:10001 "$WORK"
           docker run --rm --entrypoint /usr/local/bin/cloud-torrent cloud-torrent:ci-smoke auth hash-password "SmokePass123!" | grep -q '^pbkdf2-sha256\$'
           CID="$(docker run -d --name ct-smoke -p 127.0.0.1:13000:3000 \
             -e AUTH=admin:SmokePass123! \
@@ -207,7 +218,7 @@ jobs:
             -v "$WORK/downloads:/downloads" \
             -v "$WORK/media:/media" \
             cloud-torrent:ci-smoke)"
-          trap 'docker rm -f ct-smoke >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+          trap 'docker rm -f ct-smoke >/dev/null 2>&1 || true; sudo rm -rf "$WORK"' EXIT
           UID_ACTUAL="$(docker exec ct-smoke id -u)"
           if [ "$UID_ACTUAL" != "10001" ]; then
             echo "::error::Container must run as non-root UID 10001, got $UID_ACTUAL"

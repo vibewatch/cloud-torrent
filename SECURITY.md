@@ -6,7 +6,7 @@ Cloud Torrent is maintained as a single-track rolling release (`0.1.x`). Securit
 
 | Version | Supported |
 | --- | --- |
-| Latest `0.1.x` (`v0.1.123`+) | Yes |
+| Latest `0.1.x` (`v0.1.124`+) | Yes |
 | Older `0.1.x` releases | Upgrade to latest |
 
 ---
