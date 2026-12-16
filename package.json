@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@fontsource-variable/mona-sans": "5.3.0",
-    "@fontsource-variable/noto-sans-sc": "5.3.1",
+    "@fontsource-variable/noto-sans-sc": "5.3.2",
     "@videojs/hlsjs-video": "^10.8.0",
     "@videojs/html": "^10.8.0",
     "react": "19.3.1",
