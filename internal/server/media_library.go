@@ -1509,6 +1509,15 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			}
 			items = filtered
 		}
+		if principal := s.effectivePrincipal(r); len(principal.AllowedLocations) > 0 && !principal.isAdmin() {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			for _, item := range items {
+				if principal.canAccessLocation(item.LocationID) {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		storage := r.URL.Query().Get("storage")
 		if storage != "" && storage != "all" && storage != "stored" && storage != "staged" {
 			http.Error(w, "Invalid media storage filter", http.StatusBadRequest)
@@ -1620,10 +1629,16 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 	case "metadata":
 		s.serveMediaMetadata(w, r, id)
 	case "import":
+		if r.Method == http.MethodPost && !s.enforceAdminProfile(w, r) {
+			return
+		}
 		s.serveMediaImport(w, r, id)
 	case "delete":
 		if r.Method != http.MethodDelete {
 			methodError(w, "DELETE")
+			return
+		}
+		if !s.enforceAdminProfile(w, r) {
 			return
 		}
 		scope := r.URL.Query().Get("scope")

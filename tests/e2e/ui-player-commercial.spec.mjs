@@ -2181,6 +2181,7 @@ test('client-first player handles native audioTracks, Web Audio DSP, dual subtit
   await expect(studio.locator('[data-audio-boost="200"]')).toHaveAttribute('aria-pressed', 'true');
   await studio.locator('[data-audio-preset="dialogue"]').click();
   await expect(studio.locator('[data-audio-preset="dialogue"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#player-advanced-audio summary').click();
   await studio.locator('[data-audio-channel="mono"]').click();
   await expect(studio.locator('[data-audio-channel="mono"]')).toHaveAttribute('aria-pressed', 'true');
   await studio.locator('[data-audio-delay="0.25"]').click();
@@ -4001,6 +4002,7 @@ test('settings tab errors stay isolated, diagnostics errors clear on collapse, s
   });
 
   // 1. General settings save error stays inside #settings-panel-general and clears when switching tabs.
+  await page.locator('#config-directory').fill('./downloads-overlap');
   await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(page.locator('#settings-panel-general .dialog-error')).toContainText('must not overlap');
   await page.locator('[data-settings-tab="playback"]').click();
@@ -4011,7 +4013,7 @@ test('settings tab errors stay isolated, diagnostics errors clear on collapse, s
   // 2. Diagnostics download failure uses error styling and clears when collapsing <details>.
   const diagnostics = page.locator('#settings-dialog details').filter({ has: page.locator('summary', { hasText: /^Diagnostics$/ }) });
   await diagnostics.locator('summary').click();
-  await diagnostics.getByRole('button').click();
+  await diagnostics.getByRole('button', { name: /^Download diagnostics$/ }).click();
   await expect(diagnostics.getByRole('status')).toHaveClass(/torrent-error/);
   await expect(diagnostics.getByRole('status')).toContainText('Unable to download diagnostics');
   await diagnostics.locator('summary').click();

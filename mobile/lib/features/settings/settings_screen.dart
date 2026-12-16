@@ -411,7 +411,7 @@ class _PlaybackOfflineSettingsPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(s.isZh ? '播放与离线缓存' : 'Playback & Offline')),
       body: AnimatedBuilder(
-        animation: Listenable.merge([controller, controller.offline]),
+        animation: Listenable.merge([controller.prefsVersion, controller.offline]),
         builder: (context, _) {
           final prefs = controller.playerPrefs;
           return ListView(
@@ -426,11 +426,11 @@ class _PlaybackOfflineSettingsPage extends StatelessWidget {
                       Text(s.quality, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                       const SizedBox(height: 8),
                       SegmentedButton<int>(
-                        segments: const [
-                          ButtonSegment(value: 0, label: Text('Orig')),
-                          ButtonSegment(value: 1080, label: Text('1080p')),
-                          ButtonSegment(value: 720, label: Text('720p')),
-                          ButtonSegment(value: 480, label: Text('480p')),
+                        segments: [
+                          ButtonSegment(value: 0, label: Text(s.originalQualityShort)),
+                          const ButtonSegment(value: 1080, label: Text('1080p')),
+                          const ButtonSegment(value: 720, label: Text('720p')),
+                          const ButtonSegment(value: 480, label: Text('480p')),
                         ],
                         selected: {prefs.defaultQuality},
                         onSelectionChanged: (sel) => unawaited(
@@ -779,9 +779,9 @@ class _AppearanceSettingsPage extends StatelessWidget {
     final s = AppStrings.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(s.appearance)),
-      body: AnimatedBuilder(
-        animation: controller,
-        builder: (context, _) => ListView(
+      body: ValueListenableBuilder<int>(
+        valueListenable: controller.chromeVersion,
+        builder: (context, _, _) => ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Card(
@@ -853,9 +853,9 @@ class _SecurityDiagnosticsSettingsPage extends StatelessWidget {
     final s = AppStrings.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(s.isZh ? '隐私安全与系统诊断' : 'Security & Diagnostics')),
-      body: AnimatedBuilder(
-        animation: controller,
-        builder: (context, _) => ListView(
+      body: ValueListenableBuilder<int>(
+        valueListenable: controller.prefsVersion,
+        builder: (context, _, _) => ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Card(
@@ -948,7 +948,7 @@ class _IntegrationRow extends StatelessWidget {
         onPressed: busy ? null : onTest,
         child: busy
             ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-            : const Text('Test'),
+            : Text(AppStrings.of(context).testLabel),
       ),
     );
   }

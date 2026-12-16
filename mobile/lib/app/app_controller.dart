@@ -44,16 +44,34 @@ class AppController extends ChangeNotifier {
   Map<String, WatchHistoryItem> _watchHistory = const {};
   String? _connectionError;
   Timer? _pollTimer;
+  Duration? _currentPollInterval;
+  Future<void>? _refreshFuture;
+  int _consecutiveErrors = 0;
+  int _activeTabIndex = 0;
+  bool _mediaPlaybackActive = false;
   bool _inForeground = true;
   bool _locked = false;
+  String? _lastStateSignature;
+  String _lastWatchHistorySignature = '';
   final Set<String> _knownIncompleteHashes = {};
   final Set<String> _notifiedCompletedHashes = {};
+
+  /// Fine-grained notifier that fires ONLY when app-level chrome changes
+  /// (init, lock state, active server presence, theme, or locale) so
+  /// MaterialApp never rebuilds on 4-second state polls.
+  final ValueNotifier<int> chromeVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> stateVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> watchHistoryVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> prefsVersion = ValueNotifier<int>(0);
 
   bool get initialized => _initialized;
   bool get inForeground => _inForeground;
   bool get isPollingActive => _pollTimer != null;
+  Duration? get currentPollInterval => _currentPollInterval;
   bool get isLocked => _locked;
   bool get isUsingLan => _client?.isUsingLan == true;
+  int get activeTabIndex => _activeTabIndex;
+  bool get mediaPlaybackActive => _mediaPlaybackActive;
   String get activeProfileId => _playerPrefs.activeProfileId;
   List<ServerProfile> get servers => _servers;
   ServerProfile? get activeServer => _activeServer;
@@ -64,6 +82,10 @@ class AppController extends ChangeNotifier {
   AppStateModel? get appState => _appState;
   Map<String, WatchHistoryItem> get watchHistory => _watchHistory;
   String? get connectionError => _connectionError;
+
+  void _bumpChrome() => chromeVersion.value++;
+  void _bumpState() => stateVersion.value++;
+  void _bumpWatchHistory() => watchHistoryVersion.value++;
 
   Future<void> init() async {
     await offline.init();
@@ -83,6 +105,7 @@ class AppController extends ChangeNotifier {
       unawaited(refreshWatchHistory());
     }
     _initialized = true;
+    _bumpChrome();
     notifyListeners();
   }
 
@@ -90,6 +113,8 @@ class AppController extends ChangeNotifier {
     final ok = await NativePlatformBridge.instance.authenticateBiometric(reason);
     if (ok) {
       _locked = false;
+      _scheduleNextPoll();
+      _bumpChrome();
       notifyListeners();
     }
     return ok;
@@ -98,20 +123,55 @@ class AppController extends ChangeNotifier {
   void lockAppIfEnabled() {
     if (_playerPrefs.biometricLockEnabled && !_locked) {
       _locked = true;
+      _stopPolling();
+      _bumpChrome();
       notifyListeners();
+    }
+  }
+
+  static const int downloadsTabIndex = 3;
+
+  /// Updates the currently visible tab so polling can back off when the user
+  /// is not watching live transfer speeds on the Downloads tab.
+  void setActiveTabIndex(int index) {
+    if (_activeTabIndex == index) return;
+    _activeTabIndex = index;
+    _scheduleNextPoll();
+    if (index == downloadsTabIndex && _inForeground && !_locked && !_mediaPlaybackActive) {
+      unawaited(refreshState());
+    }
+  }
+
+  /// Suspends background /api/state polling during fullscreen cinema playback
+  /// to avoid waking the radio and main isolate while hardware video decodes.
+  void setMediaPlaybackActive(bool playing) {
+    if (_mediaPlaybackActive == playing) return;
+    _mediaPlaybackActive = playing;
+    if (playing) {
+      _stopPolling();
+    } else {
+      _scheduleNextPoll();
     }
   }
 
   Future<bool> resolveBestEndpoint() async {
     final api = _client;
     final srv = _activeServer;
+    final prevLan = api?.isUsingLan == true;
     if (api == null || srv == null || !srv.hasLanUrl) {
       api?.setEffectiveBaseUrl(null);
+      if (prevLan) {
+        _bumpState();
+        notifyListeners();
+      }
       return false;
     }
     final lanOk = await api.probeHealthUrl(srv.lanUrl);
     api.setEffectiveBaseUrl(lanOk ? srv.lanUrl : null);
-    notifyListeners();
+    if (prevLan != lanOk) {
+      _bumpState();
+      notifyListeners();
+    }
     return lanOk;
   }
 
@@ -135,6 +195,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<ServerProfile> resolvePairingProfile(
+    ServerProfile candidate, {
+    String deviceName = 'Cloud Torrent Mobile',
+    http.Client? httpClient,
+  }) async {
+    final code = candidate.pairingCode.trim();
+    if (code.isEmpty) return candidate;
+    final temp = httpClient != null
+        ? CloudTorrentApiClient(profile: candidate, httpClient: httpClient)
+        : _clientFactory(candidate);
+    try {
+      final token = await temp.exchangeDevicePairingCode(code, deviceName: deviceName);
+      return candidate.copyWith(bearerToken: token, pairingCode: '');
+    } finally {
+      if (httpClient == null) {
+        temp.close();
+      }
+    }
+  }
+
   Future<void> saveAndActivateServer(ServerProfile profile) async {
     final updated = List<ServerProfile>.of(_servers);
     final idx = updated.indexWhere((s) => s.id == profile.id);
@@ -154,8 +234,14 @@ class AppController extends ChangeNotifier {
     _setActiveServerInternal(matched.first);
     await _store.saveActiveServerId(serverId);
     _appState = null;
+    _lastStateSignature = null;
     _watchHistory = const {};
+    _lastWatchHistorySignature = '';
     _connectionError = null;
+    _consecutiveErrors = 0;
+    _bumpChrome();
+    _bumpState();
+    _bumpWatchHistory();
     notifyListeners();
     await Future.wait([refreshState(), refreshWatchHistory()]);
   }
@@ -167,44 +253,145 @@ class AppController extends ChangeNotifier {
       if (_servers.isNotEmpty) {
         await selectServer(_servers.first.id);
       } else {
-        _pollTimer?.cancel();
+        _stopPolling();
         _client?.close();
         _client = null;
         _activeServer = null;
         _appState = null;
+        _lastStateSignature = null;
         _watchHistory = const {};
+        _lastWatchHistorySignature = '';
         await _store.saveActiveServerId(null);
+        _bumpChrome();
+        _bumpState();
+        _bumpWatchHistory();
         notifyListeners();
       }
     } else {
+      _bumpChrome();
       notifyListeners();
     }
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
+    if (_themeMode == mode) return;
     _themeMode = mode;
     await _store.saveThemeMode(mode);
+    _bumpChrome();
     notifyListeners();
   }
 
   Future<void> setLocaleCode(String? code) async {
-    _locale = code != null && code.isNotEmpty ? Locale(code) : null;
+    final next = code != null && code.isNotEmpty ? Locale(code) : null;
+    if (_locale == next) return;
+    _locale = next;
     await _store.saveLocaleCode(code);
+    _bumpChrome();
     notifyListeners();
   }
 
   Future<void> updatePlayerPrefs(PlayerPrefs prefs) async {
     _playerPrefs = prefs;
     await _store.savePlayerPrefs(prefs);
+    prefsVersion.value++;
     notifyListeners();
   }
 
-  Future<void> refreshState() async {
+  String _computeStateSignature(AppStateModel s) {
+    final b = StringBuffer()
+      ..write(s.title)
+      ..write('|')
+      ..write(s.version)
+      ..write('|')
+      ..write(s.diskFree)
+      ..write('|')
+      ..write(s.mediaAvailable)
+      ..write('|')
+      ..write(s.rateLimit.active)
+      ..write('|')
+      ..write(s.rateLimit.window)
+      ..write('|')
+      ..write(s.warnings.join(';'))
+      ..write('|')
+      ..write(s.p2p.btDhtNodesLive)
+      ..write(':')
+      ..write(s.p2p.ed2kHighId)
+      ..write(':')
+      ..write(s.p2p.ed2kServersHealthy)
+      ..write(':')
+      ..write(s.p2p.kadContacts);
+    for (final t in s.torrents) {
+      b
+        ..write('#')
+        ..write(t.infoHash)
+        ..write(':')
+        ..write(t.status)
+        ..write(':')
+        ..write(t.started)
+        ..write(':')
+        ..write(t.active)
+        ..write(':')
+        ..write(t.percent.toStringAsFixed(1))
+        ..write(':')
+        ..write(t.downloaded)
+        ..write(':')
+        ..write(t.downloadRate.round())
+        ..write(':')
+        ..write(t.uploadRate.round())
+        ..write(':')
+        ..write(t.activePeers)
+        ..write(':')
+        ..write(t.queueOrder)
+        ..write(':')
+        ..write(t.etaSeconds)
+        ..write(':')
+        ..write(t.error ?? '');
+    }
+    return b.toString();
+  }
+
+  String _computeWatchHistorySignature(Map<String, WatchHistoryItem> map) {
+    if (map.isEmpty) return '';
+    final keys = map.keys.toList()..sort();
+    final b = StringBuffer();
+    for (final k in keys) {
+      final it = map[k]!;
+      b
+        ..write(k)
+        ..write(':')
+        ..write(it.position.round())
+        ..write(':')
+        ..write(it.completed)
+        ..write(':')
+        ..write(it.favorite)
+        ..write(':')
+        ..write(it.dismissedContinue)
+        ..write(':')
+        ..write(it.updatedAt)
+        ..write(';');
+    }
+    return b.toString();
+  }
+
+  Future<void> refreshState() {
+    final existing = _refreshFuture;
+    if (existing != null) return existing;
+    final future = _performRefreshState();
+    _refreshFuture = future;
+    return future.whenComplete(() {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+      }
+    });
+  }
+
+  Future<void> _performRefreshState() async {
     final api = _client;
     if (api == null) return;
     try {
       final state = await api.getState();
       if (_client != api) return;
+      _consecutiveErrors = 0;
       for (final t in state.torrents) {
         if (!t.isCompleted) {
           _knownIncompleteHashes.add(t.infoHash);
@@ -212,22 +399,35 @@ class AppController extends ChangeNotifier {
             _notifiedCompletedHashes.add(t.infoHash)) {
           unawaited(
             NativePlatformBridge.instance.showNotification(
-              title: 'Download Complete',
+              title: _locale?.languageCode == 'zh' ? '下载已完成' : 'Download Complete',
               body: t.name,
             ),
           );
         }
       }
+      final sig = _computeStateSignature(state);
+      final changed = sig != _lastStateSignature || _connectionError != null;
       _appState = state;
+      _lastStateSignature = sig;
       _connectionError = null;
       if (offline.pendingSyncCount > 0) {
         unawaited(offline.flushPendingProgress(api));
       }
-      notifyListeners();
+      if (changed) {
+        _bumpState();
+        notifyListeners();
+      }
     } catch (e) {
       if (_client != api) return;
-      _connectionError = e.toString();
-      notifyListeners();
+      _consecutiveErrors = (_consecutiveErrors + 1).clamp(1, 5);
+      final nextErr = e.toString();
+      if (_connectionError != nextErr) {
+        _connectionError = nextErr;
+        _bumpState();
+        notifyListeners();
+      }
+    } finally {
+      _scheduleNextPoll();
     }
   }
 
@@ -244,7 +444,11 @@ class AppController extends ChangeNotifier {
           map['item:${item.itemId}'] = item;
         }
       }
+      final sig = _computeWatchHistorySignature(map);
+      if (sig == _lastWatchHistorySignature) return;
       _watchHistory = map;
+      _lastWatchHistorySignature = sig;
+      _bumpWatchHistory();
       notifyListeners();
     } catch (_) {}
   }
@@ -327,41 +531,78 @@ class AppController extends ChangeNotifier {
     if (_inForeground == foreground) return;
     _inForeground = foreground;
     if (!foreground) {
-      _pollTimer?.cancel();
-      _pollTimer = null;
+      _stopPolling();
       return;
     }
+    _consecutiveErrors = 0;
     if (_activeServer != null) {
-      _startPollingIfAllowed();
+      _scheduleNextPoll();
       unawaited(resolveBestEndpoint().then((_) => refreshState()));
       unawaited(refreshWatchHistory());
     }
   }
 
-  void _startPollingIfAllowed() {
+  Duration _computePollInterval() {
+    if (_consecutiveErrors > 0) {
+      final secs = (8 << (_consecutiveErrors - 1)).clamp(8, 60);
+      return Duration(seconds: secs);
+    }
+    final torrents = _appState?.torrents;
+    final hasUnfinished = torrents == null
+        ? true
+        : torrents.any((t) => !t.isCompleted && (t.started || t.active));
+    final onDownloadsTab = _activeTabIndex == downloadsTabIndex;
+    if (hasUnfinished) {
+      return onDownloadsTab ? const Duration(seconds: 4) : const Duration(seconds: 15);
+    }
+    return onDownloadsTab ? const Duration(seconds: 30) : const Duration(seconds: 60);
+  }
+
+  void _stopPolling() {
     _pollTimer?.cancel();
     _pollTimer = null;
-    if (!enablePolling || !_inForeground || _activeServer == null) return;
-    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _currentPollInterval = null;
+  }
+
+  void _scheduleNextPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (!enablePolling || !_inForeground || _activeServer == null || _locked || _mediaPlaybackActive) {
+      _currentPollInterval = null;
+      return;
+    }
+    final delay = _computePollInterval();
+    _currentPollInterval = delay;
+    _pollTimer = Timer(delay, () {
+      _pollTimer = null;
+      if (!enablePolling || !_inForeground || _activeServer == null || _locked || _mediaPlaybackActive) {
+        _currentPollInterval = null;
+        return;
+      }
       unawaited(refreshState());
     });
   }
 
   void _setActiveServerInternal(ServerProfile profile) {
-    _pollTimer?.cancel();
+    _stopPolling();
     _client?.close();
     _activeServer = profile;
     _knownIncompleteHashes.clear();
+    _consecutiveErrors = 0;
     _client = _clientFactory(profile)..activeProfileId = _playerPrefs.activeProfileId;
-    _startPollingIfAllowed();
+    _scheduleNextPoll();
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _stopPolling();
     _client?.close();
     audio.dispose();
     offline.dispose();
+    chromeVersion.dispose();
+    stateVersion.dispose();
+    watchHistoryVersion.dispose();
+    prefsVersion.dispose();
     super.dispose();
   }
 }

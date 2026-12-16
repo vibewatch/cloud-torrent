@@ -233,6 +233,9 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusOK, map[string]any{"items": items})
 
 	case http.MethodPost:
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		defer r.Body.Close()
 		var req struct {
@@ -374,6 +377,9 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusOK, rule)
 
 	case http.MethodDelete:
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
 		if id == "" {
 			http.Error(w, "Missing id", http.StatusBadRequest)
@@ -405,6 +411,9 @@ func (s *Server) serveSubscriptions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveSubscriptionsRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodError(w, "POST")
+		return
+	}
+	if !s.enforceAdminProfile(w, r) {
 		return
 	}
 	var req struct {

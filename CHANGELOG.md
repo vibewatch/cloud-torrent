@@ -4,6 +4,100 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.124] — Complete Multi-Platform Official Release (Binaries + GHCR Docker + Mobile APK/IPA)
+
+### Highlights (Cumulative since v0.1.119)
+- **Self-Hosted Auth, OAuth 2.0 / OIDC (PKCE), Reverse-Proxy SSO & Zero-SMTP Admin Email Invites:** Pure-Go OIDC Discovery + RS256/ES256 JWKS verification, GitHub/Google presets, Cloudflare Access RS256 JWT & trusted Forward-Auth, 4-role RBAC (`admin`/`member`/`viewer`/`kid`) with `allowedLocations` isolation, First-Run `--setup-mode`, break-glass `cloud-torrent auth reset-admin` CLI, 60s passwordless mobile QR pairing, Scoped Bearer Tokens (`device`/`api`/`fleet`/`metrics`), and short-lived HMAC signed M3U streams.
+- **Full-Stack Security Hardening (13 Audit Gaps Closed):** Storage root confinement (`--allowed-roots`, `--lock-storage-paths`, sensitive host path blocking), Fleet & DLNA SSRF elimination, FFmpeg sandboxing for offline packs & trickplay, AES-256-GCM at-rest state encryption, PBKDF2-HMAC-SHA256 passwords/PINs, revocable persistent `jti` sessions, safe `127.0.0.1` unauthenticated bind default, and Mobile deep-link confirmation + strict TLS.
+- **10-Pass Mobile Battery & UI Rendering Optimization + Complete `zh-CN` Localization:** Adaptive polling, fine-grained `ValueNotifier` rebuild isolation, zero-rebuild hidden-overlay video playback, native Android/iOS battery fixes, plus full `zh-CN` dynamic server-message localization and `AGENTS.md` governance.
+- **Production Testing, CI/CD & IaC:** Real-server authenticated Chromium E2E, legacy plaintext state cold-upgrade migration test, error-blocking CodeQL SARIF gate, Docker runtime smoke test + Trivy CRITICAL CVE scan, canary-first `deploy-fleet.sh` with live security smoke checks, and versioned `deploy/` systemd & Docker Compose templates.
+
+### Fixed in v0.1.124
+- **CI Docker Runtime Smoke Permissions (`.github/workflows/ci.yml`):** Used `sudo chown`/`sudo rm` for UID `10001` bind-mounted temp volumes on non-root GitHub runners so multi-arch GHCR container publish passes cleanly after smoke + Trivy checks.
+- **Automatic Mobile APK/IPA Release Attachment (`.github/workflows/mobile.yml`):** Triggered `Mobile CI` on `v*` tags (avoiding `GITHUB_TOKEN` non-chaining on `on: release`) so Android APKs, iOS unsigned IPA, and `SHA256SUMS-mobile.txt` attach automatically to every tagged GitHub Release.
+
+---
+
+## [0.1.123] — Production-Grade Testing, CI/CD, IaC Templates & Official Multi-Platform Release
+
+### Highlights (Cumulative since v0.1.119)
+- **Self-Hosted Auth, OAuth 2.0 / OIDC (PKCE), Reverse-Proxy SSO & Zero-SMTP Admin Email Invites:** Pure-Go OIDC Discovery + RS256/ES256 JWKS verification, GitHub/Google presets, Cloudflare Access RS256 JWT & trusted Forward-Auth, 4-role RBAC (`admin`/`member`/`viewer`/`kid`) with `allowedLocations` isolation, First-Run `--setup-mode`, break-glass `cloud-torrent auth reset-admin` CLI, 60s passwordless mobile QR pairing, Scoped Bearer Tokens (`device`/`api`/`fleet`/`metrics`), and short-lived HMAC signed M3U streams.
+- **Full-Stack Security Hardening (13 Audit Gaps Closed):** Storage root confinement (`--allowed-roots`, `--lock-storage-paths`, sensitive host path blocking), Fleet & DLNA SSRF elimination, FFmpeg sandboxing for offline packs & trickplay, AES-256-GCM at-rest state encryption, PBKDF2-HMAC-SHA256 passwords/PINs, revocable persistent `jti` sessions, safe `127.0.0.1` unauthenticated bind default, and Mobile deep-link confirmation + strict TLS.
+- **10-Pass Mobile Battery & UI Rendering Optimization + Complete `zh-CN` Localization:** Adaptive polling, fine-grained `ValueNotifier` rebuild isolation, zero-rebuild hidden-overlay video playback, native Android/iOS battery fixes, plus full `zh-CN` dynamic server-message localization and `AGENTS.md` governance.
+
+### Added in v0.1.123
+- **Real-Server Authenticated Browser E2E & Legacy Upgrade Tests (`tests/e2e/auth-rbac.spec.mjs`, `scripts/test-integration.mjs`, `internal/server/state_upgrade_migration_test.go`):** Added end-to-end Chromium integration coverage for `--setup-mode` onboarding, 60s mobile pairing exchange, Admin email invite activation, member `/api/state` redaction, and session revocation, plus a cold-upgrade migration test verifying zero-loss loading and AES-256-GCM upgrade of legacy plaintext state files.
+- **CI Security & Container Gates (`.github/workflows/codeql.yml`, `ci.yml`, `mobile.yml`, `scripts/extract-changelog.mjs`):** Added error-blocking CodeQL SARIF gate, Docker runtime smoke test (UID `10001`, `/healthz`, `/readyz`, FFmpeg, `auth hash-password`), Trivy `CRITICAL` image scan, automated curated `CHANGELOG.md` release-notes extraction for GoReleaser, conditional Cosign release image signing, and `SHA256SUMS-mobile.txt` for Android/iOS release packages.
+- **Canary CD & Versioned IaC Templates (`scripts/deploy-fleet.sh`, `deploy/docker-compose.yml`, `deploy/systemd/`, `deploy/fleet.conf.example`, `SECURITY.md`):** Externalized fleet inventory out of git, added `--canary` rollout + post-deploy security smoke verification + webhook notifications, added versioned `systemd` and Docker Compose templates, and updated `SECURITY.md`.
+
+---
+
+## [0.1.122] — Self-Hosted Auth, OAuth/OIDC (PKCE), Reverse-Proxy SSO, Admin Email Invites & Scoped Tokens
+
+### Added
+- **Unified Multi-User RBAC & Persistent Sessions (`internal/server/auth_rbac.go`, `auth_security.go`):** Added 4-role capability matrix (`admin`, `member`, `viewer`, `kid`), AES-256-GCM encrypted `users.json` & restart-resilient `sessions.json`, `--public-url`, non-admin `/api/state` path redaction, and per-user `allowedLocations` media library isolation.
+- **Admin Email Invites (`internal/server/auth_rbac.go`, `auth_oidc.go`, `auth_proxy.go`, `web/src/SettingsDomainPanels.tsx`):** Zero-SMTP admin invites by email (`POST /api/auth/invites`) with 7-day one-time invite links (`/login?invite=...`). Invited users can either sign in directly via matching verified Social/OIDC email (auto-claiming the invite) or activate a local email+password account.
+- **Native OAuth 2.0 / OIDC with PKCE `S256` (`internal/server/auth_oidc.go`, `auth_jwks.go`):** Zero-dependency Go stdlib OIDC Discovery + RS256/ES256 ID Token JWKS verification + `nonce`/`state` CSRF binding + GitHub/Google presets + strict default-deny allowlist & group-to-role mapping (`--oidc-provider`, `--oidc-issuer`, `--oidc-client-id`, `--oidc-client-secret`, `--oidc-allowed-emails`, `--oidc-allowed-domains`, `--oidc-admin/member/viewer-groups`).
+- **Reverse-Proxy Forward-Auth & Cloudflare Access JWT (`internal/server/auth_proxy.go`, `auth_jwks.go`):** Trusted-proxy header SSO (`--auth-proxy-header`, `--auth-proxy-groups-header`, `--auth-proxy-secret`, `--auth-proxy-logout-url`) plus pure-Go RS256 JWKS verification for Cloudflare Access (`--cf-access-team-domain`, `--cf-access-audience`) with fail-safe startup checks.
+- **First-Run Setup Mode & Break-Glass CLI (`internal/server/auth_proxy.go`, `cmd/cloud-torrent/main.go`):** Added `--setup-mode` (15-min one-time Setup Token printed to server logs) and local CLI commands `cloud-torrent auth reset-admin` and `cloud-torrent auth hash-password`.
+- **Scoped Device/API/Fleet/Metrics Tokens, 60s Mobile QR Pairing & Signed M3U Streams (`internal/server/auth_tokens.go`, `federation.go`, `watch_history.go`, `mobile/`):** Added encrypted `tokens.json`, one-click 60s passwordless mobile pairing code exchange (`POST /api/auth/device/pair` & `/exchange`), Flutter `Bearer` token + custom proxy headers support, Fleet peer Bearer token auth, and short-lived HMAC signed stream URLs for external M3U players (VLC/IINA/Infuse).
+
+---
+
+## [0.1.121] — Full-Stack Security Hardening (Storage, SSRF, RBAC, FFmpeg Sandbox, Revocable Sessions & Mobile)
+
+### Security
+- **Storage Root Boundaries (`internal/server/media_storage.go`, `server.go`, `api.go`):** Always block sensitive host/system directories (`/etc`, `/proc`, `/sys`, `/root`, `.ssh`/`.aws`/`.gnupg`/`.kube`/`.config`, and exact user home dir) in `DownloadDirectory` and `MediaDirectories`, and added `--allowed-roots` / `ALLOWED_STORAGE_ROOTS` and `--lock-storage-paths` / `LOCK_STORAGE_PATHS`.
+- **Fleet Federation SSRF Elimination (`internal/server/federation.go`):** Rejected path/query/fragment/userinfo in peer `baseUrl`, enforced `netpolicy` IP pinning (with optional `--allow-private-fleet` CIDR allowlist while unconditionally blocking loopback and cloud IMDS `169.254.0.0/16`), disabled HTTP redirects, added response header timeouts, and strictly validated peer `streamPath`.
+- **Signed Multi-User RBAC & Hardened Profile PINs (`internal/server/profiles.go`, `api.go`, `files.go`, `integrations.go`, `notifications.go`, `subscriptions.go`, `share_links.go`, `media_library.go`, `web/src/*`, `mobile/lib/*`):** Switched PIN hashing to PBKDF2-HMAC-SHA256 (210,000 iterations) with per-IP brute-force rate limiting, issued server-signed `HttpOnly` `ct_profile` cookie & `X-Profile-Token` tokens, failed closed on unknown or PIN-protected admin profiles, and enforced `enforceAdminProfile` across all sensitive write endpoints.
+- **FFmpeg Sandboxing for Offline Pack & Trickplay (`internal/server/media_offline_pack.go`, `media_trickplay.go`):** Routed offline pack transcoding and trickplay generation through `openDownloadRoot` + tokenized loopback HTTP source + `-protocol_whitelist http,tcp -format_whitelist`, plus bounded concurrency semaphores and a 10 GiB LRU cache / 1 GiB free-disk guard.
+- **DLNA Cast LAN Confinement (`internal/server/cast_dlna.go`):** Confined DLNA HTTP requests to RFC1918/ULA private LAN IPs (blocking loopback, cloud IMDS, and public hosts), disabled redirects, enforced same-origin `<controlURL>`, and required admin profile for `cast/play` and `cast/control`.
+- **Revocable Sessions, Trusted Proxies, Safe Bind Default & Share Rate Limits (`internal/server/auth_security.go`, `server.go`, `watch_history.go`, `share_links.go`):** Added `jti`-tracked server-side session revocation (`POST /api/auth/logout` & `POST /api/auth/logout-all`) with `Secure` logout cookies, `--trusted-proxies` CIDR validation (default `127.0.0.1/32,::1/128`) for `X-Forwarded-*` headers, bounded `authFailures` map, safe loopback `127.0.0.1` default when unauthenticated (override via `--allow-unauthenticated-public`), Range-independent share `MaxViews` counting, and per-IP share rate limiting.
+- **Secrets at Rest, `--auth-file` & CSV Escaping (`internal/server/secret_box.go`, `integrations.go`, `federation.go`, `sync_providers.go`):** Added `--auth-file` / `AUTH_FILE` and `pbkdf2-sha256$` password hashes, transparent AES-256-GCM encryption for sensitive state JSON files (`integrations.json`, `fleet-nodes.json`, `sync-providers.json`) with seamless plaintext migration, and CSV formula injection escaping.
+- **Mobile Deep-Link Confirmation, Biometric Lock Guard & Strict TLS (`mobile/lib/app/app.dart`, `AndroidManifest.xml`, `network_security_config.xml`, `Info.plist`):** Queued external deep links while locked and required explicit confirmation dialogs for `cloudtorrent://`, `magnet:`, `ed2k:`, and `.torrent` links; disabled Android `allowBackup` and global cleartext HTTP via `network_security_config.xml`, and removed iOS `NSAllowsArbitraryLoads` while keeping `NSAllowsLocalNetworking`.
+
+---
+
+## [0.1.120] — Complete zh-CN Translation for Dynamic Server Warnings & Mobile Localization + AGENTS.md
+
+### Added
+- **Bilingual Localization Rule (`AGENTS.md`):** Documented mandatory static and dynamic server-message localization rules across Go, Web, and Flutter clients.
+- **Dynamic Server Warning & Error Localization (`web/src/i18n.ts`, `web/src/zh-CN.ts`, `web/src/app.tsx`, `web/src/search.tsx`, `web/src/utils.ts`, `web/src/SettingsDomainPanels.tsx`, `web/src/DownloadsWorkbench.tsx`, `mobile/lib/core/i18n/app_strings.dart`):** Added `translateDynamicZh()` / `AppStrings.translateServerMessage()` pattern translators and full `zh-CN` dictionary entries for `Low disk space`, `Downloads auto-paused: free disk space (...) dropped below ... GiB safety threshold.`, `Media location "..." is unavailable`, storage health checks, provider search warnings, fleet node stats, profile roles, junk sweep reasons, and 30+ remaining Mobile strings.
+- **10-Pass Mobile Battery & UI Rendering Optimization (`mobile/`):**
+  - Adaptive single-shot polling scheduler in `AppController` (`4s` Downloads active, `15s` other tabs active, `30s`/`60s` idle, exponential `8s→60s` error backoff, paused when locked or during fullscreen cinema playback) + structural state/watch-history diff gating.
+  - Decoupled `MaterialApp` (`chromeVersion` + cached static `ThemeData`), lazy tab mounting in `AppShell`, scoped `stateVersion`/`watchHistoryVersion`/`prefsVersion` listeners across all 5 screens and Settings sub-pages (eliminating global `AnimatedBuilder(controller)` rebuild storms).
+  - Bounded poster decoding (`memCacheWidth: 360`, `maxWidthDiskCache: 480`, `imageCache` 60 MiB cap), `RepaintBoundary` isolation on cards & audio bar, cached Trickplay sprites, and conditional TV focus wrappers.
+  - Eliminated 15–30 Hz hidden-overlay player `setState` storms, released `WakelockPlus` on pause, reduced progress sync to movement-gated `30s` intervals, lowered mpv buffer to 24 MiB with explicit hardware acceleration, throttled audio bar to 1 Hz `positionNotifier`, and disposed native `libmpv` `Player` on audio stop.
+  - Memoized/debounced O(N log N) filtering & O(1) watchlist lookup across Media Library, Discover, and Resource Search (`addAutomaticKeepAlives: false`).
+  - Offloaded `>= 64 KiB` JSON responses to worker isolates (`compute`), fixed LAN URL bypass on 7 API endpoints, capped offline download concurrency to 2 with coalesced manifest writes and `>= 1.5s` native notification IPC gating.
+  - Hardened Android `OfflineDownloadService` (deduplicated `notify()` instead of repeated `startForeground`) & `MainActivity` (`MediaSession.release()` on stop) and fixed iOS `AppDelegate` `AVAudioSession.setActive(false)` + background `NWPathMonitor` pause + QR `AVCaptureSession` cleanup.
+
+---
+
+## [0.1.119] — Cross-Platform Windows/macOS/Linux Official Release
+
+### Fixed
+- **Windows Cross-Compilation (`internal/server/storage_guardian.go`, `.github/workflows/ci.yml`):** Replaced Unix-only `syscall.Statfs` in `storage_guardian.go` with the build-tagged `diskSpaceBytes` helper so GoReleaser builds cleanly for all Linux, macOS, and Windows targets (`386`, `amd64`, `arm`, `arm64`), and added Windows + macOS cross-compile checks to `ci.yml`.
+
+---
+
+## [0.1.118] — Official Full-Stack Release (Web + Go + Mobile + Observability + CI/CD)
+
+### Fixed
+- **Empty-Message Recoverable Transfer Error (`web/src/LibraryTree.tsx`):** Only attach `.torrent-error` / `role="alert"` on transfer attention banners when `torrent.Error` contains a non-empty error string, keeping status-only recoverable error states clean.
+
+---
+
+## [0.1.117] — Full CI Release Readiness & Mobile/Error Accessibility Fixes
+
+### Fixed
+- **Torrent Error Alert Semantics (`web/src/LibraryTree.tsx`):** Restored `.torrent-error` and `role="alert"` on transfer error banners so screen readers announce asynchronous torrent errors immediately.
+- **Mobile Media Library Header Grid (`web/src/app.css`):** Fixed CSS cascade order where `.page-top-bar` overrode `@media (max-width: 700px) .media-review-heading { display: grid }`, restoring the compact 3-row mobile grid on `320px`/`390px` viewports.
+- **Media Library Loading & Search Empty State (`web/src/media-library.tsx`, `web/src/ui-primitives.tsx`, `web/src/search.tsx`):** Removed duplicate `Loading your library…` screen-reader label on `SkeletonRows` above the heading and preserved `.search-empty-filter` class on `EmptyState`.
+- **Full CI Green (`internal/engine/node_cache_test.go`, `.github/workflows/codeql.yml`, `tests/e2e/*.spec.mjs`):** Stabilized BT DHT cache count check for live-network runners, switched CodeQL SARIF output to artifact upload for non-GHAS repositories, and aligned all 516 Playwright E2E and real-FFmpeg integration assertions with the v0.1.108–v0.1.116 UI upgrades.
+
+---
+
 ## [0.1.116] — CI/CD Hardening, Modular Test Suite, Fleet Deploy Script & Bilingual Docs Sync
 
 ### Added
