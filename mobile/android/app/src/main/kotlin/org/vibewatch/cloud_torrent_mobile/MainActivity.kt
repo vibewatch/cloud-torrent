@@ -44,6 +44,7 @@ class MainActivity : FlutterActivity() {
     private var pendingAuthResult: MethodChannel.Result? = null
     private var pendingQrResult: MethodChannel.Result? = null
     private var mediaSession: MediaSession? = null
+    private var offlineServiceActive: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -326,12 +327,15 @@ class MainActivity : FlutterActivity() {
     private fun updateOfflineService(active: Boolean, title: String, progress: Int) {
         try {
             if (!active) {
+                if (!offlineServiceActive) return
+                offlineServiceActive = false
                 val stopIntent = Intent(this, OfflineDownloadService::class.java).apply {
                     action = OfflineDownloadService.ACTION_STOP
                 }
                 startService(stopIntent)
                 return
             }
+            offlineServiceActive = true
             val svcIntent = Intent(this, OfflineDownloadService::class.java).apply {
                 putExtra(OfflineDownloadService.EXTRA_TITLE, title)
                 putExtra(OfflineDownloadService.EXTRA_PROGRESS, progress)
@@ -355,6 +359,8 @@ class MainActivity : FlutterActivity() {
     ) {
         if (!active) {
             mediaSession?.isActive = false
+            mediaSession?.release()
+            mediaSession = null
             return
         }
         val session = mediaSession ?: MediaSession(this, "CloudTorrentSession").also { s ->

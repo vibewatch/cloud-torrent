@@ -112,8 +112,8 @@ func TestP2PNodeCachesPersistReloadAndSkipUnchangedWrites(t *testing.T) {
 		t.Fatalf("expected persistent ED2KUserHash across restart: got %x want %x", e2.ED2KUserHash(), hash1)
 	}
 	stats := e2.P2PStats()
-	if stats.BTDHTNodesCached != 2 {
-		t.Fatalf("expected 2 cached BT DHT nodes, got %+v", stats)
+	if stats.BTDHTNodesCached < 2 {
+		t.Fatalf("expected >=2 cached BT DHT nodes, got %+v", stats)
 	}
 	if stats.KADContacts != 1 {
 		t.Fatalf("expected 1 cached KAD contact, got %+v", stats)

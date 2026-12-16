@@ -31,12 +31,12 @@ class MiniAudioBar extends StatelessWidget {
                     children: [
                       Expanded(child: Text(s.musicQueue, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
                       IconButton(
-                        tooltip: 'Shuffle',
+                        tooltip: s.shuffle,
                         onPressed: audio.toggleShuffle,
                         icon: Icon(Icons.shuffle_rounded, color: audio.shuffle ? CinemaColors.accent : Colors.white70),
                       ),
                       IconButton(
-                        tooltip: 'Repeat',
+                        tooltip: s.repeat,
                         onPressed: audio.toggleRepeatOne,
                         icon: Icon(Icons.repeat_one_rounded, color: audio.repeatOne ? CinemaColors.accent : Colors.white70),
                       ),
@@ -104,52 +104,64 @@ class MiniAudioBar extends StatelessWidget {
         final track = audio.currentTrack;
         if (track == null) return const SizedBox.shrink();
         final theme = Theme.of(context);
-        final pos = audio.position.inMilliseconds / 1000.0;
         final dur = audio.duration.inMilliseconds / 1000.0;
-        final pct = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
         final sleep = audio.sleepRemaining;
 
-        return Material(
-          color: theme.colorScheme.surfaceContainerHigh,
-          elevation: 4,
-          child: InkWell(
-            onTap: () => _openQueueSheet(context),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: pct,
-                  minHeight: 2.5,
-                  color: CinemaColors.accent,
-                  backgroundColor: theme.colorScheme.outline,
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.music_note_rounded, color: CinemaColors.accent),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              track.displayTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                            ),
-                            Text(
-                              [
-                                '${formatDuration(pos)} / ${formatDuration(dur)}',
-                                if (sleep != null) '⏰ ${sleep.inMinutes}m',
-                              ].join(' · '),
-                              style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
-                            ),
-                          ],
+        return RepaintBoundary(
+          child: Material(
+            color: theme.colorScheme.surfaceContainerHigh,
+            elevation: 4,
+            child: InkWell(
+              onTap: () => _openQueueSheet(context),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ValueListenableBuilder<Duration>(
+                    valueListenable: audio.positionNotifier,
+                    builder: (_, posDur, _) {
+                      final pos = posDur.inMilliseconds / 1000.0;
+                      final pct = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+                      return LinearProgressIndicator(
+                        value: pct,
+                        minHeight: 2.5,
+                        color: CinemaColors.accent,
+                        backgroundColor: theme.colorScheme.outline,
+                      );
+                    },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.music_note_rounded, color: CinemaColors.accent),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                track.displayTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                              ValueListenableBuilder<Duration>(
+                                valueListenable: audio.positionNotifier,
+                                builder: (_, posDur, _) {
+                                  final pos = posDur.inMilliseconds / 1000.0;
+                                  return Text(
+                                    [
+                                      '${formatDuration(pos)} / ${formatDuration(dur)}',
+                                      if (sleep != null) '⏰ ${sleep.inMinutes}m',
+                                    ].join(' · '),
+                                    style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         onPressed: () => unawaited(audio.previous()),
@@ -184,6 +196,7 @@ class MiniAudioBar extends StatelessWidget {
                 ),
               ],
             ),
+          ),
           ),
         );
       },
