@@ -133,6 +133,8 @@ export function LibraryTree(props: Props) {
     const canSeed = canSeedTransfer(torrent, config);
     const protoBadge = protocolBadgeLabel(torrent.Protocol);
     const isQueued = !finished && status === 'queued' && Number(torrent.DownloadRate) <= 0;
+    const attention = torrentAttentionReason(torrent);
+    const notice = attention?.reason || (!finished && torrent.PausedReason === 'replaced' ? t('Original task preserved after source swap') : '');
 
     if (finished) {
       return <span className="row-meta library-transfer-meta">
@@ -176,24 +178,16 @@ export function LibraryTree(props: Props) {
         {!isHTTP && (torrent.ActivePeers != null || torrent.TotalPeers != null) &&
           <span>{t`${torrent.ActivePeers ?? '—'} / ${torrent.TotalPeers ?? '—'} peers`}</span>}
       </span>
+      {notice && <span className="library-transfer-notice">{notice}</span>}
     </span>;
   }
 
-  function renderTransferBanners(hash: string, torrent: Torrent, archiveOnly: boolean, finished: boolean) {
+  function renderTransferBanners(torrent: Torrent, archiveOnly: boolean) {
     const attention = torrentAttentionReason(torrent);
-    const isReplacedBackup = !finished && torrent.PausedReason === 'replaced';
     const hasErr = Boolean(torrent.Error && !attention);
     const hasArchiveErr = Boolean(archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error);
-    if (!attention && !isReplacedBackup && !hasErr && !hasArchiveErr) return null;
+    if (!hasErr && !hasArchiveErr) return null;
     return <div className="library-fused-errors">
-      {attention && <div className="transfer-attention-bar" role={torrent.Error && attention.code === 'error' ? undefined : 'status'}>
-        <span className={torrent.Error && attention.code === 'error' ? 'torrent-error' : undefined} role={torrent.Error && attention.code === 'error' ? 'alert' : undefined}>{attention.reason}</span>
-        <button type="button" className="small secondary" data-action={attention.action} data-hash={hash} disabled={busy({ hash })}>{attention.actionLabel}</button>
-      </div>}
-      {isReplacedBackup && <div className="transfer-attention-bar" role="status">
-        <span>{t('Original task preserved after source swap')}</span>
-        <button type="button" className="small secondary" data-action="torrent-rollback-source" data-hash={hash} disabled={busy({ hash })}>{t('Restore original')}</button>
-      </div>}
       {hasErr && <p className="torrent-error" role="alert" data-key="torrent-error">{torrent.Error}</p>}
       {hasArchiveErr && <p className="torrent-error" role="alert" data-key="archive-error">{torrent.ArchiveError}</p>}
     </div>;
@@ -220,6 +214,11 @@ export function LibraryTree(props: Props) {
       {streamPath && !finished && !archiveOnly && !torrent.Review && torrent.Started &&
         <TransferAction label={t('Stream now')} icon="play" action="stream" path={streamPath} disabled={busy({ action: 'stream', path: streamPath })} />}
       {canPrioritize && <TransferAction label={t('Prioritize')} icon="priority" action="torrent-prioritize" hash={hash} primary={isQueued && !attention} disabled={busy({ hash })} />}
+      {attention && <TransferAction label={attention.actionLabel}
+        icon={attention.action === 'torrent-replace-source' ? 'retry' : 'folder'}
+        action={attention.action} hash={hash} primary={attention.action === 'torrent-replace-source'} disabled={busy({ hash })} />}
+      {!finished && torrent.PausedReason === 'replaced' &&
+        <TransferAction label={t('Restore original')} icon="back" action="torrent-rollback-source" hash={hash} primary disabled={busy({ hash })} />}
       {!archiveOnly && (torrent.Review ? fileState?.error && <TransferAction label={t('Retry file list')} icon="retry" action="review-open" hash={hash} primary disabled={busy({ hash })} /> :
         showToggle && <TransferAction label={retryable ? t('Retry') : torrent.Started ? t('Pause') : t('Resume')} icon={retryable ? 'retry' : torrent.Started ? 'pause' : 'resume'} action="torrent-toggle" hash={hash} primary={!finished && !attention && !isQueued} disabled={busy({ hash })} />)}
       <TransferAction label={cancelLabel} icon="delete" action="torrent-delete" hash={hash} disabled={busy({ hash })} />
@@ -276,7 +275,7 @@ export function LibraryTree(props: Props) {
         </div>}
       </div>
       {showProgress && <progress className="library-row-progress library-fused-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${torrent.Name || t('Torrent')} progress`} />}
-      {renderTransferBanners(hash, torrent, archiveOnly, finished)}
+      {renderTransferBanners(torrent, archiveOnly)}
       {(torrent.Review || !torrent.Loaded || fileCount > 0 || !!fileState?.error) && renderTorrentFilesSection(hash, torrent, archiveOnly)}
     </article>;
   }
@@ -390,7 +389,7 @@ export function LibraryTree(props: Props) {
         </div>}
       </div>
       {showFusedProgress && <progress className="library-row-progress library-fused-progress" max={100} value={unknownSize && Number(downloadedBytes) > 0 ? undefined : progress} aria-label={t`${fusedTorrent.Name || file.Name} progress`} />}
-      {fusedTorrent && fusedHash && renderTransferBanners(fusedHash, fusedTorrent, archiveOnly, finished)}
+      {fusedTorrent && fusedHash && renderTransferBanners(fusedTorrent, archiveOnly)}
       {fusedTorrent && fusedHash && fusedTorrent.Review && renderTorrentFilesSection(fusedHash, fusedTorrent, archiveOnly)}
       {file.Directory && expanded && <div className="library-children" role="group" aria-label={file.Name} data-key="children">
         {fusedHash && fileState?.error && <>

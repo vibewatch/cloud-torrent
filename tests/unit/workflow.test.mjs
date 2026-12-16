@@ -123,6 +123,32 @@ test('unified LibraryTree renders virtual transfers, fused downloading folders, 
 
   // Incomplete leftover shows Incomplete status pill and suppresses Organize & import
   assert.match(html, /data-status="incomplete">Incomplete</);
+});
+
+test('source replacement controls stay in transfer icon actions and notices stay with progress metadata', () => {
+  const store = new LibraryStore(() => {}, async () => ({ items: [] }));
+  const stalled = {
+    InfoHash: 'stalled1', Name: 'Stalled.Movie', Loaded: true, Started: true, Active: true,
+    Percent: 25, Downloaded: 250, Size: 1000, Status: 'downloading', StallCount: 3, Files: [],
+  };
+  const replaced = {
+    InfoHash: 'replaced1', Name: 'Replacement.Backup', Loaded: true, Started: false,
+    Percent: 40, Downloaded: 400, Size: 1000, Status: 'paused', PausedReason: 'replaced', Files: [],
+  };
+  const html = renderToStaticMarkup(createElement(LibraryTree, {
+    path: '', query: '', paginated: false, library: store, selecting: false, selected: new Set(),
+    rootEntries: [
+      { key: 'transfer:stalled1', hash: 'stalled1', torrent: stalled },
+      { key: 'transfer:replaced1', hash: 'replaced1', torrent: replaced },
+    ],
+    items: () => [], ready: (_path, fallback) => fallback, busy: () => false,
+  }));
+
+  assert.match(html, /data-action="torrent-replace-source"[^>]*data-hash="stalled1"[\s\S]*?<svg class="action-icon"/);
+  assert.match(html, /library-transfer-notice[^>]*>Stalled \(3 zero-speed checks\)</);
+  assert.match(html, /data-action="torrent-rollback-source"[^>]*data-hash="replaced1"[\s\S]*?<svg class="action-icon"/);
+  assert.match(html, /library-transfer-notice[^>]*>Original task preserved after source swap</);
+  assert.doesNotMatch(html, /transfer-attention-bar/);
   assert.doesNotMatch(html, /data-id="ignored-id"/);
 });
 
