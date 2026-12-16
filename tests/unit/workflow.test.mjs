@@ -149,6 +149,15 @@ test('source replacement controls stay in transfer icon actions and notices stay
   assert.match(html, /data-action="torrent-rollback-source"[^>]*data-hash="replaced1"[\s\S]*?<svg class="action-icon"/);
   assert.match(html, /library-transfer-notice[^>]*>Original task preserved after source swap</);
   assert.doesNotMatch(html, /transfer-attention-bar/);
+
+  stalled.Error = 'Disk remains full';
+  const failedHtml = renderToStaticMarkup(createElement(LibraryTree, {
+    path: '', query: '', paginated: false, library: store, selecting: false, selected: new Set(),
+    rootEntries: [{ key: 'transfer:stalled1', hash: 'stalled1', torrent: stalled }],
+    items: () => [], ready: (_path, fallback) => fallback, busy: () => false,
+  }));
+  assert.match(failedHtml, /role="alert"[^>]*data-key="torrent-error"[^>]*>Disk remains full</);
+  assert.doesNotMatch(failedHtml, /library-transfer-notice/);
   assert.doesNotMatch(html, /data-id="ignored-id"/);
 });
 
