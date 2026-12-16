@@ -18,22 +18,40 @@ class OfflineDownloadService : Service() {
         const val ACTION_STOP = "org.vibewatch.cloud_torrent_mobile.STOP_OFFLINE"
     }
 
+    private var isForegroundStarted = false
+    private var lastTitle: String = ""
+    private var lastProgress: Int = -1
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            isForegroundStarted = false
+            lastTitle = ""
+            lastProgress = -1
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading for offline playback"
         val progress = (intent?.getIntExtra(EXTRA_PROGRESS, 0) ?: 0).coerceIn(0, 100)
+        if (isForegroundStarted && title == lastTitle && progress == lastProgress) {
+            return START_NOT_STICKY
+        }
+        lastTitle = title
+        lastProgress = progress
         ensureChannel()
         val notification = buildNotification(title, progress)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (!isForegroundStarted) {
+            isForegroundStarted = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, notification)
         }
         return START_NOT_STICKY
     }

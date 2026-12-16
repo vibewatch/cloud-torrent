@@ -10,16 +10,36 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var platformChannel: FlutterMethodChannel?
-  private let pathMonitor = NWPathMonitor()
+  private var pathMonitor: NWPathMonitor?
   private var currentNetworkType: String = "wifi"
   private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
   private var remoteCommandsBound = false
+  private var audioSessionActive = false
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    pathMonitor.pathUpdateHandler = { [weak self] path in
+    startPathMonitor()
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func applicationDidEnterBackground(_ application: UIApplication) {
+    // Stop network path observer while suspended so the radio/CPU is not woken needlessly.
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    super.applicationDidEnterBackground(application)
+  }
+
+  override func applicationWillEnterForeground(_ application: UIApplication) {
+    startPathMonitor()
+    super.applicationWillEnterForeground(application)
+  }
+
+  private func startPathMonitor() {
+    guard pathMonitor == nil else { return }
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { [weak self] path in
       if path.status != .satisfied {
         self?.currentNetworkType = "none"
       } else if path.usesInterfaceType(.wifi) {
@@ -32,8 +52,8 @@ import UserNotifications
         self?.currentNetworkType = "wifi"
       }
     }
-    pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    monitor.start(queue: DispatchQueue.global(qos: .utility))
+    pathMonitor = monitor
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -178,10 +198,17 @@ import UserNotifications
   private func updateNowPlaying(active: Bool, title: String, artist: String, playing: Bool, posSec: Double, durSec: Double) {
     if !active {
       MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+      if audioSessionActive {
+        audioSessionActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      }
       return
     }
-    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-    try? AVAudioSession.sharedInstance().setActive(true)
+    if !audioSessionActive {
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+      try? AVAudioSession.sharedInstance().setActive(true)
+      audioSessionActive = true
+    }
     if !remoteCommandsBound {
       remoteCommandsBound = true
       let cmd = MPRemoteCommandCenter.shared()
@@ -257,6 +284,13 @@ private final class NativeQrScannerController: UIViewController, AVCaptureMetada
 
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       self?.session.startRunning()
+    }
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if session.isRunning {
+      session.stopRunning()
     }
   }
 

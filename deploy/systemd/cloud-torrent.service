@@ -1,0 +1,29 @@
+[Unit]
+Description=Cloud Torrent Private Cinema & Downloader
+Documentation=https://github.com/vibewatch/cloud-torrent/blob/main/docs/guide/production-operations.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=cloud-torrent
+Group=cloud-torrent
+WorkingDirectory=/srv/cloud-torrent
+Environment=XDG_CACHE_HOME=/srv/cloud-torrent/config/.cache
+Environment=ALLOWED_STORAGE_ROOTS=/srv/cloud-torrent/downloads,/srv/cloud-torrent/media
+Environment=LOCK_STORAGE_PATHS=true
+# Store AUTH_FILE, PUBLIC_URL, OIDC_*, TRUSTED_PROXIES, etc. in /etc/cloud-torrent/env (chmod 0640)
+EnvironmentFile=-/etc/cloud-torrent/env
+ExecStart=/usr/local/bin/cloud-torrent --host 127.0.0.1 --config-path /srv/cloud-torrent/config/cloud-torrent.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/cloud-torrent
+
+[Install]
+WantedBy=multi-user.target

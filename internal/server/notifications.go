@@ -454,6 +454,9 @@ func (s *Server) serveNotificationsTest(w http.ResponseWriter, r *http.Request) 
 		methodError(w, "POST")
 		return
 	}
+	if !s.enforceAdminProfile(w, r) {
+		return
+	}
 	cfg := s.getIntegrations().Notifications
 	ev := notificationEvent{
 		Event:     "test",

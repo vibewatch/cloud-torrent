@@ -87,3 +87,32 @@ test('all translated frontend messages have Chinese strings with valid placehold
   }
   assert.deepEqual(missing, []);
 });
+
+test('server-originated static and dynamic health/search warnings translate to zh-CN', async () => {
+  const { translateForLanguage } = await import('../../web/src/i18n.ts');
+  assert.equal(
+    translateForLanguage('zh-CN', 'Low disk space: less than 1 GiB or 5% is available. Free space before adding large downloads.'),
+    '磁盘剩余空间不足：可用空间低于 1 GiB 或 5%，添加大型下载任务前请先清理磁盘。',
+  );
+  assert.equal(
+    translateForLanguage('zh-CN', 'Downloads auto-paused: free disk space (20.0 GiB) dropped below 20 GiB safety threshold.'),
+    '已自动暂停下载：磁盘剩余空间（20.0 GiB）低于 20 GiB 安全阈值。',
+  );
+  assert.equal(
+    translateForLanguage('zh-CN', 'Media location "Main NAS" is unavailable. Downloads are retained until library import succeeds.'),
+    '媒体库位置“Main NAS”暂不可用，已下载文件会保留直至成功入库。',
+  );
+  assert.equal(
+    translateForLanguage('zh-CN', 'YTS search is unavailable'),
+    'YTS 搜索暂不可用',
+  );
+  assert.equal(
+    translateForLanguage('zh-CN', 'Skipped providers without matching category support: YTS, Nyaa'),
+    '已跳过不支持当前分类的搜索源：YTS, Nyaa',
+  );
+  // English mode preserves original server text verbatim.
+  assert.equal(
+    translateForLanguage('en', 'Downloads auto-paused: free disk space (20.0 GiB) dropped below 20 GiB safety threshold.'),
+    'Downloads auto-paused: free disk space (20.0 GiB) dropped below 20 GiB safety threshold.',
+  );
+});

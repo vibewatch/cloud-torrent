@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -41,13 +40,10 @@ func statFilesystem(dir string) (total, free, used uint64, ok bool) {
 	if strings.TrimSpace(dir) == "" {
 		return 0, 0, 0, false
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	free, total, ok = diskSpaceBytes(dir)
+	if !ok {
 		return 0, 0, 0, false
 	}
-	bsize := uint64(st.Bsize)
-	total = st.Blocks * bsize
-	free = st.Bavail * bsize
 	if total >= free {
 		used = total - free
 	}
