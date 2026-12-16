@@ -1,9 +1,11 @@
 package server
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -11,11 +13,19 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const defaultProfileID = "default"
+const (
+	defaultProfileID         = "default"
+	profileSessionCookieName = "ct_profile"
+	profileTokenHeaderName   = "X-Profile-Token"
+	profileTokenTTL          = 7 * 24 * time.Hour
+	profilePinFailWindow     = 5 * time.Minute
+	profilePinMaxFails       = 5
+)
 
 var validProfileIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
 
@@ -54,6 +64,18 @@ func hashProfilePIN(salt, pin string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func verifyProfilePIN(p userProfile, candidate string) bool {
+	if p.PinHash == "" {
+		return true
+	}
+	if strings.HasPrefix(p.PinHash, pbkdf2SchemePrefix) {
+		return verifyPasswordSecret(p.PinHash, candidate)
+	}
+	// Backwards-compatible verification for legacy salted SHA-256 PINs.
+	got := hashProfilePIN(p.PinSalt, candidate)
+	return subtle.ConstantTimeCompare([]byte(got), []byte(p.PinHash)) == 1
+}
+
 func profileIDFromRequest(r *http.Request) string {
 	raw := strings.TrimSpace(r.Header.Get("X-Profile-Id"))
 	if raw == "" {
@@ -63,6 +85,131 @@ func profileIDFromRequest(r *http.Request) string {
 		return defaultProfileID
 	}
 	return raw
+}
+
+func (s *Server) signProfileToken(profileID, role string, expiresAt int64) string {
+	payload := "profile|" + profileID + "|" + role + "|" + strconv.FormatInt(expiresAt, 10)
+	mac := hmac.New(sha256.New, s.sessionSecret())
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return base64.RawURLEncoding.EncodeToString([]byte(payload + "|" + sig))
+}
+
+func (s *Server) verifyProfileTokenValue(rawToken string) (profileID string, role string, ok bool) {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return "", "", false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(decoded), "|")
+	if len(parts) != 5 || parts[0] != "profile" {
+		return "", "", false
+	}
+	pid, pRole, expStr, gotSig := parts[1], parts[2], parts[3], parts[4]
+	if !validProfileIDPattern.MatchString(pid) {
+		return "", "", false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().Unix() >= exp {
+		return "", "", false
+	}
+	mac := hmac.New(sha256.New, s.sessionSecret())
+	mac.Write([]byte("profile|" + pid + "|" + pRole + "|" + expStr))
+	wantSig := hex.EncodeToString(mac.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(gotSig), []byte(wantSig)) != 1 {
+		return "", "", false
+	}
+	return pid, pRole, true
+}
+
+func (s *Server) verifyProfileToken(r *http.Request) (profileID string, role string, ok bool) {
+	if hdr := strings.TrimSpace(r.Header.Get(profileTokenHeaderName)); hdr != "" {
+		if pid, pRole, valid := s.verifyProfileTokenValue(hdr); valid {
+			return pid, pRole, true
+		}
+	}
+	if cookie, err := r.Cookie(profileSessionCookieName); err == nil && cookie != nil && cookie.Value != "" {
+		if pid, pRole, valid := s.verifyProfileTokenValue(cookie.Value); valid {
+			return pid, pRole, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *Server) profileIDFromRequest(r *http.Request) string {
+	if tokID, _, ok := s.verifyProfileToken(r); ok {
+		explicit := strings.TrimSpace(r.Header.Get("X-Profile-Id"))
+		if explicit == "" {
+			explicit = strings.TrimSpace(r.URL.Query().Get("profile"))
+		}
+		if explicit == "" || explicit == tokID {
+			return tokID
+		}
+	}
+	return profileIDFromRequest(r)
+}
+
+func (s *Server) isProfilePinRateLimited(key string, now time.Time) (bool, int) {
+	s.authSecMu.Lock()
+	defer s.authSecMu.Unlock()
+	if s.profilePinFailures == nil {
+		return false, 0
+	}
+	cutoff := now.Add(-profilePinFailWindow)
+	entries := s.profilePinFailures[key]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.profilePinFailures, key)
+		return false, 0
+	}
+	s.profilePinFailures[key] = kept
+	if len(kept) >= profilePinMaxFails {
+		retryAfter := int(kept[0].Add(profilePinFailWindow).Sub(now).Seconds())
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		return true, retryAfter
+	}
+	return false, 0
+}
+
+func (s *Server) recordProfilePinFailure(key string, now time.Time) {
+	s.authSecMu.Lock()
+	defer s.authSecMu.Unlock()
+	if s.profilePinFailures == nil {
+		s.profilePinFailures = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-profilePinFailWindow)
+	if len(s.profilePinFailures) >= authFailMaxTrackedIPs {
+		for k, list := range s.profilePinFailures {
+			if len(list) == 0 || !list[len(list)-1].After(cutoff) {
+				delete(s.profilePinFailures, k)
+			}
+		}
+	}
+	entries := s.profilePinFailures[key]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	kept = append(kept, now)
+	s.profilePinFailures[key] = kept
+}
+
+func (s *Server) clearProfilePinFailures(key string) {
+	s.authSecMu.Lock()
+	defer s.authSecMu.Unlock()
+	delete(s.profilePinFailures, key)
 }
 
 func (s *Server) profilesFilePath() string {
@@ -136,21 +283,53 @@ func (s *Server) saveProfilesLocked() error {
 }
 
 func (s *Server) activeProfileRole(r *http.Request) string {
-	id := profileIDFromRequest(r)
-	if id == defaultProfileID {
-		return "admin"
-	}
 	s.profilesMu.Lock()
 	defer s.profilesMu.Unlock()
 	s.ensureProfilesLoadedLocked()
-	if p, ok := s.profiles[id]; ok {
-		return p.Role
+
+	explicit := strings.TrimSpace(r.Header.Get("X-Profile-Id"))
+	if explicit == "" {
+		explicit = strings.TrimSpace(r.URL.Query().Get("profile"))
 	}
-	return "admin"
+	// If an invalid/unrecognized profile ID was explicitly passed, fail closed.
+	if explicit != "" && !validProfileIDPattern.MatchString(explicit) {
+		return "viewer"
+	}
+
+	tokID, _, hasToken := s.verifyProfileToken(r)
+	if hasToken {
+		tokProfile, exists := s.profiles[tokID]
+		if !exists {
+			return "viewer"
+		}
+		// Prevent a signed non-admin session (e.g. HttpOnly kid/viewer cookie)
+		// from elevating to admin merely by stripping or spoofing X-Profile-Id.
+		if tokProfile.Role != "admin" {
+			return tokProfile.Role
+		}
+		if explicit == "" || explicit == tokID {
+			return tokProfile.Role
+		}
+	}
+
+	id := explicit
+	if id == "" {
+		id = defaultProfileID
+	}
+	p, ok := s.profiles[id]
+	if !ok {
+		// Never default unknown profile IDs to admin.
+		return "viewer"
+	}
+	if p.Role == "admin" && p.PinHash != "" {
+		// PIN-protected admin profiles strictly require a signed profile token.
+		return "viewer"
+	}
+	return p.Role
 }
 
 func (s *Server) enforceAdminProfile(w http.ResponseWriter, r *http.Request) bool {
-	if s.activeProfileRole(r) == "admin" {
+	if s.effectivePrincipal(r).isAdmin() {
 		return true
 	}
 	http.Error(w, "This profile does not have permission for administrative actions", http.StatusForbidden)
@@ -242,11 +421,14 @@ func (s *Server) serveProfilesAPI(w http.ResponseWriter, r *http.Request, sub st
 				existing.PinSalt = ""
 				existing.PinHash = ""
 			} else if strings.TrimSpace(req.Pin) != "" {
-				saltBuf := make([]byte, 12)
-				_, _ = rand.Read(saltBuf)
-				salt := hex.EncodeToString(saltBuf)
-				existing.PinSalt = salt
-				existing.PinHash = hashProfilePIN(salt, strings.TrimSpace(req.Pin))
+				hashed, hashErr := HashPasswordPBKDF2(strings.TrimSpace(req.Pin))
+				if hashErr != nil {
+					s.profilesMu.Unlock()
+					http.Error(w, "Unable to hash PIN", http.StatusInternalServerError)
+					return
+				}
+				existing.PinSalt = ""
+				existing.PinHash = hashed
 			}
 			s.profiles[id] = existing
 			err := s.saveProfilesLocked()
@@ -265,6 +447,16 @@ func (s *Server) serveProfilesAPI(w http.ResponseWriter, r *http.Request, sub st
 			return
 		}
 		id := strings.TrimSuffix(sub, "/verify")
+		if !validProfileIDPattern.MatchString(id) {
+			http.NotFound(w, r)
+			return
+		}
+		rateKey := s.clientIP(r) + "|" + id
+		if blocked, retryAfter := s.isProfilePinRateLimited(rateKey, time.Now()); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			http.Error(w, "Too many incorrect PIN attempts; try again later", http.StatusTooManyRequests)
+			return
+		}
 		var req struct {
 			Pin string `json:"pin"`
 		}
@@ -280,16 +472,26 @@ func (s *Server) serveProfilesAPI(w http.ResponseWriter, r *http.Request, sub st
 			http.NotFound(w, r)
 			return
 		}
-		valid := p.PinHash == ""
+		valid := verifyProfilePIN(p, strings.TrimSpace(req.Pin))
 		if !valid {
-			candidate := hashProfilePIN(p.PinSalt, strings.TrimSpace(req.Pin))
-			valid = subtle.ConstantTimeCompare([]byte(candidate), []byte(p.PinHash)) == 1
-		}
-		if !valid {
+			s.recordProfilePinFailure(rateKey, time.Now())
+			s.recordAudit(r, "profile_pin_failed", map[string]any{"profileId": id})
 			http.Error(w, "Incorrect PIN", http.StatusForbidden)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "profile": p.toPublic()})
+		s.clearProfilePinFailures(rateKey)
+		exp := time.Now().Add(profileTokenTTL)
+		token := s.signProfileToken(p.ID, p.Role, exp.Unix())
+		http.SetCookie(w, &http.Cookie{
+			Name:     profileSessionCookieName,
+			Value:    token,
+			Path:     "/",
+			Expires:  exp,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   s.isRequestHTTPS(r),
+		})
+		writeJSON(w, map[string]any{"ok": true, "profile": p.toPublic(), "token": token})
 	default:
 		if r.Method != http.MethodDelete {
 			methodError(w, "DELETE")

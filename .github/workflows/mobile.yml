@@ -14,6 +14,13 @@ on:
       - '.github/workflows/mobile.yml'
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach Mobile APK/IPA packages to'
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -21,7 +28,7 @@ permissions:
 
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  cancel-in-progress: ${{ github.event_name != 'release' && github.event_name != 'workflow_call' }}
 
 jobs:
   analyze-and-test:
@@ -72,7 +79,7 @@ jobs:
             printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release-keystore.jks\n' \
               "$ANDROID_STORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" > android/key.properties
           else
-            echo "No Android release keystore configured; building with debug signing."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; release APK will use debug signing. Configure repository secrets for stable upgrade signatures."
           fi
       - name: Build release APK (split per ABI + universal)
         run: |
@@ -113,7 +120,7 @@ jobs:
   attach-release-assets:
     name: Attach Mobile APK & IPA to GitHub Release
     needs: [build-android, build-ios]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -127,9 +134,11 @@ jobs:
         with:
           name: cloud-torrent-ios-unsigned-ipa
           path: dist/ios
-      - name: Upload mobile packages to release
+      - name: Generate SHA-256 checksums and upload mobile packages to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
         run: |
-          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa --repo "${{ github.repository }}" --clobber
+          set -euo pipefail
+          (cd dist && sha256sum android/*.apk ios/*.ipa | sed 's|android/||; s|ios/||' > SHA256SUMS-mobile.txt)
+          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa dist/SHA256SUMS-mobile.txt --repo "${{ github.repository }}" --clobber

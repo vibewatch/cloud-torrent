@@ -39,6 +39,160 @@ func directoriesOverlap(left, right string) bool {
 		strings.HasPrefix(right, left+string(filepath.Separator)) || left == string(filepath.Separator) || right == string(filepath.Separator)
 }
 
+var blockedSystemRootPrefixes = []string{
+	"/etc",
+	"/private/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/boot",
+	"/root",
+	"/bin",
+	"/sbin",
+	"/usr",
+	"/lib",
+	"/lib64",
+	"/run",
+	"/var/run",
+}
+
+var blockedSensitiveSegments = map[string]bool{
+	".ssh":    true,
+	".aws":    true,
+	".gnupg":  true,
+	".kube":   true,
+	".docker": true,
+	".config": true,
+}
+
+func pathWithinRoot(candidate, root string) bool {
+	c := filepath.Clean(candidate)
+	r := filepath.Clean(root)
+	if r == string(filepath.Separator) {
+		return true
+	}
+	return c == r || strings.HasPrefix(c, r+string(filepath.Separator))
+}
+
+func isSensitiveHostDirectory(resolvedPath string) bool {
+	clean := filepath.Clean(resolvedPath)
+	if clean == "" || clean == string(filepath.Separator) {
+		return true
+	}
+	if vol := filepath.VolumeName(clean); vol != "" && clean == vol+string(filepath.Separator) {
+		return true
+	}
+	slashed := filepath.ToSlash(clean)
+	for _, prefix := range blockedSystemRootPrefixes {
+		if slashed == prefix || strings.HasPrefix(slashed, prefix+"/") {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(slashed, "/") {
+		if blockedSensitiveSegments[strings.ToLower(seg)] {
+			return true
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if resolvedHome, err := resolvedDirectory(home); err == nil && clean == filepath.Clean(resolvedHome) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAllowedStorageRoots(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		resolved, err := resolvedDirectory(p)
+		if err != nil {
+			return nil, fmt.Errorf("allowed storage root %q: %w", p, err)
+		}
+		if isSensitiveHostDirectory(resolved) {
+			return nil, fmt.Errorf("allowed storage root %q cannot target a sensitive system or home directory", p)
+		}
+		out = append(out, resolved)
+	}
+	return out, nil
+}
+
+func (s *Server) enforceStoragePathPolicy(candidate engine.Config, fromAPI bool) error {
+	download, err := resolvedDirectory(candidate.DownloadDirectory)
+	if err != nil {
+		return fmt.Errorf("resolve download directory: %w", err)
+	}
+	if isSensitiveHostDirectory(download) {
+		return errors.New("download directory cannot point to a sensitive system or home directory")
+	}
+	resolvedMedia := make([]string, 0, len(candidate.MediaDirectories))
+	for index, md := range candidate.MediaDirectories {
+		root, err := resolvedDirectory(md.Path)
+		if err != nil {
+			return fmt.Errorf("resolve media directory %d: %w", index+1, err)
+		}
+		if isSensitiveHostDirectory(root) {
+			return fmt.Errorf("media directory %d cannot point to a sensitive system or home directory", index+1)
+		}
+		resolvedMedia = append(resolvedMedia, root)
+	}
+	if fromAPI && s.LockStoragePaths && s.engine != nil {
+		old := s.engine.Config()
+		oldDownload, _ := resolvedDirectory(old.DownloadDirectory)
+		if oldDownload != "" && download != oldDownload {
+			return errors.New("changing the download directory is disabled by server storage policy")
+		}
+		oldMedia := make([]string, 0, len(old.MediaDirectories))
+		for _, md := range old.MediaDirectories {
+			if r, err := resolvedDirectory(md.Path); err == nil {
+				oldMedia = append(oldMedia, r)
+			}
+		}
+		for _, r := range resolvedMedia {
+			if !slices.Contains(oldMedia, r) {
+				return errors.New("adding or changing media directory paths is disabled by server storage policy")
+			}
+		}
+	}
+	if strings.TrimSpace(s.AllowedStorageRoots) != "" {
+		allowed, err := parseAllowedStorageRoots(s.AllowedStorageRoots)
+		if err != nil {
+			return err
+		}
+		if len(allowed) > 0 {
+			okDownload := false
+			for _, root := range allowed {
+				if pathWithinRoot(download, root) {
+					okDownload = true
+					break
+				}
+			}
+			if !okDownload {
+				return errors.New("download directory must stay within the configured allowed storage roots")
+			}
+			for index, mRoot := range resolvedMedia {
+				okMedia := false
+				for _, root := range allowed {
+					if pathWithinRoot(mRoot, root) {
+						okMedia = true
+						break
+					}
+				}
+				if !okMedia {
+					return fmt.Errorf("media directory %d must stay within the configured allowed storage roots", index+1)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func normalizeMediaDirectories(config *engine.Config, configurationDirectory string) error {
 	if len(config.MediaDirectories) > 32 {
 		return errors.New("at most 32 media directories are supported")
@@ -46,6 +200,9 @@ func normalizeMediaDirectories(config *engine.Config, configurationDirectory str
 	download, err := resolvedDirectory(config.DownloadDirectory)
 	if err != nil {
 		return fmt.Errorf("resolve download directory: %w", err)
+	}
+	if isSensitiveHostDirectory(download) {
+		return errors.New("download directory cannot point to a sensitive system or home directory")
 	}
 	configuration, err := resolvedDirectory(configurationDirectory)
 	if err != nil {
@@ -62,6 +219,9 @@ func normalizeMediaDirectories(config *engine.Config, configurationDirectory str
 		root, err := resolvedDirectory(name)
 		if err != nil {
 			return fmt.Errorf("resolve media directory %d: %w", index+1, err)
+		}
+		if isSensitiveHostDirectory(root) {
+			return fmt.Errorf("media directory %d cannot point to a sensitive system or home directory", index+1)
 		}
 		if directoriesOverlap(root, download) {
 			return errors.New("media directories must be separate from the download directory, not inside it or its parents")

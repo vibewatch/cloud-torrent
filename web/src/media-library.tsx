@@ -1525,7 +1525,7 @@ export class MediaLibraryView {
       renderInto(this.previewContent, null);
       if (this.loading || this.loadError) {
         renderInto(this.content, <div className="media-detail-empty" role={this.loading ? 'status' : undefined}>
-          {this.loading && <SkeletonRows count={3} label={t('Loading your library…')} />}
+          {this.loading && <SkeletonRows count={3} />}
           <h3>{this.loading ? t('Loading your library…') : t('Could not load media')}</h3>
           {!this.loading && <p>{t('Retry to load your media. Nothing has been changed.')}</p>}
           <button type="button" className="text-button" data-media-action={this.inspection || this.detailOpen ? 'back' : 'files'} disabled={this.working}>

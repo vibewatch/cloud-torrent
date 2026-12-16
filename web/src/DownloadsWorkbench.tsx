@@ -354,7 +354,7 @@ export function DownloadsWorkbench({ onImported }: { onImported?: () => void }) 
                 {skippedItems.map(sk => <div key={sk.itemId} className="workbench-row">
                   <span className="workbench-row-copy">
                     <span className="workbench-row-title">{sk.fileName}</span>
-                    <span className="workbench-row-meta">{sk.source ? `${sk.source} · ` : ''}{sk.reason}</span>
+                    <span className="workbench-row-meta">{sk.source ? `${sk.source} · ` : ''}{t(sk.reason)}</span>
                   </span>
                   <span className="status-pill" data-status={sk.kind === 'conflict' ? 'error' : 'queued'}>
                     {sk.kind === 'conflict' ? t('Conflict') : sk.kind === 'blocked' ? t('Blocked') : t('Needs review')}

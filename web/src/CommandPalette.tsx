@@ -77,6 +77,17 @@ export function ProfileSwitcherPopover({ onProfileChanged }: { onProfileChanged:
         setMsg(errorMessage(err));
         return;
       }
+    } else {
+      try {
+        await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: '' }),
+        });
+      } catch (err) {
+        setMsg(errorMessage(err));
+        return;
+      }
     }
     setActiveProfileId(p.id);
     setCurrentId(p.id);
