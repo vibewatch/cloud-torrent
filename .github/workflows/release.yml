@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: cloud-torrent-release-main
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    name: Tag merged PR after successful main CI
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+      - name: Verify tested commit is a merged PR
+        id: verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [[ "${HEAD_SHA}" != "${TESTED_SHA}" ]]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "main moved beyond tested commit; deferring to the newer CI run."
+            exit 0
+          fi
+          if [[ "$(git log -1 --format=%s)" == chore\(release\):* ]] || git tag --points-at HEAD 'v*' | grep -q .; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tested commit is already a release commit."
+            exit 0
+          fi
+
+          MERGED_PRS="$(gh api "repos/${REPOSITORY}/commits/${TESTED_SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length')"
+          if [[ "${MERGED_PRS}" == "0" ]]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tested main commit was not produced by a merged pull request; skipping release."
+            exit 0
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version, tag, and start tagged CI release
+        if: steps.verify.outputs.should_release == 'true'
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          CURRENT="$(sed -n 's/^var version = "\([^"]*\)".*/\1/p' cmd/cloud-torrent/main.go)"
+          IFS=. read -r MAJOR MINOR PATCH <<< "${CURRENT}"
+          PATCH=$((PATCH + 1))
+          NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          NEXT_TAG="v${NEXT_VERSION}"
+          while git rev-parse -q --verify "refs/tags/${NEXT_TAG}" >/dev/null; do
+            PATCH=$((PATCH + 1))
+            NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            NEXT_TAG="v${NEXT_VERSION}"
+          done
+
+          LAST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          RANGE="${LAST_TAG:+${LAST_TAG}..}${TESTED_SHA}"
+          node scripts/prepare-release.mjs --version "${NEXT_VERSION}" --range "${RANGE}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cmd/cloud-torrent/main.go mobile/pubspec.yaml deploy/docker-compose.yml CHANGELOG.md
+          git commit -m "chore(release): v${NEXT_VERSION}"
+          git tag -a "${NEXT_TAG}" -m "Cloud Torrent ${NEXT_TAG}"
+          git push origin HEAD:main "${NEXT_TAG}"
+
+          {
+            echo "## Release tag created"
+            echo "- Tag: \`${NEXT_TAG}\`"
+            echo "- Tagged CI will publish desktop archives, Android/iOS packages, and container images."
+          } >> "$GITHUB_STEP_SUMMARY"

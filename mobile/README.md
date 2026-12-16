@@ -28,7 +28,9 @@ flutter run
 
 ```sh
 cd mobile
+# Universal APK plus split APKs for local diagnostics
 flutter build apk --release --split-per-abi
+flutter build apk --release
 # or for Google Play:
 flutter build appbundle --release
 ```
@@ -53,4 +55,4 @@ flutter build ios --release --no-codesign
 
 ## Automated CI/CD
 
-[`.github/workflows/mobile.yml`](../.github/workflows/mobile.yml) automatically runs `flutter analyze --fatal-infos` and `flutter test`, builds Android release APKs on `ubuntu-latest`, and packages an unsigned iOS `.ipa` on `macos-latest`. Configure repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_STORE_PASSWORD`) to sign Android CI builds automatically.
+[`.github/workflows/mobile.yml`](../.github/workflows/mobile.yml) runs `flutter analyze --fatal-infos` and `flutter test` on `dev` and release PRs, then builds Android/iOS during tagged releases. GitHub Releases publish only the arm64 and universal APKs plus one unsigned IPA, using the same `cloud-torrent_<version>_<platform>_<variant>` naming as the desktop assets. Configure repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_STORE_PASSWORD`) to sign Android CI builds automatically.
