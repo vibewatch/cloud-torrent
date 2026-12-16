@@ -522,7 +522,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                                 }
                                 if (st['status'] != 'ready') {
                                   if (context.mounted) {
-                                    messenger.showSnackBar(SnackBar(content: Text(st['error']?.toString() ?? 'Pack failed')));
+                                    messenger.showSnackBar(SnackBar(content: Text(st['error']?.toString() ?? s.packFailed)));
                                   }
                                   return;
                                 }

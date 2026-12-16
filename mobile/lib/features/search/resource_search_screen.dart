@@ -31,6 +31,10 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
   int _minSizeGb = 0; // 0 = any, 1 = >= 1 GiB, 5 = >= 5 GiB
   List<String> _history = const [];
   List<SearchResultItem> _results = const [];
+  int _btCount = 0;
+  int _p2pCount = 0;
+  List<SearchResultItem>? _cachedVisible;
+  Object? _cachedVisibleKey;
   bool _hasMore = false;
   int _page = 1;
   String _lastQuery = '';
@@ -88,11 +92,21 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
       if (!append) unawaited(_recordHistory(q));
       final resp = await api.searchResources(q, page: nextPage);
       if (!mounted) return;
+      final nextResults = append ? [..._results, ...resp.results] : resp.results;
+      var btCount = 0;
+      var p2pCount = 0;
+      for (final r in nextResults) {
+        if (r.isBitTorrent) btCount++;
+        if (r.isP2pEd2k) p2pCount++;
+      }
       setState(() {
         _lastQuery = q;
         _page = nextPage;
         _hasMore = resp.more;
-        _results = append ? [..._results, ...resp.results] : resp.results;
+        _results = nextResults;
+        _btCount = btCount;
+        _p2pCount = p2pCount;
+        _cachedVisible = null;
         _searching = false;
         _loadingMore = false;
       });
@@ -108,6 +122,10 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
 
   // Non-destructive client-side protocol + size filter + sort so switching never drops results.
   List<SearchResultItem> _visibleResults() {
+    final key = (_results, _protocol, _sort, _minSizeGb);
+    if (_cachedVisible != null && _cachedVisibleKey == key) {
+      return _cachedVisible!;
+    }
     final minBytes = _minSizeGb * 1024 * 1024 * 1024;
     final filtered = switch (_protocol) {
       _ProtocolFilter.all => _results,
@@ -123,6 +141,8 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
       case _SearchSort.name:
         filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     }
+    _cachedVisible = filtered;
+    _cachedVisibleKey = key;
     return filtered;
   }
 
@@ -193,17 +213,16 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                       decoration: InputDecoration(
                         hintText: s.searchResourcesHint,
                         prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: _queryCtrl.text.isNotEmpty
-                            ? IconButton(
-                                onPressed: () {
-                                  _queryCtrl.clear();
-                                  setState(() {});
-                                },
-                                icon: const Icon(Icons.clear_rounded),
-                              )
-                            : null,
+                        suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _queryCtrl,
+                          builder: (_, val, _) => val.text.isNotEmpty
+                              ? IconButton(
+                                  onPressed: () => _queryCtrl.clear(),
+                                  icon: const Icon(Icons.clear_rounded),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                       ),
-                      onChanged: (_) => setState(() {}),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -228,19 +247,19 @@ class _ResourceSearchScreenState extends State<ResourceSearchScreen> {
                           ),
                           const SizedBox(width: 8),
                           ChoiceChip(
-                            label: Text('${s.protocolBT} (${_results.where((r) => r.isBitTorrent).length})'),
+                            label: Text('${s.protocolBT} ($_btCount)'),
                             selected: _protocol == _ProtocolFilter.bt,
                             onSelected: (_) => setState(() => _protocol = _ProtocolFilter.bt),
                           ),
                           const SizedBox(width: 8),
                           ChoiceChip(
-                            label: Text('${s.protocolP2P} (${_results.where((r) => r.isP2pEd2k).length})'),
+                            label: Text('${s.protocolP2P} ($_p2pCount)'),
                             selected: _protocol == _ProtocolFilter.p2p,
                             onSelected: (_) => setState(() => _protocol = _ProtocolFilter.p2p),
                           ),
                           const SizedBox(width: 8),
                           ChoiceChip(
-                            label: Text(_minSizeGb == 0 ? (s.isZh ? '体积不限' : 'Any size') : '≥ $_minSizeGb GiB'),
+                            label: Text(_minSizeGb == 0 ? s.anySize : '≥ $_minSizeGb GiB'),
                             selected: _minSizeGb > 0,
                             onSelected: (_) => setState(() => _minSizeGb = _minSizeGb == 0 ? 1 : (_minSizeGb == 1 ? 5 : 0)),
                           ),

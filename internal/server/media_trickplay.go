@@ -118,13 +118,45 @@ func (s *Server) ensureTrickplay(ctx context.Context, item mediaLibraryItem) (vt
 		s.trickplayMu.Unlock()
 	}()
 
-	sourceAbs := filepath.Join(item.DownloadDirectory, filepath.FromSlash(item.Path))
-	if _, statErr := os.Stat(sourceAbs); statErr != nil {
-		return "", "", statErr
+	s.trickplaySemOnce.Do(func() {
+		s.trickplaySem = make(chan struct{}, 2)
+	})
+	select {
+	case s.trickplaySem <- struct{}{}:
+		defer func() { <-s.trickplaySem }()
+	case <-ctx.Done():
+		return "", "", ctx.Err()
 	}
+
+	s.opMu.Lock()
+	root, openErr := openDownloadRoot(item.DownloadDirectory, item.Path)
+	if openErr != nil {
+		s.opMu.Unlock()
+		return "", "", openErr
+	}
+	file, openErr := root.Open(item.Path)
+	root.Close()
+	if openErr != nil {
+		s.opMu.Unlock()
+		return "", "", openErr
+	}
+	fileInfo, statErr := file.Stat()
+	if statErr != nil || !fileInfo.Mode().IsRegular() {
+		file.Close()
+		s.opMu.Unlock()
+		return "", "", errors.New("media source is not a regular file")
+	}
+	sourceID, srcErr := s.media.addSource(file, s.mediaReference(item.DownloadDirectory, item.Path))
+	s.opMu.Unlock()
+	if srcErr != nil {
+		file.Close()
+		return "", "", srcErr
+	}
+	defer s.media.removeSource(sourceID)
+
 	var duration float64
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	info, probeErr := s.media.probe(probeCtx, sourceAbs)
+	info, probeErr := s.media.probe(probeCtx, sourceID)
 	cancel()
 	if probeErr == nil && info.Duration > 0 {
 		duration = info.Duration
@@ -146,17 +178,23 @@ func (s *Server) ensureTrickplay(ctx context.Context, item mediaLibraryItem) (vt
 	genCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(genCtx, s.media.ffmpeg,
-		"-hide_banner", "-loglevel", "error",
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-max_alloc", "268435456",
+		"-protocol_whitelist", "http,tcp",
+		"-format_whitelist", inputFormats,
 		"-skip_frame", "nokey",
-		"-i", sourceAbs,
+		"-i", s.media.baseURL+"/"+sourceID,
 		"-frames:v", "1",
 		"-vf", vf,
 		"-q:v", "6",
 		"-y", tmpSprite,
 	)
-	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+	cmd.WaitDelay = 3 * time.Second
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stderr = stderr
+	if runErr := cmd.Run(); runErr != nil {
 		_ = os.Remove(tmpSprite)
-		return "", "", fmt.Errorf("ffmpeg trickplay: %w (%s)", runErr, strings.TrimSpace(string(out)))
+		return "", "", fmt.Errorf("ffmpeg trickplay: %w (%s)", runErr, strings.TrimSpace(string(stderr.data)))
 	}
 	if err = os.Rename(tmpSprite, spritePath); err != nil {
 		_ = os.Remove(tmpSprite)

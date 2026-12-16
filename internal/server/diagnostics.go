@@ -120,6 +120,9 @@ func (s *Server) serveDiagnostics(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET, HEAD")
 		return
 	}
+	if !s.enforceCapability(w, r, capSystemAdmin) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="cloud-torrent-diagnostics.json"`)

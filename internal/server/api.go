@@ -35,6 +35,11 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		system := s.system
 		s.statsMu.RUnlock()
 		config := s.engine.Config()
+		configDir := filepath.Dir(s.ConfigPath)
+		if !s.effectivePrincipal(r).isAdmin() {
+			config = redactStateConfigForViewer(config)
+			configDir = ""
+		}
 		torrents := s.engine.GetTorrentSummaries()
 		if s.mediaLibrary != nil {
 			s.mediaLibrary.annotateArchiveState(torrents)
@@ -48,7 +53,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			Health    healthReport
 			P2P       engine.P2PStats
 			RateLimit rateLimitRuntimeState
-		}{config, struct{ ConfigDirectory string }{filepath.Dir(s.ConfigPath)}, torrents,
+		}{config, struct{ ConfigDirectory string }{configDir}, torrents,
 			struct {
 				Title, Version, Runtime string
 				Uptime                  time.Time
@@ -249,8 +254,16 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "configure", "file", "torrent", "torrents":
-		if !s.enforceAdminProfile(w, r) {
+	case "configure":
+		if !s.enforceCapability(w, r, capSystemAdmin) {
+			return
+		}
+	case "url", "http", "ed2k", "magnet", "torrentfile", "selection":
+		if !s.enforceCapability(w, r, capTransfersAdd) {
+			return
+		}
+	case "torrent", "torrents", "file":
+		if !s.enforceCapability(w, r, capFilesDelete) {
 			return
 		}
 	}
@@ -362,7 +375,7 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 		if err := decodeConfiguration(data, &c); err != nil {
 			return err
 		}
-		return s.reconfigure(c)
+		return s.reconfigureFromAPI(c)
 	case "magnet":
 		var magnets []string
 		for _, line := range strings.Split(string(data), "\n") {
