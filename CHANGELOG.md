@@ -4,6 +4,20 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.123] — Production-Grade Testing, CI/CD, IaC Templates & Official Multi-Platform Release
+
+### Highlights (Cumulative since v0.1.119)
+- **Self-Hosted Auth, OAuth 2.0 / OIDC (PKCE), Reverse-Proxy SSO & Zero-SMTP Admin Email Invites:** Pure-Go OIDC Discovery + RS256/ES256 JWKS verification, GitHub/Google presets, Cloudflare Access RS256 JWT & trusted Forward-Auth, 4-role RBAC (`admin`/`member`/`viewer`/`kid`) with `allowedLocations` isolation, First-Run `--setup-mode`, break-glass `cloud-torrent auth reset-admin` CLI, 60s passwordless mobile QR pairing, Scoped Bearer Tokens (`device`/`api`/`fleet`/`metrics`), and short-lived HMAC signed M3U streams.
+- **Full-Stack Security Hardening (13 Audit Gaps Closed):** Storage root confinement (`--allowed-roots`, `--lock-storage-paths`, sensitive host path blocking), Fleet & DLNA SSRF elimination, FFmpeg sandboxing for offline packs & trickplay, AES-256-GCM at-rest state encryption, PBKDF2-HMAC-SHA256 passwords/PINs, revocable persistent `jti` sessions, safe `127.0.0.1` unauthenticated bind default, and Mobile deep-link confirmation + strict TLS.
+- **10-Pass Mobile Battery & UI Rendering Optimization + Complete `zh-CN` Localization:** Adaptive polling, fine-grained `ValueNotifier` rebuild isolation, zero-rebuild hidden-overlay video playback, native Android/iOS battery fixes, plus full `zh-CN` dynamic server-message localization and `AGENTS.md` governance.
+
+### Added in v0.1.123
+- **Real-Server Authenticated Browser E2E & Legacy Upgrade Tests (`tests/e2e/auth-rbac.spec.mjs`, `scripts/test-integration.mjs`, `internal/server/state_upgrade_migration_test.go`):** Added end-to-end Chromium integration coverage for `--setup-mode` onboarding, 60s mobile pairing exchange, Admin email invite activation, member `/api/state` redaction, and session revocation, plus a cold-upgrade migration test verifying zero-loss loading and AES-256-GCM upgrade of legacy plaintext state files.
+- **CI Security & Container Gates (`.github/workflows/codeql.yml`, `ci.yml`, `mobile.yml`, `scripts/extract-changelog.mjs`):** Added error-blocking CodeQL SARIF gate, Docker runtime smoke test (UID `10001`, `/healthz`, `/readyz`, FFmpeg, `auth hash-password`), Trivy `CRITICAL` image scan, automated curated `CHANGELOG.md` release-notes extraction for GoReleaser, conditional Cosign release image signing, and `SHA256SUMS-mobile.txt` for Android/iOS release packages.
+- **Canary CD & Versioned IaC Templates (`scripts/deploy-fleet.sh`, `deploy/docker-compose.yml`, `deploy/systemd/`, `deploy/fleet.conf.example`, `SECURITY.md`):** Externalized fleet inventory out of git, added `--canary` rollout + post-deploy security smoke verification + webhook notifications, added versioned `systemd` and Docker Compose templates, and updated `SECURITY.md`.
+
+---
+
 ## [0.1.122] — Self-Hosted Auth, OAuth/OIDC (PKCE), Reverse-Proxy SSO, Admin Email Invites & Scoped Tokens
 
 ### Added

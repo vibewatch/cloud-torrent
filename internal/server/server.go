@@ -635,7 +635,7 @@ func (s *Server) routes() http.Handler {
 					http.Redirect(w, r, "/login", http.StatusFound)
 					return
 				}
-				if !s.DisableLocalAuth {
+				if !s.DisableLocalAuth && r.Header.Get("Sec-Fetch-Mode") == "" {
 					w.Header().Set("WWW-Authenticate", `Basic realm="Cloud Torrent", charset="UTF-8"`)
 				}
 				http.Error(w, "Authentication required", http.StatusUnauthorized)

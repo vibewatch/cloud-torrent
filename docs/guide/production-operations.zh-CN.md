@@ -18,7 +18,7 @@
 - [ ] **放行 P2P 防火墙端口**：同时放行/转发 `50007/tcp+udp`（BitTorrent）与 `50008/tcp+udp`（eD2K HighID TCP + KAD v2 UDP），以获得最佳全网连接度。
 - [ ] **完备的 FFmpeg 与字体环境**：推荐使用官方 Docker 镜像（已预装 `ffmpeg`、`ffprobe`、`libass`、`font-dejavu`），或在宿主机安装上述依赖，以启用容器探测、多音轨 HLS、12 帧预览与兼容转码。
 - [ ] **健康检查与低磁盘告警**：接入 `/healthz`、`/readyz` 探针，并在 **设置 -> 集成与通知** 中启用低磁盘阈值通知。
-- [ ] **定时备份 `/config`**：每日定时备份 `/config` 目录（核心为 `cloud-torrent.json`、`media-library.json` 与 `state/`）。
+- [ ] **定时备份 `/config` 与版本化部署模板**：每日定时备份 `/config` 目录（核心为 `cloud-torrent.json`、`media-library.json` 与 `state/`），生产部署可直接复用仓库内 [`deploy/docker-compose.yml`](../../deploy/docker-compose.yml)、[`deploy/systemd/cloud-torrent.service`](../../deploy/systemd/cloud-torrent.service)、[`deploy/systemd/security-dropin.conf`](../../deploy/systemd/security-dropin.conf) 与 [`deploy/fleet.conf.example`](../../deploy/fleet.conf.example) 模板。如需在 CI 自动产出正式签名的 Android Release APK，请在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 与 `ANDROID_STORE_PASSWORD`。
 
 ---
 

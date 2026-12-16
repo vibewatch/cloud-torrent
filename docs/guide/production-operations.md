@@ -18,7 +18,7 @@ Verify each requirement before opening a production instance to remote traffic:
 - [ ] **P2P Firewall Ports Opened:** Forward `50007/tcp+udp` (BitTorrent) and `50008/tcp+udp` (eD2K HighID TCP + KAD v2 UDP) for maximum swarm connectivity.
 - [ ] **FFmpeg & Fonts Present:** Use the official Docker image (bundles `ffmpeg`, `ffprobe`, `libass`, `font-dejavu`) or install them on the host for probing, multi-audio HLS, 12-frame previews, and fallback transcoding.
 - [ ] **Health Probes & Disk Alerts Enabled:** Monitor `/healthz`, `/readyz`, and configure a low-disk notification channel in **Settings -> Integrations & notifications**.
-- [ ] **Automated `/config` Backups:** Schedule daily backups of `/config` (especially `cloud-torrent.json`, `media-library.json`, and `state/`).
+- [ ] **Automated `/config` Backups & Versioned Templates:** Schedule daily backups of `/config` (especially `cloud-torrent.json`, `media-library.json`, and `state/`), and start from the hardened templates in [`deploy/docker-compose.yml`](../../deploy/docker-compose.yml), [`deploy/systemd/cloud-torrent.service`](../../deploy/systemd/cloud-torrent.service), [`deploy/systemd/security-dropin.conf`](../../deploy/systemd/security-dropin.conf), and [`deploy/fleet.conf.example`](../../deploy/fleet.conf.example). For signed Android releases in CI, configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and `ANDROID_STORE_PASSWORD` repository secrets.
 
 ---
 

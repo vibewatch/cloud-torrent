@@ -72,7 +72,7 @@ jobs:
             printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release-keystore.jks\n' \
               "$ANDROID_STORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" > android/key.properties
           else
-            echo "No Android release keystore configured; building with debug signing."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; release APK will use debug signing. Configure repository secrets for stable upgrade signatures."
           fi
       - name: Build release APK (split per ABI + universal)
         run: |
@@ -127,9 +127,10 @@ jobs:
         with:
           name: cloud-torrent-ios-unsigned-ipa
           path: dist/ios
-      - name: Upload mobile packages to release
+      - name: Generate SHA-256 checksums and upload mobile packages to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa --repo "${{ github.repository }}" --clobber
+          (cd dist && sha256sum android/*.apk ios/*.ipa | sed 's|android/||; s|ios/||' > SHA256SUMS-mobile.txt)
+          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa dist/SHA256SUMS-mobile.txt --repo "${{ github.repository }}" --clobber

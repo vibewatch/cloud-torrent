@@ -1,0 +1,51 @@
+services:
+  cloud-torrent:
+    image: ghcr.io/vibewatch/cloud-torrent:0.1.123
+    container_name: cloud-torrent
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid
+    ports:
+      # Bind HTTP UI/API to loopback when fronted by an HTTPS reverse proxy (Nginx/Caddy/Traefik)
+      - "127.0.0.1:3000:3000/tcp"
+      # BitTorrent TCP / uTP / DHT
+      - "50007:50007/tcp"
+      - "50007:50007/udp"
+      # eD2K HighID TCP & KAD v2 UDP (IncomingPort + 1)
+      - "50008:50008/tcp"
+      - "50008:50008/udp"
+    environment:
+      TITLE: "Cloud Torrent"
+      CONFIG_PATH: "/config/cloud-torrent.json"
+      DOWNLOAD_DIRECTORY: "/downloads"
+      MEDIA_DIRECTORY: "/media"
+      XDG_CACHE_HOME: "/config/.cache"
+      ALLOWED_STORAGE_ROOTS: "/downloads,/media"
+      LOCK_STORAGE_PATHS: "true"
+      # First-run browser onboarding (prints 15-min Setup Token in `docker logs`):
+      SETUP_MODE: "true"
+      # Set your canonical HTTPS URL for OIDC callbacks, signed M3U streams & QR pairing:
+      # PUBLIC_URL: "https://cinema.example.com"
+      # TRUSTED_PROXIES: "127.0.0.1/32,::1/128"
+      # Optional OAuth / OIDC (GitHub, Google, Authentik, Authelia, Keycloak, Pocket ID):
+      # OIDC_PROVIDER: "oidc"
+      # OIDC_ISSUER: "https://auth.example.com"
+      # OIDC_CLIENT_ID: "cloud-torrent"
+      # OIDC_CLIENT_SECRET: "replace-me"
+      # OIDC_ALLOWED_EMAILS: "owner@example.com:admin"
+    volumes:
+      - ./config:/config
+      - ./downloads:/downloads
+      - ./media:/media
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/readyz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
