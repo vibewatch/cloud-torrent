@@ -4,6 +4,20 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.124] — Complete Multi-Platform Official Release (Binaries + GHCR Docker + Mobile APK/IPA)
+
+### Highlights (Cumulative since v0.1.119)
+- **Self-Hosted Auth, OAuth 2.0 / OIDC (PKCE), Reverse-Proxy SSO & Zero-SMTP Admin Email Invites:** Pure-Go OIDC Discovery + RS256/ES256 JWKS verification, GitHub/Google presets, Cloudflare Access RS256 JWT & trusted Forward-Auth, 4-role RBAC (`admin`/`member`/`viewer`/`kid`) with `allowedLocations` isolation, First-Run `--setup-mode`, break-glass `cloud-torrent auth reset-admin` CLI, 60s passwordless mobile QR pairing, Scoped Bearer Tokens (`device`/`api`/`fleet`/`metrics`), and short-lived HMAC signed M3U streams.
+- **Full-Stack Security Hardening (13 Audit Gaps Closed):** Storage root confinement (`--allowed-roots`, `--lock-storage-paths`, sensitive host path blocking), Fleet & DLNA SSRF elimination, FFmpeg sandboxing for offline packs & trickplay, AES-256-GCM at-rest state encryption, PBKDF2-HMAC-SHA256 passwords/PINs, revocable persistent `jti` sessions, safe `127.0.0.1` unauthenticated bind default, and Mobile deep-link confirmation + strict TLS.
+- **10-Pass Mobile Battery & UI Rendering Optimization + Complete `zh-CN` Localization:** Adaptive polling, fine-grained `ValueNotifier` rebuild isolation, zero-rebuild hidden-overlay video playback, native Android/iOS battery fixes, plus full `zh-CN` dynamic server-message localization and `AGENTS.md` governance.
+- **Production Testing, CI/CD & IaC:** Real-server authenticated Chromium E2E, legacy plaintext state cold-upgrade migration test, error-blocking CodeQL SARIF gate, Docker runtime smoke test + Trivy CRITICAL CVE scan, canary-first `deploy-fleet.sh` with live security smoke checks, and versioned `deploy/` systemd & Docker Compose templates.
+
+### Fixed in v0.1.124
+- **CI Docker Runtime Smoke Permissions (`.github/workflows/ci.yml`):** Used `sudo chown`/`sudo rm` for UID `10001` bind-mounted temp volumes on non-root GitHub runners so multi-arch GHCR container publish passes cleanly after smoke + Trivy checks.
+- **Automatic Mobile APK/IPA Release Attachment (`.github/workflows/mobile.yml`):** Triggered `Mobile CI` on `v*` tags (avoiding `GITHUB_TOKEN` non-chaining on `on: release`) so Android APKs, iOS unsigned IPA, and `SHA256SUMS-mobile.txt` attach automatically to every tagged GitHub Release.
+
+---
+
 ## [0.1.123] — Production-Grade Testing, CI/CD, IaC Templates & Official Multi-Platform Release
 
 ### Highlights (Cumulative since v0.1.119)
