@@ -185,6 +185,18 @@ class CloudTorrentApiClient {
     }
   }
 
+  Future<String> exchangeDevicePairingCode(String code, {String deviceName = 'Cloud Torrent Mobile'}) async {
+    final resp = await _postJson('/api/auth/device/exchange', {
+      'code': code.trim(),
+      'deviceName': deviceName,
+    });
+    final token = resp['token']?.toString().trim() ?? '';
+    if (token.isEmpty) {
+      throw const ApiException('Server did not return a device token');
+    }
+    return token;
+  }
+
   Future<void> deleteProfile(String profileId) async {
     final uri = _uri('/api/profiles/${Uri.encodeComponent(profileId)}');
     await _send(() => _client.delete(uri, headers: _headers()));

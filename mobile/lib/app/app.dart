@@ -312,11 +312,12 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
       );
       if (!approved || !mounted) return;
       try {
-        final state = await widget.controller.testServer(paired);
+        final resolved = await widget.controller.resolvePairingProfile(paired);
+        final state = await widget.controller.testServer(resolved);
         await widget.controller.saveAndActivateServer(
-          paired.copyWith(serverTitle: state.title, serverVersion: state.version),
+          resolved.copyWith(serverTitle: state.title, serverVersion: state.version),
         );
-        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.connectedTo}: ${paired.name}')));
+        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.connectedTo}: ${resolved.name}')));
       } catch (e) {
         _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.translateServerMessage(e.toString()))));
       }

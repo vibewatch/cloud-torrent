@@ -195,6 +195,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<ServerProfile> resolvePairingProfile(
+    ServerProfile candidate, {
+    String deviceName = 'Cloud Torrent Mobile',
+    http.Client? httpClient,
+  }) async {
+    final code = candidate.pairingCode.trim();
+    if (code.isEmpty) return candidate;
+    final temp = httpClient != null
+        ? CloudTorrentApiClient(profile: candidate, httpClient: httpClient)
+        : _clientFactory(candidate);
+    try {
+      final token = await temp.exchangeDevicePairingCode(code, deviceName: deviceName);
+      return candidate.copyWith(bearerToken: token, pairingCode: '');
+    } finally {
+      if (httpClient == null) {
+        temp.close();
+      }
+    }
+  }
+
   Future<void> saveAndActivateServer(ServerProfile profile) async {
     final updated = List<ServerProfile>.of(_servers);
     final idx = updated.indexWhere((s) => s.id == profile.id);

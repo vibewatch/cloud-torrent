@@ -10,8 +10,8 @@
 
 在对外提供远程访问前，请逐项核实：
 
-- [ ] **身份认证与 HTTPS**：通过 `--auth-file` / `AUTH_FILE`（`0600` 权限凭据文件，支持 `user:password` 或 `user:pbkdf2-sha256$...` 哈希，避免密码出现在 `ps aux` 进程表中）启用认证，并强制通过 TLS（`--cert-path`/`--key-path` 或 HTTPS 反向代理）访问。
-- [ ] **反代场景仅监听回环地址与可信反代**：未开启认证时程序默认安全绑定 `127.0.0.1`。前置 Nginx / Caddy / Traefik 时配置 `--trusted-proxies` / `TRUSTED_PROXIES`（默认 `127.0.0.1/32,::1/128`），仅采信可信反代传入的 `X-Forwarded-*` 请求头。
+- [ ] **身份认证、OAuth/OIDC、反代 SSO 与邮箱邀请**：支持 4 种初始管理员 Bootstrap 方式：`--setup-mode`（日志输出 15 分钟一次性 Setup Token 浏览器引导）、`cloud-torrent auth reset-admin` 本机 CLI、`--auth-file`（`0600` 凭据文件支持 `pbkdf2-sha256$` 哈希）或 OIDC（`--oidc-provider`/`--oidc-issuer`/`--oidc-client-id`/`--oidc-client-secret`/`--public-url`/`--oidc-allowed-emails`）；支持可信反代 Forward-Auth（`--auth-proxy-header` + `--auth-proxy-secret`）及 Cloudflare Access RS256 JWKS（`--cf-access-team-domain` + `--cf-access-audience`）；管理员可在 **设置 → 家庭成员与安全** 按邮箱邀请亲友（支持匹配已验证邮箱直接社交登录或点 7 天一次性链接设密码激活）。
+- [ ] **反代场景回环绑定与规范公网地址**：未开启认证时程序默认安全绑定 `127.0.0.1`。前置 Nginx / Caddy / Traefik 时配置 `--trusted-proxies`（默认 `127.0.0.1/32,::1/128`）与 `--public-url`（如 `https://cinema.example.com`），确保 OAuth 回调、M3U 签名流和移动端 60 秒配对码均使用唯一可信 HTTPS 域名。
 - [ ] **锁定存储路径边界**：生产环境建议设置 `--allowed-roots` / `ALLOWED_STORAGE_ROOTS`（如 `/downloads,/media`）与 `--lock-storage-paths` / `LOCK_STORAGE_PATHS=true`，彻底防止 Web/API 将下载或媒体目录重定向到宿主机其他路径。
 - [ ] **静态密钥加密与出站隔离**：`config/state/` 下的敏感配置（`integrations.json`、`fleet-nodes.json`、`sync-providers.json`）默认使用 AES-256-GCM 自动加密落盘（可通过 `STATE_ENCRYPTION_KEY` 或 `--state-key-file` 指定主密钥）；Fleet 联邦默认强制公网 IP 绑定（如需私网节点须显式配置 `--allow-private-fleet` 网段白名单），DLNA 投屏严格限定私网 LAN 设备。
 - [ ] **三个互不重叠的存储卷**：将 `/config`、`/downloads` 与 `/media` 挂载为彼此独立的绝对目录；尽量将 `/downloads` 与 `/media` 放在**同一文件系统/存储卷**，使“整理并入库”通过硬链接瞬间零拷贝完成。

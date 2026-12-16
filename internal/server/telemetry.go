@@ -426,6 +426,9 @@ func (s *Server) serveTelemetrySummary(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET, HEAD")
 		return
 	}
+	if !s.enforceCapability(w, r, capSystemAdmin) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", "application/json")

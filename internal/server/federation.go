@@ -25,11 +25,12 @@ import (
 var validFleetShareStreamPath = regexp.MustCompile(`^/api/share/[A-Za-z0-9_-]{16,128}/stream$`)
 
 type fleetNode struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	BaseURL  string `json:"baseUrl"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	BaseURL     string `json:"baseUrl"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	BearerToken string `json:"bearerToken,omitempty"`
 }
 
 type publicFleetNode struct {
@@ -38,6 +39,7 @@ type publicFleetNode struct {
 	BaseURL  string `json:"baseUrl"`
 	Username string `json:"username,omitempty"`
 	HasAuth  bool   `json:"hasAuth"`
+	HasToken bool   `json:"hasToken,omitempty"`
 }
 
 func (n fleetNode) toPublic() publicFleetNode {
@@ -46,7 +48,8 @@ func (n fleetNode) toPublic() publicFleetNode {
 		Name:     n.Name,
 		BaseURL:  n.BaseURL,
 		Username: n.Username,
-		HasAuth:  n.Username != "" || n.Password != "",
+		HasAuth:  n.BearerToken != "" || n.Username != "" || n.Password != "",
+		HasToken: n.BearerToken != "",
 	}
 }
 
@@ -242,7 +245,9 @@ func (n fleetNode) newRequest(ctx context.Context, method, path string, body io.
 	if err != nil {
 		return nil, err
 	}
-	if n.Username != "" || n.Password != "" {
+	if tok := strings.TrimSpace(n.BearerToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if n.Username != "" || n.Password != "" {
 		req.SetBasicAuth(n.Username, n.Password)
 	}
 	return req, nil
@@ -293,8 +298,13 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 			}
 			s.fleetMu.Lock()
 			s.ensureFleetLoadedLocked()
-			if existing, ok := s.fleetNodes[req.ID]; ok && req.Password == "" {
-				req.Password = existing.Password
+			if existing, ok := s.fleetNodes[req.ID]; ok {
+				if req.Password == "" {
+					req.Password = existing.Password
+				}
+				if req.BearerToken == "" {
+					req.BearerToken = existing.BearerToken
+				}
 			}
 			s.fleetNodes[req.ID] = req
 			err = s.saveFleetLocked()

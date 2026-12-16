@@ -4,6 +4,18 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.122] — Self-Hosted Auth, OAuth/OIDC (PKCE), Reverse-Proxy SSO, Admin Email Invites & Scoped Tokens
+
+### Added
+- **Unified Multi-User RBAC & Persistent Sessions (`internal/server/auth_rbac.go`, `auth_security.go`):** Added 4-role capability matrix (`admin`, `member`, `viewer`, `kid`), AES-256-GCM encrypted `users.json` & restart-resilient `sessions.json`, `--public-url`, non-admin `/api/state` path redaction, and per-user `allowedLocations` media library isolation.
+- **Admin Email Invites (`internal/server/auth_rbac.go`, `auth_oidc.go`, `auth_proxy.go`, `web/src/SettingsDomainPanels.tsx`):** Zero-SMTP admin invites by email (`POST /api/auth/invites`) with 7-day one-time invite links (`/login?invite=...`). Invited users can either sign in directly via matching verified Social/OIDC email (auto-claiming the invite) or activate a local email+password account.
+- **Native OAuth 2.0 / OIDC with PKCE `S256` (`internal/server/auth_oidc.go`, `auth_jwks.go`):** Zero-dependency Go stdlib OIDC Discovery + RS256/ES256 ID Token JWKS verification + `nonce`/`state` CSRF binding + GitHub/Google presets + strict default-deny allowlist & group-to-role mapping (`--oidc-provider`, `--oidc-issuer`, `--oidc-client-id`, `--oidc-client-secret`, `--oidc-allowed-emails`, `--oidc-allowed-domains`, `--oidc-admin/member/viewer-groups`).
+- **Reverse-Proxy Forward-Auth & Cloudflare Access JWT (`internal/server/auth_proxy.go`, `auth_jwks.go`):** Trusted-proxy header SSO (`--auth-proxy-header`, `--auth-proxy-groups-header`, `--auth-proxy-secret`, `--auth-proxy-logout-url`) plus pure-Go RS256 JWKS verification for Cloudflare Access (`--cf-access-team-domain`, `--cf-access-audience`) with fail-safe startup checks.
+- **First-Run Setup Mode & Break-Glass CLI (`internal/server/auth_proxy.go`, `cmd/cloud-torrent/main.go`):** Added `--setup-mode` (15-min one-time Setup Token printed to server logs) and local CLI commands `cloud-torrent auth reset-admin` and `cloud-torrent auth hash-password`.
+- **Scoped Device/API/Fleet/Metrics Tokens, 60s Mobile QR Pairing & Signed M3U Streams (`internal/server/auth_tokens.go`, `federation.go`, `watch_history.go`, `mobile/`):** Added encrypted `tokens.json`, one-click 60s passwordless mobile pairing code exchange (`POST /api/auth/device/pair` & `/exchange`), Flutter `Bearer` token + custom proxy headers support, Fleet peer Bearer token auth, and short-lived HMAC signed stream URLs for external M3U players (VLC/IINA/Infuse).
+
+---
+
 ## [0.1.121] — Full-Stack Security Hardening (Storage, SSRF, RBAC, FFmpeg Sandbox, Revocable Sessions & Mobile)
 
 ### Security

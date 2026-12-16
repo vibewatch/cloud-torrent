@@ -322,6 +322,7 @@ class AppStrings {
   String get searchQuery => _t('Search query', '搜索关键词');
   String get minimumQuality => _t('Minimum quality', '最低画质');
   String get anyOption => _t('Any', '不限');
+  String get deviceTokenOptional => _t('Device / API Token (optional, for OAuth/SSO)', '设备 / API 令牌（可选，适配 OAuth/反代 SSO）');
   String get confirmPairServerTitle => _t('Connect to new server?', '确认连接新服务器？');
   String get confirmAddLinkTitle => _t('Add incoming download?', '确认添加外部下载链接？');
   String get confirmAddTorrentTitle => _t('Upload incoming torrent?', '确认上传外部种子文件？');

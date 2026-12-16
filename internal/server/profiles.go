@@ -329,7 +329,7 @@ func (s *Server) activeProfileRole(r *http.Request) string {
 }
 
 func (s *Server) enforceAdminProfile(w http.ResponseWriter, r *http.Request) bool {
-	if s.activeProfileRole(r) == "admin" {
+	if s.effectivePrincipal(r).isAdmin() {
 		return true
 	}
 	http.Error(w, "This profile does not have permission for administrative actions", http.StatusForbidden)

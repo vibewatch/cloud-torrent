@@ -411,7 +411,7 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 		} else {
 			base = s.requestOriginBaseURL(r)
 		}
-		link, err := s.createMediaShareLink(req.ItemID, 12*3600, 0)
+		link, err := s.createMediaShareLink(req.ItemID, int64(signedMediaCastTTL.Seconds()), 0)
 		if err != nil {
 			http.Error(w, "Failed to prepare stream for casting: "+err.Error(), http.StatusBadRequest)
 			return

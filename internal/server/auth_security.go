@@ -153,8 +153,18 @@ func (s *Server) sessionSecret() []byte {
 	if len(s.sessionKey) > 0 {
 		return s.sessionKey
 	}
-	// Derive key from configured auth + random runtime salt so cookies remain
-	// unforgeable and invalidate automatically if password changes or restarts.
+	// Prefer a stable secret derived from the 0600 state master key + configured
+	// auth so encrypted sessions.json survives restarts while invalidating if
+	// the master key or --auth password changes.
+	if master, err := s.stateMasterKey(); err == nil && len(master) == 32 {
+		h := sha256.New()
+		h.Write([]byte("ct-session-v2:"))
+		h.Write(master)
+		h.Write([]byte(":"))
+		h.Write([]byte(s.Auth))
+		s.sessionKey = h.Sum(nil)
+		return s.sessionKey
+	}
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
 	sum := sha256.Sum256(append([]byte(s.Auth+":"), buf...))
@@ -240,19 +250,43 @@ func (s *Server) clearAuthFailures(ip string) {
 }
 
 func (s *Server) signSessionToken(user string, expiresAt int64) string {
+	return s.signPrincipalSessionToken(authPrincipal{
+		UserID:     "local:root",
+		Username:   user,
+		Role:       roleAdmin,
+		AuthMethod: "session",
+	}, expiresAt, "", "")
+}
+
+func (s *Server) signPrincipalSessionToken(p authPrincipal, expiresAt int64, ip, userAgent string) string {
 	var jtiBuf [16]byte
 	_, _ = rand.Read(jtiBuf[:])
 	jti := hex.EncodeToString(jtiBuf[:])
 
-	s.authSecMu.Lock()
-	if s.activeSessions == nil {
-		s.activeSessions = make(map[string]int64)
-	}
 	nowUnix := time.Now().Unix()
+	if len(userAgent) > 160 {
+		userAgent = userAgent[:160]
+	}
+	rec := authSessionRecord{
+		JTI:        jti,
+		UserID:     p.UserID,
+		Username:   p.Username,
+		Role:       p.Role,
+		AuthMethod: p.AuthMethod,
+		IP:         ip,
+		UserAgent:  userAgent,
+		CreatedAt:  nowUnix,
+		ExpiresAt:  expiresAt,
+		LastSeenAt: nowUnix,
+	}
+
+	s.authSecMu.Lock()
+	s.ensureSessionsLoadedLocked()
 	if len(s.activeSessions) >= authMaxActiveSessions {
 		for id, exp := range s.activeSessions {
 			if exp <= nowUnix {
 				delete(s.activeSessions, id)
+				delete(s.sessionRecords, id)
 			}
 		}
 		if len(s.activeSessions) >= authMaxActiveSessions {
@@ -265,58 +299,97 @@ func (s *Server) signSessionToken(user string, expiresAt int64) string {
 			}
 			if oldestID != "" {
 				delete(s.activeSessions, oldestID)
+				delete(s.sessionRecords, oldestID)
 			}
 		}
 	}
 	s.activeSessions[jti] = expiresAt
+	s.sessionRecords[jti] = rec
+	_ = s.saveSessionsLocked()
 	s.authSecMu.Unlock()
 
-	payload := user + "|" + strconv.FormatInt(expiresAt, 10) + "|" + jti
+	payload := p.Username + "|" + strconv.FormatInt(expiresAt, 10) + "|" + jti
 	mac := hmac.New(sha256.New, s.sessionSecret())
 	mac.Write([]byte(payload))
 	sig := hex.EncodeToString(mac.Sum(nil))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload + "|" + sig))
 }
 
-func (s *Server) parseSessionCookie(r *http.Request) (user string, jti string, ok bool) {
+func (s *Server) parseSessionCookie(r *http.Request) (authPrincipal, string, bool) {
 	cookie, err := r.Cookie(authSessionCookieName)
 	if err != nil || cookie == nil || cookie.Value == "" {
-		return "", "", false
+		return authPrincipal{}, "", false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
 	if err != nil {
-		return "", "", false
+		return authPrincipal{}, "", false
 	}
 	parts := strings.Split(string(raw), "|")
 	if len(parts) != 4 {
-		return "", "", false
+		return authPrincipal{}, "", false
 	}
 	u, expStr, id, gotSig := parts[0], parts[1], parts[2], parts[3]
-	wantUser, _, _ := strings.Cut(s.Auth, ":")
-	if subtle.ConstantTimeCompare([]byte(u), []byte(wantUser)) != 1 {
-		return "", "", false
-	}
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() >= exp || id == "" {
-		return "", "", false
+		return authPrincipal{}, "", false
 	}
 	mac := hmac.New(sha256.New, s.sessionSecret())
 	mac.Write([]byte(u + "|" + expStr + "|" + id))
 	wantSig := hex.EncodeToString(mac.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(gotSig), []byte(wantSig)) != 1 {
-		return "", "", false
+		return authPrincipal{}, "", false
 	}
+	nowUnix := time.Now().Unix()
 	s.authSecMu.Lock()
+	s.ensureSessionsLoadedLocked()
 	storedExp, active := s.activeSessions[id]
-	s.authSecMu.Unlock()
-	if !active || time.Now().Unix() >= storedExp {
-		return "", "", false
+	rec, hasRec := s.sessionRecords[id]
+	if active && nowUnix < storedExp && hasRec && nowUnix-rec.LastSeenAt >= 300 {
+		rec.LastSeenAt = nowUnix
+		s.sessionRecords[id] = rec
+		_ = s.saveSessionsLocked()
 	}
-	return u, id, true
+	s.authSecMu.Unlock()
+	if !active || nowUnix >= storedExp {
+		return authPrincipal{}, "", false
+	}
+
+	// Build principal and re-check live user role/disabled state if persisted in users.json.
+	p := authPrincipal{
+		UserID:      rec.UserID,
+		Username:    u,
+		DisplayName: u,
+		Role:        rec.Role,
+		AuthMethod:  "session",
+		SessionJTI:  id,
+	}
+	if p.UserID == "" {
+		p.UserID = "local:root"
+	}
+	if p.Role == "" {
+		p.Role = roleAdmin
+	}
+	if storedUser, found := s.lookupUserByID(p.UserID); found {
+		if storedUser.Disabled {
+			return authPrincipal{}, "", false
+		}
+		p.Role = storedUser.Role
+		p.Username = storedUser.Username
+		if storedUser.DisplayName != "" {
+			p.DisplayName = storedUser.DisplayName
+		}
+		p.AllowedLocations = append([]string(nil), storedUser.AllowedLocations...)
+	} else if p.UserID == "local:root" && s.Auth != "" {
+		wantUser, _, _ := strings.Cut(s.Auth, ":")
+		if subtle.ConstantTimeCompare([]byte(u), []byte(wantUser)) != 1 {
+			return authPrincipal{}, "", false
+		}
+	}
+	return p, id, true
 }
 
 func (s *Server) verifySessionCookie(r *http.Request) bool {
-	if s.Auth == "" {
+	if !s.authRequired() {
 		return true
 	}
 	_, _, ok := s.parseSessionCookie(r)
@@ -326,50 +399,139 @@ func (s *Server) verifySessionCookie(r *http.Request) bool {
 func (s *Server) revokeSessionCookie(r *http.Request) {
 	if _, jti, ok := s.parseSessionCookie(r); ok && jti != "" {
 		s.authSecMu.Lock()
+		s.ensureSessionsLoadedLocked()
 		delete(s.activeSessions, jti)
+		delete(s.sessionRecords, jti)
+		_ = s.saveSessionsLocked()
 		s.authSecMu.Unlock()
 	}
 }
 
 func (s *Server) revokeAllSessions() int {
 	s.authSecMu.Lock()
+	s.ensureSessionsLoadedLocked()
 	n := len(s.activeSessions)
 	clear(s.activeSessions)
+	clear(s.sessionRecords)
+	_ = s.saveSessionsLocked()
 	s.authSecMu.Unlock()
 	return n
 }
 
 func (s *Server) checkCredentials(user, password string) bool {
-	if s.Auth == "" {
+	if !s.authRequired() {
 		return true
 	}
-	wantUser, wantPass, _ := strings.Cut(s.Auth, ":")
-	a, b := sha256.Sum256([]byte(wantUser)), sha256.Sum256([]byte(user))
-	userOK := subtle.ConstantTimeCompare(a[:], b[:]) == 1
-	passOK := verifyPasswordSecret(wantPass, password)
-	return userOK && passOK
+	_, ok := s.authenticateLocalCredentials(user, password)
+	return ok
+}
+
+// authenticateRequest executes the unified authentication chain:
+// 1) Persistent revocable session cookie
+// 2) Scoped / Device Bearer token
+// 3) Trusted Reverse Proxy Forward-Auth (CF Access JWT or trusted header + secret)
+// 4) Short-lived signed media stream URL (for external players like VLC/Infuse)
+// 5) Rate-limited HTTP Basic Auth (multi-user + legacy --auth)
+func (s *Server) authenticateRequest(r *http.Request) (principal authPrincipal, authed bool, rateLimited bool, retryAfter int) {
+	if p, _, ok := s.parseSessionCookie(r); ok {
+		return p, true, false, 0
+	}
+	if p, ok := s.authenticateBearerToken(r); ok {
+		return p, true, false, 0
+	}
+	if p, ok := s.authenticateForwardProxy(r); ok {
+		return p, true, false, 0
+	}
+	// Allow signed short-lived media URLs on GET/HEAD /api/media-library/<id>/content.
+	if strings.HasPrefix(r.URL.Path, "/api/media-library/") && strings.HasSuffix(r.URL.Path, "/content") {
+		mid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/media-library/"), "/content")
+		if mid != "" && !strings.Contains(mid, "/") {
+			if p, ok := s.verifySignedMediaRequest(r, mid); ok {
+				return p, true, false, 0
+			}
+		}
+	}
+	ip := s.clientIP(r)
+	if blocked, retry := s.isAuthRateLimited(ip, time.Now()); blocked {
+		return authPrincipal{}, false, true, retry
+	}
+	if !s.DisableLocalAuth {
+		if gotUser, gotPassword, ok := r.BasicAuth(); ok {
+			if p, valid := s.authenticateLocalCredentials(gotUser, gotPassword); valid {
+				p.AuthMethod = "basic"
+				s.clearAuthFailures(ip)
+				return p, true, false, 0
+			}
+			s.recordAuthFailure(ip, time.Now())
+			s.recordAudit(r, "auth_basic_failed", map[string]any{"username": gotUser})
+		}
+	}
+	return authPrincipal{}, false, false, 0
 }
 
 func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string) {
-	switch sub {
-	case "status":
+	switch {
+	case sub == "status":
 		if r.Method != http.MethodGet {
 			methodError(w, "GET")
 			return
 		}
-		authed := s.Auth == "" || s.verifySessionCookie(r)
-		if !authed {
-			u, p, ok := r.BasicAuth()
-			authed = ok && s.checkCredentials(u, p)
+		var userSummary map[string]any
+		authed := !s.authRequired()
+		cookieSession := false
+		if s.authRequired() {
+			if p, _, ok := s.parseSessionCookie(r); ok {
+				authed = true
+				cookieSession = true
+				userSummary = map[string]any{
+					"userId":           p.UserID,
+					"username":         p.Username,
+					"displayName":      p.DisplayName,
+					"role":             p.Role,
+					"authMethod":       p.AuthMethod,
+					"allowedLocations": p.AllowedLocations,
+				}
+			} else if p, ok, _, _ := s.authenticateRequest(r); ok {
+				authed = true
+				userSummary = map[string]any{
+					"userId":           p.UserID,
+					"username":         p.Username,
+					"displayName":      p.DisplayName,
+					"role":             p.Role,
+					"authMethod":       p.AuthMethod,
+					"allowedLocations": p.AllowedLocations,
+				}
+			}
+		} else {
+			p := s.effectivePrincipal(r)
+			cookieSession = true
+			userSummary = map[string]any{
+				"userId":      p.UserID,
+				"username":    p.Username,
+				"displayName": p.DisplayName,
+				"role":        p.Role,
+				"authMethod":  "none",
+			}
 		}
 		writeJSON(w, map[string]any{
-			"authEnabled":   s.Auth != "",
-			"authenticated": authed,
-			"cookieSession": s.verifySessionCookie(r),
+			"authEnabled":      s.authRequired(),
+			"authenticated":    authed,
+			"cookieSession":    cookieSession,
+			"setupMode":        s.isSetupModeActive(),
+			"localAuthEnabled": !s.DisableLocalAuth,
+			"oidcEnabled":      s.oidcEnabled(),
+			"oidcProviderName": s.effectiveOIDCProviderName(),
+			"proxyAuthEnabled": s.authProxyEnabled(),
+			"proxyLogoutUrl":   strings.TrimSpace(s.AuthProxyLogoutURL),
+			"user":             userSummary,
 		})
-	case "login":
+	case sub == "login":
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
+			return
+		}
+		if s.DisableLocalAuth {
+			http.Error(w, "Local password login is disabled on this server", http.StatusForbidden)
 			return
 		}
 		ip := s.clientIP(r)
@@ -386,7 +548,8 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			http.Error(w, "Invalid login payload", http.StatusBadRequest)
 			return
 		}
-		if !s.checkCredentials(req.Username, req.Password) {
+		p, ok := s.authenticateLocalCredentials(req.Username, req.Password)
+		if !ok {
 			s.recordAuthFailure(ip, time.Now())
 			s.recordMetricEvent("auth_login_failed")
 			s.recordAudit(r, "auth_login_failed", map[string]any{"username": req.Username})
@@ -396,19 +559,19 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 		s.clearAuthFailures(ip)
 		s.recordMetricEvent("auth_login_ok")
 		exp := time.Now().Add(authSessionTTL)
-		token := s.signSessionToken(req.Username, exp.Unix())
+		token := s.signPrincipalSessionToken(p, exp.Unix(), ip, r.UserAgent())
 		http.SetCookie(w, &http.Cookie{
 			Name:     authSessionCookieName,
 			Value:    token,
 			Path:     "/",
 			Expires:  exp,
 			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
+			SameSite: http.SameSiteLaxMode,
 			Secure:   s.isRequestHTTPS(r),
 		})
-		s.recordAudit(r, "auth_login_success", map[string]any{"username": req.Username})
-		writeJSON(w, map[string]any{"ok": true, "expiresAt": exp.Unix()})
-	case "logout":
+		s.recordAudit(r, "auth_login_success", map[string]any{"userId": p.UserID, "username": p.Username, "role": p.Role})
+		writeJSON(w, map[string]any{"ok": true, "expiresAt": exp.Unix(), "user": p})
+	case sub == "logout":
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
 			return
@@ -420,7 +583,7 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
+			SameSite: http.SameSiteLaxMode,
 			Secure:   s.isRequestHTTPS(r),
 		})
 		http.SetCookie(w, &http.Cookie{
@@ -433,22 +596,17 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			Secure:   s.isRequestHTTPS(r),
 		})
 		s.recordAudit(r, "auth_logout", nil)
-		writeJSON(w, map[string]any{"ok": true})
-	case "logout-all":
+		resp := map[string]any{"ok": true}
+		if u := strings.TrimSpace(s.AuthProxyLogoutURL); u != "" {
+			resp["logoutUrl"] = u
+		}
+		writeJSON(w, resp)
+	case sub == "logout-all":
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
 			return
 		}
-		authed := s.Auth == "" || s.verifySessionCookie(r)
-		if !authed {
-			u, p, ok := r.BasicAuth()
-			authed = ok && s.checkCredentials(u, p)
-		}
-		if !authed {
-			http.Error(w, "Authentication required", http.StatusUnauthorized)
-			return
-		}
-		if !s.enforceAdminProfile(w, r) {
+		if !s.enforceCapability(w, r, capSystemAdmin) {
 			return
 		}
 		revoked := s.revokeAllSessions()
@@ -458,11 +616,33 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
+			SameSite: http.SameSiteLaxMode,
 			Secure:   s.isRequestHTTPS(r),
 		})
 		s.recordAudit(r, "auth_logout_all", map[string]any{"revoked": revoked})
 		writeJSON(w, map[string]any{"ok": true, "revoked": revoked})
+	case sub == "setup":
+		s.serveAuthSetup(w, r)
+	case sub == "invites":
+		s.serveAuthInviteCreate(w, r)
+	case sub == "invite/info":
+		s.serveAuthInviteInfo(w, r)
+	case sub == "invite/accept":
+		s.serveAuthInviteAccept(w, r)
+	case sub == "device/pair":
+		s.serveAuthDevicePair(w, r)
+	case sub == "device/exchange":
+		s.serveAuthDeviceExchange(w, r)
+	case sub == "oauth/start":
+		s.serveOAuthStart(w, r)
+	case sub == "oauth/callback":
+		s.serveOAuthCallback(w, r)
+	case sub == "users" || strings.HasPrefix(sub, "users/"):
+		s.serveAuthUsersAPI(w, r, strings.TrimPrefix(sub, "users"))
+	case sub == "sessions" || strings.HasPrefix(sub, "sessions/"):
+		s.serveAuthSessionsAPI(w, r, strings.TrimPrefix(sub, "sessions"))
+	case sub == "tokens" || strings.HasPrefix(sub, "tokens/"):
+		s.serveAuthTokensAPI(w, r, strings.TrimPrefix(sub, "tokens"))
 	default:
 		http.NotFound(w, r)
 	}
@@ -560,7 +740,8 @@ func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET, HEAD")
 		return
 	}
-	if s.Auth == "" || s.verifySessionCookie(r) {
+	inviteToken := strings.TrimSpace(r.URL.Query().Get("invite"))
+	if inviteToken == "" && (!s.authRequired() || s.verifySessionCookie(r)) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
@@ -574,36 +755,114 @@ func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 		title = "Cloud Torrent"
 	}
 	safeTitle := html.EscapeString(title)
+	isZh := strings.Contains(strings.ToLower(r.Header.Get("Accept-Language")), "zh")
+	langAttr := "en"
+	subtitle := "Sign in to access your private cinema &amp; downloads."
+	userLabel := "Email or Username"
+	passLabel := "Password"
+	submitText := "Sign in"
+	orText := "or"
+	oauthBtnLabel := "Continue with " + html.EscapeString(s.effectiveOIDCProviderName())
+	if isZh {
+		langAttr = "zh-CN"
+		subtitle = "登录以访问你的私人影院与云端下载。"
+		userLabel = "邮箱或用户名"
+		passLabel = "密码"
+		submitText = "登录"
+		orText = "或"
+		oauthBtnLabel = "使用 " + html.EscapeString(s.effectiveOIDCProviderName()) + " 登录"
+	}
+
+	var oauthSection string
+	if s.oidcEnabled() {
+		oauthSection = `<a class="oauth-btn" href="/api/auth/oauth/start">` + oauthBtnLabel + `</a>`
+		if !s.DisableLocalAuth {
+			oauthSection += `<div class="divider"><span>` + orText + `</span></div>`
+		}
+	}
+
+	var bodyForm string
+	switch {
+	case inviteToken != "":
+		invHeading := "Accept invitation"
+		invSub := "Set a password for email login, or sign in directly with your social account."
+		setPassBtn := "Activate account"
+		if isZh {
+			invHeading = "接受邀请激活账号"
+			invSub = "设置密码以使用邮箱登录，或直接点击下方社交账号登录（邮箱匹配即自动激活）。"
+			setPassBtn = "激活并登录"
+		}
+		bodyForm = `<form class="card" id="invite-form" data-invite="` + html.EscapeString(inviteToken) + `">
+    <h1><span class="dot"></span>` + safeTitle + `</h1>
+    <p class="sub" id="invite-sub">` + invSub + `</p>
+    ` + oauthSection + `
+    <label>` + userLabel + `<input id="invite-email" name="email" readonly></label>
+    <label>` + passLabel + `<input name="password" type="password" minlength="8" autocomplete="new-password" required autofocus></label>
+    <button id="submit-btn" type="submit">` + setPassBtn + `</button>
+    <p id="err" role="alert"></p>
+  </form>`
+		_ = invHeading
+	case s.isSetupModeActive():
+		setupSub := "First-run setup: enter the setup token from server logs to create the initial admin."
+		tokLabel := "Setup Token"
+		createBtn := "Create Admin Account"
+		if isZh {
+			setupSub = "首次初始化：请输入服务端日志中的一次性 Setup Token 创建首个管理员账号。"
+			tokLabel = "初始化令牌 (Setup Token)"
+			createBtn = "创建管理员并登录"
+		}
+		bodyForm = `<form class="card" id="setup-form">
+    <h1><span class="dot"></span>` + safeTitle + `</h1>
+    <p class="sub">` + setupSub + `</p>
+    <label>` + tokLabel + `<input name="setupToken" required autofocus></label>
+    <label>` + userLabel + `<input name="username" value="admin" autocomplete="username" required></label>
+    <label>` + passLabel + `<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+    <button id="submit-btn" type="submit">` + createBtn + `</button>
+    <p id="err" role="alert"></p>
+  </form>`
+	default:
+		localFields := ""
+		if !s.DisableLocalAuth {
+			localFields = `<label>` + userLabel + `<input name="username" autocomplete="username" required autofocus></label>
+    <label>` + passLabel + `<input name="password" type="password" autocomplete="current-password" required></label>
+    <button id="submit-btn" type="submit">` + submitText + `</button>`
+		}
+		bodyForm = `<form class="card" id="login-form">
+    <h1><span class="dot"></span>` + safeTitle + `</h1>
+    <p class="sub">` + subtitle + `</p>
+    ` + oauthSection + localFields + `
+    <p id="err" role="alert"></p>
+  </form>`
+	}
+
 	_, _ = io.WriteString(w, `<!doctype html>
-<html lang="en">
+<html lang="`+langAttr+`">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · `+safeTitle+`</title>
+<title>`+submitText+` · `+safeTitle+`</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#1c1f2e,#090a0f 65%);color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
-  .card{width:100%;max-width:380px;background:#131520;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;box-shadow:0 24px 64px rgba(0,0,0,.6)}
+  .card{width:100%;max-width:400px;background:#131520;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:28px;box-shadow:0 24px 64px rgba(0,0,0,.6)}
   h1{margin:0 0 6px;font-size:22px;display:flex;align-items:center;gap:10px}
   .dot{width:12px;height:12px;border-radius:50%;background:#e50914;display:inline-block}
-  p.sub{margin:0 0 20px;color:#9ca3af;font-size:14px}
+  p.sub{margin:0 0 20px;color:#9ca3af;font-size:14px;line-height:1.5}
   label{display:block;font-size:13px;font-weight:600;margin-bottom:14px;color:#d1d5db}
   input{width:100%;margin-top:6px;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0c0e16;color:#fff;font-size:14px}
+  input[readonly]{opacity:.75}
   input:focus{outline:2px solid #e50914;border-color:transparent}
-  button{width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:#e50914;color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+  button,.oauth-btn{display:block;width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:#e50914;color:#fff;font-size:14px;font-weight:700;cursor:pointer;text-align:center;text-decoration:none}
+  .oauth-btn{background:#1f2437;border:1px solid rgba(255,255,255,.18);margin-bottom:14px}
+  .oauth-btn:hover{background:#282f48}
+  .divider{display:flex;align-items:center;gap:10px;margin:14px 0;color:#6b7280;font-size:12px}
+  .divider::before,.divider::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.1)}
   button:disabled{opacity:.6;cursor:wait}
   #err{margin:12px 0 0;min-height:20px;color:#f87171;font-size:13px}
 </style>
 </head>
 <body>
-  <form class="card" id="login-form">
-    <h1><span class="dot"></span>`+safeTitle+`</h1>
-    <p class="sub">Sign in to access your private cinema &amp; downloads.</p>
-    <label>Username<input name="username" autocomplete="username" required autofocus></label>
-    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-    <button id="submit-btn" type="submit">Sign in</button>
-    <p id="err" role="alert"></p>
-  </form>
+  `+bodyForm+`
   <script src="/login.js" defer></script>
 </body>
 </html>`)
@@ -619,17 +878,59 @@ func (s *Server) serveLoginScript(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = io.WriteString(w, `document.getElementById('login-form').addEventListener('submit',async function(e){
-  e.preventDefault();
-  var btn=document.getElementById('submit-btn');
-  var err=document.getElementById('err');
-  err.textContent='';
-  btn.disabled=true;
-  try{
-    var fd=new FormData(e.target);
-    var res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:String(fd.get('username')||''),password:String(fd.get('password')||'')})});
-    if(!res.ok){err.textContent=(await res.text()).trim()||'Sign in failed';btn.disabled=false;return;}
-    location.replace('/');
-  }catch(ex){err.textContent=String(ex);btn.disabled=false;}
-});`)
+	_, _ = io.WriteString(w, `(function(){
+  var loginForm=document.getElementById('login-form');
+  if(loginForm){
+    loginForm.addEventListener('submit',async function(e){
+      e.preventDefault();
+      var btn=document.getElementById('submit-btn');
+      var err=document.getElementById('err');
+      err.textContent='';
+      if(btn)btn.disabled=true;
+      try{
+        var fd=new FormData(e.target);
+        var res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:String(fd.get('username')||''),password:String(fd.get('password')||'')})});
+        if(!res.ok){err.textContent=(await res.text()).trim()||'Sign in failed';if(btn)btn.disabled=false;return;}
+        location.replace('/');
+      }catch(ex){err.textContent=String(ex);if(btn)btn.disabled=false;}
+    });
+  }
+  var setupForm=document.getElementById('setup-form');
+  if(setupForm){
+    setupForm.addEventListener('submit',async function(e){
+      e.preventDefault();
+      var btn=document.getElementById('submit-btn');
+      var err=document.getElementById('err');
+      err.textContent='';
+      if(btn)btn.disabled=true;
+      try{
+        var fd=new FormData(e.target);
+        var res=await fetch('/api/auth/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({setupToken:String(fd.get('setupToken')||''),username:String(fd.get('username')||''),password:String(fd.get('password')||'')})});
+        if(!res.ok){err.textContent=(await res.text()).trim()||'Setup failed';if(btn)btn.disabled=false;return;}
+        location.replace('/');
+      }catch(ex){err.textContent=String(ex);if(btn)btn.disabled=false;}
+    });
+  }
+  var inviteForm=document.getElementById('invite-form');
+  if(inviteForm){
+    var tok=inviteForm.getAttribute('data-invite')||'';
+    var emailInput=document.getElementById('invite-email');
+    var err=document.getElementById('err');
+    fetch('/api/auth/invite/info?token='+encodeURIComponent(tok)).then(function(r){return r.ok?r.json():Promise.reject('Invite invalid or expired');}).then(function(info){
+      if(emailInput&&info.email)emailInput.value=info.email;
+    }).catch(function(msg){if(err)err.textContent=String(msg);});
+    inviteForm.addEventListener('submit',async function(e){
+      e.preventDefault();
+      var btn=document.getElementById('submit-btn');
+      err.textContent='';
+      if(btn)btn.disabled=true;
+      try{
+        var fd=new FormData(e.target);
+        var res=await fetch('/api/auth/invite/accept',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok,password:String(fd.get('password')||'')})});
+        if(!res.ok){err.textContent=(await res.text()).trim()||'Activation failed';if(btn)btn.disabled=false;return;}
+        location.replace('/');
+      }catch(ex){err.textContent=String(ex);if(btn)btn.disabled=false;}
+    });
+  }
+})();`)
 }

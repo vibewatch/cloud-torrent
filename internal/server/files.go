@@ -445,6 +445,22 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, name, ite
 			http.NotFound(w, r)
 			return
 		}
+		if !strings.HasPrefix(r.URL.Path, "/api/share/") {
+			if p := s.effectivePrincipal(r); len(p.AllowedLocations) > 0 && !p.isAdmin() {
+				locID := item.LocationID
+				if locID == "" {
+					if item.DownloadDirectory == s.engine.Config().DownloadDirectory {
+						locID = "downloads"
+					} else {
+						locID = stableMediaItemID("location", item.DownloadDirectory)
+					}
+				}
+				if !p.canAccessLocation(locID) {
+					http.Error(w, "This account does not have access to this media location", http.StatusForbidden)
+					return
+				}
+			}
+		}
 		if err := s.mediaLibrary.checkDirectory(item); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

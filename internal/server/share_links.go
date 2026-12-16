@@ -173,6 +173,7 @@ type mediaShareLink struct {
 	ItemID    string `json:"itemId"`
 	Title     string `json:"title"`
 	FileName  string `json:"fileName"`
+	CreatedBy string `json:"createdBy,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 	ExpiresAt int64  `json:"expiresAt"`
 	MaxViews  int    `json:"maxViews,omitempty"`
@@ -333,7 +334,7 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			methodError(w, "POST")
 			return
 		}
-		if !s.enforceAdminProfile(w, r) {
+		if !s.enforceCapability(w, r, capMediaShare) {
 			return
 		}
 		var req struct {
@@ -354,6 +355,16 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if owner := s.effectivePrincipal(r).UserID; owner != "" {
+			s.shareLinksMu.Lock()
+			if stored, exists := s.shareLinks[link.ID]; exists {
+				stored.CreatedBy = owner
+				s.shareLinks[link.ID] = stored
+				link = stored
+				_ = s.saveShareLinksLocked()
+			}
+			s.shareLinksMu.Unlock()
+		}
 		writeJSON(w, map[string]any{
 			"share":      link,
 			"sharePath":  "/share/" + link.Token,
@@ -364,6 +375,7 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			methodError(w, "GET")
 			return
 		}
+		p := s.effectivePrincipal(r)
 		filterItem := strings.TrimSpace(r.URL.Query().Get("itemId"))
 		now := time.Now().Unix()
 		s.shareLinksMu.Lock()
@@ -371,6 +383,9 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 		items := make([]mediaShareLink, 0, len(s.shareLinks))
 		for _, item := range s.shareLinks {
 			if item.isExpired(now) {
+				continue
+			}
+			if !p.isAdmin() && item.CreatedBy != p.UserID {
 				continue
 			}
 			if filterItem != "" && item.ItemID != filterItem {
@@ -386,15 +401,22 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			methodError(w, "DELETE")
 			return
 		}
-		if !s.enforceAdminProfile(w, r) {
+		if !s.enforceCapability(w, r, capMediaShare) {
 			return
 		}
+		p := s.effectivePrincipal(r)
 		id := strings.TrimPrefix(sub, "shares/")
 		s.shareLinksMu.Lock()
 		s.ensureShareLinksLoadedLocked()
-		if _, ok := s.shareLinks[id]; !ok {
+		existing, ok := s.shareLinks[id]
+		if !ok {
 			s.shareLinksMu.Unlock()
 			http.NotFound(w, r)
+			return
+		}
+		if !p.isAdmin() && existing.CreatedBy != p.UserID {
+			s.shareLinksMu.Unlock()
+			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
 		delete(s.shareLinks, id)

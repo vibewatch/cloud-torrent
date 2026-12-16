@@ -1509,6 +1509,15 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 			}
 			items = filtered
 		}
+		if principal := s.effectivePrincipal(r); len(principal.AllowedLocations) > 0 && !principal.isAdmin() {
+			filtered := make([]mediaLibraryItem, 0, len(items))
+			for _, item := range items {
+				if principal.canAccessLocation(item.LocationID) {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		storage := r.URL.Query().Get("storage")
 		if storage != "" && storage != "all" && storage != "stored" && storage != "staged" {
 			http.Error(w, "Invalid media storage filter", http.StatusBadRequest)
