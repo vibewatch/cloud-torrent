@@ -24,15 +24,46 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  // Lazily mount tabs on first visit so unused screens do not fetch catalogs
+  // or keep hidden subtrees alive at app startup (major battery & RAM win).
+  final Set<int> _mountedTabs = {0};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.setActiveTabIndex(_index);
+  }
+
+  void _selectTab(int next) {
+    if (_index == next) return;
+    setState(() {
+      _index = next;
+      _mountedTabs.add(next);
+    });
+    widget.controller.setActiveTabIndex(next);
+  }
+
+  Widget _buildTabPage(int idx, String? serverId) {
+    if (!_mountedTabs.contains(idx)) return const SizedBox.shrink();
+    switch (idx) {
+      case 0:
+        return MediaLibraryScreen(key: ValueKey('media_$serverId'), controller: widget.controller);
+      case 1:
+        return DiscoverScreen(key: ValueKey('discover_$serverId'), controller: widget.controller);
+      case 2:
+        return ResourceSearchScreen(key: ValueKey('search_$serverId'), controller: widget.controller);
+      case 3:
+        return DownloadsScreen(key: ValueKey('downloads_$serverId'), controller: widget.controller);
+      default:
+        return SettingsScreen(key: ValueKey('settings_$serverId'), controller: widget.controller);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final srv = widget.controller.activeServer;
-    final activeCount = (widget.controller.appState?.torrents ?? const [])
-        .where((t) => !t.isCompleted && t.started)
-        .length;
 
     final destinations = [
       (icon: Icons.video_library_outlined, selected: Icons.video_library_rounded, label: s.tabMedia),
@@ -43,11 +74,7 @@ class _AppShellState extends State<AppShell> {
     ];
 
     final pages = [
-      MediaLibraryScreen(key: ValueKey('media_${srv?.id}'), controller: widget.controller),
-      DiscoverScreen(key: ValueKey('discover_${srv?.id}'), controller: widget.controller),
-      ResourceSearchScreen(key: ValueKey('search_${srv?.id}'), controller: widget.controller),
-      DownloadsScreen(key: ValueKey('downloads_${srv?.id}'), controller: widget.controller),
-      SettingsScreen(key: ValueKey('settings_${srv?.id}'), controller: widget.controller),
+      for (var i = 0; i < 5; i++) _buildTabPage(i, srv?.id),
     ];
 
     final appBar = AppBar(
@@ -66,22 +93,25 @@ class _AppShellState extends State<AppShell> {
       ),
       actions: [
         if (srv != null)
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Chip(
-              visualDensity: VisualDensity.compact,
-              avatar: Icon(
-                Icons.circle,
-                size: 9,
-                color: widget.controller.connectionError == null
-                    ? CinemaColors.success
-                    : CinemaColors.warning,
-              ),
-              label: Text(
-                srv.hasLanUrl
-                    ? '${srv.name} · ${widget.controller.isUsingLan ? 'LAN' : 'WAN'}'
-                    : srv.name,
-                style: const TextStyle(fontSize: 12),
+          ValueListenableBuilder<int>(
+            valueListenable: widget.controller.stateVersion,
+            builder: (_, _, _) => Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Chip(
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                  Icons.circle,
+                  size: 9,
+                  color: widget.controller.connectionError == null
+                      ? CinemaColors.success
+                      : CinemaColors.warning,
+                ),
+                label: Text(
+                  srv.hasLanUrl
+                      ? '${srv.name} · ${widget.controller.isUsingLan ? 'LAN' : 'WAN'}'
+                      : srv.name,
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ),
           ),
@@ -89,67 +119,94 @@ class _AppShellState extends State<AppShell> {
     );
 
     Widget buildContent() {
-      final warnings = widget.controller.appState?.warnings ?? const <String>[];
-      final connErr = widget.controller.connectionError;
       return Column(
         children: [
-          if (connErr != null)
-            Material(
-              color: CinemaColors.warning.withValues(alpha: 0.18),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.cloud_off_rounded, size: 18, color: CinemaColors.warning),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        s.serverUnreachable,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
+          ValueListenableBuilder<int>(
+            valueListenable: widget.controller.stateVersion,
+            builder: (context, _, _) {
+              final warnings = widget.controller.appState?.warnings ?? const <String>[];
+              final connErr = widget.controller.connectionError;
+              if (connErr != null) {
+                return Material(
+                  color: CinemaColors.warning.withValues(alpha: 0.18),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.cloud_off_rounded, size: 18, color: CinemaColors.warning),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            s.serverUnreachable,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        if (widget.controller.offline.completedItems.isNotEmpty)
+                          TextButton(
+                            onPressed: () {
+                              unawaited(
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => OfflineDownloadsScreen(controller: widget.controller),
+                                  ),
+                                ),
+                              );
+                            },
+                            child: Text(s.offlineDownloads),
+                          ),
+                        TextButton(
+                          onPressed: () => unawaited(widget.controller.refreshState()),
+                          child: Text(s.retry),
+                        ),
+                      ],
                     ),
-                    if (widget.controller.offline.completedItems.isNotEmpty)
-                      TextButton(
-                        onPressed: () {
-                          unawaited(
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => OfflineDownloadsScreen(controller: widget.controller),
-                              ),
-                            ),
-                          );
-                        },
-                        child: Text(s.offlineDownloads),
-                      ),
-                    TextButton(
-                      onPressed: () => unawaited(widget.controller.refreshState()),
-                      child: Text(s.retry),
+                  ),
+                );
+              }
+              if (warnings.isNotEmpty) {
+                return Material(
+                  color: CinemaColors.warning.withValues(alpha: 0.14),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, size: 16, color: CinemaColors.warning),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            warnings.map(s.translateServerMessage).join(' · '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-            )
-          else if (warnings.isNotEmpty)
-            Material(
-              color: CinemaColors.warning.withValues(alpha: 0.14),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, size: 16, color: CinemaColors.warning),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(warnings.first, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+                  ),
+                );
+              }
+              return const SizedBox.shrink();
+            },
+          ),
           Expanded(child: IndexedStack(index: _index, children: pages)),
           MiniAudioBar(audio: widget.controller.audio),
         ],
+      );
+    }
+
+    Widget buildDownloadsIcon(IconData iconData) {
+      return ValueListenableBuilder<int>(
+        valueListenable: widget.controller.stateVersion,
+        builder: (_, _, _) {
+          final activeCount = (widget.controller.appState?.torrents ?? const [])
+              .where((t) => !t.isCompleted && t.started)
+              .length;
+          return activeCount > 0
+              ? Badge.count(count: activeCount, child: Icon(iconData))
+              : Icon(iconData);
+        },
       );
     }
 
@@ -160,17 +217,13 @@ class _AppShellState extends State<AppShell> {
           children: [
             NavigationRail(
               selectedIndex: _index,
-              onDestinationSelected: (i) => setState(() => _index = i),
+              onDestinationSelected: _selectTab,
               labelType: NavigationRailLabelType.all,
               destinations: [
                 for (var i = 0; i < destinations.length; i++)
                   NavigationRailDestination(
-                    icon: i == 3 && activeCount > 0
-                        ? Badge.count(count: activeCount, child: Icon(destinations[i].icon))
-                        : Icon(destinations[i].icon),
-                    selectedIcon: i == 3 && activeCount > 0
-                        ? Badge.count(count: activeCount, child: Icon(destinations[i].selected))
-                        : Icon(destinations[i].selected),
+                    icon: i == 3 ? buildDownloadsIcon(destinations[i].icon) : Icon(destinations[i].icon),
+                    selectedIcon: i == 3 ? buildDownloadsIcon(destinations[i].selected) : Icon(destinations[i].selected),
                     label: Text(destinations[i].label),
                   ),
               ],
@@ -191,16 +244,12 @@ class _AppShellState extends State<AppShell> {
         ),
         child: NavigationBar(
           selectedIndex: _index,
-          onDestinationSelected: (i) => setState(() => _index = i),
+          onDestinationSelected: _selectTab,
           destinations: [
             for (var i = 0; i < destinations.length; i++)
               NavigationDestination(
-                icon: i == 3 && activeCount > 0
-                    ? Badge.count(count: activeCount, child: Icon(destinations[i].icon))
-                    : Icon(destinations[i].icon),
-                selectedIcon: i == 3 && activeCount > 0
-                    ? Badge.count(count: activeCount, child: Icon(destinations[i].selected))
-                    : Icon(destinations[i].selected),
+                icon: i == 3 ? buildDownloadsIcon(destinations[i].icon) : Icon(destinations[i].icon),
+                selectedIcon: i == 3 ? buildDownloadsIcon(destinations[i].selected) : Icon(destinations[i].selected),
                 label: destinations[i].label,
               ),
           ],

@@ -116,12 +116,8 @@ func (s *Server) ensureIntegrationsLoadedLocked() {
 	if filePath == "" {
 		return
 	}
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return
-	}
 	var parsed integrationsFile
-	if json.Unmarshal(data, &parsed) == nil {
+	if s.readEncryptedStateJSON(filePath, &parsed) == nil {
 		s.integrations = parsed
 	}
 }
@@ -169,31 +165,8 @@ func (s *Server) saveIntegrationsLocked() error {
 	if filePath == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(filePath), 0700); err != nil {
-		return err
-	}
 	s.integrations.Version = 1
-	data, err := json.MarshalIndent(s.integrations, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(filePath), ".integrations-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmpName, filePath)
+	return s.writeEncryptedStateJSON(filePath, s.integrations)
 }
 
 func maskSecretPreview(secret string) string {
@@ -336,6 +309,9 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSONResponse(w, http.StatusOK, s.buildIntegrationsResponse())
 	case http.MethodPost:
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		defer r.Body.Close()
 		var req integrationsUpdateRequest
@@ -674,6 +650,9 @@ func (s *Server) serveIntegrations(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveIntegrationsTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodError(w, "POST")
+		return
+	}
+	if !s.enforceAdminProfile(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)

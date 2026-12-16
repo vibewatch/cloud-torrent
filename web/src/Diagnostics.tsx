@@ -71,15 +71,21 @@ export function Diagnostics() {
   const [isError, setIsError] = useState(false);
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
 
-  async function refreshSnapshot() {
+  async function refreshSnapshot(manual = false) {
     setLoading(true);
     try {
       const response = await request('/api/diagnostics', { signal: AbortSignal.timeout(10000) });
       const report = await response.json() as DiagnosticsSnapshot;
       setSnapshot(report);
+      if (manual && isError) {
+        setMessage('');
+        setIsError(false);
+      }
     } catch (error) {
-      setMessage(t`Unable to load live telemetry: ${errorMessage(error)}`);
-      setIsError(true);
+      if (manual) {
+        setMessage(t`Unable to load live telemetry: ${errorMessage(error)}`);
+        setIsError(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -129,7 +135,7 @@ export function Diagnostics() {
     <summary>{t('Diagnostics')}</summary>
     <p className="muted">{t('Health and aggregate activity only; excludes filenames, links, credentials and server paths.')}</p>
     <div className="obs-actions">
-      <button type="button" className="small secondary" onClick={() => void refreshSnapshot()} disabled={loading} aria-busy={loading}>
+      <button type="button" className="small secondary" onClick={() => void refreshSnapshot(true)} disabled={loading} aria-busy={loading}>
         {loading ? t('Refreshing…') : t('Refresh')}
       </button>
       <button type="button" className="small" onClick={() => void download()} disabled={busy} aria-busy={busy}>

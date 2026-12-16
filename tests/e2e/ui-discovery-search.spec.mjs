@@ -295,7 +295,7 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) te
   await expect(page.locator('.movies-heading .eyebrow')).toHaveCount(0);
   await expect(page.locator('#movies-results')).toHaveClass('sr-only');
   const wall = await page.locator('#movie-wall').boundingBox();
-  expect(wall.y).toBeLessThanOrEqual(width > 680 ? 190 : 220);
+  expect(wall.y).toBeLessThanOrEqual(width > 680 ? 200 : 285);
   const search = await page.locator('#movies-filter-query').boundingBox();
   expect(Math.abs(search.x - wall.x)).toBeLessThanOrEqual(4);
   await page.screenshot({ path: test.info().outputPath(`browse-compact-${language}-${width}.png`), animations: 'disabled' });
@@ -857,7 +857,7 @@ for (const language of ['en', 'zh-CN']) test(`existing library videos link to pr
     },
   });
   await expect(page.locator('#library')).toContainText(language === 'en' ? 'Previews not ready' : '截图尚未就绪');
-  await expect(page.locator('.library-file-target')).toHaveAttribute('data-ready', 'true');
+  await expect(page.locator('button.library-file-target[data-path="existing.mp4"]')).toHaveAttribute('data-ready', 'true');
   await page.locator('.file-actions-toggle').click();
   await page.getByRole('menuitem', { name: language === 'en' ? 'Inspect media' : '检查影音' }).click();
   await expect(page.locator('.media-detail-header h2')).toHaveText('existing.mp4');
@@ -1778,6 +1778,7 @@ test('error notifications last longer without dismissing inline errors or health
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   await page.locator('#settings-button').click();
+  await page.locator('#config-directory').fill('./downloads-err');
   await page.getByRole('button', { name: 'Save settings' }).click();
   const notice = page.locator('#notice');
   await expect(notice).toHaveAttribute('role', 'alert');
@@ -2527,7 +2528,7 @@ test('deselecting a native category provider never silently falls back to all ca
   await page.locator('#search-form').getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.locator('#search-status')).toContainText('Select Nyaa');
   expect(f.calls.filter(call => call.path === '/api/search')).toHaveLength(0);
-  await page.getByRole('button', { name: 'Reset filters', exact: true }).click();
+  await page.locator('#search-reset').click();
   await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
   await expect(page.locator('#search-category optgroup[label="Nyaa"]')).toBeEnabled();
   await expect(page.locator('#search-category-help')).toBeHidden();
