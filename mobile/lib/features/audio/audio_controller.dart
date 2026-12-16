@@ -24,6 +24,10 @@ class AudioPlayerController extends ChangeNotifier {
   Duration _duration = Duration.zero;
   CloudTorrentApiClient? _api;
 
+  /// Whole-second throttled position notifier so MiniAudioBar updates its
+  /// progress bar & clock at 1 Hz without rebuilding the bar or queue sheet 20x/sec.
+  final ValueNotifier<Duration> positionNotifier = ValueNotifier<Duration>(Duration.zero);
+
   MediaItem? get currentTrack => (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
   List<MediaItem> get queue => _queue;
   int get currentIndex => _index;
@@ -75,15 +79,20 @@ class AudioPlayerController extends ChangeNotifier {
       }
     });
     _subs.add(p.stream.playing.listen((v) {
+      if (_playing == v) return;
       _playing = v;
       _syncMediaSession();
       notifyListeners();
     }));
     _subs.add(p.stream.position.listen((v) {
+      final prevSec = _position.inSeconds;
       _position = v;
-      notifyListeners();
+      if (v.inSeconds != prevSec) {
+        positionNotifier.value = v;
+      }
     }));
     _subs.add(p.stream.duration.listen((v) {
+      if (_duration == v) return;
       _duration = v;
       _syncMediaSession();
       notifyListeners();
@@ -184,12 +193,22 @@ class AudioPlayerController extends ChangeNotifier {
 
   Future<void> stop() async {
     setSleepTimer(null);
-    await _player?.stop();
+    for (final s in _subs) {
+      unawaited(s.cancel());
+    }
+    _subs.clear();
+    final oldPlayer = _player;
+    _player = null;
+    if (oldPlayer != null) {
+      await oldPlayer.stop();
+      await oldPlayer.dispose();
+    }
     _queue = const [];
     _index = -1;
     _playing = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    positionNotifier.value = Duration.zero;
     _syncMediaSession();
     notifyListeners();
   }
@@ -201,6 +220,8 @@ class AudioPlayerController extends ChangeNotifier {
     for (final s in _subs) {
       unawaited(s.cancel());
     }
+    _subs.clear();
+    positionNotifier.dispose();
     unawaited(_player?.dispose());
     super.dispose();
   }

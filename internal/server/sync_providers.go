@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -34,16 +33,14 @@ func (s *Server) loadSyncConfigLocked() syncProvidersConfig {
 	if p == "" {
 		return s.syncConfig
 	}
-	if data, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(data, &s.syncConfig)
-	}
+	_ = s.readEncryptedStateJSON(p, &s.syncConfig)
 	return s.syncConfig
 }
 
 func (s *Server) saveSyncConfigLocked(cfg syncProvidersConfig) error {
 	s.syncConfig = cfg
 	s.syncConfigLoaded = true
-	return writeAtomicStateJSON(s.syncConfigPath(), cfg)
+	return s.writeEncryptedStateJSON(s.syncConfigPath(), cfg)
 }
 
 func buildTraktHistoryPayload(items []watchHistoryItem) map[string]any {
@@ -178,8 +175,8 @@ func (s *Server) serveSyncAPI(w http.ResponseWriter, r *http.Request, sub string
 		_ = cw.Write([]string{"Title", "Series", "Season", "Episode", "Completed", "Favorite", "PositionSec", "DurationSec", "UpdatedAt"})
 		for _, it := range items {
 			_ = cw.Write([]string{
-				it.Title,
-				it.SeriesTitle,
+				escapeCSVCell(it.Title),
+				escapeCSVCell(it.SeriesTitle),
 				strconv.Itoa(it.Season),
 				strconv.Itoa(it.Episode),
 				strconv.FormatBool(it.Completed),

@@ -32,6 +32,8 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
   final _lanUrlCtrl = TextEditingController();
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
+  final _tokenCtrl = TextEditingController();
+  String _pendingPairingCode = '';
   bool _obscurePass = true;
   bool _testing = false;
   String? _editingId;
@@ -44,6 +46,7 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
     _lanUrlCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
+    _tokenCtrl.dispose();
     super.dispose();
   }
 
@@ -119,6 +122,8 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
       _lanUrlCtrl.text = profile.lanUrl;
       _userCtrl.text = profile.username;
       _passCtrl.text = profile.password;
+      _tokenCtrl.text = profile.bearerToken;
+      _pendingPairingCode = profile.pairingCode;
       _errorText = null;
     });
   }
@@ -145,14 +150,17 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
       lanUrl: normalizedLan,
       username: _userCtrl.text.trim(),
       password: _passCtrl.text,
+      bearerToken: _tokenCtrl.text.trim(),
+      pairingCode: _pendingPairingCode,
     );
 
     try {
-      final state = await widget.controller.testServer(draft);
-      final verified = draft.copyWith(
+      final resolved = await widget.controller.resolvePairingProfile(draft);
+      final state = await widget.controller.testServer(resolved);
+      final verified = resolved.copyWith(
         name: _nameCtrl.text.trim().isEmpty && state.title.isNotEmpty
             ? state.title
-            : draft.name,
+            : resolved.name,
         serverTitle: state.title,
         serverVersion: state.version,
       );
@@ -390,8 +398,7 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                         TextField(
                           controller: _passCtrl,
                           obscureText: _obscurePass,
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => _submit(),
+                          textInputAction: TextInputAction.next,
                           decoration: InputDecoration(
                             labelText: s.passwordOptional,
                             prefixIcon: const Icon(Icons.lock_outline_rounded),
@@ -399,6 +406,19 @@ class _ServerConnectScreenState extends State<ServerConnectScreen> {
                               icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                               onPressed: () => setState(() => _obscurePass = !_obscurePass),
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _tokenCtrl,
+                          obscureText: _obscurePass,
+                          autocorrect: false,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _submit(),
+                          decoration: InputDecoration(
+                            labelText: s.deviceTokenOptional,
+                            hintText: 'ct_dev_...',
+                            prefixIcon: const Icon(Icons.vpn_key_outlined),
                           ),
                         ),
                         if (_errorText != null) ...[

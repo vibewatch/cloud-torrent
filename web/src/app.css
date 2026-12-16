@@ -553,7 +553,7 @@ button.library-file-target:disabled .library-play-indicator { background: var(--
 .search-result-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-6) var(--space-6) var(--space-7); }
 #search-page-status { flex-basis: 100%; font-size: var(--text-meta); overflow-wrap: anywhere; }
 #search-page-status[role="alert"] { color: var(--red); }
-#search-results .row, .movie-card, .media-list-card { scroll-margin-top: calc(var(--app-header-height, 55px) + 64px + 12px); }
+#search-results .row, .movie-card, .media-list-card { scroll-margin-top: calc(var(--app-header-height, 55px) + 56px + 8px); }
 #search-results .row:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 .movies-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); padding: 0 var(--browse-gutter) var(--space-5); }
 .movie-heading-actions, .movie-kind-switch { display: flex; align-items: center; gap: var(--space-3); }
@@ -2803,6 +2803,7 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
 
 /* Full-Page Settings Workspace & Progressive Disclosure Cards (#35) */
 .settings-page {
+  overflow-x: clip;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -3275,6 +3276,13 @@ html.preview-viewer-open { overflow: hidden; padding-right: var(--preview-scroll
   .discover-heading.page-top-bar,
   .media-review-heading.page-top-bar {
     top: 0;
+  }
+  .media-review-heading.page-top-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    padding: 0 0 var(--space-2);
+    margin-bottom: 0;
   }
 }
 .page-shell-canvas > .discover-search,
