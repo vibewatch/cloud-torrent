@@ -22,6 +22,8 @@ class DiscoverScreen extends StatefulWidget {
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
   final _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+  String _debouncedQuery = '';
   String _kind = 'movie';
   String _region = 'all';
   String _sort = 'latest';
@@ -30,8 +32,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<Release> _series = const [];
   Map<String, AcquisitionStatus> _statuses = const {};
   List<WatchlistItem> _watchlist = const [];
+  Map<String, WatchlistItem> _watchlistByKey = const {};
   bool _loading = true;
   String? _error;
+
+  List<Release>? _cachedFiltered;
+  Object? _cachedFilteredKey;
 
   @override
   void initState() {
@@ -41,8 +47,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String raw) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 160), () {
+      if (!mounted) return;
+      final next = raw.trim().toLowerCase();
+      if (next != _debouncedQuery) {
+        setState(() => _debouncedQuery = next);
+      }
+    });
   }
 
   Future<void> _load() async {
@@ -60,11 +78,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         api.getWatchlist().catchError((_) => const <WatchlistItem>[]),
       ]);
       if (!mounted) return;
+      final wl = results[3] as List<WatchlistItem>;
       setState(() {
         _movies = results[0] as List<Release>;
         _series = results[1] as List<Release>;
         _statuses = results[2] as Map<String, AcquisitionStatus>;
-        _watchlist = results[3] as List<WatchlistItem>;
+        _watchlist = wl;
+        _watchlistByKey = {for (final w in wl) '${w.kind}:${w.catalogId}': w};
         _loading = false;
       });
     } catch (e) {
@@ -78,7 +98,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   List<Release> _filtered() {
     final base = _kind == 'movie' ? _movies : _series;
-    final q = _searchCtrl.text.trim().toLowerCase();
+    final q = _debouncedQuery;
+    final key = (base, _region, _sort, q);
+    if (_cachedFiltered != null && _cachedFilteredKey == key) {
+      return _cachedFiltered!;
+    }
     final list = base.where((r) {
       if (_region != 'all' && (r.region ?? '').toLowerCase() != _region) {
         return false;
@@ -94,6 +118,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     } else if (_sort == 'year') {
       list.sort((a, b) => b.year.compareTo(a.year));
     }
+    _cachedFiltered = list;
+    _cachedFilteredKey = key;
     return list;
   }
 
@@ -110,10 +136,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   WatchlistItem? _watchlistEntryFor(Release release) {
-    for (final w in _watchlist) {
-      if (w.catalogId == release.id && w.kind == release.kind) return w;
-    }
-    return null;
+    return _watchlistByKey['${release.kind}:${release.id}'];
   }
 
   Future<void> _openReleaseDetail(Release release) async {
@@ -229,19 +252,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
+                    onChanged: _onSearchChanged,
                     decoration: InputDecoration(
                       hintText: s.searchCatalogHint,
                       prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                              icon: const Icon(Icons.clear_rounded),
-                            )
-                          : null,
+                      suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _searchCtrl,
+                        builder: (_, val, _) => val.text.isNotEmpty
+                            ? IconButton(
+                                onPressed: () {
+                                  _searchDebounce?.cancel();
+                                  _searchCtrl.clear();
+                                  setState(() => _debouncedQuery = '');
+                                },
+                                icon: const Icon(Icons.clear_rounded),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                     ),
                   ),
                 ],
@@ -280,9 +307,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     final r = list[index];
                     final status = _statuses['${r.kind}:${r.id}'];
                     final watched = _watchlistEntryFor(r) != null;
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => unawaited(_openReleaseDetail(r)),
+                    return RepaintBoundary(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => unawaited(_openReleaseDetail(r)),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -363,9 +391,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           ),
                         ],
                       ),
+                    ),
                     );
                   },
                   childCount: list.length,
+                  addAutomaticKeepAlives: false,
                 ),
               ),
             ),

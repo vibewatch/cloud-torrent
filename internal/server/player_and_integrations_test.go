@@ -447,8 +447,9 @@ func TestPlaylistM3UHostSanitizationHeadAndSeriesAutoSidecarIMDb(t *testing.T) {
 	s.mediaLibrary.items[item.ID] = item
 	s.mediaLibrary.mu.Unlock()
 
-	// 1. Multi-hop proxy headers pick first valid host/proto, while path/header injection falls back safely.
+	// 1. Multi-hop proxy headers from a trusted proxy pick first valid host/proto, while path/header injection falls back safely.
 	reqGood := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/api/media-library/"+item.ID+"/playlist.m3u", nil)
+	reqGood.RemoteAddr = "127.0.0.1:43210"
 	reqGood.Header.Set("X-Forwarded-Proto", "https, http")
 	reqGood.Header.Set("X-Forwarded-Host", "cinema.example.com:8443, 10.0.0.5")
 	recGood := httptest.NewRecorder()
@@ -458,6 +459,7 @@ func TestPlaylistM3UHostSanitizationHeadAndSeriesAutoSidecarIMDb(t *testing.T) {
 	}
 
 	reqInject := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/api/media-library/"+item.ID+"/playlist.m3u", nil)
+	reqInject.RemoteAddr = "127.0.0.1:43210"
 	reqInject.Header.Set("X-Forwarded-Host", "evil.example.com/../../pwn")
 	recInject := httptest.NewRecorder()
 	s.serveMediaPlaylistM3U(recInject, reqInject, item)

@@ -7,14 +7,16 @@ export function EmptyState({
   description,
   action,
   compact = false,
+  className = '',
 }: {
   icon?: ActionIcon;
   title: string;
   description?: string;
   action?: ReactNode;
   compact?: boolean;
+  className?: string;
 }) {
-  return <div className={`empty empty-state${compact ? ' is-compact' : ''}`}>
+  return <div className={`empty empty-state${compact ? ' is-compact' : ''}${className ? ` ${className}` : ''}`}>
     {icon && <span className="empty-state-icon" aria-hidden="true">{actionIcon(icon)}</span>}
     <h3>{title}</h3>
     {description && <p>{description}</p>}

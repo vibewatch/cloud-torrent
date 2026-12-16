@@ -59,13 +59,24 @@ func TestPrometheusMetricsAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("unexpected HSTS header over plain HTTP: %q", got)
 	}
 
-	// Behind HTTPS proxy, Strict-Transport-Security must be emitted.
+	// Behind a trusted HTTPS proxy, Strict-Transport-Security must be emitted.
 	reqHTTPS := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	reqHTTPS.RemoteAddr = "127.0.0.1:45678"
 	reqHTTPS.Header.Set("X-Forwarded-Proto", "https")
 	recHTTPS := httptest.NewRecorder()
 	s.handler().ServeHTTP(recHTTPS, reqHTTPS)
 	if got := recHTTPS.Header().Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=31536000") {
 		t.Fatalf("expected HSTS header on HTTPS request, got: %q", got)
+	}
+
+	// Untrusted direct client spoofing X-Forwarded-Proto must NOT trigger HSTS.
+	reqSpoof := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	reqSpoof.RemoteAddr = "203.0.113.55:45678"
+	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
+	recSpoof := httptest.NewRecorder()
+	s.handler().ServeHTTP(recSpoof, reqSpoof)
+	if got := recSpoof.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("untrusted X-Forwarded-Proto must not emit HSTS, got: %q", got)
 	}
 
 	// Prometheus /metrics contains version info, HTTP RED counters, latency histogram, and domain counters.
