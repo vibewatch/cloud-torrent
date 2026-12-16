@@ -216,6 +216,7 @@ test('language changes wait for an in-flight settings save even without a dirty 
     return route.fulfill({ body: 'OK' });
   } });
   await page.locator('#settings-button').click();
+  await page.locator('#config-directory').fill('./downloads-saving');
   await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect.poll(() => !!release).toBe(true);
   await page.locator('.main-nav [data-view="movies"]').click();
@@ -224,7 +225,7 @@ test('language changes wait for an in-flight settings save even without a dirty 
   await expect(page.locator('#settings-dialog')).toBeVisible();
   await expect(page.locator('#notice')).toContainText('Wait for settings to finish saving');
   release();
-  await expect(page.getByRole('button', { name: 'Save settings', exact: true })).toBeEnabled();
+  await expect(page.locator('#notice')).toContainText('Server settings saved');
   await page.getByRole('radio', { name: '中文', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   expect(f.errors).toEqual([]);
@@ -329,10 +330,12 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
     if (language === 'zh-CN') await expectRenderedChineseFont(page, ['#movie-detail-title', '.movie-dialog .movie-summary']);
     await page.keyboard.press('Escape');
     await page.locator('#settings-button').click();
+    await page.locator('#config-directory').fill('./downloads-font-check');
     await expect(page.locator('.settings-grid label').first()).toHaveCSS('font-weight', '500');
     await expect(page.locator('#config-directory')).toHaveCSS('font-weight', '400');
     await expect(page.locator('.settings-grid small').first()).toHaveCSS('font-weight', '400');
     const save = page.locator('#settings-form [type="submit"]');
+    await expect(save).toBeVisible();
     await expect(save).toHaveCSS('font-weight', '600');
     await expect(page.locator('#settings-form [data-close]').last()).toHaveCSS('font-weight', '600');
     await expect(page.locator('#config-directory')).toHaveCSS('font-size', width <= 680 ? '16px' : '14px');
@@ -352,8 +355,7 @@ for (const language of ['en', 'zh-CN']) for (const width of [1440, 390, 320]) {
     await page.locator('#settings-form [data-close]').last().click();
     await page.locator('.main-nav [data-view="library"]').click();
     await expect(page.locator('.library-file-target .row-title').first()).toHaveCSS('font-weight', '600');
-    await expect(page.locator('.library-column').first()).toHaveCSS('font-weight', '400');
-    await expect(page.locator('.library-compact-meta').first()).toHaveCSS('font-weight', '400');
+    await expect(page.locator('#library .row-meta').first()).toHaveCSS('font-weight', '400');
     await page.locator('.file-actions-toggle').first().click();
     for (const item of await page.getByRole('menuitem').all()) {
       await expect(item).toHaveCSS('font-size', '14px');
@@ -370,16 +372,16 @@ test('Chinese font download failure retains usable system fallback controls', as
   await page.route('**/*.woff2', route => route.abort());
   const f = await fixture(page, { language: 'zh-CN' });
   await page.locator('#settings-button').click();
+  await page.locator('#config-directory').fill('./downloads-fallback');
   const save = page.locator('#settings-form [type="submit"]');
   await expect(save).toHaveText('保存设置');
   await expect(save).toHaveCSS('font-weight', '600');
   await expect(save).toBeEnabled();
   expect((await save.boundingBox()).height).toBeGreaterThanOrEqual(40);
-  await page.locator('#config-directory').fill('./downloads');
   await save.click();
   await expect(page.locator('#notice')).toContainText('服务器设置已保存');
   expect(f.calls.some(call => call.path === '/api/configure' && call.method === 'POST')).toBe(true);
-  await page.locator('#settings-form [data-close]').last().click();
+  await page.locator('#settings-dialog .settings-page-heading [data-close]').click();
   await expect(page.locator('#settings-dialog')).toBeHidden();
   expect(f.errors).toEqual([]);
 });

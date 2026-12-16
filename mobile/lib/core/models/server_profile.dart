@@ -10,6 +10,9 @@ class ServerProfile {
     this.lanUrl = '',
     this.username = '',
     this.password = '',
+    this.bearerToken = '',
+    this.pairingCode = '',
+    this.customHeaders = const {},
     this.serverVersion,
     this.serverTitle,
   });
@@ -20,16 +23,32 @@ class ServerProfile {
   final String lanUrl;
   final String username;
   final String password;
+  final String bearerToken;
+  final String pairingCode;
+  final Map<String, String> customHeaders;
   final String? serverVersion;
   final String? serverTitle;
 
-  bool get hasAuth => username.isNotEmpty || password.isNotEmpty;
+  bool get hasAuth => bearerToken.trim().isNotEmpty || username.isNotEmpty || password.isNotEmpty;
+  bool get hasBearerToken => bearerToken.trim().isNotEmpty;
   bool get hasLanUrl => lanUrl.trim().isNotEmpty;
 
   Map<String, String> get authHeaders {
-    if (!hasAuth) return const {};
-    final token = base64Encode(utf8.encode('$username:$password'));
-    return {'Authorization': 'Basic $token'};
+    final headers = <String, String>{};
+    for (final entry in customHeaders.entries) {
+      final k = entry.key.trim();
+      final v = entry.value.trim();
+      if (k.isNotEmpty && v.isNotEmpty) {
+        headers[k] = v;
+      }
+    }
+    if (bearerToken.trim().isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${bearerToken.trim()}';
+    } else if (username.isNotEmpty || password.isNotEmpty) {
+      final token = base64Encode(utf8.encode('$username:$password'));
+      headers['Authorization'] = 'Basic $token';
+    }
+    return headers;
   }
 
   Uri resolveUri(String path, [Map<String, String>? queryParameters, String? baseOverride]) {
@@ -55,6 +74,9 @@ class ServerProfile {
     String? lanUrl,
     String? username,
     String? password,
+    String? bearerToken,
+    String? pairingCode,
+    Map<String, String>? customHeaders,
     String? serverVersion,
     String? serverTitle,
   }) {
@@ -65,6 +87,9 @@ class ServerProfile {
       lanUrl: lanUrl ?? this.lanUrl,
       username: username ?? this.username,
       password: password ?? this.password,
+      bearerToken: bearerToken ?? this.bearerToken,
+      pairingCode: pairingCode ?? this.pairingCode,
+      customHeaders: customHeaders ?? this.customHeaders,
       serverVersion: serverVersion ?? this.serverVersion,
       serverTitle: serverTitle ?? this.serverTitle,
     );
@@ -100,6 +125,7 @@ class ServerProfile {
       lanUrl: normalizedLan,
       username: (uri.queryParameters['user'] ?? '').trim(),
       password: uri.queryParameters['pass'] ?? '',
+      pairingCode: (uri.queryParameters['code'] ?? '').trim(),
     );
   }
 
@@ -110,11 +136,24 @@ class ServerProfile {
     if (lanUrl.trim().isNotEmpty) 'lanUrl': lanUrl.trim(),
     'username': username,
     'password': password,
+    if (bearerToken.trim().isNotEmpty) 'bearerToken': bearerToken.trim(),
+    if (customHeaders.isNotEmpty) 'customHeaders': customHeaders,
     'serverVersion': ?serverVersion,
     'serverTitle': ?serverTitle,
   };
 
   factory ServerProfile.fromJson(Map<String, dynamic> json) {
+    final rawHeaders = json['customHeaders'];
+    final parsedHeaders = <String, String>{};
+    if (rawHeaders is Map) {
+      for (final entry in rawHeaders.entries) {
+        final k = entry.key.toString().trim();
+        final v = entry.value?.toString().trim() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) {
+          parsedHeaders[k] = v;
+        }
+      }
+    }
     return ServerProfile(
       id: (json['id'] as String?) ?? '',
       name: (json['name'] as String?) ?? 'Cloud Torrent',
@@ -122,6 +161,8 @@ class ServerProfile {
       lanUrl: (json['lanUrl'] as String?) ?? '',
       username: (json['username'] as String?) ?? '',
       password: (json['password'] as String?) ?? '',
+      bearerToken: (json['bearerToken'] as String?) ?? '',
+      customHeaders: parsedHeaders,
       serverVersion: json['serverVersion'] as String?,
       serverTitle: json['serverTitle'] as String?,
     );

@@ -6,23 +6,31 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jpillora/cloud-torrent/internal/netpolicy"
 )
 
+var validFleetShareStreamPath = regexp.MustCompile(`^/api/share/[A-Za-z0-9_-]{16,128}/stream$`)
+
 type fleetNode struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	BaseURL  string `json:"baseUrl"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	BaseURL     string `json:"baseUrl"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	BearerToken string `json:"bearerToken,omitempty"`
 }
 
 type publicFleetNode struct {
@@ -31,6 +39,7 @@ type publicFleetNode struct {
 	BaseURL  string `json:"baseUrl"`
 	Username string `json:"username,omitempty"`
 	HasAuth  bool   `json:"hasAuth"`
+	HasToken bool   `json:"hasToken,omitempty"`
 }
 
 func (n fleetNode) toPublic() publicFleetNode {
@@ -39,8 +48,154 @@ func (n fleetNode) toPublic() publicFleetNode {
 		Name:     n.Name,
 		BaseURL:  n.BaseURL,
 		Username: n.Username,
-		HasAuth:  n.Username != "" || n.Password != "",
+		HasAuth:  n.BearerToken != "" || n.Username != "" || n.Password != "",
+		HasToken: n.BearerToken != "",
 	}
+}
+
+func validateFleetBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", errors.New("provide a valid http(s) peer node baseUrl")
+	}
+	if u.User != nil {
+		return "", errors.New("peer node baseUrl must not embed username/password credentials")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("peer node baseUrl must contain only scheme and host[:port] without path, query, or fragment")
+	}
+	return strings.ToLower(u.Scheme) + "://" + u.Host, nil
+}
+
+func parseAllowedPrivateFleetCIDRs(raw string) []netip.Prefix {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(p); err == nil {
+			out = append(out, prefix)
+		} else if addr, err := netip.ParseAddr(p); err == nil {
+			unmapped := addr.Unmap()
+			out = append(out, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+		}
+	}
+	return out
+}
+
+func isAllowedFleetIP(ip netip.Addr, privateAllow []netip.Prefix) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if netpolicy.PublicIP(ip) {
+		return true
+	}
+	// Never allow loopback, link-local / cloud metadata (169.254.0.0/16, fe80::/10),
+	// multicast, or unspecified addresses even when private fleet CIDRs are configured.
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return isAddrInPrefixes(ip, privateAllow)
+}
+
+func (s *Server) validateFleetTargetHost(ctx context.Context, host string) error {
+	if s.fleetDialer != nil {
+		return nil
+	}
+	h := strings.Trim(strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), "."), "[]")
+	if h == "" || strings.ContainsAny(h, " \t\r\n/@\\") || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return netpolicy.ErrDisallowedDestination
+	}
+	allow := parseAllowedPrivateFleetCIDRs(s.AllowPrivateFleet)
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if !isAllowedFleetIP(ip, allow) {
+			return netpolicy.ErrDisallowedDestination
+		}
+		return nil
+	}
+	if len(allow) == 0 {
+		return netpolicy.ValidatePublicHost(ctx, h)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+	if err != nil {
+		return err
+	}
+	if len(ips) == 0 {
+		return errors.New("no address found")
+	}
+	for _, ip := range ips {
+		if !isAllowedFleetIP(ip, allow) {
+			return netpolicy.ErrDisallowedDestination
+		}
+	}
+	return nil
+}
+
+func (s *Server) fleetDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if s.fleetDialer != nil {
+		return s.fleetDialer(ctx, network, address)
+	}
+	allow := parseAllowedPrivateFleetCIDRs(s.AllowPrivateFleet)
+	if len(allow) == 0 {
+		return netpolicy.DialContext(ctx, network, address)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	h := strings.Trim(strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), "."), "[]")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return nil, netpolicy.ErrDisallowedDestination
+	}
+	var ips []netip.Addr
+	if ip, parseErr := netip.ParseAddr(h); parseErr == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("no address found")
+	}
+	for _, ip := range ips {
+		if !isAllowedFleetIP(ip, allow) {
+			return nil, netpolicy.ErrDisallowedDestination
+		}
+	}
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	var last error = errors.New("no address found")
+	for _, ip := range ips {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		last = dialErr
+	}
+	return nil, last
+}
+
+func (s *Server) fleetHTTPClient(timeout time.Duration, disableKeepAlives bool) (*http.Client, *http.Transport) {
+	transport := &http.Transport{
+		DialContext:           s.fleetDialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		DisableKeepAlives:     disableKeepAlives,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, transport
 }
 
 func (s *Server) fleetFilePath() string {
@@ -57,13 +212,11 @@ func (s *Server) ensureFleetLoadedLocked() {
 	if p == "" {
 		return
 	}
-	if data, err := os.ReadFile(p); err == nil {
-		var list []fleetNode
-		if json.Unmarshal(data, &list) == nil {
-			for _, n := range list {
-				if n.ID != "" && n.BaseURL != "" {
-					s.fleetNodes[n.ID] = n
-				}
+	var list []fleetNode
+	if s.readEncryptedStateJSON(p, &list) == nil {
+		for _, n := range list {
+			if n.ID != "" && n.BaseURL != "" {
+				s.fleetNodes[n.ID] = n
 			}
 		}
 	}
@@ -79,16 +232,22 @@ func (s *Server) saveFleetLocked() error {
 		list = append(list, n)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	return writeAtomicStateJSON(p, list)
+	return s.writeEncryptedStateJSON(p, list)
 }
 
 func (n fleetNode) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
-	u := strings.TrimRight(n.BaseURL, "/") + path
+	cleanBase, err := validateFleetBaseURL(n.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	u := cleanBase + path
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return nil, err
 	}
-	if n.Username != "" || n.Password != "" {
+	if tok := strings.TrimSpace(n.BearerToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if n.Username != "" || n.Password != "" {
 		req.SetBasicAuth(n.Username, n.Password)
 	}
 	return req, nil
@@ -117,12 +276,17 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 				http.Error(w, "Invalid node payload", http.StatusBadRequest)
 				return
 			}
-			u, err := url.Parse(strings.TrimSpace(req.BaseURL))
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				http.Error(w, "Provide a valid http(s) peer node baseUrl", http.StatusBadRequest)
+			cleanBase, err := validateFleetBaseURL(req.BaseURL)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			req.BaseURL = strings.TrimRight(u.String(), "/")
+			u, _ := url.Parse(cleanBase)
+			if err := s.validateFleetTargetHost(r.Context(), u.Hostname()); err != nil {
+				http.Error(w, "Peer node destination is not allowed (only public hosts or configured --allow-private-fleet CIDRs are permitted)", http.StatusBadRequest)
+				return
+			}
+			req.BaseURL = cleanBase
 			req.Name = strings.TrimSpace(req.Name)
 			if req.Name == "" {
 				req.Name = u.Host
@@ -134,8 +298,13 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 			}
 			s.fleetMu.Lock()
 			s.ensureFleetLoadedLocked()
-			if existing, ok := s.fleetNodes[req.ID]; ok && req.Password == "" {
-				req.Password = existing.Password
+			if existing, ok := s.fleetNodes[req.ID]; ok {
+				if req.Password == "" {
+					req.Password = existing.Password
+				}
+				if req.BearerToken == "" {
+					req.BearerToken = existing.BearerToken
+				}
 			}
 			s.fleetNodes[req.ID] = req
 			err = s.saveFleetLocked()
@@ -176,9 +345,8 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 		if rng := r.Header.Get("Range"); rng != "" {
 			req.Header.Set("Range", rng)
 		}
-		transport := &http.Transport{DisableKeepAlives: true}
+		client, transport := s.fleetHTTPClient(0, true)
 		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport}
 		resp, err := client.Do(req)
 		if err != nil {
 			http.Error(w, "Peer stream unreachable: "+err.Error(), http.StatusBadGateway)
@@ -241,7 +409,8 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 			Error       string `json:"error,omitempty"`
 		}
 		results := make([]nodeStatus, len(nodes))
-		client := &http.Client{Timeout: 3 * time.Second}
+		client, transport := s.fleetHTTPClient(3*time.Second, false)
+		defer transport.CloseIdleConnections()
 		var wg sync.WaitGroup
 		for i, n := range nodes {
 			idx, node := i, n
@@ -323,7 +492,8 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 
 		var mu sync.Mutex
 		aggregated := make([]map[string]any, 0)
-		client := &http.Client{Timeout: 4 * time.Second}
+		client, transport := s.fleetHTTPClient(4*time.Second, false)
+		defer transport.CloseIdleConnections()
 		var wg sync.WaitGroup
 		for _, n := range nodes {
 			node := n
@@ -394,7 +564,8 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 			return
 		}
 		shareReq.Header.Set("Content-Type", "application/json")
-		client := &http.Client{Timeout: 8 * time.Second}
+		client, transport := s.fleetHTTPClient(8*time.Second, false)
+		defer transport.CloseIdleConnections()
 		resp, err := client.Do(shareReq)
 		if err != nil {
 			http.Error(w, "Failed to reach peer node: "+err.Error(), http.StatusBadGateway)
@@ -409,11 +580,16 @@ func (s *Server) serveFleetAPI(w http.ResponseWriter, r *http.Request, sub strin
 		var shareResp struct {
 			StreamPath string `json:"streamPath"`
 		}
-		if err := json.Unmarshal(body, &shareResp); err != nil || shareResp.StreamPath == "" {
+		if err := json.Unmarshal(body, &shareResp); err != nil || !validFleetShareStreamPath.MatchString(shareResp.StreamPath) {
 			http.Error(w, "Invalid share response from peer node", http.StatusBadGateway)
 			return
 		}
-		remoteURL := strings.TrimRight(node.BaseURL, "/") + shareResp.StreamPath
+		cleanBase, err := validateFleetBaseURL(node.BaseURL)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		remoteURL := cleanBase + shareResp.StreamPath
 		if err := s.addExplicitHTTP(r.Context(), remoteURL, false); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

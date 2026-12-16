@@ -260,7 +260,66 @@ try {
     sleep(15000, undefined, { ref: false }).then(() => { throw new Error('Server did not shut down gracefully within 15 seconds'); }),
   ]);
   if (shutdown.code !== 0 || shutdown.signal) throw new Error(`Ungraceful server shutdown: ${JSON.stringify(shutdown)}`);
-  console.log('Real integration passed. Screenshots remain in test-results/.');
+
+  // Phase 2: Real authenticated server browser E2E (First-Run Setup, 60s Mobile Pairing, Admin Invite & Member RBAC).
+  console.log('Starting authenticated integration server (--setup-mode) for real browser auth/invite/RBAC E2E…');
+  const authWork = join(work, 'auth-server');
+  const authConfigDir = join(authWork, 'config');
+  const authDownloads = join(authWork, 'downloads');
+  const authLibrary = join(authWork, 'media');
+  await mkdir(authConfigDir, { recursive: true, mode: 0o700 });
+  await mkdir(authDownloads, { recursive: true, mode: 0o700 });
+  await mkdir(authLibrary, { recursive: true, mode: 0o700 });
+  const authPort = await reservePort(), authPeerPort = await reservePort(true);
+  const authConfig = join(authConfigDir, 'cloud-torrent.json');
+  await writeFile(authConfig, JSON.stringify({
+    DownloadDirectory: authDownloads, IncomingPort: authPeerPort, AutoStart: false,
+    MediaDirectories: [{ Name: 'Main', Path: authLibrary }],
+    DefaultMediaDirectory: authLibrary,
+    EnableUpload: false, EnableSeeding: false, DisableEncryption: false,
+  }), { mode: 0o600 });
+  await releasePorts();
+  const authUrl = `http://127.0.0.1:${authPort}`;
+  let authLog = '';
+  let capturedSetupToken = '';
+  const authProc = start(binary, ['--host', '127.0.0.1', '--port', String(authPort), '--config-path', authConfig, '--setup-mode', '--public-url', authUrl], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...environment, AUTH: '', TITLE: 'Cloud Torrent Auth E2E', PORT: String(authPort), LOG_FORMAT: 'text' },
+  });
+  const collectAuth = chunk => {
+    const text = chunk.toString();
+    authLog = (authLog + text).slice(-64000);
+    const m = authLog.match(/setup token:\s*([a-f0-9]{16,})/i);
+    if (m) capturedSetupToken = m[1];
+  };
+  authProc.stdout.on('data', collectAuth);
+  authProc.stderr.on('data', collectAuth);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    controller.signal.throwIfAborted();
+    if (authProc.exitCode !== null || authProc.signalCode !== null) {
+      throw new Error(`Authenticated server exited prematurely.\n${authLog}`);
+    }
+    if (capturedSetupToken) {
+      try {
+        const res = await fetch(`${authUrl}/healthz`, { signal: AbortSignal.timeout(1000) });
+        if (res.ok) break;
+      } catch { /* retry */ }
+    }
+    await sleep(200, undefined, { signal: controller.signal });
+  }
+  if (!capturedSetupToken) throw new Error(`Failed to capture --setup-mode token.\n${authLog}`);
+  environment.E2E_AUTH_URL = authUrl;
+  environment.E2E_AUTH_SETUP_TOKEN = capturedSetupToken;
+  environment.E2E_BASE_URL = authUrl;
+  await run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config', 'tests/e2e/playwright.config.mjs',
+    'tests/e2e/auth-rbac.spec.mjs'], 180000);
+  authProc.kill('SIGTERM');
+  const authShutdown = await Promise.race([
+    authProc.finished,
+    sleep(15000, undefined, { ref: false }).then(() => { throw new Error('Authenticated server did not shut down gracefully within 15 seconds'); }),
+  ]);
+  if (authShutdown.code !== 0 || authShutdown.signal) throw new Error(`Ungraceful auth server shutdown: ${JSON.stringify(authShutdown)}`);
+  console.log('Real integration (media + authenticated setup/invite/RBAC) passed. Screenshots remain in test-results/.');
 } catch (error) {
   console.error(error.message);
   if (serverLog) console.error(`Integration server log:\n${serverLog}`);

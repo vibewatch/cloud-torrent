@@ -11,6 +11,8 @@ class AuthenticatedPoster extends StatelessWidget {
     required this.fallbackTitle,
     this.borderRadius = const BorderRadius.all(Radius.circular(12)),
     this.fit = BoxFit.cover,
+    this.memCacheWidth = 360,
+    this.maxWidthDiskCache = 480,
   });
 
   final CloudTorrentApiClient client;
@@ -18,31 +20,40 @@ class AuthenticatedPoster extends StatelessWidget {
   final String fallbackTitle;
   final BorderRadius borderRadius;
   final BoxFit fit;
+  final int memCacheWidth;
+  final int maxWidthDiskCache;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final url = (path != null && path!.isNotEmpty) ? client.resolveAssetUrl(path!) : null;
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: url == null
-          ? _PosterPlaceholder(title: fallbackTitle, scheme: scheme)
-          : CachedNetworkImage(
-              imageUrl: url,
-              httpHeaders: client.authHeaders,
-              fit: fit,
-              fadeInDuration: const Duration(milliseconds: 180),
-              placeholder: (_, _) => Container(
-                color: scheme.surfaceContainerHigh,
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.movie_outlined,
-                  color: scheme.onSurface.withValues(alpha: 0.25),
-                  size: 32,
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: url == null
+            ? _PosterPlaceholder(title: fallbackTitle, scheme: scheme)
+            : CachedNetworkImage(
+                imageUrl: url,
+                httpHeaders: client.authHeaders,
+                fit: fit,
+                memCacheWidth: memCacheWidth,
+                maxWidthDiskCache: maxWidthDiskCache,
+                filterQuality: FilterQuality.low,
+                fadeInDuration: const Duration(milliseconds: 140),
+                fadeOutDuration: Duration.zero,
+                placeholder: (_, _) => ColoredBox(
+                  color: scheme.surfaceContainerHigh,
+                  child: Center(
+                    child: Icon(
+                      Icons.movie_outlined,
+                      color: scheme.onSurface.withValues(alpha: 0.25),
+                      size: 32,
+                    ),
+                  ),
                 ),
+                errorWidget: (_, _, _) => _PosterPlaceholder(title: fallbackTitle, scheme: scheme),
               ),
-              errorWidget: (_, _, _) => _PosterPlaceholder(title: fallbackTitle, scheme: scheme),
-            ),
+      ),
     );
   }
 }

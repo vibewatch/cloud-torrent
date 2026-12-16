@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -101,9 +102,14 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
 
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _playing = false;
+  bool _wakelockHeld = false;
   bool _buffering = true;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  int _lastRenderedSec = -1;
+  bool _lastIntroVisible = false;
+  bool _lastUpNextVisible = false;
+  double _lastSyncedSec = -100;
   Tracks _tracks = const Tracks();
   Track _activeTrack = const Track();
 
@@ -160,20 +166,33 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     super.initState();
     _currentItem = widget.item;
     _activeMaxHeight = _isOffline ? 0 : _prefs.defaultQuality;
+    // Pause background /api/state radio polling while fullscreen playback is active.
+    widget.controller.setMediaPlaybackActive(true);
+    // 24 MiB buffer + explicit hardware acceleration minimizes RAM churn and CPU software decode.
     _player = Player(
-      configuration: const PlayerConfiguration(bufferSize: 64 * 1024 * 1024),
+      configuration: const PlayerConfiguration(bufferSize: 24 * 1024 * 1024),
     );
-    _videoController = VideoController(_player);
+    _videoController = VideoController(
+      _player,
+      configuration: const VideoControllerConfiguration(enableHardwareAcceleration: true),
+    );
     _enterImmersiveLandscape();
-    unawaited(WakelockPlus.enable());
+    _syncWakelock(true);
     unawaited(_initPip());
     _bindStreams();
     unawaited(_loadBookmarks(_currentItem.id));
     unawaited(_openItem(_currentItem, resumeSeconds: widget.initialPositionSeconds));
-    _syncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      unawaited(_syncProgress());
+    // Sync every 30s only while actively playing and position moved >= 5s (cuts radio wakeups >70%).
+    _syncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_playing) unawaited(_syncProgress());
     });
     _resetOverlayTimer();
+  }
+
+  void _syncWakelock(bool shouldKeepAwake) {
+    if (_wakelockHeld == shouldKeepAwake) return;
+    _wakelockHeld = shouldKeepAwake;
+    unawaited(shouldKeepAwake ? WakelockPlus.enable() : WakelockPlus.disable());
   }
 
   void _enterImmersiveLandscape() {
@@ -311,11 +330,11 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                       },
                     ),
                   ChoiceChip(
-                    label: Text(s.isZh ? '本集播完后' : 'End of episode'),
+                    label: Text(s.endOfEpisode),
                     selected: _sleepAtEndOfVideo,
                     onSelected: (_) {
                       _setSleepTimer(atEnd: true);
-                      _flashHud(s.isZh ? '本集播完自动暂停' : 'Pause at end of episode');
+                      _flashHud(s.pauseAtEndOfEpisode);
                       Navigator.pop(ctx);
                     },
                   ),
@@ -425,18 +444,21 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     _subs.add(
       _player.stream.playing.listen((v) {
         if (!mounted) return;
-        setState(() {
-          _playing = v;
-          if (v) _playbackError = null;
-        });
+        final changed = _playing != v || (v && _playbackError != null);
+        _playing = v;
+        if (v) _playbackError = null;
+        // Release wakelock on pause so paused video does not keep the display awake indefinitely.
+        _syncWakelock(v);
+        if (changed) setState(() {});
         _syncAutoPip();
         _syncMediaSession();
-        if (!v) unawaited(_syncProgress());
+        if (!v) unawaited(_syncProgress(force: true));
       }),
     );
     _subs.add(
       _player.stream.error.listen((err) {
         if (!mounted || err.trim().isEmpty) return;
+        _syncWakelock(false);
         setState(() {
           _playbackError = err.trim();
           _buffering = false;
@@ -447,20 +469,35 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     );
     _subs.add(
       _player.stream.buffering.listen((v) {
-        if (!mounted) return;
+        if (!mounted || _buffering == v) return;
         setState(() => _buffering = v);
       }),
     );
     _subs.add(
       _player.stream.position.listen((v) {
         if (!mounted) return;
-        setState(() => _position = v);
+        _position = v;
+        // Avoid 15-30 Hz full-screen setState rebuilds while controls are hidden:
+        // only repaint when overlay/seek bar is visible (at 1 Hz) or Skip-Intro/Up-Next toggles.
+        final sec = v.inSeconds;
+        final introVisible = _activeIntroChapter != null;
+        final upNextVisible = _shouldShowUpNext;
+        final overlayNeedsTick = (_showOverlay || _dragSeekSeconds != null) && sec != _lastRenderedSec;
+        final promptChanged = introVisible != _lastIntroVisible || upNextVisible != _lastUpNextVisible;
+        if (overlayNeedsTick || promptChanged) {
+          _lastRenderedSec = sec;
+          _lastIntroVisible = introVisible;
+          _lastUpNextVisible = upNextVisible;
+          setState(() {});
+        }
       }),
     );
     _subs.add(
       _player.stream.duration.listen((v) {
         if (!mounted) return;
-        setState(() => _duration = v);
+        if (_duration != v) {
+          setState(() => _duration = v);
+        }
         if (!_appliedInitialSeek && v.inSeconds > 0) {
           _appliedInitialSeek = true;
           final target = _pendingResumeSeconds;
@@ -648,7 +685,7 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
       }
       if (!mounted || _activeJobId != job.id) return;
       if (job.status == 'failed' || job.url.isEmpty) {
-        _flashHud(job.error ?? 'Transcode failed');
+        _flashHud(job.error ?? AppStrings.of(context).transcodeFailed);
         setState(() {
           _preparingHls = false;
           _activeMaxHeight = 0;
@@ -755,10 +792,12 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     } catch (_) {}
   }
 
-  Future<void> _syncProgress({bool forceCompleted = false}) async {
+  Future<void> _syncProgress({bool forceCompleted = false, bool force = false}) async {
     final posSec = _contentPositionSec;
     final durSec = _contentDurationSec;
     if ((posSec < 2 && !forceCompleted) || durSec <= 0) return;
+    if (!force && !forceCompleted && (posSec - _lastSyncedSec).abs() < 5.0) return;
+    _lastSyncedSec = posSec;
     final completed = forceCompleted || (durSec > 30 && (posSec / durSec) >= 0.94);
     final api = _api;
     if (api == null) {
@@ -1199,7 +1238,9 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
-    unawaited(_syncProgress().then((_) => widget.controller.refreshWatchHistory()));
+    _syncWakelock(false);
+    widget.controller.setMediaPlaybackActive(false);
+    unawaited(_syncProgress(force: true).then((_) => widget.controller.refreshWatchHistory()));
     unawaited(_releaseActiveJob());
     unawaited(WakelockPlus.disable());
     _restoreOrientations();
@@ -1448,9 +1489,13 @@ class _CinemaPlayerScreenState extends State<CinemaPlayerScreen> {
                                     Positioned(
                                       left: -cue.x.toDouble(),
                                       top: -cue.y.toDouble(),
-                                      child: Image.network(
-                                        cue.url,
-                                        headers: _api?.authHeaders,
+                                      child: Image(
+                                        image: CachedNetworkImageProvider(
+                                          cue.url,
+                                          headers: _api?.authHeaders,
+                                        ),
+                                        gaplessPlayback: true,
+                                        filterQuality: FilterQuality.low,
                                         fit: BoxFit.none,
                                         errorBuilder: (_, _, _) => const SizedBox.shrink(),
                                       ),
