@@ -530,6 +530,12 @@ export function SettingsDomainPanels({
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }),
         });
       } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); return; }
+    } else {
+      try {
+        await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '' }),
+        });
+      } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); return; }
     }
     setActiveProfileId(p.id);
     setCurrentProfile(p.id);

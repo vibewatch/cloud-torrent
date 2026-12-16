@@ -379,6 +379,9 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	removeTorrents := r.Method == http.MethodDelete && r.URL.Query().Get("removeTorrents") == "1"
 	if r.Method == http.MethodDelete {
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		var pending bool
 		var err error
 		directory := s.engine.Config().DownloadDirectory

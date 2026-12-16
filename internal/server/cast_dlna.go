@@ -11,10 +11,87 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 )
+
+func isDLNALANAddress(ip netip.Addr) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return ip.IsPrivate()
+}
+
+func validateDLNAURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("provide a valid LAN http(s) DLNA device URL without embedded credentials")
+	}
+	return u, nil
+}
+
+func (s *Server) dlnaDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if s.castDialer != nil {
+		return s.castDialer(ctx, network, address)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	h := strings.Trim(strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), "."), "[]")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return nil, errors.New("DLNA destination must be a private LAN device")
+	}
+	var ips []netip.Addr
+	if ip, parseErr := netip.ParseAddr(h); parseErr == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("no LAN address resolved for DLNA device")
+	}
+	for _, ip := range ips {
+		if !isDLNALANAddress(ip) {
+			return nil, errors.New("DLNA destination must resolve exclusively to a private LAN address (loopback, cloud metadata, and public hosts are blocked)")
+		}
+	}
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	var last error = errors.New("unable to dial DLNA device")
+	for _, ip := range ips {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		last = dialErr
+	}
+	return nil, last
+}
+
+func (s *Server) dlnaHTTPClient(timeout time.Duration) (*http.Client, *http.Transport) {
+	transport := &http.Transport{
+		DialContext:           s.dlnaDialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     true,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, transport
+}
 
 type castDevice struct {
 	ID           string `json:"id"`
@@ -73,7 +150,12 @@ func parseUPnPDeviceDescription(location string, raw []byte) (castDevice, error)
 	if err != nil {
 		return castDevice{}, err
 	}
-	resolved := base.ResolveReference(rel).String()
+	resolvedURL := base.ResolveReference(rel)
+	if resolvedURL.User != nil || !strings.EqualFold(resolvedURL.Scheme, base.Scheme) ||
+		!strings.EqualFold(resolvedURL.Hostname(), base.Hostname()) {
+		return castDevice{}, errors.New("DLNA controlURL must share the same scheme and host as the device description")
+	}
+	resolved := resolvedURL.String()
 	id := strings.TrimSpace(desc.Device.UDN)
 	if id == "" {
 		id = location
@@ -101,7 +183,7 @@ func parseSSDPLocation(packet string) string {
 	return ""
 }
 
-func discoverDLNADevices(ctx context.Context, timeout time.Duration) []castDevice {
+func (s *Server) discoverDLNADevices(ctx context.Context, timeout time.Duration) []castDevice {
 	if timeout <= 0 {
 		timeout = 1500 * time.Millisecond
 	}
@@ -140,11 +222,14 @@ func discoverDLNADevices(ctx context.Context, timeout time.Duration) []castDevic
 			break
 		}
 		if loc := parseSSDPLocation(string(buf[:n])); loc != "" {
-			locations[loc] = struct{}{}
+			if _, validErr := validateDLNAURL(loc); validErr == nil && len(locations) < 32 {
+				locations[loc] = struct{}{}
+			}
 		}
 	}
 
-	client := &http.Client{Timeout: 2 * time.Second}
+	client, transport := s.dlnaHTTPClient(2 * time.Second)
+	defer transport.CloseIdleConnections()
 	devices := make([]castDevice, 0, len(locations))
 	for loc := range locations {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc, nil)
@@ -181,7 +266,10 @@ func buildDIDLLiteMetadata(title, streamURL, mimeType string) string {
 		html.EscapeString(title), html.EscapeString(mimeType), html.EscapeString(streamURL))
 }
 
-func sendAVTransportAction(ctx context.Context, controlURL, action, bodyInner string) ([]byte, error) {
+func (s *Server) sendAVTransportAction(ctx context.Context, controlURL, action, bodyInner string) ([]byte, error) {
+	if _, err := validateDLNAURL(controlURL); err != nil {
+		return nil, err
+	}
 	payload := buildAVTransportSOAP(action, bodyInner)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL, bytes.NewReader(payload))
 	if err != nil {
@@ -189,7 +277,8 @@ func sendAVTransportAction(ctx context.Context, controlURL, action, bodyInner st
 	}
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header.Set("SOAPAction", fmt.Sprintf(`"urn:schemas-upnp-org:service:AVTransport:1#%s"`, action))
-	client := &http.Client{Timeout: 5 * time.Second}
+	client, transport := s.dlnaHTTPClient(5 * time.Second)
+	defer transport.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -217,7 +306,7 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 	case "devices":
 		switch r.Method {
 		case http.MethodGet:
-			discovered := discoverDLNADevices(r.Context(), 1200*time.Millisecond)
+			discovered := s.discoverDLNADevices(r.Context(), 1200*time.Millisecond)
 			s.castMu.Lock()
 			if s.castDevices == nil {
 				s.castDevices = make(map[string]castDevice)
@@ -243,12 +332,12 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 				return
 			}
 			loc := strings.TrimSpace(req.Location)
-			u, err := url.Parse(loc)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				http.Error(w, "Provide a valid http(s) DLNA device description URL", http.StatusBadRequest)
+			if _, err := validateDLNAURL(loc); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			client := &http.Client{Timeout: 3 * time.Second}
+			client, transport := s.dlnaHTTPClient(3 * time.Second)
+			defer transport.CloseIdleConnections()
 			descReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, loc, nil)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -282,6 +371,9 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 			methodError(w, "POST")
 			return
 		}
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		var req struct {
 			DeviceID     string `json:"deviceId"`
 			ItemID       string `json:"itemId"`
@@ -299,44 +391,54 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 			http.Error(w, "Cast device not found; scan devices first", http.StatusNotFound)
 			return
 		}
+		base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+		if base != "" {
+			bu, err := url.Parse(base)
+			if err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" ||
+				bu.User != nil || (bu.Path != "" && bu.Path != "/") || bu.RawQuery != "" || bu.Fragment != "" {
+				http.Error(w, "Invalid baseUrl", http.StatusBadRequest)
+				return
+			}
+			sameAsRequest := strings.EqualFold(bu.Host, r.Host)
+			if !sameAsRequest {
+				parsedIP, ipErr := netip.ParseAddr(strings.Trim(bu.Hostname(), "[]"))
+				if ipErr != nil || !isDLNALANAddress(parsedIP) {
+					http.Error(w, "baseUrl must match this server host or a private LAN IP address", http.StatusBadRequest)
+					return
+				}
+			}
+			base = strings.ToLower(bu.Scheme) + "://" + bu.Host
+		} else {
+			base = s.requestOriginBaseURL(r)
+		}
 		link, err := s.createMediaShareLink(req.ItemID, 12*3600, 0)
 		if err != nil {
 			http.Error(w, "Failed to prepare stream for casting: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
-		if base != "" {
-			if bu, err := url.Parse(base); err != nil || (bu.Scheme != "http" && bu.Scheme != "https") || bu.Host == "" {
-				http.Error(w, "Invalid baseUrl", http.StatusBadRequest)
-				return
-			}
-		} else {
-			scheme := "http"
-			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-				scheme = "https"
-			}
-			base = scheme + "://" + r.Host
-		}
 		streamURL := base + "/api/share/" + link.Token + "/stream"
 		meta := buildDIDLLiteMetadata(link.Title, streamURL, "video/mp4")
 		setBody := fmt.Sprintf("<InstanceID>0</InstanceID><CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>",
 			html.EscapeString(streamURL), html.EscapeString(meta))
-		if _, err := sendAVTransportAction(r.Context(), dev.ControlURL, "SetAVTransportURI", setBody); err != nil {
+		if _, err := s.sendAVTransportAction(r.Context(), dev.ControlURL, "SetAVTransportURI", setBody); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		if _, err := sendAVTransportAction(r.Context(), dev.ControlURL, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>"); err != nil {
+		if _, err := s.sendAVTransportAction(r.Context(), dev.ControlURL, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>"); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		if req.StartSeconds > 2 {
 			seekBody := fmt.Sprintf("<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>%s</Target>", formatDLNATime(req.StartSeconds))
-			_, _ = sendAVTransportAction(r.Context(), dev.ControlURL, "Seek", seekBody)
+			_, _ = s.sendAVTransportAction(r.Context(), dev.ControlURL, "Seek", seekBody)
 		}
 		writeJSON(w, map[string]any{"ok": true, "device": dev.Name, "title": link.Title, "streamUrl": streamURL})
 	case "control":
 		if r.Method != http.MethodPost {
 			methodError(w, "POST")
+			return
+		}
+		if !s.enforceAdminProfile(w, r) {
 			return
 		}
 		var req struct {
@@ -358,14 +460,14 @@ func (s *Server) serveCastAPI(w http.ResponseWriter, r *http.Request, sub string
 		var err error
 		switch strings.ToLower(strings.TrimSpace(req.Action)) {
 		case "play":
-			_, err = sendAVTransportAction(r.Context(), dev.ControlURL, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+			_, err = s.sendAVTransportAction(r.Context(), dev.ControlURL, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
 		case "pause":
-			_, err = sendAVTransportAction(r.Context(), dev.ControlURL, "Pause", "<InstanceID>0</InstanceID>")
+			_, err = s.sendAVTransportAction(r.Context(), dev.ControlURL, "Pause", "<InstanceID>0</InstanceID>")
 		case "stop":
-			_, err = sendAVTransportAction(r.Context(), dev.ControlURL, "Stop", "<InstanceID>0</InstanceID>")
+			_, err = s.sendAVTransportAction(r.Context(), dev.ControlURL, "Stop", "<InstanceID>0</InstanceID>")
 		case "seek":
 			body := fmt.Sprintf("<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>%s</Target>", formatDLNATime(req.Seconds))
-			_, err = sendAVTransportAction(r.Context(), dev.ControlURL, "Seek", body)
+			_, err = s.sendAVTransportAction(r.Context(), dev.ControlURL, "Seek", body)
 		default:
 			http.Error(w, "Unsupported cast action", http.StatusBadRequest)
 			return

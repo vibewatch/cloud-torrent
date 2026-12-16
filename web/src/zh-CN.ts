@@ -1945,5 +1945,15 @@ export default {
   'Confirm': '确认',
   'Clear {0}': '清除 {0}',
   'Queue #{0}': '队列 #{0}',
+  'This profile does not have permission for administrative actions': '当前成员身份没有管理员操作权限',
+  'Too many incorrect PIN attempts; try again later': 'PIN 码错误次数过多，请稍后再试',
+  'Too many share link requests; try again later': '分享链接请求过于频繁，请稍后再试',
+  'Offline pack transcoding is busy; try again shortly': '离线打包转码任务繁忙，请稍后再试',
+  'Peer node destination is not allowed (only public hosts or configured --allow-private-fleet CIDRs are permitted)': '目标节点地址不被允许（仅支持公网地址或管理员白名单内的内网网段）',
+  'changing the download directory is disabled by server storage policy': '服务端存储安全策略已禁止通过 Web/API 修改下载目录',
+  'adding or changing media directory paths is disabled by server storage policy': '服务端存储安全策略已禁止通过 Web/API 修改或新增媒体库路径',
+  'download directory cannot point to a sensitive system or home directory': '下载目录不能指向系统目录或用户主目录',
+  'download directory must stay within the configured allowed storage roots': '下载目录必须位于服务端允许的存储根目录内',
+  'DLNA controlURL must share the same scheme and host as the device description': 'DLNA 控制地址必须与设备描述保持同协议与同主机',
 };
 

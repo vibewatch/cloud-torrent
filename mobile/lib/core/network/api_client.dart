@@ -42,6 +42,7 @@ class CloudTorrentApiClient {
   final Duration timeout;
   String? _activeBaseUrl;
   String _activeProfileId = 'default';
+  String? _activeProfileToken;
 
   String get effectiveBaseUrl =>
       (_activeBaseUrl != null && _activeBaseUrl!.isNotEmpty) ? _activeBaseUrl! : profile.baseUrl;
@@ -50,7 +51,16 @@ class CloudTorrentApiClient {
   String get activeProfileId => _activeProfileId;
 
   set activeProfileId(String value) {
-    _activeProfileId = value.trim().isEmpty ? 'default' : value.trim();
+    final next = value.trim().isEmpty ? 'default' : value.trim();
+    if (next != _activeProfileId) {
+      _activeProfileToken = null;
+    }
+    _activeProfileId = next;
+  }
+
+  void setActiveProfileSession(String profileId, String? token) {
+    _activeProfileId = profileId.trim().isEmpty ? 'default' : profileId.trim();
+    _activeProfileToken = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
   }
 
   void setEffectiveBaseUrl(String? url) {
@@ -69,6 +79,7 @@ class CloudTorrentApiClient {
   Map<String, String> get authHeaders => {
     ...profile.authHeaders,
     if (_activeProfileId.isNotEmpty && _activeProfileId != 'default') 'X-Profile-Id': _activeProfileId,
+    if (_activeProfileToken != null && _activeProfileToken!.isNotEmpty) 'X-Profile-Token': _activeProfileToken!,
   };
 
   String resolveAssetUrl(String rawPath) {
@@ -165,7 +176,9 @@ class CloudTorrentApiClient {
 
   Future<bool> verifyProfilePin(String profileId, String pin) async {
     try {
-      await _postJson('/api/profiles/${Uri.encodeComponent(profileId)}/verify', {'pin': pin});
+      final resp = await _postJson('/api/profiles/${Uri.encodeComponent(profileId)}/verify', {'pin': pin});
+      final token = resp['token']?.toString();
+      setActiveProfileSession(profileId, token);
       return true;
     } catch (_) {
       return false;

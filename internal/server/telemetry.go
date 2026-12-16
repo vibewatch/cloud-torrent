@@ -378,7 +378,7 @@ func (s *Server) serveTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if !s.telemetry.allowIP(clientIP(r), now) {
+	if !s.telemetry.allowIP(s.clientIP(r), now) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Too many telemetry reports", http.StatusTooManyRequests)
 		return

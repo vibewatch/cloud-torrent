@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,8 @@ const (
 	authSessionTTL        = 7 * 24 * time.Hour
 	authFailWindow        = 5 * time.Minute
 	authFailMaxPerIP      = 10
+	authFailMaxTrackedIPs = 4096
+	authMaxActiveSessions = 1024
 	auditRingMax          = 200
 	auditLogMaxBytes      = 512 << 10
 )
@@ -36,12 +39,112 @@ type auditEvent struct {
 	Detail  map[string]any `json:"detail,omitempty"`
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+func remoteHostIP(remoteAddr string) (netip.Addr, string) {
+	raw := strings.TrimSpace(remoteAddr)
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil || host == "" {
+		host = raw
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	host = strings.Trim(host, "[]")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap(), addr.Unmap().String()
+	}
+	return netip.Addr{}, host
+}
+
+func parseTrustedProxyPrefixes(raw string) []netip.Prefix {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "false") {
+		return nil
+	}
+	if trimmed == "" {
+		return []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("::1/128"),
+		}
+	}
+	var out []netip.Prefix
+	for _, part := range strings.Split(trimmed, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(p); err == nil {
+			out = append(out, prefix)
+		} else if addr, err := netip.ParseAddr(p); err == nil {
+			unmapped := addr.Unmap()
+			out = append(out, netip.PrefixFrom(unmapped, unmapped.BitLen()))
+		}
+	}
+	return out
+}
+
+func (s *Server) trustedProxyPrefixes() []netip.Prefix {
+	s.trustedProxyMu.Lock()
+	defer s.trustedProxyMu.Unlock()
+	if s.trustedProxyParsed && s.trustedProxyRaw == s.TrustedProxies {
+		return s.trustedProxyNets
+	}
+	s.trustedProxyRaw = s.TrustedProxies
+	s.trustedProxyParsed = true
+	s.trustedProxyNets = parseTrustedProxyPrefixes(s.TrustedProxies)
+	return s.trustedProxyNets
+}
+
+func isAddrInPrefixes(addr netip.Addr, prefixes []netip.Prefix) bool {
+	if !addr.IsValid() || len(prefixes) == 0 {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isTrustedProxy(r *http.Request) bool {
+	addr, _ := remoteHostIP(r.RemoteAddr)
+	return isAddrInPrefixes(addr, s.trustedProxyPrefixes())
+}
+
+func (s *Server) isRequestHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if !s.isTrustedProxy(r) {
+		return false
+	}
+	firstProto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(firstProto), "https")
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	addr, host := remoteHostIP(r.RemoteAddr)
+	prefixes := s.trustedProxyPrefixes()
+	if isAddrInPrefixes(addr, prefixes) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			// Walk right-to-left to pick the closest untrusted client hop, preventing
+			// attackers from spoofing left-most X-Forwarded-For entries.
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.Trim(strings.TrimSpace(parts[i]), "[]")
+				if parsed, err := netip.ParseAddr(cand); err == nil {
+					unmapped := parsed.Unmap()
+					if !isAddrInPrefixes(unmapped, prefixes) {
+						return unmapped.String()
+					}
+				}
+			}
+		}
+		if xri := strings.Trim(strings.TrimSpace(r.Header.Get("X-Real-IP")), "[]"); xri != "" {
+			if parsed, err := netip.ParseAddr(xri); err == nil {
+				return parsed.Unmap().String()
+			}
+		}
+	}
+	return host
 }
 
 func (s *Server) sessionSecret() []byte {
@@ -50,8 +153,8 @@ func (s *Server) sessionSecret() []byte {
 	if len(s.sessionKey) > 0 {
 		return s.sessionKey
 	}
-	// Derive deterministic key from configured auth + random runtime salt so
-	// cookies remain unforgeable and invalidate automatically if password changes.
+	// Derive key from configured auth + random runtime salt so cookies remain
+	// unforgeable and invalidate automatically if password changes or restarts.
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
 	sum := sha256.Sum256(append([]byte(s.Auth+":"), buf...))
@@ -95,6 +198,30 @@ func (s *Server) recordAuthFailure(ip string, now time.Time) {
 		s.authFailures = make(map[string][]time.Time)
 	}
 	cutoff := now.Add(-authFailWindow)
+	if len(s.authFailures) >= authFailMaxTrackedIPs {
+		for k, list := range s.authFailures {
+			if len(list) == 0 || !list[len(list)-1].After(cutoff) {
+				delete(s.authFailures, k)
+			}
+		}
+		if len(s.authFailures) >= authFailMaxTrackedIPs {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, list := range s.authFailures {
+				if len(list) == 0 {
+					delete(s.authFailures, k)
+					continue
+				}
+				last := list[len(list)-1]
+				if oldestKey == "" || last.Before(oldestTime) {
+					oldestKey, oldestTime = k, last
+				}
+			}
+			if oldestKey != "" {
+				delete(s.authFailures, oldestKey)
+			}
+		}
+	}
 	entries := s.authFailures[ip]
 	kept := entries[:0]
 	for _, ts := range entries {
@@ -113,42 +240,103 @@ func (s *Server) clearAuthFailures(ip string) {
 }
 
 func (s *Server) signSessionToken(user string, expiresAt int64) string {
-	payload := user + "|" + strconv.FormatInt(expiresAt, 10)
+	var jtiBuf [16]byte
+	_, _ = rand.Read(jtiBuf[:])
+	jti := hex.EncodeToString(jtiBuf[:])
+
+	s.authSecMu.Lock()
+	if s.activeSessions == nil {
+		s.activeSessions = make(map[string]int64)
+	}
+	nowUnix := time.Now().Unix()
+	if len(s.activeSessions) >= authMaxActiveSessions {
+		for id, exp := range s.activeSessions {
+			if exp <= nowUnix {
+				delete(s.activeSessions, id)
+			}
+		}
+		if len(s.activeSessions) >= authMaxActiveSessions {
+			var oldestID string
+			var oldestExp int64
+			for id, exp := range s.activeSessions {
+				if oldestID == "" || exp < oldestExp {
+					oldestID, oldestExp = id, exp
+				}
+			}
+			if oldestID != "" {
+				delete(s.activeSessions, oldestID)
+			}
+		}
+	}
+	s.activeSessions[jti] = expiresAt
+	s.authSecMu.Unlock()
+
+	payload := user + "|" + strconv.FormatInt(expiresAt, 10) + "|" + jti
 	mac := hmac.New(sha256.New, s.sessionSecret())
 	mac.Write([]byte(payload))
 	sig := hex.EncodeToString(mac.Sum(nil))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload + "|" + sig))
 }
 
+func (s *Server) parseSessionCookie(r *http.Request) (user string, jti string, ok bool) {
+	cookie, err := r.Cookie(authSessionCookieName)
+	if err != nil || cookie == nil || cookie.Value == "" {
+		return "", "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 4 {
+		return "", "", false
+	}
+	u, expStr, id, gotSig := parts[0], parts[1], parts[2], parts[3]
+	wantUser, _, _ := strings.Cut(s.Auth, ":")
+	if subtle.ConstantTimeCompare([]byte(u), []byte(wantUser)) != 1 {
+		return "", "", false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().Unix() >= exp || id == "" {
+		return "", "", false
+	}
+	mac := hmac.New(sha256.New, s.sessionSecret())
+	mac.Write([]byte(u + "|" + expStr + "|" + id))
+	wantSig := hex.EncodeToString(mac.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(gotSig), []byte(wantSig)) != 1 {
+		return "", "", false
+	}
+	s.authSecMu.Lock()
+	storedExp, active := s.activeSessions[id]
+	s.authSecMu.Unlock()
+	if !active || time.Now().Unix() >= storedExp {
+		return "", "", false
+	}
+	return u, id, true
+}
+
 func (s *Server) verifySessionCookie(r *http.Request) bool {
 	if s.Auth == "" {
 		return true
 	}
-	cookie, err := r.Cookie(authSessionCookieName)
-	if err != nil || cookie == nil || cookie.Value == "" {
-		return false
+	_, _, ok := s.parseSessionCookie(r)
+	return ok
+}
+
+func (s *Server) revokeSessionCookie(r *http.Request) {
+	if _, jti, ok := s.parseSessionCookie(r); ok && jti != "" {
+		s.authSecMu.Lock()
+		delete(s.activeSessions, jti)
+		s.authSecMu.Unlock()
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(string(raw), "|")
-	if len(parts) != 3 {
-		return false
-	}
-	user, expStr, gotSig := parts[0], parts[1], parts[2]
-	wantUser, _, _ := strings.Cut(s.Auth, ":")
-	if subtle.ConstantTimeCompare([]byte(user), []byte(wantUser)) != 1 {
-		return false
-	}
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || time.Now().Unix() >= exp {
-		return false
-	}
-	mac := hmac.New(sha256.New, s.sessionSecret())
-	mac.Write([]byte(user + "|" + expStr))
-	wantSig := hex.EncodeToString(mac.Sum(nil))
-	return subtle.ConstantTimeCompare([]byte(gotSig), []byte(wantSig)) == 1
+}
+
+func (s *Server) revokeAllSessions() int {
+	s.authSecMu.Lock()
+	n := len(s.activeSessions)
+	clear(s.activeSessions)
+	s.authSecMu.Unlock()
+	return n
 }
 
 func (s *Server) checkCredentials(user, password string) bool {
@@ -157,8 +345,9 @@ func (s *Server) checkCredentials(user, password string) bool {
 	}
 	wantUser, wantPass, _ := strings.Cut(s.Auth, ":")
 	a, b := sha256.Sum256([]byte(wantUser)), sha256.Sum256([]byte(user))
-	c, d := sha256.Sum256([]byte(wantPass)), sha256.Sum256([]byte(password))
-	return (subtle.ConstantTimeCompare(a[:], b[:]) & subtle.ConstantTimeCompare(c[:], d[:])) == 1
+	userOK := subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	passOK := verifyPasswordSecret(wantPass, password)
+	return userOK && passOK
 }
 
 func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string) {
@@ -183,7 +372,7 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			methodError(w, "POST")
 			return
 		}
-		ip := clientIP(r)
+		ip := s.clientIP(r)
 		if blocked, retryAfter := s.isAuthRateLimited(ip, time.Now()); blocked {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			http.Error(w, "Too many failed login attempts; try again later", http.StatusTooManyRequests)
@@ -215,7 +404,7 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			Expires:  exp,
 			HttpOnly: true,
 			SameSite: http.SameSiteStrictMode,
-			Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+			Secure:   s.isRequestHTTPS(r),
 		})
 		s.recordAudit(r, "auth_login_success", map[string]any{"username": req.Username})
 		writeJSON(w, map[string]any{"ok": true, "expiresAt": exp.Unix()})
@@ -224,6 +413,7 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			methodError(w, "POST")
 			return
 		}
+		s.revokeSessionCookie(r)
 		http.SetCookie(w, &http.Cookie{
 			Name:     authSessionCookieName,
 			Value:    "",
@@ -231,9 +421,48 @@ func (s *Server) serveAuthAPI(w http.ResponseWriter, r *http.Request, sub string
 			MaxAge:   -1,
 			HttpOnly: true,
 			SameSite: http.SameSiteStrictMode,
+			Secure:   s.isRequestHTTPS(r),
+		})
+		http.SetCookie(w, &http.Cookie{
+			Name:     profileSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   s.isRequestHTTPS(r),
 		})
 		s.recordAudit(r, "auth_logout", nil)
 		writeJSON(w, map[string]any{"ok": true})
+	case "logout-all":
+		if r.Method != http.MethodPost {
+			methodError(w, "POST")
+			return
+		}
+		authed := s.Auth == "" || s.verifySessionCookie(r)
+		if !authed {
+			u, p, ok := r.BasicAuth()
+			authed = ok && s.checkCredentials(u, p)
+		}
+		if !authed {
+			http.Error(w, "Authentication required", http.StatusUnauthorized)
+			return
+		}
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
+		revoked := s.revokeAllSessions()
+		http.SetCookie(w, &http.Cookie{
+			Name:     authSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   s.isRequestHTTPS(r),
+		})
+		s.recordAudit(r, "auth_logout_all", map[string]any{"revoked": revoked})
+		writeJSON(w, map[string]any{"ok": true, "revoked": revoked})
 	default:
 		http.NotFound(w, r)
 	}
@@ -267,8 +496,8 @@ func (s *Server) ensureAuditLoadedLocked() {
 func (s *Server) recordAudit(r *http.Request, action string, detail map[string]any) {
 	ev := auditEvent{
 		Time:    time.Now().UTC().Format(time.RFC3339),
-		IP:      clientIP(r),
-		Profile: profileIDFromRequest(r),
+		IP:      s.clientIP(r),
+		Profile: s.profileIDFromRequest(r),
 		Action:  action,
 		Detail:  detail,
 	}

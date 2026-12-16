@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -31,20 +32,27 @@ import (
 )
 
 type Server struct {
-	Title             string `help:"Title of this instance" opts:"env=TITLE"`
-	Port              int    `help:"Listening port" opts:"env=PORT"`
-	Host              string `help:"Listening interface (default all)"`
-	Auth              string `help:"Optional basic auth in form 'user:password'" opts:"env=AUTH"`
-	ConfigPath        string `help:"Configuration file path (stored as an absolute path)" opts:"env=CONFIG_PATH"`
-	DownloadDirectory string `help:"Initial download directory (saved settings take precedence)" opts:"env=DOWNLOAD_DIRECTORY"`
-	MediaDirectory    string `help:"Initial media directory (saved settings take precedence)" opts:"env=MEDIA_DIRECTORY"`
-	CatalogPath       string `help:"Local media catalog path (default config directory or user cache)"`
-	KeyPath           string `help:"TLS key file path"`
-	CertPath          string `help:"TLS certificate file path" opts:"short=r"`
-	Log               bool   `help:"Enable request logging"`
-	LogLevel          string `help:"Log level (debug, info, warn, error)" opts:"env=LOG_LEVEL"`
-	LogFormat         string `help:"Log format (json or text)" opts:"env=LOG_FORMAT"`
-	Open              bool   `help:"Open now with your default browser"`
+	Title                      string `help:"Title of this instance" opts:"env=TITLE"`
+	Port                       int    `help:"Listening port" opts:"env=PORT"`
+	Host                       string `help:"Listening interface (defaults to 127.0.0.1 when auth is disabled, or all interfaces when auth is enabled)" opts:"env=HOST"`
+	Auth                       string `help:"Optional basic auth in form 'user:password' or 'user:pbkdf2-sha256$...'" opts:"env=AUTH"`
+	AuthFile                   string `help:"Optional path to a 0600 credentials file containing 'user:password' or PBKDF2 hash" opts:"env=AUTH_FILE"`
+	StateKeyFile               string `help:"Optional path to a master key file for AES-256-GCM encryption of state secrets" opts:"env=STATE_KEY_FILE"`
+	AllowedStorageRoots        string `help:"Optional comma-separated allowed base directories for downloads and media locations" opts:"env=ALLOWED_STORAGE_ROOTS"`
+	LockStoragePaths           bool   `help:"Prevent changing download or media directory paths through the web API" opts:"env=LOCK_STORAGE_PATHS"`
+	AllowPrivateFleet          string `help:"Optional comma-separated private CIDRs allowed for Fleet peer nodes (loopback and link-local remain blocked)" opts:"env=ALLOW_PRIVATE_FLEET"`
+	TrustedProxies             string `help:"Comma-separated reverse proxy CIDRs trusted for X-Forwarded-* headers (default 127.0.0.1/32,::1/128; use 'none' to disable)" opts:"env=TRUSTED_PROXIES"`
+	AllowUnauthenticatedPublic bool   `help:"Allow binding to all interfaces without authentication (not recommended)" opts:"env=ALLOW_UNAUTHENTICATED_PUBLIC"`
+	ConfigPath                 string `help:"Configuration file path (stored as an absolute path)" opts:"env=CONFIG_PATH"`
+	DownloadDirectory          string `help:"Initial download directory (saved settings take precedence)" opts:"env=DOWNLOAD_DIRECTORY"`
+	MediaDirectory             string `help:"Initial media directory (saved settings take precedence)" opts:"env=MEDIA_DIRECTORY"`
+	CatalogPath                string `help:"Local media catalog path (default config directory or user cache)"`
+	KeyPath                    string `help:"TLS key file path"`
+	CertPath                   string `help:"TLS certificate file path" opts:"short=r"`
+	Log                        bool   `help:"Enable request logging"`
+	LogLevel                   string `help:"Log level (debug, info, warn, error)" opts:"env=LOG_LEVEL"`
+	LogFormat                  string `help:"Log format (json or text)" opts:"env=LOG_FORMAT"`
+	Open                       bool   `help:"Open now with your default browser"`
 
 	engine                   *engine.Engine
 	static                   http.Handler
@@ -148,7 +156,25 @@ type Server struct {
 	fleetNodes               map[string]fleetNode
 	authSecMu                sync.Mutex
 	sessionKey               []byte
+	activeSessions           map[string]int64
 	authFailures             map[string][]time.Time
+	profilePinFailures       map[string][]time.Time
+	secretKeyMu              sync.Mutex
+	secretKey                []byte
+	trustedProxyMu           sync.Mutex
+	trustedProxyRaw          string
+	trustedProxyParsed       bool
+	trustedProxyNets         []netip.Prefix
+	shareRateMu              sync.Mutex
+	shareRateByIP            map[string][]time.Time
+	shareInvalidByIP         map[string][]time.Time
+	shareViewLeases          map[string]time.Time
+	fleetDialer              func(ctx context.Context, network, addr string) (net.Conn, error)
+	castDialer               func(ctx context.Context, network, addr string) (net.Conn, error)
+	offlinePackSemOnce       sync.Once
+	offlinePackSem           chan struct{}
+	trickplaySemOnce         sync.Once
+	trickplaySem             chan struct{}
 	auditMu                  sync.Mutex
 	auditLoaded              bool
 	auditLog                 []auditEvent
@@ -184,6 +210,16 @@ type Server struct {
 	healthCatalog            string
 }
 
+func (s *Server) effectiveListenHost() (string, bool) {
+	if strings.TrimSpace(s.Host) != "" {
+		return strings.TrimSpace(s.Host), false
+	}
+	if s.Auth == "" && !s.AllowUnauthenticatedPublic {
+		return "127.0.0.1", true
+	}
+	return "", false
+}
+
 func (s *Server) Run(version string) error {
 	if (s.CertPath == "") != (s.KeyPath == "") {
 		return errors.New("provide both TLS key and certificate paths")
@@ -191,11 +227,21 @@ func (s *Server) Run(version string) error {
 	if s.Port < 1 || s.Port > 65535 {
 		return errors.New("listening port must be between 1 and 65535")
 	}
+	if s.Auth == "" && strings.TrimSpace(s.AuthFile) != "" {
+		loaded, err := loadAuthFromFile(s.AuthFile)
+		if err != nil {
+			return err
+		}
+		s.Auth = loaded
+	}
 	if s.Auth != "" {
 		user, password, ok := strings.Cut(s.Auth, ":")
 		if !ok || user == "" || password == "" {
 			return errors.New("auth must contain a nonempty user:password")
 		}
+	}
+	if _, err := parseAllowedStorageRoots(s.AllowedStorageRoots); err != nil {
+		return err
 	}
 	s.version, s.started = version, time.Now()
 	s.publicMetadataFallback = true
@@ -263,7 +309,8 @@ func (s *Server) Run(version string) error {
 			c.CloseIdleConnections()
 		}
 	}()
-	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	listenHost, loopbackDefault := s.effectiveListenHost()
+	addr := net.JoinHostPort(listenHost, strconv.Itoa(s.Port))
 	h := s.handler()
 	server := &http.Server{
 		Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second,
@@ -286,8 +333,10 @@ func (s *Server) Run(version string) error {
 		slog.String("log_format", logFormat),
 		slog.Int64("gomemlimit_bytes", debug.SetMemoryLimit(-1)),
 	)
-	if s.Auth == "" {
-		s.eventLog.Warn("Authentication is disabled; use --auth or a trusted authenticated reverse proxy before exposing this server")
+	if loopbackDefault {
+		s.eventLog.Warn("Authentication is disabled; defaulting listen address to 127.0.0.1 for safety (set --auth/--auth-file or --allow-unauthenticated-public to expose on all interfaces)")
+	} else if s.Auth == "" {
+		s.eventLog.Warn("Authentication is disabled; use --auth/--auth-file or a trusted authenticated reverse proxy before exposing this server")
 	}
 	if !s.media.available {
 		s.eventLog.Warn("FFmpeg/ffprobe not found: native playback is available; install both for compatible playback and track selection")
@@ -378,6 +427,14 @@ func openBrowser(address string) {
 }
 
 func (s *Server) reconfigure(c engine.Config) error {
+	return s.reconfigureWithSource(c, false)
+}
+
+func (s *Server) reconfigureFromAPI(c engine.Config) error {
+	return s.reconfigureWithSource(c, true)
+}
+
+func (s *Server) reconfigureWithSource(c engine.Config, fromAPI bool) error {
 	if strings.TrimSpace(c.DownloadDirectory) == "" {
 		return errors.New("download directory cannot be empty")
 	}
@@ -388,6 +445,9 @@ func (s *Server) reconfigure(c engine.Config) error {
 	c.DownloadDirectory = dir
 	c.StateDirectory = filepath.Join(filepath.Dir(s.ConfigPath), "state")
 	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := s.enforceStoragePathPolicy(c, fromAPI); err != nil {
 		return err
 	}
 	if err := normalizeMediaDirectories(&c, filepath.Dir(s.ConfigPath)); err != nil {
@@ -475,7 +535,7 @@ func (s *Server) routes() http.Handler {
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		if s.isRequestHTTPS(r) {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
@@ -510,7 +570,7 @@ func (s *Server) routes() http.Handler {
 		}
 		if s.Auth != "" {
 			if !s.verifySessionCookie(r) {
-				ip := clientIP(r)
+				ip := s.clientIP(r)
 				if blocked, retryAfter := s.isAuthRateLimited(ip, time.Now()); blocked {
 					w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 					http.Error(w, "Too many failed authentication attempts; try again later", http.StatusTooManyRequests)

@@ -23,6 +23,29 @@ class CloudTorrentApp extends StatefulWidget {
   final AppController controller;
   final bool enableDeepLinks;
 
+  static bool isInsecurePublicHttpUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.lan') ||
+        host.endsWith('.home.arpa') ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.')) {
+      return false;
+    }
+    final m = RegExp(r'^172\.(\d+)\.').firstMatch(host);
+    if (m != null) {
+      final octet = int.tryParse(m.group(1) ?? '') ?? 0;
+      if (octet >= 16 && octet <= 31) return false;
+    }
+    return true;
+  }
+
   @override
   State<CloudTorrentApp> createState() => _CloudTorrentAppState();
 }
@@ -32,20 +55,105 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
   static final ThemeData _lightTheme = buildCinemaLightTheme();
   static final ThemeData _darkTheme = buildCinemaDarkTheme();
 
+  final _navigatorKey = GlobalKey<NavigatorState>();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<Uri>? _linkSub;
   StreamSubscription<String>? _sharedSub;
   StreamSubscription<PickedTorrentFile>? _torrentSub;
   String? _lastPromptedClipboard;
+  Uri? _pendingUri;
+  String? _pendingSharedText;
+  PickedTorrentFile? _pendingTorrentFile;
+  bool _confirmingExternalAction = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.controller.chromeVersion.addListener(_onChromeChanged);
     if (widget.enableDeepLinks) {
       unawaited(_initDeepLinks());
       unawaited(_initSharedText());
       unawaited(_checkClipboardLink());
+    }
+  }
+
+  void _onChromeChanged() {
+    if (!widget.controller.isLocked) {
+      unawaited(_drainPendingExternalActions());
+    }
+  }
+
+  Future<void> _drainPendingExternalActions() async {
+    if (!mounted || widget.controller.isLocked || _confirmingExternalAction) return;
+    final pendingUri = _pendingUri;
+    if (pendingUri != null) {
+      _pendingUri = null;
+      await _handleUri(pendingUri);
+      return;
+    }
+    final pendingText = _pendingSharedText;
+    if (pendingText != null) {
+      _pendingSharedText = null;
+      await _handleSharedText(pendingText);
+      return;
+    }
+    final pendingFile = _pendingTorrentFile;
+    if (pendingFile != null) {
+      _pendingTorrentFile = null;
+      await _handleIncomingTorrentFile(pendingFile);
+    }
+  }
+
+  Future<bool> _confirmExternalDialog({
+    required String title,
+    required String body,
+    required String confirmLabel,
+    String? warningText,
+  }) async {
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return false;
+    final s = AppStrings.forLocale(widget.controller.locale);
+    _confirmingExternalAction = true;
+    try {
+      final result = await showDialog<bool>(
+        context: ctx,
+        barrierDismissible: false,
+        builder: (dialogCtx) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(body),
+              if (warningText != null && warningText.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  warningText,
+                  style: const TextStyle(
+                    color: CinemaColors.warning,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text(confirmLabel),
+            ),
+          ],
+        ),
+      );
+      return result == true;
+    } finally {
+      _confirmingExternalAction = false;
     }
   }
 
@@ -113,19 +221,37 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
   }
 
   Future<void> _handleIncomingTorrentFile(PickedTorrentFile file) async {
+    if (widget.controller.isLocked) {
+      _pendingTorrentFile = file;
+      final s = AppStrings.forLocale(widget.controller.locale);
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.unlockFirstHint)));
+      return;
+    }
     final api = widget.controller.client;
     if (api == null) return;
+    final s = AppStrings.forLocale(widget.controller.locale);
+    final approved = await _confirmExternalDialog(
+      title: s.confirmAddTorrentTitle,
+      body: s.confirmAddTorrentBody(file.name),
+      confirmLabel: s.confirm,
+    );
+    if (!approved || !mounted) return;
     try {
       await api.uploadTorrentBytes(file.bytes);
       unawaited(widget.controller.refreshState());
-      final s = AppStrings.forLocale(widget.controller.locale);
       _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.torrentUploaded}: ${file.name}')));
     } catch (e) {
-      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.translateServerMessage(e.toString()))));
     }
   }
 
   Future<void> _handleSharedText(String rawText) async {
+    if (widget.controller.isLocked) {
+      _pendingSharedText = rawText;
+      final s = AppStrings.forLocale(widget.controller.locale);
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.unlockFirstHint)));
+      return;
+    }
     final paired = ServerProfile.tryParsePairingUri(rawText);
     if (paired != null) {
       await _handleUri(Uri.parse(rawText.trim()));
@@ -133,14 +259,21 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
     }
     final link = extractTransferLinkFromText(rawText);
     if (link == null) return;
+    final s = AppStrings.forLocale(widget.controller.locale);
+    final preview = link.length > 140 ? '${link.substring(0, 140)}…' : link;
+    final approved = await _confirmExternalDialog(
+      title: s.confirmAddLinkTitle,
+      body: s.confirmAddLinkBody(preview),
+      confirmLabel: s.download,
+    );
+    if (!approved || !mounted) return;
     try {
       final handled = await widget.controller.handleIncomingLink(link);
       if (handled) {
-        final s = AppStrings.forLocale(widget.controller.locale);
         _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.sharedLinkAdded)));
       }
     } catch (e) {
-      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.translateServerMessage(e.toString()))));
     }
   }
 
@@ -160,35 +293,56 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
   }
 
   Future<void> _handleUri(Uri uri) async {
+    if (widget.controller.isLocked) {
+      _pendingUri = uri;
+      final s = AppStrings.forLocale(widget.controller.locale);
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.unlockFirstHint)));
+      return;
+    }
     final raw = uri.toString();
+    final s = AppStrings.forLocale(widget.controller.locale);
     final paired = ServerProfile.tryParsePairingUri(raw);
     if (paired != null) {
+      final warning = CloudTorrentApp.isInsecurePublicHttpUrl(paired.baseUrl) ? s.insecureHttpWarning : null;
+      final approved = await _confirmExternalDialog(
+        title: s.confirmPairServerTitle,
+        body: s.confirmPairServerBody(paired.name, paired.baseUrl, paired.lanUrl),
+        confirmLabel: s.connect,
+        warningText: warning,
+      );
+      if (!approved || !mounted) return;
       try {
         final state = await widget.controller.testServer(paired);
         await widget.controller.saveAndActivateServer(
           paired.copyWith(serverTitle: state.title, serverVersion: state.version),
         );
-        final s = AppStrings.forLocale(widget.controller.locale);
         _messengerKey.currentState?.showSnackBar(SnackBar(content: Text('${s.connectedTo}: ${paired.name}')));
       } catch (e) {
-        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
+        _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.translateServerMessage(e.toString()))));
       }
       return;
     }
     if (!isSupportedTransferLink(raw)) return;
+    final preview = raw.length > 140 ? '${raw.substring(0, 140)}…' : raw;
+    final approved = await _confirmExternalDialog(
+      title: s.confirmAddLinkTitle,
+      body: s.confirmAddLinkBody(preview),
+      confirmLabel: s.download,
+    );
+    if (!approved || !mounted) return;
     try {
       final handled = await widget.controller.handleIncomingLink(raw);
       if (handled) {
-        final s = AppStrings.forLocale(widget.controller.locale);
         _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.deepLinkAdded)));
       }
     } catch (e) {
-      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(e.toString())));
+      _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(s.translateServerMessage(e.toString()))));
     }
   }
 
   @override
   void dispose() {
+    widget.controller.chromeVersion.removeListener(_onChromeChanged);
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_linkSub?.cancel());
     unawaited(_sharedSub?.cancel());
@@ -206,6 +360,7 @@ class _CloudTorrentAppState extends State<CloudTorrentApp> with WidgetsBindingOb
         return MaterialApp(
           title: 'Cloud Torrent',
           debugShowCheckedModeBanner: false,
+          navigatorKey: _navigatorKey,
           scaffoldMessengerKey: _messengerKey,
           theme: _lightTheme,
           darkTheme: _darkTheme,

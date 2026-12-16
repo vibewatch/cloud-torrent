@@ -10,8 +10,10 @@ This runbook covers everything required to run Cloud Torrent reliably and secure
 
 Verify each requirement before opening a production instance to remote traffic:
 
-- [ ] **Authentication & TLS:** Set `--auth` / `AUTH` via a `0600` secrets file (never inline in shared shell histories or git) and serve exclusively over HTTPS (`--cert-path`/`--key-path` or an HTTPS reverse proxy).
-- [ ] **Loopback Binding Behind Proxy:** Pass `--host 127.0.0.1` when fronting Cloud Torrent with Nginx, Caddy, or Traefik on the same host.
+- [ ] **Authentication & TLS:** Set `--auth-file` / `AUTH_FILE` (a `0600` file containing `user:password` or a `user:pbkdf2-sha256$...` hash so secrets never appear in `ps aux`) and serve exclusively over HTTPS (`--cert-path`/`--key-path` or an HTTPS reverse proxy).
+- [ ] **Loopback Binding Behind Proxy:** When authentication is disabled, Cloud Torrent now safely defaults to `127.0.0.1` (`--host 127.0.0.1`). Set `--trusted-proxies` / `TRUSTED_PROXIES` (default `127.0.0.1/32,::1/128`) so `X-Forwarded-For`/`Proto`/`Host` headers are accepted only from your reverse proxy.
+- [ ] **Storage Path Confinement:** Set `--allowed-roots` / `ALLOWED_STORAGE_ROOTS` (e.g., `/downloads,/media`) and `--lock-storage-paths` / `LOCK_STORAGE_PATHS=true` so API configuration calls can never redirect storage paths to other host directories.
+- [ ] **Secrets at Rest & Fleet/DLNA Boundaries:** Sensitive files under `config/state/` (`integrations.json`, `fleet-nodes.json`, `sync-providers.json`) are encrypted automatically with AES-256-GCM (customizable via `STATE_ENCRYPTION_KEY` or `--state-key-file`). Fleet peer nodes enforce public IP pinning unless explicit private CIDRs are opted in via `--allow-private-fleet`; DLNA cast is restricted strictly to RFC1918 LAN devices.
 - [ ] **Three Isolated Volumes:** Mount `/config`, `/downloads`, and `/media` as non-overlapping absolute directories. Place `/downloads` and `/media` on the **same filesystem/volume** whenever possible so confirmed imports complete via instant zero-copy hard links.
 - [ ] **P2P Firewall Ports Opened:** Forward `50007/tcp+udp` (BitTorrent) and `50008/tcp+udp` (eD2K HighID TCP + KAD v2 UDP) for maximum swarm connectivity.
 - [ ] **FFmpeg & Fonts Present:** Use the official Docker image (bundles `ffmpeg`, `ffprobe`, `libass`, `font-dejavu`) or install them on the host for probing, multi-audio HLS, 12-frame previews, and fallback transcoding.

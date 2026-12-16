@@ -322,6 +322,26 @@ class AppStrings {
   String get searchQuery => _t('Search query', '搜索关键词');
   String get minimumQuality => _t('Minimum quality', '最低画质');
   String get anyOption => _t('Any', '不限');
+  String get confirmPairServerTitle => _t('Connect to new server?', '确认连接新服务器？');
+  String get confirmAddLinkTitle => _t('Add incoming download?', '确认添加外部下载链接？');
+  String get confirmAddTorrentTitle => _t('Upload incoming torrent?', '确认上传外部种子文件？');
+  String get insecureHttpWarning => _t(
+    'Warning: This server uses unencrypted HTTP over a non-local address. Use HTTPS before sending passwords.',
+    '警告：该服务器在非局域网地址上使用明文 HTTP，发送密码前建议启用 HTTPS。',
+  );
+  String get unlockFirstHint => _t('Unlock app to review pending external link', '请先解锁应用再确认外部链接');
+  String confirmPairServerBody(String name, String url, String lanUrl) => _t(
+    'A deep link wants to switch your active server:\n\nName: $name\nURL: $url${lanUrl.isNotEmpty ? '\nLAN: $lanUrl' : ''}\n\nOnly confirm if you initiated this pairing.',
+    '检测到外部配对链接，是否切换当前服务器：\n\n名称：$name\n地址：$url${lanUrl.isNotEmpty ? '\n局域网：$lanUrl' : ''}\n\n仅在你本人发起配对时点击确认。',
+  );
+  String confirmAddLinkBody(String preview) => _t(
+    'Add this link to your active Cloud Torrent server?\n\n$preview',
+    '确认将以下链接添加到当前 Cloud Torrent 服务器？\n\n$preview',
+  );
+  String confirmAddTorrentBody(String filename) => _t(
+    'Upload "$filename" to your active Cloud Torrent server?',
+    '确认将种子文件“$filename”上传到当前 Cloud Torrent 服务器？',
+  );
 
   static final RegExp _autoPausedRe = RegExp(
     r'^Downloads auto-paused: free disk space \(([^)]+)\) dropped below (\d+) GiB safety threshold\.?$',
@@ -358,6 +378,22 @@ class AppStrings {
         return '预览截图缓存目录无法读写。';
       case 'No selected providers support these categories on this page; the selection may be exhausted':
         return '当前页没有已选搜索源支持所选分类，结果可能已全部加载。';
+      case 'This profile does not have permission for administrative actions':
+        return '当前成员身份没有管理员操作权限。';
+      case 'Too many incorrect PIN attempts; try again later':
+        return 'PIN 码错误次数过多，请稍后再试。';
+      case 'Too many share link requests; try again later':
+        return '分享链接请求过于频繁，请稍后再试。';
+      case 'Offline pack transcoding is busy; try again shortly':
+        return '离线打包转码任务繁忙，请稍后再试。';
+      case 'Peer node destination is not allowed (only public hosts or configured --allow-private-fleet CIDRs are permitted)':
+        return '目标节点地址不被允许（仅支持公网地址或管理员白名单内的内网网段）。';
+      case 'changing the download directory is disabled by server storage policy':
+        return '服务端存储安全策略已禁止通过 Web/API 修改下载目录。';
+      case 'adding or changing media directory paths is disabled by server storage policy':
+        return '服务端存储安全策略已禁止通过 Web/API 修改或新增媒体库路径。';
+      case 'download directory cannot point to a sensitive system or home directory':
+        return '下载目录不能指向系统目录或用户主目录。';
     }
     final m1 = _autoPausedRe.firstMatch(trimmed);
     if (m1 != null) {

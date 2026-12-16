@@ -19,10 +19,153 @@ import (
 )
 
 const (
-	defaultShareTTLSeconds = 24 * 3600
-	minShareTTLSeconds     = 60
-	maxShareTTLSeconds     = 30 * 24 * 3600
+	defaultShareTTLSeconds     = 24 * 3600
+	minShareTTLSeconds         = 60
+	maxShareTTLSeconds         = 30 * 24 * 3600
+	shareRateWindow            = time.Minute
+	shareMaxRequestsPerMin     = 120
+	shareInvalidWindow         = 5 * time.Minute
+	shareMaxInvalidPerWindow   = 20
+	shareViewLeaseWindow       = 10 * time.Minute
+	shareRateMaxTrackedEntries = 4096
 )
+
+func (s *Server) allowShareRequest(ip string, now time.Time) (bool, int) {
+	s.shareRateMu.Lock()
+	defer s.shareRateMu.Unlock()
+	if s.shareInvalidByIP != nil {
+		invCutoff := now.Add(-shareInvalidWindow)
+		inv := s.shareInvalidByIP[ip]
+		keptInv := inv[:0]
+		for _, ts := range inv {
+			if ts.After(invCutoff) {
+				keptInv = append(keptInv, ts)
+			}
+		}
+		if len(keptInv) == 0 {
+			delete(s.shareInvalidByIP, ip)
+		} else {
+			s.shareInvalidByIP[ip] = keptInv
+			if len(keptInv) >= shareMaxInvalidPerWindow {
+				retry := int(keptInv[0].Add(shareInvalidWindow).Sub(now).Seconds())
+				if retry < 1 {
+					retry = 1
+				}
+				return false, retry
+			}
+		}
+	}
+	if s.shareRateByIP == nil {
+		s.shareRateByIP = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-shareRateWindow)
+	if len(s.shareRateByIP) >= shareRateMaxTrackedEntries {
+		for k, list := range s.shareRateByIP {
+			if len(list) == 0 || !list[len(list)-1].After(cutoff) {
+				delete(s.shareRateByIP, k)
+			}
+		}
+	}
+	entries := s.shareRateByIP[ip]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= shareMaxRequestsPerMin {
+		s.shareRateByIP[ip] = kept
+		retry := int(kept[0].Add(shareRateWindow).Sub(now).Seconds())
+		if retry < 1 {
+			retry = 1
+		}
+		return false, retry
+	}
+	kept = append(kept, now)
+	s.shareRateByIP[ip] = kept
+	return true, 0
+}
+
+func (s *Server) recordShareInvalidToken(ip string, now time.Time) {
+	s.shareRateMu.Lock()
+	defer s.shareRateMu.Unlock()
+	if s.shareInvalidByIP == nil {
+		s.shareInvalidByIP = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-shareInvalidWindow)
+	if len(s.shareInvalidByIP) >= shareRateMaxTrackedEntries {
+		for k, list := range s.shareInvalidByIP {
+			if len(list) == 0 || !list[len(list)-1].After(cutoff) {
+				delete(s.shareInvalidByIP, k)
+			}
+		}
+	}
+	entries := s.shareInvalidByIP[ip]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	kept = append(kept, now)
+	s.shareInvalidByIP[ip] = kept
+}
+
+func (s *Server) lookupShareForStream(token, ip, rangeHeader string, now time.Time) (mediaShareLink, bool) {
+	token = strings.TrimSpace(token)
+	if len(token) < 16 {
+		return mediaShareLink{}, false
+	}
+	nowUnix := now.Unix()
+	s.shareLinksMu.Lock()
+	defer s.shareLinksMu.Unlock()
+	s.ensureShareLinksLoadedLocked()
+	var matchedID string
+	var matched mediaShareLink
+	for id, item := range s.shareLinks {
+		if len(item.Token) == len(token) && subtle.ConstantTimeCompare([]byte(item.Token), []byte(token)) == 1 {
+			matchedID = id
+			matched = item
+			break
+		}
+	}
+	if matchedID == "" || matched.isExpired(nowUnix) {
+		return mediaShareLink{}, false
+	}
+	isStartRange := rangeHeader == "" || strings.HasPrefix(rangeHeader, "bytes=0-")
+	leaseKey := matchedID + "|" + ip
+
+	s.shareRateMu.Lock()
+	if s.shareViewLeases == nil {
+		s.shareViewLeases = make(map[string]time.Time)
+	}
+	leaseExp, hasLease := s.shareViewLeases[leaseKey]
+	if hasLease && !leaseExp.After(now) {
+		delete(s.shareViewLeases, leaseKey)
+		hasLease = false
+	}
+	// Count every byte-0/full download AND any non-zero Range request from a client
+	// without an active playback lease, closing the Range: bytes=1- MaxViews bypass.
+	shouldCount := isStartRange || !hasLease
+	if shouldCount {
+		if len(s.shareViewLeases) >= shareRateMaxTrackedEntries {
+			for k, exp := range s.shareViewLeases {
+				if !exp.After(now) {
+					delete(s.shareViewLeases, k)
+				}
+			}
+		}
+		s.shareViewLeases[leaseKey] = now.Add(shareViewLeaseWindow)
+	}
+	s.shareRateMu.Unlock()
+
+	if shouldCount {
+		matched.Views++
+		s.shareLinks[matchedID] = matched
+		_ = s.saveShareLinksLocked()
+	}
+	return matched, true
+}
 
 type mediaShareLink struct {
 	ID        string `json:"id"`
@@ -190,6 +333,9 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			methodError(w, "POST")
 			return
 		}
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		var req struct {
 			ItemID     string `json:"itemId"`
 			TTLSeconds int64  `json:"ttlSeconds"`
@@ -240,6 +386,9 @@ func (s *Server) serveMediaShareAPI(w http.ResponseWriter, r *http.Request, sub 
 			methodError(w, "DELETE")
 			return
 		}
+		if !s.enforceAdminProfile(w, r) {
+			return
+		}
 		id := strings.TrimPrefix(sub, "shares/")
 		s.shareLinksMu.Lock()
 		s.ensureShareLinksLoadedLocked()
@@ -262,6 +411,13 @@ func (s *Server) servePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		methodError(w, "GET, HEAD")
 		return
 	}
+	now := time.Now()
+	ip := s.clientIP(r)
+	if ok, retryAfter := s.allowShareRequest(ip, now); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+		http.Error(w, "Too many share link requests; try again later", http.StatusTooManyRequests)
+		return
+	}
 	token := strings.Trim(strings.TrimPrefix(r.URL.Path, "/share/"), "/")
 	if token == "" || strings.Contains(token, "/") {
 		http.NotFound(w, r)
@@ -269,6 +425,7 @@ func (s *Server) servePublicSharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	link, ok := s.lookupShareByToken(token, false)
 	if !ok {
+		s.recordShareInvalidToken(ip, now)
 		http.Error(w, "This share link is invalid or has expired.", http.StatusNotFound)
 		return
 	}
@@ -360,16 +517,28 @@ func (s *Server) servePublicShareAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	now := time.Now()
+	ip := s.clientIP(r)
+	if ok, retryAfter := s.allowShareRequest(ip, now); !ok {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+		http.Error(w, "Too many share link requests; try again later", http.StatusTooManyRequests)
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/share/")
 	token, action, ok := strings.Cut(rest, "/")
 	if !ok || token == "" {
 		http.NotFound(w, r)
 		return
 	}
-	countView := action == "stream" && r.Method == http.MethodGet &&
-		(r.Header.Get("Range") == "" || strings.HasPrefix(r.Header.Get("Range"), "bytes=0-"))
-	link, valid := s.lookupShareByToken(token, countView)
+	var link mediaShareLink
+	var valid bool
+	if action == "stream" && r.Method == http.MethodGet {
+		link, valid = s.lookupShareForStream(token, ip, r.Header.Get("Range"), now)
+	} else {
+		link, valid = s.lookupShareByToken(token, false)
+	}
 	if !valid {
+		s.recordShareInvalidToken(ip, now)
 		http.Error(w, "Share link expired or invalid", http.StatusNotFound)
 		return
 	}

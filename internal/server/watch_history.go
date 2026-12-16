@@ -392,13 +392,15 @@ func sanitizeOriginHost(raw string) string {
 	return host
 }
 
-func requestOriginBaseURL(r *http.Request) string {
+func (s *Server) requestOriginBaseURL(r *http.Request) string {
 	scheme := "http"
-	firstProto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(firstProto), "https") {
+	if s.isRequestHTTPS(r) {
 		scheme = "https"
 	}
-	host := sanitizeOriginHost(r.Header.Get("X-Forwarded-Host"))
+	var host string
+	if s.isTrustedProxy(r) {
+		host = sanitizeOriginHost(r.Header.Get("X-Forwarded-Host"))
+	}
 	if host == "" {
 		host = sanitizeOriginHost(r.Host)
 	}
@@ -469,7 +471,7 @@ func (s *Server) serveMediaPlaylistM3U(w http.ResponseWriter, r *http.Request, t
 		}
 	}
 
-	base := requestOriginBaseURL(r)
+	base := s.requestOriginBaseURL(r)
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	for _, it := range entries {

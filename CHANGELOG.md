@@ -4,6 +4,20 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.121] — Full-Stack Security Hardening (Storage, SSRF, RBAC, FFmpeg Sandbox, Revocable Sessions & Mobile)
+
+### Security
+- **Storage Root Boundaries (`internal/server/media_storage.go`, `server.go`, `api.go`):** Always block sensitive host/system directories (`/etc`, `/proc`, `/sys`, `/root`, `.ssh`/`.aws`/`.gnupg`/`.kube`/`.config`, and exact user home dir) in `DownloadDirectory` and `MediaDirectories`, and added `--allowed-roots` / `ALLOWED_STORAGE_ROOTS` and `--lock-storage-paths` / `LOCK_STORAGE_PATHS`.
+- **Fleet Federation SSRF Elimination (`internal/server/federation.go`):** Rejected path/query/fragment/userinfo in peer `baseUrl`, enforced `netpolicy` IP pinning (with optional `--allow-private-fleet` CIDR allowlist while unconditionally blocking loopback and cloud IMDS `169.254.0.0/16`), disabled HTTP redirects, added response header timeouts, and strictly validated peer `streamPath`.
+- **Signed Multi-User RBAC & Hardened Profile PINs (`internal/server/profiles.go`, `api.go`, `files.go`, `integrations.go`, `notifications.go`, `subscriptions.go`, `share_links.go`, `media_library.go`, `web/src/*`, `mobile/lib/*`):** Switched PIN hashing to PBKDF2-HMAC-SHA256 (210,000 iterations) with per-IP brute-force rate limiting, issued server-signed `HttpOnly` `ct_profile` cookie & `X-Profile-Token` tokens, failed closed on unknown or PIN-protected admin profiles, and enforced `enforceAdminProfile` across all sensitive write endpoints.
+- **FFmpeg Sandboxing for Offline Pack & Trickplay (`internal/server/media_offline_pack.go`, `media_trickplay.go`):** Routed offline pack transcoding and trickplay generation through `openDownloadRoot` + tokenized loopback HTTP source + `-protocol_whitelist http,tcp -format_whitelist`, plus bounded concurrency semaphores and a 10 GiB LRU cache / 1 GiB free-disk guard.
+- **DLNA Cast LAN Confinement (`internal/server/cast_dlna.go`):** Confined DLNA HTTP requests to RFC1918/ULA private LAN IPs (blocking loopback, cloud IMDS, and public hosts), disabled redirects, enforced same-origin `<controlURL>`, and required admin profile for `cast/play` and `cast/control`.
+- **Revocable Sessions, Trusted Proxies, Safe Bind Default & Share Rate Limits (`internal/server/auth_security.go`, `server.go`, `watch_history.go`, `share_links.go`):** Added `jti`-tracked server-side session revocation (`POST /api/auth/logout` & `POST /api/auth/logout-all`) with `Secure` logout cookies, `--trusted-proxies` CIDR validation (default `127.0.0.1/32,::1/128`) for `X-Forwarded-*` headers, bounded `authFailures` map, safe loopback `127.0.0.1` default when unauthenticated (override via `--allow-unauthenticated-public`), Range-independent share `MaxViews` counting, and per-IP share rate limiting.
+- **Secrets at Rest, `--auth-file` & CSV Escaping (`internal/server/secret_box.go`, `integrations.go`, `federation.go`, `sync_providers.go`):** Added `--auth-file` / `AUTH_FILE` and `pbkdf2-sha256$` password hashes, transparent AES-256-GCM encryption for sensitive state JSON files (`integrations.json`, `fleet-nodes.json`, `sync-providers.json`) with seamless plaintext migration, and CSV formula injection escaping.
+- **Mobile Deep-Link Confirmation, Biometric Lock Guard & Strict TLS (`mobile/lib/app/app.dart`, `AndroidManifest.xml`, `network_security_config.xml`, `Info.plist`):** Queued external deep links while locked and required explicit confirmation dialogs for `cloudtorrent://`, `magnet:`, `ed2k:`, and `.torrent` links; disabled Android `allowBackup` and global cleartext HTTP via `network_security_config.xml`, and removed iOS `NSAllowsArbitraryLoads` while keeping `NSAllowsLocalNetworking`.
+
+---
+
 ## [0.1.120] — Complete zh-CN Translation for Dynamic Server Warnings & Mobile Localization + AGENTS.md
 
 ### Added

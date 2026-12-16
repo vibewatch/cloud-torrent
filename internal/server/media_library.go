@@ -1620,10 +1620,16 @@ func (s *Server) serveMediaLibrary(w http.ResponseWriter, r *http.Request, actio
 	case "metadata":
 		s.serveMediaMetadata(w, r, id)
 	case "import":
+		if r.Method == http.MethodPost && !s.enforceAdminProfile(w, r) {
+			return
+		}
 		s.serveMediaImport(w, r, id)
 	case "delete":
 		if r.Method != http.MethodDelete {
 			methodError(w, "DELETE")
+			return
+		}
+		if !s.enforceAdminProfile(w, r) {
 			return
 		}
 		scope := r.URL.Query().Get("scope")

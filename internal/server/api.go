@@ -249,7 +249,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "configure", "file", "torrent", "torrents":
+	case "configure", "url", "http", "ed2k", "magnet", "torrentfile", "torrent", "torrents", "file", "selection":
 		if !s.enforceAdminProfile(w, r) {
 			return
 		}
@@ -362,7 +362,7 @@ func (s *Server) mutate(action string, data []byte, review bool) error {
 		if err := decodeConfiguration(data, &c); err != nil {
 			return err
 		}
-		return s.reconfigure(c)
+		return s.reconfigureFromAPI(c)
 	case "magnet":
 		var magnets []string
 		for _, line := range strings.Split(string(data), "\n") {

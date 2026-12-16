@@ -10,8 +10,10 @@
 
 在对外提供远程访问前，请逐项核实：
 
-- [ ] **身份认证与 HTTPS**：通过 `0600` 权限的密钥文件配置 `--auth` / `AUTH`（切勿写入公开脚本或 Git 仓库），并强制通过 TLS（`--cert-path`/`--key-path` 或 HTTPS 反向代理）访问。
-- [ ] **反代场景仅监听回环地址**：当同机前置 Nginx / Caddy / Traefik 时，始终传递 `--host 127.0.0.1`。
+- [ ] **身份认证与 HTTPS**：通过 `--auth-file` / `AUTH_FILE`（`0600` 权限凭据文件，支持 `user:password` 或 `user:pbkdf2-sha256$...` 哈希，避免密码出现在 `ps aux` 进程表中）启用认证，并强制通过 TLS（`--cert-path`/`--key-path` 或 HTTPS 反向代理）访问。
+- [ ] **反代场景仅监听回环地址与可信反代**：未开启认证时程序默认安全绑定 `127.0.0.1`。前置 Nginx / Caddy / Traefik 时配置 `--trusted-proxies` / `TRUSTED_PROXIES`（默认 `127.0.0.1/32,::1/128`），仅采信可信反代传入的 `X-Forwarded-*` 请求头。
+- [ ] **锁定存储路径边界**：生产环境建议设置 `--allowed-roots` / `ALLOWED_STORAGE_ROOTS`（如 `/downloads,/media`）与 `--lock-storage-paths` / `LOCK_STORAGE_PATHS=true`，彻底防止 Web/API 将下载或媒体目录重定向到宿主机其他路径。
+- [ ] **静态密钥加密与出站隔离**：`config/state/` 下的敏感配置（`integrations.json`、`fleet-nodes.json`、`sync-providers.json`）默认使用 AES-256-GCM 自动加密落盘（可通过 `STATE_ENCRYPTION_KEY` 或 `--state-key-file` 指定主密钥）；Fleet 联邦默认强制公网 IP 绑定（如需私网节点须显式配置 `--allow-private-fleet` 网段白名单），DLNA 投屏严格限定私网 LAN 设备。
 - [ ] **三个互不重叠的存储卷**：将 `/config`、`/downloads` 与 `/media` 挂载为彼此独立的绝对目录；尽量将 `/downloads` 与 `/media` 放在**同一文件系统/存储卷**，使“整理并入库”通过硬链接瞬间零拷贝完成。
 - [ ] **放行 P2P 防火墙端口**：同时放行/转发 `50007/tcp+udp`（BitTorrent）与 `50008/tcp+udp`（eD2K HighID TCP + KAD v2 UDP），以获得最佳全网连接度。
 - [ ] **完备的 FFmpeg 与字体环境**：推荐使用官方 Docker 镜像（已预装 `ffmpeg`、`ffprobe`、`libass`、`font-dejavu`），或在宿主机安装上述依赖，以启用容器探测、多音轨 HLS、12 帧预览与兼容转码。

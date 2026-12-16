@@ -71,6 +71,11 @@ class _FamilyProfilesSheetState extends State<FamilyProfilesSheet> {
       );
       pinCtrl.dispose();
       if (ok != true) return;
+    } else if (id != widget.controller.activeProfileId) {
+      // Obtain a server-signed profile token even when no PIN is configured so
+      // non-admin sessions stay cleanly synchronized with the backend.
+      final verified = await widget.controller.client?.verifyProfilePin(id, '') ?? false;
+      if (!verified) return;
     }
     await widget.controller.setActiveProfile(id);
     if (mounted) setState(() => _status = 'Active: ${p['name']}');
