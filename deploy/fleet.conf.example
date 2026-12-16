@@ -1,0 +1,7 @@
+# Cloud Torrent Fleet Inventory (copy to ~/.config/cloud-torrent/fleet.conf and chmod 600)
+# Format: name|mode(local|ssh)|ssh_target|port|identity_file
+#
+# Example:
+# local-nas|local|||
+# overseas-vps|ssh|deploy@vps.example.com|22|/home/deploy/.ssh/vps_ed25519
+# backup-node|ssh|deploy@10.10.10.2|2222|/home/deploy/.ssh/backup_ed25519

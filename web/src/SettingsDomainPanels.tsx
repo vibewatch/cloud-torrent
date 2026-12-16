@@ -31,6 +31,29 @@ interface StorageOverview {
 interface UserProfile {
   id: string; name: string; avatar: string; role: 'admin' | 'viewer' | 'kid'; hasPin: boolean;
 }
+interface AuthStatusInfo {
+  authEnabled: boolean;
+  authenticated: boolean;
+  oidcEnabled?: boolean;
+  oidcProviderName?: string;
+  proxyAuthEnabled?: boolean;
+  proxyLogoutUrl?: string;
+  user?: { userId: string; username: string; displayName?: string; role: string; authMethod?: string };
+}
+interface AuthUserRecord {
+  id: string; username: string; email?: string; displayName?: string;
+  role: 'admin' | 'member' | 'viewer' | 'kid';
+  status: 'active' | 'invited';
+  invitePending?: boolean;
+  disabled?: boolean;
+}
+interface AuthTokenItem {
+  id: string; kind: string; name: string; prefix: string; username: string;
+  role: string; scopes: string[]; createdAt: number; lastUsedAt?: number; lastIp?: string;
+}
+interface AuthSessionItem {
+  jti: string; username: string; role: string; authMethod: string; ip?: string; createdAt: number;
+}
 interface SyncConfig {
   traktClientId: string; traktConnected: boolean; doubanUserId: string; lastSyncAt: number;
 }
@@ -61,6 +84,8 @@ export function SettingsDomainPanels({
     try { return localStorage.getItem('cloud-torrent:desktop-notify') === '1'; } catch { return false; }
   });
   const [pairMsg, setPairMsg] = useState<PanelFeedback>(null);
+  const [oneTimePairUri, setOneTimePairUri] = useState('');
+  const [oneTimePairExp, setOneTimePairExp] = useState(0);
   const [bookmarkletMsg, setBookmarkletMsg] = useState<PanelFeedback>(null);
   const [syncCfg, setSyncCfg] = useState<SyncConfig | null>(null);
   const [traktId, setTraktId] = useState('');
@@ -73,8 +98,23 @@ export function SettingsDomainPanels({
   const [fleetUrl, setFleetUrl] = useState('');
   const [fleetUser, setFleetUser] = useState('');
   const [fleetPass, setFleetPass] = useState('');
+  const [fleetToken, setFleetToken] = useState('');
   const [fleetMsg, setFleetMsg] = useState<PanelFeedback>(null);
   const [showAddFleet, setShowAddFleet] = useState(false);
+
+  const [authStatus, setAuthStatus] = useState<AuthStatusInfo | null>(null);
+  const [authUsers, setAuthUsers] = useState<AuthUserRecord[]>([]);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer' | 'kid'>('viewer');
+  const [inviteLink, setInviteLink] = useState('');
+  const [inviteMsg, setInviteMsg] = useState<PanelFeedback>(null);
+  const [authTokens, setAuthTokens] = useState<AuthTokenItem[]>([]);
+  const [authSessions, setAuthSessions] = useState<AuthSessionItem[]>([]);
+  const [currentSessionJti, setCurrentSessionJti] = useState('');
+  const [newTokenName, setNewTokenName] = useState('');
+  const [newTokenKind, setNewTokenKind] = useState<'api' | 'fleet' | 'metrics'>('api');
+  const [createdTokenSecret, setCreatedTokenSecret] = useState('');
+  const [tokenMsg, setTokenMsg] = useState<PanelFeedback>(null);
 
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [currentProfile, setCurrentProfile] = useState<string>(activeProfileId());
@@ -111,15 +151,37 @@ export function SettingsDomainPanels({
 
   const loadSecurity = useCallback(async () => {
     try {
-      const [pRes, aRes] = await Promise.all([
+      const [statusRes, pRes, tokRes, sessRes] = await Promise.all([
+        request('/api/auth/status'),
         request('/api/profiles'),
-        request('/api/audit-log'),
+        request('/api/auth/tokens'),
+        request('/api/auth/sessions'),
       ]);
+      const stData = await statusRes.json() as AuthStatusInfo;
+      setAuthStatus(stData);
       const pData = await pRes.json() as { profiles: UserProfile[] };
       setProfiles(pData.profiles || []);
       setCurrentProfile(activeProfileId());
-      const aData = await aRes.json() as { items: typeof auditEvents };
-      setAuditEvents(aData.items || []);
+      const tokData = await tokRes.json() as { items: AuthTokenItem[] };
+      setAuthTokens(tokData.items || []);
+      const sessData = await sessRes.json() as { items: AuthSessionItem[]; currentJti?: string };
+      setAuthSessions(sessData.items || []);
+      setCurrentSessionJti(sessData.currentJti || '');
+
+      const isAdmin = !stData.authEnabled || stData.user?.role === 'admin';
+      if (isAdmin) {
+        const [uRes, aRes] = await Promise.all([
+          request('/api/auth/users'),
+          request('/api/audit-log'),
+        ]);
+        const uData = await uRes.json() as { items: AuthUserRecord[] };
+        setAuthUsers(uData.items || []);
+        const aData = await aRes.json() as { items: typeof auditEvents };
+        setAuditEvents(aData.items || []);
+      } else {
+        setAuthUsers([]);
+        setAuditEvents([]);
+      }
     } catch { /* ignore */ }
   }, []);
 
@@ -262,7 +324,7 @@ export function SettingsDomainPanels({
           </div>
           {enrichStatus && <p className="muted" role="status">{enrichStatus.running ? '⏳ ' : '✓ '}{enrichStatus.processed}/{enrichStatus.total} ({enrichStatus.succeeded} saved){enrichStatus.lastItem ? ` · ${enrichStatus.lastItem}` : ''}</p>}
           {junkItems.length > 0 && <div className="storage-cleanup-list">
-            {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason} · {bytes(j.size)})</div>)}
+            {junkItems.slice(0, 20).map(j => <div key={j.path} className="muted">🧹 {j.path} ({j.reason === 'sample_clip' ? t('Sample clip') : j.reason === 'empty_dir' ? t('Empty folder') : j.reason === 'junk_sidecar' ? t('Junk file') : t(j.reason)} · {bytes(j.size)})</div>)}
           </div>}
           {renderPanelFeedback(junkMsg)}
         </div>
@@ -273,9 +335,24 @@ export function SettingsDomainPanels({
   if (domain === 'ecosystem') {
     const params = new URLSearchParams({ url: location.origin, name: instanceTitle });
     if (lanUrl.trim()) params.set('lan', lanUrl.trim());
-    const pairingUri = `cloudtorrent://connect?${params.toString()}`;
+    const basePairingUri = `cloudtorrent://connect?${params.toString()}`;
+    const hasLiveCode = Boolean(oneTimePairUri && oneTimePairExp > Math.floor(Date.now() / 1000));
+    const pairingUri = hasLiveCode ? oneTimePairUri : basePairingUri;
     let qrSvg = '';
     try { qrSvg = qrCodeToSvg(pairingUri); } catch { qrSvg = ''; }
+    const generateOneTimePairing = async () => {
+      setPairMsg(null);
+      try {
+        const res = await request('/api/auth/device/pair', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lanUrl: lanUrl.trim() }),
+        });
+        const data = await res.json() as { pairingUri: string; expiresAt: number };
+        setOneTimePairUri(data.pairingUri);
+        setOneTimePairExp(data.expiresAt);
+        setPairMsg({ text: t('One-time 60s pairing QR ready. Scan on your phone to sign in without typing a password.') });
+      } catch (err) { setPairMsg({ text: errorMessage(err), error: true }); }
+    };
     const bookmarkletCode = `javascript:(function(){var links=[...document.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>/^(magnet:|ed2k:\\/\\/)/i.test(h));if(!links.length){alert('No magnet or eD2K links found on this page.');return;}var pick=prompt('Send to Cloud Torrent ('+links.length+' found):',links[0]);if(!pick)return;window.open('${location.origin}/?add='+encodeURIComponent(pick),'_blank');})();`;
 
     const saveSync = async () => {
@@ -308,9 +385,15 @@ export function SettingsDomainPanels({
       try {
         await request('/api/fleet/nodes', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: fleetName.trim(), baseUrl: fleetUrl.trim(), username: fleetUser.trim(), password: fleetPass }),
+          body: JSON.stringify({
+            name: fleetName.trim(),
+            baseUrl: fleetUrl.trim(),
+            bearerToken: fleetToken.trim(),
+            username: fleetUser.trim(),
+            password: fleetPass,
+          }),
         });
-        setFleetName(''); setFleetUrl(''); setFleetUser(''); setFleetPass('');
+        setFleetName(''); setFleetUrl(''); setFleetUser(''); setFleetPass(''); setFleetToken('');
         await loadEcosystem(); setFleetMsg({ text: t('Fleet node saved.') });
       } catch (err) { setFleetMsg({ text: errorMessage(err), error: true }); }
     };
@@ -397,6 +480,9 @@ export function SettingsDomainPanels({
               </label>
               <div className="pairing-link-row">
                 <input id="mobile-pairing-uri" className="readonly-input" readOnly value={pairingUri} aria-label={t('Mobile pairing link')} onFocus={e => e.currentTarget.select()} />
+                <button id="mobile-pairing-code" type="button" className="small primary" onClick={() => void generateOneTimePairing()}>
+                  {hasLiveCode ? t('Refresh 60s code') : t('60s token QR')}
+                </button>
                 <button id="mobile-pairing-copy" type="button" className="small secondary" onClick={async () => {
                   try { await navigator.clipboard.writeText(pairingUri); setPairMsg({ text: t('Mobile pairing link copied') }); }
                   catch { setPairMsg({ text: t('Could not copy to clipboard'), error: true }); }
@@ -486,13 +572,14 @@ export function SettingsDomainPanels({
                 }}>{actionIcon('close')}</button>
               </div>
               <div className="muted">{n.baseUrl}{n.version ? ` · v${n.version}` : ''}</div>
-              <div className="muted">{n.online ? `${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error || 'Offline')}</div>
+              <div className="muted">{n.online ? t`${n.torrents} transfers · ${n.libraryCount ?? 0} titles · ${bytes(n.freeBytes)} free` : (n.error ? t(n.error) : t('Offline'))}</div>
             </div>)}
           </div>}
           {showAddFleet && <div className="settings-inline-form">
             <div className="settings-grid">
               <label>{t('Node name')}<input value={fleetName} onChange={e => setFleetName(e.currentTarget.value)} placeholder="HKPXY / Home NAS" /></label>
               <label>{t('Node URL')}<input value={fleetUrl} onChange={e => setFleetUrl(e.currentTarget.value)} placeholder="https://hkpxy.example.com" /></label>
+              <label>{t('Service token (recommended)')}<input type="password" value={fleetToken} onChange={e => setFleetToken(e.currentTarget.value)} placeholder="ct_node_..." /></label>
               <label>{t('Username (optional)')}<input value={fleetUser} onChange={e => setFleetUser(e.currentTarget.value)} /></label>
               <label>{t('Password (optional)')}<input type="password" value={fleetPass} onChange={e => setFleetPass(e.currentTarget.value)} /></label>
             </div>
@@ -530,6 +617,12 @@ export function SettingsDomainPanels({
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }),
         });
       } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); return; }
+    } else {
+      try {
+        await request(`/api/profiles/${encodeURIComponent(p.id)}/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '' }),
+        });
+      } catch (err) { setProfileMsg({ text: errorMessage(err), error: true }); return; }
     }
     setActiveProfileId(p.id);
     setCurrentProfile(p.id);
@@ -553,7 +646,143 @@ export function SettingsDomainPanels({
     ? auditEvents.filter(ev => ev.action.toLowerCase().includes(auditFilter.toLowerCase()) || ev.profile.toLowerCase().includes(auditFilter.toLowerCase()))
     : auditEvents;
 
+  const isAdmin = !authStatus?.authEnabled || authStatus?.user?.role === 'admin';
+  const roleLabel = (role: string) => (
+    role === 'admin' ? t('Admin') : role === 'member' ? t('Member') : role === 'kid' ? t('Kid') : t('Viewer')
+  );
+
+  const sendInvite = async () => {
+    const email = inviteEmail.trim();
+    if (!email) return;
+    setInviteMsg(null);
+    setInviteLink('');
+    try {
+      const res = await request('/api/auth/invites', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, role: inviteRole }),
+      });
+      const data = await res.json() as { inviteUrl: string };
+      setInviteEmail('');
+      setInviteLink(data.inviteUrl || '');
+      await loadSecurity();
+      setInviteMsg({ text: t('Invite created. Share the link below or let them sign in with a matching social email.') });
+    } catch (err) { setInviteMsg({ text: errorMessage(err), error: true }); }
+  };
+
+  const createScopedToken = async () => {
+    const name = newTokenName.trim();
+    if (!name) return;
+    setTokenMsg(null);
+    setCreatedTokenSecret('');
+    try {
+      const res = await request('/api/auth/tokens', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, kind: newTokenKind }),
+      });
+      const data = await res.json() as { token: string };
+      setNewTokenName('');
+      setCreatedTokenSecret(data.token || '');
+      await loadSecurity();
+      setTokenMsg({ text: t('Token created. Copy it now — it will not be shown again.') });
+    } catch (err) { setTokenMsg({ text: errorMessage(err), error: true }); }
+  };
+
   return <>
+    {isAdmin && <div className="settings-card">
+      <div className="settings-card-header">
+        <div>
+          <h3>{t('Users & email invites')}</h3>
+          <p className="muted">{t('Invite family or friends by email. They can sign in via matching Social/OIDC email or activate with a password using the one-time link.')}</p>
+        </div>
+        <div className="settings-card-badges">
+          {authStatus?.oidcEnabled && <span className="status-pill" data-status="complete">{authStatus.oidcProviderName || 'OIDC'}</span>}
+          {authStatus?.proxyAuthEnabled && <span className="status-pill" data-status="complete">{t('Proxy SSO')}</span>}
+          <span className="badge">{authUsers.length}</span>
+        </div>
+      </div>
+      <div className="settings-inline-actions">
+        <input type="email" autoComplete="off" value={inviteEmail} onChange={e => setInviteEmail(e.currentTarget.value)} placeholder="friend@example.com" aria-label={t('Invite email')} />
+        <select value={inviteRole} onChange={e => setInviteRole(e.currentTarget.value as 'admin' | 'member' | 'viewer' | 'kid')} aria-label={t('Role')}>
+          <option value="viewer">{t('Viewer (watch only)')}</option>
+          <option value="member">{t('Member (can add downloads & share)')}</option>
+          <option value="kid">{t('Kid (watch only)')}</option>
+          <option value="admin">{t('Admin (full access)')}</option>
+        </select>
+        <button type="button" className="small primary" disabled={!inviteEmail.trim()} onClick={() => void sendInvite()}>{t('Create invite')}</button>
+      </div>
+      {inviteLink && <div className="pairing-link-row">
+        <input className="readonly-input" readOnly value={inviteLink} onFocus={e => e.currentTarget.select()} aria-label={t('Invite link')} />
+        <button type="button" className="small secondary" onClick={async () => {
+          try { await navigator.clipboard.writeText(inviteLink); setInviteMsg({ text: t('Invite link copied.') }); }
+          catch { setInviteMsg({ text: t('Could not copy to clipboard'), error: true }); }
+        }}>{t('Copy invite link')}</button>
+      </div>}
+      {authUsers.length > 0 && <div className="profile-pills">
+        {authUsers.map(u => <div key={u.id} className="profile-pill">
+          <span className="small">
+            <strong>{u.displayName || u.username}</strong>
+            {u.email && u.email !== u.displayName ? ` (${u.email})` : ''} · {roleLabel(u.role)}
+            {u.status === 'invited' ? ` · ${t('Invited')}` : ''}
+            {u.disabled ? ` · ${t('Disabled')}` : ''}
+          </span>
+          <button type="button" className="icon-button small secondary" aria-label={t('Delete')} onClick={async () => {
+            try {
+              await request(`/api/auth/users/${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+              await loadSecurity();
+            } catch (err) { setInviteMsg({ text: errorMessage(err), error: true }); }
+          }}>{actionIcon('close')}</button>
+        </div>)}
+      </div>}
+      {renderPanelFeedback(inviteMsg)}
+    </div>}
+
+    <details className="settings-disclosure-card">
+      <summary>
+        <div className="settings-disclosure-title">
+          <strong>{t('Paired devices, API tokens & sessions')}</strong>
+          <span className="muted">{t('Manage mobile Bearer tokens, Fleet/Metrics service tokens, and active browser sessions')}</span>
+        </div>
+        <span className="badge">{authTokens.length + authSessions.length}</span>
+      </summary>
+      <div className="settings-disclosure-body">
+        <div className="settings-inline-actions">
+          <input value={newTokenName} onChange={e => setNewTokenName(e.currentTarget.value)} placeholder={t('Token name (e.g. HKPXY Fleet, Prometheus)')} aria-label={t('Token name')} />
+          <select value={newTokenKind} onChange={e => setNewTokenKind(e.currentTarget.value as 'api' | 'fleet' | 'metrics')} aria-label={t('Token type')}>
+            <option value="api">{t('API (read-only)')}</option>
+            {isAdmin && <option value="fleet">{t('Fleet node')}</option>}
+            {isAdmin && <option value="metrics">{t('Prometheus metrics')}</option>}
+          </select>
+          <button type="button" className="small primary" disabled={!newTokenName.trim()} onClick={() => void createScopedToken()}>{t('Create token')}</button>
+        </div>
+        {createdTokenSecret && <div className="pairing-link-row">
+          <input className="readonly-input" readOnly value={createdTokenSecret} onFocus={e => e.currentTarget.select()} aria-label={t('Generated token')} />
+          <button type="button" className="small secondary" onClick={async () => {
+            try { await navigator.clipboard.writeText(createdTokenSecret); setTokenMsg({ text: t('Token copied.') }); }
+            catch { setTokenMsg({ text: t('Could not copy to clipboard'), error: true }); }
+          }}>{t('Copy')}</button>
+        </div>}
+        {renderPanelFeedback(tokenMsg)}
+        {authTokens.length > 0 && <div className="storage-cleanup-list">
+          {authTokens.map(tok => <div key={tok.id} className="profile-pill">
+            <span className="muted"><strong>{tok.name}</strong> ({tok.kind}) · {tok.prefix}… · {roleLabel(tok.role)}{tok.lastIp ? ` · ${tok.lastIp}` : ''}</span>
+            <button type="button" className="icon-button small secondary" aria-label={t('Revoke')} onClick={async () => {
+              try { await request(`/api/auth/tokens/${encodeURIComponent(tok.id)}`, { method: 'DELETE' }); await loadSecurity(); }
+              catch (err) { setTokenMsg({ text: errorMessage(err), error: true }); }
+            }}>{actionIcon('close')}</button>
+          </div>)}
+        </div>}
+        {authSessions.length > 0 && <div className="storage-cleanup-list">
+          {authSessions.map(sess => <div key={sess.jti} className="profile-pill">
+            <span className="muted"><strong>{sess.username}</strong> ({roleLabel(sess.role)}) · {sess.authMethod}{sess.ip ? ` · ${sess.ip}` : ''}{sess.jti === currentSessionJti ? ` · ${t('Current')}` : ''}</span>
+            <button type="button" className="icon-button small secondary" aria-label={t('Revoke')} onClick={async () => {
+              try { await request(`/api/auth/sessions/${encodeURIComponent(sess.jti)}`, { method: 'DELETE' }); await loadSecurity(); }
+              catch (err) { setTokenMsg({ text: errorMessage(err), error: true }); }
+            }}>{actionIcon('close')}</button>
+          </div>)}
+        </div>}
+      </div>
+    </details>
+
     <div className="settings-card">
       <div className="settings-card-header">
         <div>
@@ -570,7 +799,7 @@ export function SettingsDomainPanels({
       <div className="profile-pills">
         {profiles.map(p => <div key={p.id} className={`profile-pill${p.id === currentProfile ? ' active' : ''}`}>
           <button type="button" className={`small ${p.id === currentProfile ? 'primary' : 'secondary'}`} onClick={() => void switchProfile(p)}>
-            {p.avatar} {p.name} ({p.role}){p.hasPin ? ' 🔒' : ''}
+            {p.avatar} {p.name} ({p.role === 'admin' ? t('Admin') : p.role === 'kid' ? t('Kid') : t('Viewer')}){p.hasPin ? ' 🔒' : ''}
           </button>
           {p.id !== 'default' && <button type="button" className="icon-button small secondary" aria-label={t('Delete')} onClick={async () => {
             await request(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
@@ -611,9 +840,20 @@ export function SettingsDomainPanels({
           <input type="search" autoComplete="off" value={auditFilter} onChange={e => setAuditFilter(e.currentTarget.value)} placeholder={t('Filter audit events…')} aria-label={t('Filter audit events')} />
           <button type="button" className="small secondary" onClick={() => void loadSecurity()}>{t('Refresh audit log')}</button>
           <button type="button" className="small danger" onClick={async () => {
-            try { await request('/api/auth/logout', { method: 'POST' }); setAuditMsg({ text: t('Session cookie cleared.') }); location.assign('/login'); }
-            catch (err) { setAuditMsg({ text: errorMessage(err), error: true }); }
+            try {
+              const res = await request('/api/auth/logout', { method: 'POST' });
+              const data = await res.json().catch(() => ({})) as { logoutUrl?: string };
+              setAuditMsg({ text: t('Session cookie cleared.') });
+              location.assign(data.logoutUrl || '/login');
+            } catch (err) { setAuditMsg({ text: errorMessage(err), error: true }); }
           }}>{t('Sign out session')}</button>
+          {isAdmin && <button type="button" className="small danger" onClick={async () => {
+            try {
+              await request('/api/auth/logout-all', { method: 'POST' });
+              setAuditMsg({ text: t('All sessions signed out.') });
+              location.assign('/login');
+            } catch (err) { setAuditMsg({ text: errorMessage(err), error: true }); }
+          }}>{t('Sign out all')}</button>}
           {renderPanelFeedback(auditMsg)}
         </div>
         {filteredAudit.length > 0 && <div className="storage-cleanup-list">

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,8 @@ func TestFleetFederationOverviewMediaAndProxiedStream(t *testing.T) {
 	defer peer.Close()
 
 	srv, _ := testMediaLibrary(t)
+	// Explicitly opt into loopback peer dialing for this local httptest peer.
+	srv.fleetDialer = (&net.Dialer{}).DialContext
 	handler := srv.handler()
 
 	// Register peer node.

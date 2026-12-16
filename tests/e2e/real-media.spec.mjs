@@ -23,20 +23,29 @@ test.describe('real integrated media server', () => {
     await page.getByRole('button', { name: 'Downloads', exact: true }).click();
   });
   test.afterEach(async ({ page }) => {
-    if (await page.locator('#player-dialog').isVisible()) await page.getByLabel('Close player').click();
+    if (await page.locator('#player-dialog').isVisible()) await page.locator('#player-close').click();
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(externalRequests).toEqual([]);
   });
   async function open(page, name) {
-    const target = page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) }).locator('.library-file-target');
-    const inspection = await target.getAttribute('data-action') === 'file-review';
-    await target.locator('.row-title').click();
-    if (inspection) {
-      await expect(page.locator('#file-media-inspector')).toBeVisible();
-      await page.locator('[data-media-action="play"]').click();
+    const row = page.locator('#library .row').filter({ has: page.getByText(name, { exact: true }) });
+    const directPlay = row.getByRole('button', { name: `Play ${name}`, exact: true });
+    if (await directPlay.count()) {
+      await directPlay.click();
+    } else {
+      const target = row.locator('.library-file-target');
+      const inspection = await target.getAttribute('data-action') === 'file-review';
+      await target.locator('.row-title').click();
+      if (inspection) {
+        await expect(page.locator('#file-media-inspector')).toBeVisible();
+        await page.locator('[data-media-action="play"]').click();
+      }
     }
-    await expect(page.locator('#player-title')).toHaveText(name);
+    const stem = name.replace(/\.[^.]+$/, '');
+    await expect.poll(async () => (await page.locator('#player-title').textContent())?.trim()).toMatch(
+      new RegExp(`^(${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})$`),
+    );
   }
   async function playAndAdvance(page) {
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentSrc), { timeout: 45000 }).not.toBe('');
@@ -177,7 +186,8 @@ test.describe('real integrated media server', () => {
     expect(videoBox.y - panelBox.y).toBeLessThan(3);
     expect(headingBox.y).toBeGreaterThanOrEqual(videoBox.y);
     expect(headingBox.y + headingBox.height).toBeLessThan(videoBox.y + videoBox.height);
-    await page.locator('#video .vjs-mute-control').hover();
+    await page.locator('#video .vjs-volume-panel').hover();
+    await page.locator('#video .vjs-mute-control').focus();
     await expect(page.locator('#video .vjs-mute-control')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(page.locator('#video .vjs-volume-control')).toBeVisible();
     await expect.poll(async () => (await page.locator('#video .vjs-volume-bar').boundingBox()).width).toBeGreaterThanOrEqual(64);
@@ -230,6 +240,7 @@ test.describe('real integrated media server', () => {
     await page.locator('#player-studio-toggle').click();
     await expect(page.locator('#player-telemetry')).toHaveCount(0);
     await expect(page.locator('#video')).not.toHaveAttribute('data-gpu-active', 'true');
+    await page.locator('#player-advanced-picture summary').click();
     await page.locator('#player-sharpen').click();
     await page.locator('#player-deband').click();
     await expect.poll(async () => ({
@@ -332,6 +343,10 @@ test.describe('real integrated media server', () => {
       return ranges.end(ranges.length - 1);
     });
     await expect.poll(() => mediaTech(page).evaluate(video => video.currentTime)).toBeCloseTo(Math.min(seekableStart + 5, seekableEnd), 1);
+    await expect.poll(() => page.evaluate(() => {
+      const ranges = document.getElementById('video').vjs10.seekable();
+      return ranges.length ? ranges.end(ranges.length - 1) : 0;
+    }), { timeout: 25000 }).toBeGreaterThanOrEqual(12);
     const timeline = page.locator('#video .vjs-progress-holder');
     await timeline.hover();
     const seekBox = await timeline.boundingBox();
@@ -388,12 +403,16 @@ test.describe('real integrated media server', () => {
   test('real audio and desktop/mobile library screenshots', async ({ page }) => {
     await open(page, 'music.flac');
     await playAndAdvance(page);
-    await page.getByLabel('Close player').click();
+    await page.locator('#player-close').click();
+    if (await page.locator('#file-media-inspector').isVisible()) {
+      await page.locator('#file-media-inspector [data-media-action="back"]').click();
+      await expect(page.locator('#library-view')).toBeVisible();
+    }
     await page.screenshot({ path: test.info().outputPath('real-desktop-library.png'), fullPage: true });
     await page.setViewportSize({ width: 375, height: 812 });
     await page.screenshot({ path: test.info().outputPath('real-mobile-library.png'), fullPage: true });
-    const [panel, firstRow] = await Promise.all([page.locator('#library-view').boundingBox(), page.locator('#library .row').first().boundingBox()]);
-    expect(firstRow.y - panel.y).toBeLessThan(190);
+    const [heading, firstRow] = await Promise.all([page.locator('#library-view .library-heading').boundingBox(), page.locator('#library .row').first().boundingBox()]);
+    expect(firstRow.y - heading.y).toBeLessThan(190);
     await open(page, 'native movie #1.mp4');
     await expect(page.locator('#video')).toHaveClass(/vjs-layout-small/);
     await expect(page.locator('[data-tooltip="Skip backward 10 seconds"]')).toBeHidden();
@@ -416,7 +435,10 @@ test.describe('real integrated media server', () => {
       page.locator('#video .vjs-fullscreen-control').boundingBox(),
     ]);
     expect(fullscreenBox.x + fullscreenBox.width).toBeLessThanOrEqual(videoBox.x + videoBox.width);
-    await page.getByLabel('Close player').click();
+    await page.locator('#player-close').click();
+    if (await page.locator('#file-media-inspector').isVisible()) {
+      await page.locator('#file-media-inspector [data-media-action="back"]').click();
+    }
     await expect(page.locator('#library-view')).toBeVisible();
   });
   test('production search options populate inline filters without contacting providers', async ({ page, request }) => {

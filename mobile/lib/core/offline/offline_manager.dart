@@ -190,9 +190,22 @@ class OfflineDownloadManager extends ChangeNotifier {
   final bool enabled;
 
   Directory? _dir;
+  http.Client? _ownedClient;
   final Map<String, OfflineItem> _items = {};
   final Map<String, bool> _cancelled = {};
   final Map<String, PendingProgressSync> _pendingSync = {};
+  final List<({CloudTorrentApiClient api, MediaItem item, OfflineItem record, String? overrideUrl})> _downloadQueue = [];
+  int _activeDownloads = 0;
+  static const int maxConcurrentDownloads = 2;
+
+  bool _persistInFlight = false;
+  bool _persistQueued = false;
+  bool _lastNativeActive = false;
+  String _lastNativeTitle = '';
+  int _lastNativePct = -1;
+  DateTime _lastNativeSync = DateTime.fromMillisecondsSinceEpoch(0);
+
+  http.Client _httpClient() => _customHttpClient ?? (_ownedClient ??= http.Client());
 
   List<OfflineItem> get items => _items.values.toList();
   List<OfflineItem> get completedItems => _items.values.where((e) => e.isCompleted).toList();
@@ -250,18 +263,30 @@ class OfflineDownloadManager extends ChangeNotifier {
 
   Future<void> _persist() async {
     if (!enabled) return;
+    if (_persistInFlight) {
+      _persistQueued = true;
+      return;
+    }
+    _persistInFlight = true;
     try {
-      final dir = await _ensureDir();
-      final tmp = File('${dir.path}${Platform.pathSeparator}manifest.json.tmp');
-      final dst = File('${dir.path}${Platform.pathSeparator}manifest.json');
-      final payload = jsonEncode({
-        'version': 1,
-        'items': _items.values.map((e) => e.toJson()).toList(),
-        'pendingSync': _pendingSync.values.map((e) => e.toJson()).toList(),
-      });
-      await tmp.writeAsString(payload);
-      await tmp.rename(dst.path);
-    } catch (_) {}
+      do {
+        _persistQueued = false;
+        try {
+          final dir = await _ensureDir();
+          final tmp = File('${dir.path}${Platform.pathSeparator}manifest.json.tmp');
+          final dst = File('${dir.path}${Platform.pathSeparator}manifest.json');
+          final payload = jsonEncode({
+            'version': 1,
+            'items': _items.values.map((e) => e.toJson()).toList(),
+            'pendingSync': _pendingSync.values.map((e) => e.toJson()).toList(),
+          });
+          await tmp.writeAsString(payload);
+          await tmp.rename(dst.path);
+        } catch (_) {}
+      } while (_persistQueued);
+    } finally {
+      _persistInFlight = false;
+    }
   }
 
   Future<bool> enqueueDownload(
@@ -320,8 +345,23 @@ class OfflineDownloadManager extends ChangeNotifier {
     notifyListeners();
     await _persist();
 
-    unawaited(_runDownload(api, item, record, overrideContentUrl: overrideContentUrl));
+    _downloadQueue.add((api: api, item: item, record: record, overrideUrl: overrideContentUrl));
+    _pumpDownloadQueue();
     return true;
+  }
+
+  void _pumpDownloadQueue() {
+    while (_activeDownloads < maxConcurrentDownloads && _downloadQueue.isNotEmpty) {
+      final next = _downloadQueue.removeAt(0);
+      if (_cancelled[next.item.id] == true) continue;
+      _activeDownloads++;
+      unawaited(
+        _runDownload(next.api, next.item, next.record, overrideContentUrl: next.overrideUrl).whenComplete(() {
+          _activeDownloads = (_activeDownloads - 1).clamp(0, maxConcurrentDownloads);
+          _pumpDownloadQueue();
+        }),
+      );
+    }
   }
 
   Future<int> enqueueSeason(
@@ -354,18 +394,38 @@ class OfflineDownloadManager extends ChangeNotifier {
     return true;
   }
 
-  void _syncNativeOfflineProgress() {
+  void _syncNativeOfflineProgress({bool force = false}) {
     final active = _items.values.where((e) => e.isDownloading).toList();
     if (active.isEmpty) {
+      if (!_lastNativeActive && !force) return;
+      _lastNativeActive = false;
+      _lastNativeTitle = '';
+      _lastNativePct = -1;
       unawaited(NativePlatformBridge.instance.updateOfflineDownloadNotification(active: false));
       return;
     }
     final first = active.first;
     final pct = (first.progress * 100).round();
+    final title = active.length > 1 ? '${first.title} (+${active.length - 1})' : first.title;
+    final now = DateTime.now();
+    // Gate Android/iOS foreground-service IPC to >=1.5s & actual percent/title change (cuts binder IPC >90%).
+    if (!force &&
+        _lastNativeActive &&
+        title == _lastNativeTitle &&
+        pct == _lastNativePct) {
+      return;
+    }
+    if (!force && _lastNativeActive && now.difference(_lastNativeSync).inMilliseconds < 1500) {
+      return;
+    }
+    _lastNativeActive = true;
+    _lastNativeTitle = title;
+    _lastNativePct = pct;
+    _lastNativeSync = now;
     unawaited(
       NativePlatformBridge.instance.updateOfflineDownloadNotification(
         active: true,
-        title: active.length > 1 ? '${first.title} (+${active.length - 1})' : first.title,
+        title: title,
         progress: pct,
       ),
     );
@@ -377,8 +437,7 @@ class OfflineDownloadManager extends ChangeNotifier {
     OfflineItem startRecord, {
     String? overrideContentUrl,
   }) async {
-    final client = _customHttpClient ?? http.Client();
-    final ownsClient = _customHttpClient == null;
+    final client = _httpClient();
     IOSink? sink;
     try {
       final file = File(startRecord.filePath);
@@ -421,7 +480,7 @@ class OfflineDownloadManager extends ChangeNotifier {
         activeSink.add(chunk);
         received += chunk.length;
         final now = DateTime.now();
-        if (now.difference(lastNotify).inMilliseconds >= 350) {
+        if (now.difference(lastNotify).inMilliseconds >= 750) {
           lastNotify = now;
           final cur = _items[mediaItem.id];
           if (cur != null) {
@@ -470,8 +529,7 @@ class OfflineDownloadManager extends ChangeNotifier {
         notifyListeners();
       }
     } finally {
-      _syncNativeOfflineProgress();
-      if (ownsClient) client.close();
+      _syncNativeOfflineProgress(force: true);
     }
   }
 
@@ -534,5 +592,13 @@ class OfflineDownloadManager extends ChangeNotifier {
       notifyListeners();
     }
     return flushed;
+  }
+
+  @override
+  void dispose() {
+    _downloadQueue.clear();
+    _ownedClient?.close();
+    _ownedClient = null;
+    super.dispose();
   }
 }

@@ -1143,7 +1143,7 @@ function render() {
     text('stat-disk', sys.set ? t`of ${bytes(sys.diskTotal)}` : 'available');
   }
   const warnings = state.Health?.Warnings || [];
-  text('health-warning', warnings.join(' · ') || (state.Health?.Status === 'degraded' ? t('Server health is degraded.') : ''));
+  text('health-warning', warnings.map(w => t(w)).join(' · ') || (state.Health?.Status === 'degraded' ? t('Server health is degraded.') : ''));
   $('health-warning').hidden = !$('health-warning').textContent;
   const effectiveDown = state.RateLimit?.active ? state.RateLimit.downloadRateLimit : state.Config?.DownloadRateLimit;
   const effectiveUp = state.RateLimit?.active ? state.RateLimit.uploadRateLimit : state.Config?.UploadRateLimit;
