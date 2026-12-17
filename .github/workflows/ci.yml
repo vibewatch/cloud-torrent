@@ -293,7 +293,7 @@ jobs:
           curl -fsS -u admin:SmokePass123! http://127.0.0.1:13000/api/state | grep -q '"Available":true'
           echo "Docker runtime smoke test passed (UID=10001, /healthz, /readyz, FFmpeg available, auth enforced)."
       - name: Scan container image with Trivy (CRITICAL fixed CVEs)
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: cloud-torrent:ci-smoke
           format: table
