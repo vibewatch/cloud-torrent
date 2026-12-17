@@ -83,7 +83,7 @@ jobs:
         run: |
           flutter build apk --release --split-per-abi
           flutter build apk --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cloud-torrent-android-apk
           path: mobile/build/app/outputs/flutter-apk/*.apk
@@ -110,7 +110,7 @@ jobs:
           mkdir -p build/ios/ipa/Payload
           cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
           (cd build/ios/ipa && zip -qry CloudTorrent-unsigned.ipa Payload)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cloud-torrent-ios-unsigned-ipa
           path: mobile/build/ios/ipa/CloudTorrent-unsigned.ipa
