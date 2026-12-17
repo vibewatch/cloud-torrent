@@ -22,6 +22,7 @@ test('release workflow is driven by successful merged PRs and uses dev as integr
   assert.match(ci, /--shard="\$SHARD\/2"/);
   assert.match(ci, /needs: release_draft/);
   assert.match(ci, /needs: \[release_draft, release_binaries, release_mobile, build_docker\]/);
+  assert.match(ci, /gh release edit "\$RELEASE_TAG" --repo "\$GITHUB_REPOSITORY" --draft=false/);
   assert.match(release, /workflows: \["CI"\]/);
   assert.match(release, /commits\/\$\{TESTED_SHA\}\/pulls/);
   assert.match(release, /merged_at != null/);
@@ -30,6 +31,7 @@ test('release workflow is driven by successful merged PRs and uses dev as integr
   assert.match(release, /gh workflow run ci\.yml --ref "\$\{NEXT_TAG\}"/);
   assert.match(release, /gh pr merge --auto --merge "release\/sync-\$\{NEXT_TAG\}"/);
   assert.match(release, /REMOTE_SYNC=.*git ls-remote/);
+  assert.match(release, /actions\/runs\/\$\{run\}\/approve/);
   assert.match(release, /\^chore\\\(release\\\):\\ v0\\\.1\\\.\[0-9\]\+\$/);
   assert.equal((dependabot.match(/target-branch: "dev"/g) || []).length, 5);
 });
@@ -44,7 +46,7 @@ test('release targets and package names are intentionally compact and consistent
   assert.doesNotMatch(goreleaser, /nfpms:|goarm:|['"]386['"]/);
   assert.match(goreleaser, /name_template: "\{\{ \.ProjectName \}\}_\{\{ \.Version \}\}_\{\{ \.Os \}\}_\{\{ \.Arch \}\}"/);
   assert.match(goreleaser, /name_template: SHA256SUMS-desktop\.txt/);
-  assert.match(goreleaser, /release:\n  draft: true/);
+  assert.match(goreleaser, /release:\n  disable: true/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_android_arm64-v8a\.apk/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_android_universal\.apk/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_ios_unsigned\.ipa/);

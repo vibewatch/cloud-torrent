@@ -297,6 +297,13 @@ jobs:
         env:
           GITHUB_USER: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload desktop assets to the canonical draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/cloud-torrent_*.tar.gz dist/cloud-torrent_*.zip \
+            dist/SHA256SUMS-desktop.txt --clobber
 
   release_mobile:
     name: Build & attach Mobile APK/IPA to Release
@@ -325,7 +332,7 @@ jobs:
           FLEET_DEPLOY_ENABLED: ${{ vars.FLEET_DEPLOY_ENABLED }}
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > /tmp/release-assets.txt
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets.txt
           VERSION="${RELEASE_TAG#v}"
           for asset in \
             "cloud-torrent_${VERSION}_linux_amd64.tar.gz" "cloud-torrent_${VERSION}_linux_arm64.tar.gz" \
@@ -335,9 +342,9 @@ jobs:
             "cloud-torrent_${VERSION}_ios_unsigned.ipa" SHA256SUMS-desktop.txt SHA256SUMS-mobile.txt; do
             grep -Fxq "$asset" /tmp/release-assets.txt || { echo "::error::Missing $asset"; exit 1; }
           done
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           if [[ "${FLEET_DEPLOY_ENABLED:-false}" == "true" ]]; then
-            gh workflow run deploy.yml --ref main -f "tag=$RELEASE_TAG"
+            gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f "tag=$RELEASE_TAG"
           fi
 
   build_docker:

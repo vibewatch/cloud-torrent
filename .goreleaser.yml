@@ -28,7 +28,7 @@ archives:
 checksum:
   name_template: SHA256SUMS-desktop.txt
 release:
-  draft: true
+  disable: true
 changelog:
   sort: asc
   filters:
