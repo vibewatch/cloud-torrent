@@ -46,7 +46,7 @@ jobs:
             echo "main moved beyond tested commit; deferring to the newer CI run."
             exit 0
           fi
-          if [[ "$(git log -1 --format=%s)" == chore\(release\):* ]] || git tag --points-at HEAD 'v*' | grep -q .; then
+          if [[ "$(git log -1 --format=%s)" =~ ^chore\(release\):\ v0\.1\.[0-9]+$ ]] || git tag --points-at HEAD 'v*' | grep -q .; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "tested commit is already a release commit."
             exit 0
@@ -79,7 +79,11 @@ jobs:
           done
 
           LAST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
-          RANGE="${LAST_TAG:+${LAST_TAG}..}${TESTED_SHA}"
+          if [[ -n "${LAST_TAG}" ]]; then
+            RANGE="${LAST_TAG}..${TESTED_SHA}"
+          else
+            RANGE="${TESTED_SHA}^..${TESTED_SHA}"
+          fi
           node scripts/prepare-release.mjs --version "${NEXT_VERSION}" --range "${RANGE}"
 
           git config user.name "github-actions[bot]"

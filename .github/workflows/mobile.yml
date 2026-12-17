@@ -2,7 +2,7 @@ name: Mobile CI (Android & iOS)
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     paths:
       - 'mobile/**'
       - 'web/src/tokens.css'

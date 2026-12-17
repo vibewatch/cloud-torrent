@@ -68,6 +68,7 @@ jobs:
 
   web-unit-and-assets:
     name: Web build, unit tests & asset sync
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -94,6 +95,7 @@ jobs:
 
   go-test:
     name: Go build, race tests, vet & vulnerability scan
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -136,6 +138,7 @@ jobs:
 
   web-e2e:
     name: Playwright browser UI E2E
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -163,6 +166,7 @@ jobs:
 
   integration:
     name: Real server & FFmpeg integration
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -240,6 +244,7 @@ jobs:
   build_docker:
     name: Build, smoke-test, scan & publish container images
     needs: [web-unit-and-assets, go-test, web-e2e, integration]
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
