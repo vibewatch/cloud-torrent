@@ -22,6 +22,7 @@ test('release workflow is driven by successful merged PRs and uses dev as integr
   assert.match(ci, /--shard="\$SHARD\/2"/);
   assert.match(ci, /needs: release_draft/);
   assert.match(ci, /needs: \[release_draft, release_binaries, release_mobile, build_docker\]/);
+  assert.match(ci, /gh release edit "\$RELEASE_TAG" --repo "\$GITHUB_REPOSITORY" --draft=false/);
   assert.match(release, /workflows: \["CI"\]/);
   assert.match(release, /commits\/\$\{TESTED_SHA\}\/pulls/);
   assert.match(release, /merged_at != null/);
