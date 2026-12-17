@@ -337,7 +337,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Sign published release image with Cosign (public repos only)
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
-        uses: sigstore/cosign-installer@v3.8.2
+        uses: sigstore/cosign-installer@v4.1.4
       - name: Execute Cosign keyless sign
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
         run: cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.docker_push.outputs.digest }}"
