@@ -45,7 +45,7 @@ test('release targets and package names are intentionally compact and consistent
   assert.doesNotMatch(goreleaser, /nfpms:|goarm:|['"]386['"]/);
   assert.match(goreleaser, /name_template: "\{\{ \.ProjectName \}\}_\{\{ \.Version \}\}_\{\{ \.Os \}\}_\{\{ \.Arch \}\}"/);
   assert.match(goreleaser, /name_template: SHA256SUMS-desktop\.txt/);
-  assert.match(goreleaser, /release:\n  draft: true/);
+  assert.match(goreleaser, /release:\n  disable: true/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_android_arm64-v8a\.apk/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_android_universal\.apk/);
   assert.match(mobile, /cloud-torrent_\$\{RELEASE_VERSION\}_ios_unsigned\.ipa/);

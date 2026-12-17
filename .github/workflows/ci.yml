@@ -297,6 +297,13 @@ jobs:
         env:
           GITHUB_USER: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload desktop assets to the canonical draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/cloud-torrent_*.tar.gz dist/cloud-torrent_*.zip \
+            dist/SHA256SUMS-desktop.txt --clobber
 
   release_mobile:
     name: Build & attach Mobile APK/IPA to Release
