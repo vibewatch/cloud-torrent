@@ -15,10 +15,15 @@ test('release workflow is driven by successful merged PRs and uses dev as integr
   assert.match(ci, /push:\s*\n\s+branches: \[main, dev\]/);
   assert.match(ci, /sync-dev-release-pr/);
   assert.match(ci, /gh pr create --base main --head dev/);
+  for (const job of ['web-unit-and-assets', 'go-test', 'web-e2e', 'integration', 'build_docker']) {
+    assert.match(ci, new RegExp(`  ${job}:\\\\n(?:    .*\\\\n)*?    if: github\\\\.event_name != 'push' \\\\|\\\\| github\\\\.ref != 'refs/heads/dev'`));
+  }
   assert.match(release, /workflows: \["CI"\]/);
   assert.match(release, /commits\/\$\{TESTED_SHA\}\/pulls/);
   assert.match(release, /merged_at != null/);
+  assert.match(release, /RANGE="\$\{TESTED_SHA\}\^\.\.\$\{TESTED_SHA\}"/);
   assert.match(release, /git push origin HEAD:main "\$\{NEXT_TAG\}"/);
+  assert.match(release, /\^chore\\\(release\\\):\\ v0\\\.1\\\.\[0-9\]\+\$/);
   assert.equal((dependabot.match(/target-branch: "dev"/g) || []).length, 5);
 });
 
