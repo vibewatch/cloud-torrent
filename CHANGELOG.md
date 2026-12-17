@@ -4,6 +4,25 @@ All notable changes to **Cloud Torrent** are documented in this file. Cloud Torr
 
 ---
 
+## [0.1.125] — Automated Release (2026-12-17)
+
+- fix: stabilize CI persistence tests (`1669606`)
+- fix: make release retries idempotent (`36c594a`)
+- ci: harden release and deployment pipelines (`216c0c4`)
+- chore(deps): Bump @videojs/html from 10.8.0 to 10.9.0 (#86) (`954fab0`)
+- ci: avoid duplicate dev pipelines (`ed7bee3`)
+- chore(deps-dev): Bump vite from 8.4.1 to 8.4.2 (#84) (`3c12d86`)
+- chore(deps-dev): Bump tsx from 4.23.15 to 4.23.16 (#85) (`b8b9a88`)
+- chore(deps): Bump docker/setup-buildx-action from 4.3.0 to 4.4.1 (#83) (`7aa5744`)
+- chore(deps): Bump sigstore/cosign-installer from 3.8.2 to 4.1.4 (#82) (`97b5dd1`)
+- chore(deps): Bump actions/upload-artifact from 4 to 7 (#81) (`c934c56`)
+- chore(deps): Bump aquasecurity/trivy-action from 0.35.0 to 0.36.0 (#80) (`ba58a8e`)
+- chore(deps): Bump actions/setup-java from 4 to 6 (#79) (`ee22124`)
+- fix: preserve transfer error alerts (`748dfb6`)
+- ci: streamline release workflow (`70592a1`)
+
+---
+
 ## [0.1.124] — Complete Multi-Platform Official Release (Binaries + GHCR Docker + Mobile APK/IPA)
 
 ### Highlights (Cumulative since v0.1.119)

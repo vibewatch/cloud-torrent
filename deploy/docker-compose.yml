@@ -1,6 +1,6 @@
 services:
   cloud-torrent:
-    image: ghcr.io/vibewatch/cloud-torrent:0.1.124
+    image: ghcr.io/vibewatch/cloud-torrent:0.1.125
     container_name: cloud-torrent
     restart: unless-stopped
     user: "10001:10001"
