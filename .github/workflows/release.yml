@@ -98,6 +98,20 @@ jobs:
             NEXT_TAG="v${NEXT_VERSION}"
           done
 
+          REMOTE_SYNC="$(git ls-remote origin "refs/heads/release/sync-${NEXT_TAG}" | cut -f1)"
+          if [[ -n "${REMOTE_SYNC}" ]]; then
+            git fetch origin "refs/heads/release/sync-${NEXT_TAG}"
+            if [[ "$(git rev-parse FETCH_HEAD^)" != "${TESTED_SHA}" ]]; then
+              echo "::error::Existing synchronization branch is not based on the tested main commit."
+              exit 1
+            fi
+            git checkout --detach FETCH_HEAD
+            git tag -a "${NEXT_TAG}" -m "Cloud Torrent ${NEXT_TAG}"
+            git push origin "${NEXT_TAG}"
+            gh workflow run ci.yml --ref "${NEXT_TAG}"
+            exit 0
+          fi
+
           if [[ -n "${LAST_TAG}" ]]; then
             BASE="$(git merge-base "${LAST_TAG}" "${TESTED_SHA}" 2>/dev/null || true)"
             RANGE="${BASE:-${LAST_TAG}}..${TESTED_SHA}"
@@ -114,9 +128,11 @@ jobs:
           if ! git push origin HEAD:main; then
             echo "main requires a PR; creating an automatic version synchronization PR."
             git push origin "HEAD:refs/heads/release/sync-${NEXT_TAG}"
-            gh pr create --base main --head "release/sync-${NEXT_TAG}" \
-              --title "chore(release): v${NEXT_VERSION}" \
-              --body "Synchronize release version metadata for ${NEXT_TAG}. This PR is automatically merged after required checks pass."
+            if [[ -z "$(gh pr list --base main --head "release/sync-${NEXT_TAG}" --state open --json number --jq '.[0].number // ""')" ]]; then
+              gh pr create --base main --head "release/sync-${NEXT_TAG}" \
+                --title "chore(release): v${NEXT_VERSION}" \
+                --body "Synchronize release version metadata for ${NEXT_TAG}. This PR is automatically merged after required checks pass."
+            fi
             gh workflow run ci.yml --ref "release/sync-${NEXT_TAG}"
             gh pr merge --auto --merge "release/sync-${NEXT_TAG}"
           fi

@@ -29,6 +29,7 @@ test('release workflow is driven by successful merged PRs and uses dev as integr
   assert.match(release, /git push origin HEAD:main/);
   assert.match(release, /gh workflow run ci\.yml --ref "\$\{NEXT_TAG\}"/);
   assert.match(release, /gh pr merge --auto --merge "release\/sync-\$\{NEXT_TAG\}"/);
+  assert.match(release, /REMOTE_SYNC=.*git ls-remote/);
   assert.match(release, /\^chore\\\(release\\\):\\ v0\\\.1\\\.\[0-9\]\+\$/);
   assert.equal((dependabot.match(/target-branch: "dev"/g) || []).length, 5);
 });
