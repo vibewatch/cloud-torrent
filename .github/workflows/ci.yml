@@ -154,7 +154,7 @@ jobs:
         run: npm run test:e2e
       - name: Upload Playwright failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-ui-failures
           path: test-results/
@@ -187,7 +187,7 @@ jobs:
         run: npm run test:integration
       - name: Upload integration failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-failures
           path: test-results/
