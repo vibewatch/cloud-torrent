@@ -198,7 +198,7 @@ class OfflineDownloadManager extends ChangeNotifier {
   int _activeDownloads = 0;
   static const int maxConcurrentDownloads = 2;
 
-  bool _persistInFlight = false;
+  Completer<void>? _persistTask;
   bool _persistQueued = false;
   bool _lastNativeActive = false;
   String _lastNativeTitle = '';
@@ -263,11 +263,13 @@ class OfflineDownloadManager extends ChangeNotifier {
 
   Future<void> _persist() async {
     if (!enabled) return;
-    if (_persistInFlight) {
+    final active = _persistTask;
+    if (active != null) {
       _persistQueued = true;
-      return;
+      return active.future;
     }
-    _persistInFlight = true;
+    final task = Completer<void>();
+    _persistTask = task;
     try {
       do {
         _persistQueued = false;
@@ -285,7 +287,8 @@ class OfflineDownloadManager extends ChangeNotifier {
         } catch (_) {}
       } while (_persistQueued);
     } finally {
-      _persistInFlight = false;
+      _persistTask = null;
+      task.complete();
     }
   }
 

@@ -78,7 +78,7 @@ func TestP2PNodeCachesPersistReloadAndSkipUnchangedWrites(t *testing.T) {
 		t.Fatalf("Chtimes: %v", err)
 	}
 	e1.mut.Lock()
-	e1.persistNodeCachesLocked()
+	e1.persistBTDHTNodesLocked(nil)
 	e1.mut.Unlock()
 	infoAfter, err := os.Stat(btPath)
 	if err != nil {
@@ -86,6 +86,13 @@ func TestP2PNodeCachesPersistReloadAndSkipUnchangedWrites(t *testing.T) {
 	}
 	if !infoAfter.ModTime().Equal(past) {
 		t.Fatalf("expected unchanged bt-dht-nodes.json not to be rewritten (mtime %v != %v)", infoAfter.ModTime(), past)
+	}
+	e1.mut.Lock()
+	e1.persistBTDHTNodesLocked([]btDHTNodeEntry{{Addr: "9.9.9.9:6881", LastGood: time.Now().UTC().Unix()}})
+	e1.mut.Unlock()
+	infoAfter, err = os.Stat(btPath)
+	if err != nil || infoAfter.ModTime().Equal(past) {
+		t.Fatalf("expected changed BT DHT cache to be rewritten: %v", err)
 	}
 
 	// Record an eD2K server health update and ensure saveED2KServersLocked atomically replaces existing file.
@@ -195,4 +202,3 @@ func TestSelectActiveED2KServersExponentialBackoff(t *testing.T) {
 		t.Fatalf("expected oldest-tried fallback first, got %+v", fb)
 	}
 }
-
