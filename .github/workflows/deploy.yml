@@ -1,0 +1,76 @@
+name: Fleet deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (vX.Y.Z)
+        required: true
+        type: string
+      servers:
+        description: Optional comma-separated inventory node names
+        required: false
+        type: string
+      canary:
+        description: Canary node name
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy verified release to fleet
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Download and verify release binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -qx false
+          VERSION="${RELEASE_TAG#v}"
+          ARCHIVE="cloud-torrent_${VERSION}_linux_amd64.tar.gz"
+          mkdir -p /tmp/cloud-torrent-release
+          cd /tmp/cloud-torrent-release
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -p "$ARCHIVE" -p SHA256SUMS-desktop.txt
+          grep -F " $ARCHIVE" SHA256SUMS-desktop.txt | sha256sum -c -
+          tar -xzf "$ARCHIVE"
+          chmod +x cloud-torrent
+          test "$(./cloud-torrent --version)" = "$VERSION"
+      - name: Restore fleet inventory and SSH host keys
+        env:
+          FLEET_INVENTORY: ${{ secrets.FLEET_INVENTORY }}
+          FLEET_SSH_KEY: ${{ secrets.FLEET_SSH_KEY }}
+          FLEET_KNOWN_HOSTS: ${{ secrets.FLEET_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$FLEET_INVENTORY"
+          test -n "$FLEET_SSH_KEY"
+          test -n "$FLEET_KNOWN_HOSTS"
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$FLEET_INVENTORY" > "$RUNNER_TEMP/fleet.conf"
+          printf '%s\n' "$FLEET_SSH_KEY" > "$HOME/.ssh/cloud-torrent-fleet"
+          printf '%s\n' "$FLEET_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/cloud-torrent-fleet" "$HOME/.ssh/known_hosts" "$RUNNER_TEMP/fleet.conf"
+      - name: Deploy and rollback fleet on failure
+        env:
+          SERVERS: ${{ inputs.servers }}
+          CANARY: ${{ inputs.canary }}
+        run: |
+          set -euo pipefail
+          args=(--binary /tmp/cloud-torrent-release/cloud-torrent --inventory "$RUNNER_TEMP/fleet.conf" --timeout 60)
+          [[ -z "$SERVERS" ]] || args+=(--servers "$SERVERS")
+          [[ -z "$CANARY" ]] || args+=(--canary "$CANARY")
+          scripts/deploy-fleet.sh "${args[@]}"

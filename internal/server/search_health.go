@@ -350,6 +350,8 @@ func (s *Server) loadProviderHealth() {
 }
 
 func (s *Server) saveProviderHealth() {
+	s.providerHealthSaveMu.Lock()
+	defer s.providerHealthSaveMu.Unlock()
 	path := s.providerHealthStatePath()
 	if path == "" {
 		return

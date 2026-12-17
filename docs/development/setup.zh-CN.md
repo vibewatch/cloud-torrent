@@ -110,6 +110,7 @@ goreleaser build --snapshot --config .goreleaser.yml
 ```
 
 - **锁定引擎源码**：`third_party/torrent` 保存支持 v2 的 `anacrolix/torrent` 本地源码及修复说明（见 `third_party/README.md`）。保留 BitTorrent v1 与混合协议支持（仍为活跃标准）；在 DHT 上游移除 `Settish.Iter` 前保持 `github.com/anacrolix/stm v0.5.0`。
-- **分支流程**：日常开发在 `dev`。每次成功推送 `dev` 后会更新唯一的滚动 `dev -> main` Release PR；只有合并该 PR 才会运行完整 `main` CI，并在 CI 成功后自动触发发布流程。
+- **分支流程**：日常开发在 `dev`。指向 `dev` 的 PR 仅运行受影响的 CI 层，并始终提供稳定的 `CI gate`；合并后的 `dev` push 只更新唯一的滚动 `dev -> main` Release PR。`dev -> main` PR 与 tag 始终运行完整受保护分支 CI，只有合并后 `main` CI 成功才触发自动发布流程。
 - **版本号策略（`0.1.N`）**：发布流程确认通过测试的 `main` 提交确实来自已合并 PR 后自动递增修订号，同步更新 `cmd/cloud-torrent/main.go`、`mobile/pubspec.yaml`、`deploy/docker-compose.yml` 与 [`CHANGELOG.md`](../../CHANGELOG.md)，再创建对应的 `v0.1.N` 标签，由标签 CI 完成发布。
+- **原子发布**：tag 先创建草稿 Release，再并行构建桌面、移动端和镜像；所有产物与校验和就绪后才公开。如果 `main` 分支保护拒绝直接版本提交，流程会创建自动合并的同步 PR；tag 仍显式触发 CI，不受 GitHub 工作流递归限制影响。
 - **发布产物**：桌面端仅保留 Linux、macOS、Windows 的 `amd64` 与 `arm64`，统一命名为 `cloud-torrent_<版本>_<系统>_<架构>`；移动端保留 Android arm64 APK、通用 APK 和未签名 iOS IPA，使用相同版本化命名，不再重复产出 32 位和逐 ABI 包。

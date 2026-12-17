@@ -370,12 +370,8 @@ func (e *Engine) persistNodeCachesLocked() {
 	now := time.Now().Unix()
 
 	// 1. BitTorrent DHT good nodes
+	var live []btDHTNodeEntry
 	if e.client != nil {
-		merged := make(map[string]btDHTNodeEntry, len(e.btDHTCached)+64)
-		for _, prev := range e.btDHTCached {
-			merged[prev.Addr] = prev
-		}
-		liveCount := 0
 		for _, ds := range e.client.DhtServers() {
 			wrapper, ok := ds.(torrent.AnacrolixDhtServerWrapper)
 			if !ok || wrapper.Server == nil {
@@ -390,41 +386,15 @@ func (e *Engine) persistNodeCachesLocked() {
 				if !ok {
 					continue
 				}
-				liveCount++
-				merged[canon] = btDHTNodeEntry{
+				live = append(live, btDHTNodeEntry{
 					Addr:     canon,
 					ID:       hex.EncodeToString(ni.ID[:]),
 					LastGood: now,
-				}
+				})
 			}
 		}
-		if len(merged) > 0 {
-			list := make([]btDHTNodeEntry, 0, len(merged))
-			for _, entry := range merged {
-				list = append(list, entry)
-			}
-			sort.Slice(list, func(i, j int) bool {
-				if list[i].LastGood != list[j].LastGood {
-					return list[i].LastGood > list[j].LastGood
-				}
-				return list[i].Addr < list[j].Addr
-			})
-			if len(list) > maxCachedBTDHTNodes {
-				list = list[:maxCachedBTDHTNodes]
-			}
-			e.btDHTCached = list
-			sum := digestBTDHTNodes(list)
-			if sum != e.btDHTDigest {
-				payload, err := json.Marshal(btDHTNodeCache{UpdatedAt: now, Nodes: list})
-				if err == nil {
-					if err := writeStateFile(e.cacheDir, btDHTCacheFilename, append(payload, '\n'), true); err == nil {
-						e.btDHTDigest = sum
-					}
-				}
-			}
-		}
-		_ = liveCount
 	}
+	e.persistBTDHTNodesLocked(live)
 
 	// 2. KAD good nodes
 	if e.kadNode != nil {
@@ -438,6 +408,7 @@ func (e *Engine) persistNodeCachesLocked() {
 						e.kadDigest = sum
 					}
 				}
+
 			}
 		}
 	}
@@ -450,6 +421,43 @@ func (e *Engine) persistNodeCachesLocked() {
 			if err := e.saveED2KServersLocked(); err == nil {
 				e.ed2kSrvDigest = sum
 			}
+		}
+	}
+}
+
+func (e *Engine) persistBTDHTNodesLocked(live []btDHTNodeEntry) {
+	merged := make(map[string]btDHTNodeEntry, len(e.btDHTCached)+len(live))
+	for _, prev := range e.btDHTCached {
+		merged[prev.Addr] = prev
+	}
+	for _, entry := range live {
+		merged[entry.Addr] = entry
+	}
+	if len(merged) == 0 {
+		return
+	}
+	list := make([]btDHTNodeEntry, 0, len(merged))
+	for _, entry := range merged {
+		list = append(list, entry)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].LastGood != list[j].LastGood {
+			return list[i].LastGood > list[j].LastGood
+		}
+		return list[i].Addr < list[j].Addr
+	})
+	if len(list) > maxCachedBTDHTNodes {
+		list = list[:maxCachedBTDHTNodes]
+	}
+	e.btDHTCached = list
+	sum := digestBTDHTNodes(list)
+	if sum == e.btDHTDigest {
+		return
+	}
+	payload, err := json.Marshal(btDHTNodeCache{UpdatedAt: time.Now().Unix(), Nodes: list})
+	if err == nil {
+		if err := writeStateFile(e.cacheDir, btDHTCacheFilename, append(payload, '\n'), true); err == nil {
+			e.btDHTDigest = sum
 		}
 	}
 }

@@ -237,6 +237,8 @@ labels:
 
 Never overwrite a running binary in place (Linux returns `ETXTBSY`). Always stage, verify checksum, atomically rename, restart, and verify health endpoints.
 
+The `Fleet deployment` workflow verifies the published Linux amd64 binary against `SHA256SUMS-desktop.txt` and uses the `production` environment. Configure `FLEET_INVENTORY`, `FLEET_SSH_KEY` and `FLEET_KNOWN_HOSTS` as environment secrets; inventory SSH keys should reference `~/.ssh/cloud-torrent-fleet`. The optional `FLEET_DEPLOY_ENABLED=true` repository variable dispatches the workflow after publication; manual dispatch also supports a canary and explicit server list. If a later server fails, earlier successful servers are rolled back in reverse order.
+
 ### Binary Upgrade Procedure (`systemd`)
 
 ```sh

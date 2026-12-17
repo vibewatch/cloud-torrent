@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,6 +290,7 @@ func TestMirrorSoftFailuresClearDeadPreferredHostAndTrackerBackoff(t *testing.T)
 		if r.URL.Host == "u5m2egbz.529076.xyz" {
 			return searchHTTPResponse(`<html><body><a href="/detail/1">Movie 2024 1080p</a><a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">Magnet</a></body></html>`), nil
 		}
+
 		return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody, Header: make(http.Header)}, nil
 	})}
 	_, _, _ = s.fetchProviderMirrorHTML(context.Background(), func(host string) string {
@@ -355,4 +357,33 @@ func TestMirrorSoftFailuresClearDeadPreferredHostAndTrackerBackoff(t *testing.T)
 	}
 }
 
+func TestProviderHealthSavesSerializeAndCaptureLatestState(t *testing.T) {
+	s := &Server{ConfigPath: filepath.Join(t.TempDir(), "cloud-torrent.json")}
+	s.recordProviderOutcome("test", time.Millisecond, 1, false, nil)
+	s.providerHealthSaveMu.Lock()
+	started, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(started)
+		s.saveProviderHealth()
+		close(done)
+	}()
+	<-started
+	for range providerFailureThreshold + 1 {
+		s.recordProviderHostFailure("blocked.example.org")
+	}
+	s.providerHealthSaveMu.Unlock()
+	<-done
 
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			s.saveProviderHealth()
+		})
+	}
+	wg.Wait()
+	reloaded := &Server{ConfigPath: s.ConfigPath}
+	reloaded.loadProviderHealth()
+	if !reloaded.providerHostCoolingDown("blocked.example.org") {
+		t.Fatal("queued and concurrent saves overwrote the latest cooldown")
+	}
+}

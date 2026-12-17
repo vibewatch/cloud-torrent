@@ -244,6 +244,24 @@ void main() {
       expect(await File(saved.filePath).exists(), isFalse);
       mgr.dispose();
     });
+
+    test('concurrent manifest writes finish before callers clean up', () async {
+      final tmp = await Directory.systemTemp.createTemp('ct_offline_persist_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+      final mgr = OfflineDownloadManager(rootOverride: tmp);
+      await mgr.init();
+      await Future.wait([
+        for (var i = 0; i < 30; i++)
+          mgr.queueProgress(PendingProgressSync(itemId: 'm$i', title: 'Movie $i', position: i.toDouble(), duration: 100, completed: false)),
+      ]);
+      final manifest = jsonDecode(await File('${tmp.path}/manifest.json').readAsString()) as Map<String, dynamic>;
+      final pending = manifest['pendingSync'] as List<dynamic>;
+      expect(pending, hasLength(30));
+      expect(mgr.pendingSyncCount, 30);
+      mgr.dispose();
+    });
   });
 
   group('Shared Link Extraction & Lifecycle Polling', () {

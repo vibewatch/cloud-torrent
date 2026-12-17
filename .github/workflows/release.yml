@@ -8,7 +8,8 @@ on:
 
 permissions:
   contents: write
-  pull-requests: read
+  pull-requests: write
+  actions: write
 
 concurrency:
   group: cloud-torrent-release-main
@@ -46,7 +47,7 @@ jobs:
             echo "main moved beyond tested commit; deferring to the newer CI run."
             exit 0
           fi
-          if [[ "$(git log -1 --format=%s)" == chore\(release\):* ]] || git tag --points-at HEAD 'v*' | grep -q .; then
+          if [[ "$(git log -1 --format=%s)" =~ ^chore\(release\):\ v0\.1\.[0-9]+$ ]] || git tag --points-at HEAD 'v*' | grep -q .; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "tested commit is already a release commit."
             exit 0
@@ -59,16 +60,35 @@ jobs:
             echo "tested main commit was not produced by a merged pull request; skipping release."
             exit 0
           fi
+          if gh api "repos/${REPOSITORY}/commits/${TESTED_SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main" and (.head.ref | startswith("release/sync-v")))] | length' | grep -qx 1; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tested commit is the automatic version synchronization PR."
+            exit 0
+          fi
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
       - name: Bump version, tag, and start tagged CI release
         if: steps.verify.outputs.should_release == 'true'
         env:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          LAST_TAG="$(git tag --list 'v0.1.*' --sort=-v:refname | head -n 1 || true)"
+          if [[ -n "${LAST_TAG}" ]] && [[ "$(git rev-parse "${LAST_TAG}^" 2>/dev/null || true)" == "${TESTED_SHA}" ]]; then
+            echo "Release ${LAST_TAG} was already prepared for ${TESTED_SHA}; dispatching tagged CI again if needed."
+            if [[ "$(gh run list --workflow ci.yml --branch "${LAST_TAG}" --limit 5 --json status --jq '[.[] | select(.status == "in_progress" or .status == "queued")] | length')" == "0" ]]; then
+              gh workflow run ci.yml --ref "${LAST_TAG}"
+            fi
+            exit 0
+          fi
           CURRENT="$(sed -n 's/^var version = "\([^"]*\)".*/\1/p' cmd/cloud-torrent/main.go)"
           IFS=. read -r MAJOR MINOR PATCH <<< "${CURRENT}"
+          if [[ -n "${LAST_TAG}" ]]; then
+            LAST_PATCH="${LAST_TAG##*.}"
+            if [[ "${LAST_PATCH}" =~ ^[0-9]+$ ]] && (( LAST_PATCH > PATCH )); then PATCH="${LAST_PATCH}"; fi
+          fi
           PATCH=$((PATCH + 1))
           NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
           NEXT_TAG="v${NEXT_VERSION}"
@@ -78,8 +98,26 @@ jobs:
             NEXT_TAG="v${NEXT_VERSION}"
           done
 
-          LAST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
-          RANGE="${LAST_TAG:+${LAST_TAG}..}${TESTED_SHA}"
+          REMOTE_SYNC="$(git ls-remote origin "refs/heads/release/sync-${NEXT_TAG}" | cut -f1)"
+          if [[ -n "${REMOTE_SYNC}" ]]; then
+            git fetch origin "refs/heads/release/sync-${NEXT_TAG}"
+            if [[ "$(git rev-parse FETCH_HEAD^)" != "${TESTED_SHA}" ]]; then
+              echo "::error::Existing synchronization branch is not based on the tested main commit."
+              exit 1
+            fi
+            git checkout --detach FETCH_HEAD
+            git tag -a "${NEXT_TAG}" -m "Cloud Torrent ${NEXT_TAG}"
+            git push origin "${NEXT_TAG}"
+            gh workflow run ci.yml --ref "${NEXT_TAG}"
+            exit 0
+          fi
+
+          if [[ -n "${LAST_TAG}" ]]; then
+            BASE="$(git merge-base "${LAST_TAG}" "${TESTED_SHA}" 2>/dev/null || true)"
+            RANGE="${BASE:-${LAST_TAG}}..${TESTED_SHA}"
+          else
+            RANGE="${TESTED_SHA}^..${TESTED_SHA}"
+          fi
           node scripts/prepare-release.mjs --version "${NEXT_VERSION}" --range "${RANGE}"
 
           git config user.name "github-actions[bot]"
@@ -87,7 +125,19 @@ jobs:
           git add cmd/cloud-torrent/main.go mobile/pubspec.yaml deploy/docker-compose.yml CHANGELOG.md
           git commit -m "chore(release): v${NEXT_VERSION}"
           git tag -a "${NEXT_TAG}" -m "Cloud Torrent ${NEXT_TAG}"
-          git push origin HEAD:main "${NEXT_TAG}"
+          if ! git push origin HEAD:main; then
+            echo "main requires a PR; creating an automatic version synchronization PR."
+            git push origin "HEAD:refs/heads/release/sync-${NEXT_TAG}"
+            if [[ -z "$(gh pr list --base main --head "release/sync-${NEXT_TAG}" --state open --json number --jq '.[0].number // ""')" ]]; then
+              gh pr create --base main --head "release/sync-${NEXT_TAG}" \
+                --title "chore(release): v${NEXT_VERSION}" \
+                --body "Synchronize release version metadata for ${NEXT_TAG}. This PR is automatically merged after required checks pass."
+            fi
+            gh workflow run ci.yml --ref "release/sync-${NEXT_TAG}"
+            gh pr merge --auto --merge "release/sync-${NEXT_TAG}"
+          fi
+          git push origin "${NEXT_TAG}"
+          gh workflow run ci.yml --ref "${NEXT_TAG}"
 
           {
             echo "## Release tag created"

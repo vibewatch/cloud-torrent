@@ -112,6 +112,7 @@ type Server struct {
 	catalogProviderSlotsOnce sync.Once
 	catalogProviderSlots     chan struct{}
 	providerHealthMu         sync.Mutex
+	providerHealthSaveMu     sync.Mutex
 	providerHealth           map[string]providerHostHealth
 	providerMetrics          map[string]providerHealthRecord
 	providerHealthSavedAt    time.Time
