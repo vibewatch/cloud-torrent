@@ -154,7 +154,7 @@ jobs:
         run: npm run test:e2e
       - name: Upload Playwright failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-ui-failures
           path: test-results/
@@ -187,7 +187,7 @@ jobs:
         run: npm run test:integration
       - name: Upload integration failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-failures
           path: test-results/
@@ -293,7 +293,7 @@ jobs:
           curl -fsS -u admin:SmokePass123! http://127.0.0.1:13000/api/state | grep -q '"Available":true'
           echo "Docker runtime smoke test passed (UID=10001, /healthz, /readyz, FFmpeg available, auth enforced)."
       - name: Scan container image with Trivy (CRITICAL fixed CVEs)
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: cloud-torrent:ci-smoke
           format: table
@@ -337,7 +337,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Sign published release image with Cosign (public repos only)
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
-        uses: sigstore/cosign-installer@v3.8.2
+        uses: sigstore/cosign-installer@v4.1.4
       - name: Execute Cosign keyless sign
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
         run: cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.docker_push.outputs.digest }}"
