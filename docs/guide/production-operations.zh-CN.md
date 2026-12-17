@@ -237,6 +237,8 @@ labels:
 
 Linux 不允许原地覆盖正在运行的可执行文件（会触发 `ETXTBSY`）。请始终按“备份 -> 下载校验 -> 原子重命名替换 -> 重启 -> 健康校验”的流程操作：
 
+`Fleet deployment` 工作流会对已发布的 Linux amd64 二进制校验 `SHA256SUMS-desktop.txt`，并使用 `production` 环境。请配置环境 secrets `FLEET_INVENTORY`、`FLEET_SSH_KEY` 与 `FLEET_KNOWN_HOSTS`；inventory 中的 SSH 密钥路径应为 `~/.ssh/cloud-torrent-fleet`。可选仓库变量 `FLEET_DEPLOY_ENABLED=true` 会在发布后调度该工作流，也可手动指定 canary 或服务器列表。后续服务器失败时，会按逆序回滚之前已成功的服务器。
+
 ### `systemd` 二进制升级步骤
 
 ```sh

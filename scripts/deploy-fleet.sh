@@ -136,6 +136,29 @@ echo "OK: version=${ACTUAL_VERSION} healthz=$(curl -fsS http://127.0.0.1:3000/he
 EOF
 }
 
+remote_rollback_script() {
+  cat <<'EOF'
+set -euo pipefail
+TARGET="$HOME/.local/bin/cloud-torrent"
+PREV="$TARGET.prev"
+if [[ ! -f "$PREV" ]]; then
+  echo "No rollback binary at $PREV" >&2
+  exit 1
+fi
+mv -f "$PREV" "$TARGET"
+sudo systemctl restart cloud-torrent
+for ((i=1; i<=30; i++)); do
+  if curl -fsS --max-time 2 http://127.0.0.1:3000/healthz >/dev/null 2>&1 &&
+     curl -fsS --max-time 2 http://127.0.0.1:3000/readyz >/dev/null 2>&1; then
+    echo "Rollback healthy"
+    exit 0
+  fi
+  sleep 1
+done
+exit 1
+EOF
+}
+
 declare -A NODE_MODE NODE_HOST NODE_PORT NODE_KEY
 ALL_NODES=()
 while IFS='|' read -r name mode host port key; do
@@ -196,8 +219,8 @@ deploy_node() {
       echo "    [dry-run] cp $BINARY ~/.local/bin/cloud-torrent.new && swap + verify /healthz, /readyz & security smoke"
       return
     fi
-    cp "$BINARY" "$HOME/.local/bin/cloud-torrent.new"
-    bash -s "$HEALTH_TIMEOUT" "$VERSION" <<<"$(remote_swap_script)"
+    cp "$BINARY" "$HOME/.local/bin/cloud-torrent.new" || return 1
+    bash -s "$HEALTH_TIMEOUT" "$VERSION" <<<"$(remote_swap_script)" || return 1
   elif [[ "$mode" == "ssh" ]]; then
     local host="${NODE_HOST[$key]}"
     local port="${NODE_PORT[$key]:-22}"
@@ -208,25 +231,46 @@ deploy_node() {
       echo "    [dry-run] scp -P $port -i $id_key $BINARY $host:.local/bin/cloud-torrent.new && swap + verify"
       return
     fi
-    scp -P "$port" -i "$id_key" -o BatchMode=yes -o StrictHostKeyChecking=yes "$BINARY" "${host}:.local/bin/cloud-torrent.new"
-    ssh -p "$port" -i "$id_key" -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" "bash -s ${HEALTH_TIMEOUT} ${VERSION}" <<<"$(remote_swap_script)"
+    scp -P "$port" -i "$id_key" -o BatchMode=yes -o StrictHostKeyChecking=yes "$BINARY" "${host}:.local/bin/cloud-torrent.new" || return 1
+    ssh -p "$port" -i "$id_key" -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" "bash -s ${HEALTH_TIMEOUT} ${VERSION}" <<<"$(remote_swap_script)" || return 1
   else
     echo "Invalid mode '$mode' for node '$key' (expected local or ssh)" >&2
     exit 1
   fi
 }
 
-trap 'notify_deploy "failed" "Fleet deployment of v${VERSION} failed and rolled back affected node"' ERR
+rollback_node() {
+  local key="$1" mode="${NODE_MODE[$1]}"
+  if [[ "$mode" == "local" ]]; then
+    bash -s <<<"$(remote_rollback_script)"
+  else
+    local host="${NODE_HOST[$key]}" port="${NODE_PORT[$key]:-22}" id_key="${NODE_KEY[$key]}"
+    id_key="${id_key/#\~/$HOME}"
+    ssh -p "$port" -i "$id_key" -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" 'bash -s' <<<"$(remote_rollback_script)"
+  fi
+}
 
+DEPLOYED=()
 idx=0
 for target in "${ORDERED[@]}"; do
-  deploy_node "$target"
+  if ! deploy_node "$target"; then
+    echo "Deployment failed on ${target^^}; rolling back earlier successful nodes." >&2
+    rollback_failed=0
+    for ((i=${#DEPLOYED[@]}-1; i>=0; i--)); do
+      if ! rollback_node "${DEPLOYED[$i]}"; then
+        echo "Rollback failed on ${DEPLOYED[$i]^^}" >&2
+        rollback_failed=1
+      fi
+    done
+    notify_deploy "failed" "Fleet deployment of v${VERSION} failed on ${target}; rollback failures=${rollback_failed}"
+    exit 1
+  fi
+  DEPLOYED+=("$target")
   if [[ -n "$CANARY" && "$idx" -eq 0 && "${#ORDERED[@]}" -gt 1 ]]; then
     echo "==> Canary [${target^^}] passed health & security smoke checks; proceeding with remaining nodes."
   fi
   idx=$((idx + 1))
 done
 
-trap - ERR
 notify_deploy "ok" "Fleet deployment of v${VERSION} completed across ${#ORDERED[@]} node(s)"
 echo "Fleet deployment of v${VERSION} completed successfully."

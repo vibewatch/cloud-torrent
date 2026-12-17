@@ -5,3 +5,4 @@
 # local-nas|local|||
 # overseas-vps|ssh|deploy@vps.example.com|22|/home/deploy/.ssh/vps_ed25519
 # backup-node|ssh|deploy@10.10.10.2|2222|/home/deploy/.ssh/backup_ed25519
+# GitHub Actions deployment: use ~/.ssh/cloud-torrent-fleet as the key path.

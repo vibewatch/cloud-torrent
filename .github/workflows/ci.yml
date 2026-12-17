@@ -14,6 +14,30 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
+  changes:
+    name: Detect CI layers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.layers.outputs.web }}
+      go: ${{ steps.layers.outputs.go }}
+      e2e: ${{ steps.layers.outputs.e2e }}
+      integration: ${{ steps.layers.outputs.integration }}
+      docker: ${{ steps.layers.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+      - id: layers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/ci-changes.mjs
+
   sync-dev-release-pr:
     name: Sync dev -> main Release PR
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
@@ -68,7 +92,8 @@ jobs:
 
   web-unit-and-assets:
     name: Web build, unit tests & asset sync
-    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    needs: changes
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && needs.changes.outputs.web == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -95,7 +120,8 @@ jobs:
 
   go-test:
     name: Go build, race tests, vet & vulnerability scan
-    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    needs: changes
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && needs.changes.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -136,11 +162,16 @@ jobs:
       - name: Check reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
-  web-e2e:
-    name: Playwright browser UI E2E
-    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+  web-e2e-shard:
+    name: Playwright shard ${{ matrix.shard }}
+    needs: changes
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
@@ -154,19 +185,34 @@ jobs:
       - name: Run Playwright UI suite
         env:
           CHROME_PATH: /usr/bin/google-chrome
-        run: npm run test:e2e
+          SHARD: ${{ matrix.shard }}
+        run: npm run test:e2e -- --shard="$SHARD/2"
       - name: Upload Playwright failure artifacts
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-ui-failures
+          name: playwright-ui-failures-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
           if-no-files-found: ignore
 
+  web-e2e:
+    name: Playwright browser UI E2E
+    needs: [changes, web-e2e-shard]
+    if: ${{ always() && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate Playwright shards
+        env:
+          RUN_E2E: ${{ needs.changes.outputs.e2e }}
+          SHARD_RESULT: ${{ needs.web-e2e-shard.result }}
+        run: |
+          if [[ "$RUN_E2E" == "true" && "$SHARD_RESULT" != "success" ]]; then exit 1; fi
+
   integration:
     name: Real server & FFmpeg integration
-    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    needs: changes
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && needs.changes.outputs.integration == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -198,9 +244,31 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  release_draft:
+    name: Prepare draft GitHub Release
+    needs: [web-unit-and-assets, go-test, web-e2e, integration]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+      - name: Create draft release when absent
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            node scripts/extract-changelog.mjs "$RELEASE_TAG" --out /tmp/release-notes.md
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --notes-file /tmp/release-notes.md
+          fi
+
   release_binaries:
     name: Release binaries
-    needs: [web-unit-and-assets, go-test, web-e2e, integration]
+    needs: release_draft
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -232,7 +300,7 @@ jobs:
 
   release_mobile:
     name: Build & attach Mobile APK/IPA to Release
-    needs: [release_binaries]
+    needs: release_draft
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -241,10 +309,41 @@ jobs:
       release_tag: ${{ github.ref_name }}
     secrets: inherit
 
+  publish_release:
+    name: Publish complete GitHub Release
+    needs: [release_draft, release_binaries, release_mobile, build_docker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Verify assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          FLEET_DEPLOY_ENABLED: ${{ vars.FLEET_DEPLOY_ENABLED }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > /tmp/release-assets.txt
+          VERSION="${RELEASE_TAG#v}"
+          for asset in \
+            "cloud-torrent_${VERSION}_linux_amd64.tar.gz" "cloud-torrent_${VERSION}_linux_arm64.tar.gz" \
+            "cloud-torrent_${VERSION}_darwin_amd64.tar.gz" "cloud-torrent_${VERSION}_darwin_arm64.tar.gz" \
+            "cloud-torrent_${VERSION}_windows_amd64.zip" "cloud-torrent_${VERSION}_windows_arm64.zip" \
+            "cloud-torrent_${VERSION}_android_arm64-v8a.apk" "cloud-torrent_${VERSION}_android_universal.apk" \
+            "cloud-torrent_${VERSION}_ios_unsigned.ipa" SHA256SUMS-desktop.txt SHA256SUMS-mobile.txt; do
+            grep -Fxq "$asset" /tmp/release-assets.txt || { echo "::error::Missing $asset"; exit 1; }
+          done
+          gh release edit "$RELEASE_TAG" --draft=false
+          if [[ "${FLEET_DEPLOY_ENABLED:-false}" == "true" ]]; then
+            gh workflow run deploy.yml --ref main -f "tag=$RELEASE_TAG"
+          fi
+
   build_docker:
     name: Build, smoke-test, scan & publish container images
-    needs: [web-unit-and-assets, go-test, web-e2e, integration]
-    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    needs: [changes, web-unit-and-assets, go-test, web-e2e, integration]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.changes.outputs.docker == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -346,3 +445,15 @@ jobs:
       - name: Execute Cosign keyless sign
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false
         run: cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.docker_push.outputs.digest }}"
+
+  ci-gate:
+    name: CI gate
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: [changes, web-unit-and-assets, go-test, web-e2e, integration, build_docker]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject failed or cancelled checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node -e 'const r=JSON.parse(process.env.RESULTS); if (r.changes.result !== "success" || Object.values(r).some(x => !["success","skipped"].includes(x.result))) { console.error(r); process.exit(1); }'
