@@ -2,7 +2,7 @@ name: Mobile CI (Android & iOS)
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - 'mobile/**'
       - 'web/src/tokens.css'
@@ -12,8 +12,6 @@ on:
       - 'mobile/**'
       - 'web/src/tokens.css'
       - '.github/workflows/mobile.yml'
-  release:
-    types: [published]
   workflow_call:
     inputs:
       release_tag:
@@ -28,7 +26,7 @@ permissions:
 
 concurrency:
   group: mobile-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' && github.event_name != 'workflow_call' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 jobs:
   analyze-and-test:
@@ -120,7 +118,7 @@ jobs:
   attach-release-assets:
     name: Attach Mobile APK & IPA to GitHub Release
     needs: [build-android, build-ios]
-    if: github.event_name == 'release' || inputs.release_tag != ''
+    if: inputs.release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -137,8 +135,13 @@ jobs:
       - name: Generate SHA-256 checksums and upload mobile packages to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum android/*.apk ios/*.ipa | sed 's|android/||; s|ios/||' > SHA256SUMS-mobile.txt)
-          gh release upload "$RELEASE_TAG" dist/android/*.apk dist/ios/*.ipa dist/SHA256SUMS-mobile.txt --repo "${{ github.repository }}" --clobber
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          mkdir -p release
+          cp "dist/android/app-arm64-v8a-release.apk" "release/cloud-torrent_${RELEASE_VERSION}_android_arm64-v8a.apk"
+          cp "dist/android/app-release.apk" "release/cloud-torrent_${RELEASE_VERSION}_android_universal.apk"
+          cp "dist/ios/CloudTorrent-unsigned.ipa" "release/cloud-torrent_${RELEASE_VERSION}_ios_unsigned.ipa"
+          (cd release && sha256sum cloud-torrent_* > SHA256SUMS-mobile.txt)
+          gh release upload "$RELEASE_TAG" release/cloud-torrent_* release/SHA256SUMS-mobile.txt --repo "${{ github.repository }}" --clobber

@@ -134,7 +134,8 @@ export function LibraryTree(props: Props) {
     const protoBadge = protocolBadgeLabel(torrent.Protocol);
     const isQueued = !finished && status === 'queued' && Number(torrent.DownloadRate) <= 0;
     const attention = torrentAttentionReason(torrent);
-    const notice = attention?.reason || (!finished && torrent.PausedReason === 'replaced' ? t('Original task preserved after source swap') : '');
+    const notice = attention?.code === 'error' ? '' :
+      attention?.reason || (!finished && torrent.PausedReason === 'replaced' ? t('Original task preserved after source swap') : '');
 
     if (finished) {
       return <span className="row-meta library-transfer-meta">
@@ -183,8 +184,7 @@ export function LibraryTree(props: Props) {
   }
 
   function renderTransferBanners(torrent: Torrent, archiveOnly: boolean) {
-    const attention = torrentAttentionReason(torrent);
-    const hasErr = Boolean(torrent.Error && !attention);
+    const hasErr = Boolean(torrent.Error);
     const hasArchiveErr = Boolean(archiveOnly && torrent.ArchiveError && torrent.ArchiveError !== torrent.Error);
     if (!hasErr && !hasArchiveErr) return null;
     return <div className="library-fused-errors">
