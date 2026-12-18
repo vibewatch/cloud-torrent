@@ -8,8 +8,8 @@ require (
 	github.com/anacrolix/torrent v1.64.1-0.20261204003500-a8a1940010b1
 	github.com/jpillora/opts v1.9.0
 	github.com/shirou/gopsutil/v4 v4.26.11
-	golang.org/x/crypto v0.61.0
-	golang.org/x/net v0.64.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
