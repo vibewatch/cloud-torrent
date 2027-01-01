@@ -157,7 +157,8 @@ func TestMovieCalendarYearPolicy(t *testing.T) {
 	}{
 		{"January release", 2026, "2026-01-01", true},
 		{"unknown date", 2026, "", true},
-		{"last year within trailing year", 2025, "2025-12-31", false},
+		{"last year within retention", 2025, "2025-12-31", true},
+		{"older than retention", 2024, "2024-12-31", false},
 		{"metadata contradicts title year", 2026, "2025-12-31", false},
 		{"not yet released", 2026, "2026-12-01", false},
 		{"next year", 2027, "", false},
@@ -171,8 +172,11 @@ func TestMovieCalendarYearPolicy(t *testing.T) {
 			}
 		})
 	}
-	if isCurrentYearMovie(movieRelease{Year: 2026}, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatal("previous year's movie survived year rollover")
+	if !isCurrentYearMovie(movieRelease{Year: 2026, Released: "2026-12-31"}, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("previous year's movie did not survive year rollover")
+	}
+	if isCurrentYearMovie(movieRelease{Year: 2025}, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("movie older than the previous year survived rollover")
 	}
 }
 
@@ -213,9 +217,10 @@ func TestMovieCatalogIncludesLowAndUnratedFilmsBeyondOldLimit(t *testing.T) {
 	}
 }
 
-func TestMovieCatalogMergeAccumulatesCurrentYearAndPrunesOldYears(t *testing.T) {
+func TestMovieCatalogMergeAccumulatesRecentYearsAndPrunesOldYears(t *testing.T) {
 	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 	previous := []movieRelease{
+		{ID: "stale", Year: 2024},
 		{ID: "old", Year: 2025},
 		{ID: "january", Year: 2026, Rating: 0, Published: "2026-01-02T00:00:00Z"},
 		{ID: "updated", Year: 2026, Sources: []string{"YTS"}, Torrents: []movieTorrent{{Magnet: "magnet:a"}}},
@@ -225,7 +230,7 @@ func TestMovieCatalogMergeAccumulatesCurrentYearAndPrunesOldYears(t *testing.T) 
 		{ID: "new", Year: 2026, Published: "2026-09-24T00:00:00Z"},
 	}
 	merged := mergeYearMovies(previous, incoming, now)
-	if len(merged) != 3 || merged[0].ID != "new" {
+	if len(merged) != 4 || merged[0].ID != "new" {
 		t.Fatalf("incorrect accumulated catalog: %+v", merged)
 	}
 	for _, movie := range merged {
@@ -233,18 +238,27 @@ func TestMovieCatalogMergeAccumulatesCurrentYearAndPrunesOldYears(t *testing.T) 
 			t.Fatalf("merge lost discovery sources or download choices: %+v", movie)
 		}
 	}
-	if len(previous[2].Sources) != 1 || len(incoming[0].Torrents) != 1 {
+	if len(previous[3].Sources) != 1 || len(incoming[0].Torrents) != 1 {
 		t.Fatal("merge mutated its input snapshots")
 	}
-	if len(mergeYearMovies(merged, nil, now.AddDate(1, 0, 0))) != 0 {
-		t.Fatal("year rollover retained old films")
+	rollover := mergeYearMovies(merged, nil, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	if len(rollover) != 3 {
+		t.Fatalf("year rollover did not retain last year's films: %+v", rollover)
+	}
+	for _, movie := range rollover {
+		if movie.Year != 2026 {
+			t.Fatalf("year rollover retained a stale film: %+v", movie)
+		}
+	}
+	if len(mergeYearMovies(merged, nil, time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC))) != 0 {
+		t.Fatal("second year rollover retained old films")
 	}
 }
 
 func TestMovieFeedFiltersStaleSnapshotAndCachesEmptyCatalog(t *testing.T) {
 	s := testServer(t)
 	s.moviesUpdated = time.Now()
-	s.movies = []movieRelease{{ID: "old", Year: time.Now().UTC().Year() - 1}}
+	s.movies = []movieRelease{{ID: "old", Year: time.Now().UTC().Year() - 2}}
 	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		t.Errorf("cached catalog unexpectedly fetched %s", r.URL)
 		return nil, fmt.Errorf("offline")
@@ -255,5 +269,94 @@ func TestMovieFeedFiltersStaleSnapshotAndCachesEmptyCatalog(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"movies":[]`) {
 			t.Fatalf("stale or empty catalog response: %d %s", w.Code, w.Body)
 		}
+	}
+}
+
+func TestMovieFeedKeepsPreviousCalendarYearOnFirstRefreshOfJanuary(t *testing.T) {
+	s := testServer(t)
+	s.multiSourceCatalog = false
+	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "movies-api.accel.li":
+			if r.URL.Query().Get("page") != "1" {
+				return searchHTTPResponse(`{"status":"ok","data":{"movies":[]}}`), nil
+			}
+			return searchHTTPResponse(`{"status":"ok","data":{"movies":[
+				{"imdb_code":"tt0000001","title":"New Year","year":2027,"torrents":[{"hash":"1111111111111111111111111111111111111111","date_uploaded":"2027-01-01 00:00:00"}]},
+				{"imdb_code":"tt0000002","title":"Previous Year","year":2026,"torrents":[{"hash":"2222222222222222222222222222222222222222","date_uploaded":"2026-12-31 00:00:00"}]},
+				{"imdb_code":"tt0000003","title":"Expired","year":2025,"torrents":[{"hash":"3333333333333333333333333333333333333333","date_uploaded":"2025-12-31 00:00:00"}]}
+			]}}`), nil
+		case "api.knaben.org":
+			return searchHTTPResponse(`{"hits":[]}`), nil
+		case "v3-cinemeta.strem.io":
+			if strings.Contains(r.URL.Path, "tt0000001") {
+				return searchHTTPResponse(`{"meta":{"released":"2027-01-01"}}`), nil
+			}
+			if strings.Contains(r.URL.Path, "tt0000002") {
+				return searchHTTPResponse(`{"meta":{"released":"2026-12-31"}}`), nil
+			}
+			t.Errorf("stale film was enriched: %s", r.URL)
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})}
+
+	movies, err := s.loadRecentMovies(t.Context(), now)
+	if err != nil || len(movies) != 2 {
+		t.Fatalf("unexpected January movie catalog: %v %+v", err, movies)
+	}
+	if movies[0].ID != "tt0000001" || movies[1].ID != "tt0000002" {
+		t.Fatalf("unexpected movie order: %+v", movies)
+	}
+}
+
+func TestMovieFeedRetainsPreviousYearWhenRefreshFindsNoNewMovies(t *testing.T) {
+	s := testServer(t)
+	s.movies = []movieRelease{{ID: "previous", Year: 2026, Published: "2026-12-31T00:00:00Z"}}
+	s.moviesUpdated = time.Now()
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "movies-api.accel.li":
+			return searchHTTPResponse(`{"status":"ok","data":{"movies":[]}}`), nil
+		case "api.knaben.org":
+			return searchHTTPResponse(`{"hits":[]}`), nil
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})}
+	if got := mergeYearMovies(s.movies, nil, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); len(got) != 1 || got[0].ID != "previous" {
+		t.Fatalf("empty refresh pruned previous year: %+v", got)
+	}
+}
+
+func TestKnabenMovieDiscoveryIncludesPreviousCalendarYear(t *testing.T) {
+	s := testServer(t)
+	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	var years []string
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "api.knaben.org":
+			var body struct {
+				Query string `json:"query"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			years = append(years, body.Query)
+			if body.Query != "2026" {
+				return searchHTTPResponse(`{"hits":[]}`), nil
+			}
+			return searchHTTPResponse(`{"hits":[{"title":"Previous Film.2026.1080p.WEB-DL","date":"2026-12-31T00:00:00Z","hash":"1111111111111111111111111111111111111111"}]}`), nil
+		case "v3-cinemeta.strem.io":
+			return searchHTTPResponse(`{"metas":[{"id":"tt0000001","name":"Previous Film","releaseInfo":"2026"}]}`), nil
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})}
+
+	movies, err := s.loadRecentKnabenMovies(t.Context(), now)
+	if err != nil || len(movies) != 1 || movies[0].Year != 2026 || movies[0].ID != "tt0000001" {
+		t.Fatalf("previous-year Knaben discovery failed: %v %+v", err, movies)
+	}
+	if strings.Join(years, ",") != "2027,2026" {
+		t.Fatalf("unexpected Knaben years: %v", years)
 	}
 }

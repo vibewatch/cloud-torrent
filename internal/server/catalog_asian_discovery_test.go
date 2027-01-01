@@ -118,6 +118,7 @@ func TestAsianCatalogDiscoveryMergesDoubanAndED2K(t *testing.T) {
 						{"id":"36000001","title":"寒战1994","card_subtitle":"%d / 中国香港 中国大陆 / 犯罪 动作 / 梁乐民 / 郭富城","rating":{"value":7.8},"pic":{"large":"https://img1.doubanio.com/view/photo/l/public/p1.jpg"}}
 					]}`, year)), nil
 				}
+
 				if feedType == "韩国" && category == "热门" {
 					return searchHTTPResponse(fmt.Sprintf(`{"items":[
 						{"id":"36000002","title":"帕凡舞曲","card_subtitle":"%d / 韩国 / 爱情 剧情 / 李宗弼 / 高我星","rating":{"value":7.5},"pic":{"large":"https://img2.doubanio.com/view/photo/l/public/p2.jpg"}}
@@ -208,6 +209,27 @@ func TestAsianCatalogDiscoveryMergesDoubanAndED2K(t *testing.T) {
 	ep := series[0]
 	if ep.ID != "db37000001:1:7" || ep.Region != "zh" || len(ep.Torrents) != 1 || !strings.HasPrefix(ep.Torrents[0].ED2K, "ed2k://|file|") {
 		t.Fatalf("expected genuine eD2K episode db37000001:1:7, got %+v", ep)
+	}
+}
+
+func TestAsianMovieDiscoveryKeepsPreviousCalendarYear(t *testing.T) {
+	s := testServer(t)
+	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	s.remote = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "m.douban.com":
+			return searchHTTPResponse(`{"items":[
+				{"id":"36000001","title":"Previous Film","card_subtitle":"2026 / 中国大陆 / 剧情"},
+				{"id":"36000002","title":"Expired Film","card_subtitle":"2025 / 中国大陆 / 剧情"}
+			]}`), nil
+		case "ed2k-index.local":
+			return searchHTTPResponse(`{"files":[]}`), nil
+		}
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	})}
+	candidates := s.collectDoubanCandidates(t.Context(), "movie", now)
+	if len(candidates) != 1 || candidates[0].ID != "db36000001" || candidates[0].Year != 2026 {
+		t.Fatalf("unexpected Asian movie retention: %+v", candidates)
 	}
 }
 
@@ -355,4 +377,3 @@ func TestDedupeCrossProviderMoviesAndSeries(t *testing.T) {
 		t.Fatalf("expected season pack re-keyed to tt32500958:1:0, got %+v", byID)
 	}
 }
-

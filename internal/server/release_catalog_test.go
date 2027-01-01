@@ -141,7 +141,7 @@ func TestRecentMoviesUsesKnabenWhenYTSIsUnavailable(t *testing.T) {
 		len(movies[0].Torrents) != 2 {
 		t.Fatalf("unexpected Knaben movie: %+v", movies)
 	}
-	if knabenRequests != 1 || searchRequests != 1 || metadataRequests != 1 {
+	if knabenRequests != 2 || searchRequests != 1 || metadataRequests != 1 {
 		t.Fatalf("unexpected provider requests: knaben=%d search=%d metadata=%d",
 			knabenRequests, searchRequests, metadataRequests)
 	}
