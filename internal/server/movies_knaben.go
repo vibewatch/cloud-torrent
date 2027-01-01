@@ -42,7 +42,7 @@ type knabenMovieHit struct {
 func (s *Server) loadRecentKnabenMovies(ctx context.Context, now time.Time) ([]movieRelease, error) {
 	candidates := make(map[string]knabenMovieCandidate)
 	var requestErrors []error
-	for _, year := range []int{now.UTC().Year()} {
+	for _, year := range []int{now.UTC().Year(), now.UTC().Year() - 1} {
 		for page := 0; page < knabenCatalogPages; page++ {
 			hits, err := s.fetchRecentKnabenMovies(ctx, year, page*100)
 			if err != nil {
@@ -53,7 +53,7 @@ func (s *Server) loadRecentKnabenMovies(ctx context.Context, now time.Time) ([]m
 				title, releaseYear := parseTorrentMovieTitle(hit.Title)
 				published := parseMovieTime(hit.Date)
 				if title == "" || releaseYear != year || published.IsZero() ||
-					published.Year() != year || published.After(now.Add(24*time.Hour)) {
+					published.Before(movieReleaseCutoff(now)) || published.After(now.Add(24*time.Hour)) {
 					continue
 				}
 				magnet := validMagnet(optionalString(hit.MagnetURL))

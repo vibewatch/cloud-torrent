@@ -27,24 +27,24 @@ type movieRelease struct {
 	Year         int      `json:"year"`
 	Region       string   `json:"region,omitempty"`
 	Rating       float64  `json:"rating,omitempty"`
-	Runtime     int      `json:"runtime,omitempty"`
-	Genres      []string `json:"genres,omitempty"`
-	Summary     string   `json:"summary,omitempty"`
-	Poster      string   `json:"poster,omitempty"`
-	posterURL   string
-	Director    []string       `json:"director,omitempty"`
-	Stars       []string       `json:"stars,omitempty"`
-	Metadata    bool           `json:"metadata"`
-	Released    string         `json:"released,omitempty"`
-	Published   string         `json:"published"`
-	Season      int            `json:"season,omitempty"`
-	Episode     int            `json:"episode,omitempty"`
-	EpisodeName string         `json:"episodeName,omitempty"`
-	SearchQuery string         `json:"searchQuery"`
-	Variants    int            `json:"variants,omitempty"`
-	Sources     []string       `json:"sources,omitempty"`
-	SourceURL   string         `json:"sourceUrl,omitempty"`
-	Torrents    []movieTorrent `json:"-"`
+	Runtime      int      `json:"runtime,omitempty"`
+	Genres       []string `json:"genres,omitempty"`
+	Summary      string   `json:"summary,omitempty"`
+	Poster       string   `json:"poster,omitempty"`
+	posterURL    string
+	Director     []string       `json:"director,omitempty"`
+	Stars        []string       `json:"stars,omitempty"`
+	Metadata     bool           `json:"metadata"`
+	Released     string         `json:"released,omitempty"`
+	Published    string         `json:"published"`
+	Season       int            `json:"season,omitempty"`
+	Episode      int            `json:"episode,omitempty"`
+	EpisodeName  string         `json:"episodeName,omitempty"`
+	SearchQuery  string         `json:"searchQuery"`
+	Variants     int            `json:"variants,omitempty"`
+	Sources      []string       `json:"sources,omitempty"`
+	SourceURL    string         `json:"sourceUrl,omitempty"`
+	Torrents     []movieTorrent `json:"-"`
 }
 
 type movieTorrent struct {
@@ -242,8 +242,9 @@ func (s *Server) recentMovies(ctx context.Context) ([]movieRelease, time.Time, e
 	return movies, updated, nil
 }
 
+// Keep the current and previous calendar years so January does not empty the catalog.
 func movieReleaseCutoff(now time.Time) time.Time {
-	return time.Date(now.UTC().Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+	return time.Date(now.UTC().Year()-1, 1, 1, 0, 0, 0, 0, time.UTC)
 }
 
 func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRelease, error) {
@@ -285,7 +286,7 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 			break
 		}
 		for _, movie := range response.Data.Movies {
-			if movie.Year != now.UTC().Year() {
+			if movie.Year < uploadCutoff.Year() || movie.Year > now.UTC().Year() {
 				continue
 			}
 			id := strings.ToLower(strings.TrimSpace(movie.IMDB))
@@ -338,7 +339,7 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 			seen[id] = struct{}{}
 			candidates = append(candidates, release)
 		}
-		if response.Data.Movies[len(response.Data.Movies)-1].Year < now.UTC().Year() {
+		if response.Data.Movies[len(response.Data.Movies)-1].Year < uploadCutoff.Year() {
 			break
 		}
 	}
@@ -404,8 +405,8 @@ func (s *Server) loadRecentMovies(ctx context.Context, now time.Time) ([]movieRe
 
 func isCurrentYearMovie(movie movieRelease, now time.Time) bool {
 	released := parseMovieTime(movie.Released)
-	return movie.Year == now.UTC().Year() && (released.IsZero() ||
-		released.Year() == now.UTC().Year() && !released.After(now.Add(24*time.Hour)))
+	return movie.Year >= movieReleaseCutoff(now).Year() && movie.Year <= now.UTC().Year() &&
+		(released.IsZero() || released.Year() == movie.Year && !released.After(now.Add(24*time.Hour)))
 }
 
 func currentYearMovies(releases []movieRelease, now time.Time) []movieRelease {

@@ -408,11 +408,15 @@ func isNumericID(s string) bool {
 
 func (s *Server) discoverAsianCandidatesViaED2K(ctx context.Context, kind string, now time.Time, existingTitles map[string]struct{}) ([]asianDiscoveryCandidate, map[string][]movieTorrent) {
 	yearStr := strconv.Itoa(now.UTC().Year())
+	previousYearStr := strconv.Itoa(now.UTC().Year() - 1)
 	queries := []string{
 		"国语 " + yearStr,
 		"粤语 " + yearStr,
 		"中字 " + yearStr,
 		"韩语中字 " + yearStr,
+	}
+	if now.UTC().Month() == time.January {
+		queries = append(queries, "国语 "+previousYearStr, "韩语中字 "+previousYearStr)
 	}
 	type discoveredTitle struct {
 		title  string
@@ -571,7 +575,7 @@ func (s *Server) collectDoubanCandidates(ctx context.Context, kind string, now t
 					continue
 				}
 				year, parsedRegion, genres, directors, stars := parseDoubanCardSubtitle(item.CardSubtitle)
-				if kind == "movie" && year != now.UTC().Year() {
+				if kind == "movie" && (year < movieReleaseCutoff(now).Year() || year > now.UTC().Year()) {
 					continue
 				}
 				if kind == "series" && year > 0 && year < now.UTC().Year()-1 {
@@ -629,7 +633,7 @@ func (s *Server) collectDoubanCandidates(ctx context.Context, kind string, now t
 		}
 	}
 	for _, item := range ed2kDiscovered {
-		if kind == "movie" && item.Year != now.UTC().Year() {
+		if kind == "movie" && (item.Year < movieReleaseCutoff(now).Year() || item.Year > now.UTC().Year()) {
 			continue
 		}
 		if existing, ok := byID[item.ID]; ok {
@@ -997,7 +1001,7 @@ func (s *Server) loadAsianCatalogMovies(ctx context.Context, now time.Time) []mo
 			if !detailFetched {
 				s.enrichAsianCandidateDetail(ctx, &cand)
 			}
-			if cand.Year != now.UTC().Year() {
+			if cand.Year < movieReleaseCutoff(now).Year() || cand.Year > now.UTC().Year() {
 				return
 			}
 			ranked := rankedMovieTorrents(downloads, 8)

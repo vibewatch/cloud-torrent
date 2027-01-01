@@ -14,7 +14,7 @@ Open **Movies & TV** (`影视发现`) to browse newly published films and TV epi
 
 ### How Releases Are Curated
 
-- **Current-Year Focus:** The film catalog tracks releases from the **current calendar year (UTC)** (accumulating titles across daily refreshes) and rejects stale older releases or unverified future dates.
+- **Recent-Year Focus:** The film catalog retains releases from the **current and previous calendar years (UTC)** across daily refreshes and year changes. Older films and unverified future dates are excluded.
 - **Verified Metadata:** Release candidates are verified against IMDb/TMDB/TVmaze/Cinemeta/Wikidata/Chinese Wikipedia before displaying plot summaries, director, stars, runtime, and ratings.
 - **Quality Scoring:** Clicking any card opens its detail dialog with ranked download editions marked for resolution (`4K`/`2160p`, `1080p`), dynamic range (`DV`, `HDR10+`, `HDR`), audio (`Atmos`, `7.1`, `5.1`), Chinese subtitles, and `CAM`/`TS` low-quality warnings.
 - **Instant Status Badges:** Cards automatically reflect whether a title is already **In library** or currently **Downloading**.
